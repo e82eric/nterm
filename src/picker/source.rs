@@ -702,7 +702,7 @@ impl PickerSource {
     /// sessions, which have a column for each of a row's cells.
     fn rows(entries: &[crate::actions::Entry], workspaces: bool) -> Session {
         let columns: &[&str] = if workspaces {
-            &["#", "Workspace", "State", "Layout", "Panes", "Running"]
+            &["#", "Folders", "State", "Layout", "Panes", "Running"]
         } else {
             &["Action", "Shortcut"]
         };

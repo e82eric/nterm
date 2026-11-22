@@ -73,7 +73,7 @@ remotes = {
 
 Each has a row in the workspace picker. As the picker opens, each remote not
 yet connected to is tried, once, and the sessions waiting there are listed
-with this machine's, each called by its name and `@vm`. Choosing `vm` shows
+with this machine's, each called by its folders and `@vm`. Choosing `vm` shows
 its page: those sessions, and the folders there a workspace can be started
 in. If it cannot be reached, its row says why, as its page does, until it is
 tried again: when the picker next opens, or its row is chosen. A machine that

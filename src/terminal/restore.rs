@@ -114,31 +114,16 @@ fn takeable(session: &SessionInfo) -> Vec<&PaneInfo> {
     }
 }
 
-/// What the user called a session's workspace. It is kept in the layout,
-/// which is all this reads of it: a layout this build cannot lay out may
-/// still say the name. The shells in no session have none.
-fn session_name(session: &SessionInfo) -> Option<String> {
-    #[derive(Deserialize)]
-    struct Named {
-        name: Option<String>,
-    }
-    if session.id.is_empty() {
-        return None;
-    }
-    let named: Named = serde_json::from_str(&session.layout).ok()?;
-    named.name.as_deref().and_then(workspace::named)
-}
-
 /// What the rows `session_rows` gives are of: which sessions there are to
-/// take, what the user called each, and which shells each has. Rows are
-/// given to an open picker again when this changes. It leaves out what a
-/// shell is called and where it is, which change on their own: those are
-/// shown as they were when the rows were last given, so that a picker's
-/// selection is not taken back to its first row for a new title.
+/// take, and which shells each has. Rows are given to an open picker again
+/// when this changes. It leaves out what a shell is called and where it
+/// is, which change on their own: those are shown as they were when the
+/// rows were last given, so that a picker's selection is not taken back to
+/// its first row for a new title.
 pub(super) fn session_rows_key(listing: &crate::session::Listing) -> String {
     let key = |session: &SessionInfo| {
         let panes: Vec<u32> = takeable(session).iter().map(|pane| pane.pane).collect();
-        (!panes.is_empty()).then(|| format!("{:?}{:?}{panes:?}", session.id, session_name(session)))
+        (!panes.is_empty()).then(|| format!("{:?}{panes:?}", session.id))
     };
     listing.sessions.iter().filter_map(key).collect()
 }
@@ -151,14 +136,12 @@ pub(super) fn counted(tiled: usize, floats: impl IntoIterator<Item = usize>) -> 
 }
 
 /// What a row calls a workspace or a session, and what it says runs there.
-/// One the user named is called by the name, and what its shells call
-/// themselves is said beside where the first of them is. One without a
-/// name is called by what its shells call themselves.
-pub(super) fn called(
-    name: Option<String>,
-    titles: &[String],
-    place: Option<&String>,
-) -> (String, String) {
+/// It is called by the folders its shells are in, each once, in the order
+/// of its panes, and what the shells call themselves is said beside. One
+/// none of whose shells has said where it is is called by what they call
+/// themselves. The name the user gave it is not said: the folders are what
+/// one is known by.
+pub(super) fn called(titles: &[String], places: &[String]) -> (String, String) {
     let short = |title: &String| {
         // A path says less than the program it ends in.
         let short = title.rsplit(['\\', '/']).next().filter(|short| !short.is_empty());
@@ -172,12 +155,13 @@ pub(super) fn called(
         names.push(format!("+{}", titles.len() - names.len()));
     }
     let names = names.join(", ");
-    let place = place.map(|pwd| self::place(pwd)).filter(|place| !place.is_empty());
-    let (name, running) = match name {
-        Some(name) => (name, [Some(names).filter(|names| !names.is_empty()), place]),
-        None => (names, [None, place]),
-    };
-    (name, running.into_iter().flatten().collect::<Vec<_>>().join(" / "))
+    let mut folders: Vec<String> = Vec::new();
+    for folder in places.iter().map(|pwd| place(pwd)) {
+        if !folder.is_empty() && !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    if folders.is_empty() { (names, String::new()) } else { (folders.join(", "), names) }
 }
 
 /// What a row calls a workspace or a session whose shells are on `place`:
@@ -192,9 +176,9 @@ pub(super) fn at_place(name: &str, place: &crate::session::Place) -> String {
 
 /// A picker's rows for the sessions the daemon holds that nothing is
 /// showing. Their cells are those of a workspace's row after its number,
-/// which a session has none of: its name or what runs in it and the machine
-/// it is on, that it is detached, its layout, how many panes, and what runs
-/// and where.
+/// which a session has none of: the folders its shells are in and the
+/// machine it is on, that it is detached, its layout, how many panes, and
+/// what runs.
 pub(super) fn session_rows(listing: &crate::session::Listing) -> Vec<crate::actions::Entry> {
     let row = |session: &SessionInfo| {
         let panes = takeable(session);
@@ -206,8 +190,8 @@ pub(super) fn session_rows(listing: &crate::session::Listing) -> Vec<crate::acti
                 title.unwrap_or(&pane.command).to_owned()
             })
             .collect();
-        let place = panes.iter().find_map(|pane| pane.pwd.clone());
-        let (name, running) = called(session_name(session), &titles, place.as_ref());
+        let places: Vec<String> = panes.iter().filter_map(|pane| pane.pwd.clone()).collect();
+        let (name, running) = called(&titles, &places);
         let kind = if session.id.is_empty() { "Shells in no session: " } else { "" };
         let held = crate::session::Held { place: listing.place.clone(), id: session.id.clone() };
         Some(crate::actions::Entry {
@@ -750,21 +734,21 @@ mod tests {
     }
 
     #[test]
-    fn a_named_session_is_called_by_its_name_and_says_what_runs_beside_it() {
-        let named = format!(r#"{{"version":{VERSION},"panes":[1],"name":"build"}}"#);
-        let listing = crate::session::Listing::of(vec![session("a", named, &[pane(1, false, None)])]);
+    fn a_session_is_called_by_its_folders_and_not_its_name_and_says_what_runs_beside_them() {
+        let named = format!(r#"{{"version":{VERSION},"panes":[1,2],"name":"build"}}"#);
+        let mut panes = [pane(1, false, None), pane(2, false, Some("vim"))];
+        panes[0].pwd = Some("file://host/C:/src/nterm".into());
+        panes[1].pwd = Some("file://host/C:/src/swm".into());
+        let listing = crate::session::Listing::of(vec![session("a", named, &panes)]);
         let rows = session_rows(&listing);
-        // Its name, that nothing shows it, its layout, one tiled pane, and
-        // what runs there.
-        assert_eq!(rows[0].cells, ["build", "detached", "T", "1", "cmd.exe"]);
-        // One of another machine says which after its name.
+        // Its folders, that nothing shows it, its layout, two tiled panes,
+        // and what runs there. Its name is not said.
+        let folders = "C:/src/nterm, C:/src/swm";
+        assert_eq!(rows[0].cells, [folders, "detached", "T", "2", "cmd.exe, vim"]);
+        // One of another machine says which after its folders.
         let mut remote = crate::session::Listing::of(listing.sessions.clone());
         remote.place = crate::session::Place::Remote("vm".into());
-        assert_eq!(session_rows(&remote)[0].cells[..2], ["build@vm", "detached"]);
-        // A name is read from a layout this build cannot lay out.
-        let other = format!(r#"{{"version":{},"name":"later"}}"#, VERSION + 1);
-        let listing = crate::session::Listing::of(vec![session("a", other, &[pane(1, false, None)])]);
-        assert_eq!(session_rows(&listing)[0].cells[0], "later");
+        assert_eq!(session_rows(&remote)[0].cells[0], format!("{folders}@vm"));
         // What is typed is trimmed and kept to a line; nothing is no name.
         assert_eq!(workspace::named("  api\tserver\n "), Some("apiserver".into()));
         assert_eq!(workspace::named("   "), None);
@@ -773,16 +757,17 @@ mod tests {
     #[test]
     fn a_row_says_what_runs_where_and_how_many_panes() {
         let titles = [r"C:\tools\cargo.exe".to_owned(), String::new(), "vim".to_owned()];
-        let place = "file://host/C:/src".to_owned();
-        // Without a name it is called by what runs, and one with no title
-        // is passed over.
-        assert_eq!(called(None, &titles, Some(&place)), ("cargo.exe, vim".into(), "C:/src".into()));
-        let named = called(Some("api".into()), &titles, Some(&place));
-        assert_eq!(named, ("api".into(), "cargo.exe, vim / C:/src".into()));
-        // Nothing running that has said what it is leaves the place alone.
-        let quiet = called(Some("api".into()), &[String::new()], Some(&place));
-        assert_eq!(quiet, ("api".into(), "C:/src".into()));
-        assert_eq!(called(None, &[], None), (String::new(), String::new()));
+        let places = ["file://host/C:/src", "file://host/C:/work", "file://host/C:/src", "file://host"];
+        let places = places.map(String::from);
+        // It is called by its folders, each once and in the panes' order,
+        // and one that says no path is passed over. What runs is beside
+        // them, and one with no title is passed over.
+        assert_eq!(called(&titles, &places), ("C:/src, C:/work".into(), "cargo.exe, vim".into()));
+        // Where no shell has said where it is, it is called by what runs.
+        assert_eq!(called(&titles, &[]), ("cargo.exe, vim".into(), String::new()));
+        // Nothing running that has said what it is leaves the folders alone.
+        assert_eq!(called(&[String::new()], &places[..1]), ("C:/src".into(), String::new()));
+        assert_eq!(called(&[], &[]), (String::new(), String::new()));
         // Three tiled and two floating.
         assert_eq!((counted(3, [1, 2]), counted(1, [])), ("3 + 1 + 2".into(), "1".into()));
     }
@@ -796,8 +781,9 @@ mod tests {
         let mut moved = pane(1, false, Some("compiling"));
         moved.pwd = Some("file://host/C:/src".into());
         assert_eq!(key(vec![session("a", named("build"), &[moved])]), was);
-        // Another name, another shell, or another session is.
-        assert_ne!(key(vec![session("a", named("test"), &[pane(1, false, None)])]), was);
+        // Neither is another name, which no row says.
+        assert_eq!(key(vec![session("a", named("test"), &[pane(1, false, None)])]), was);
+        // Another shell, or another session, is.
         let two = [pane(1, false, None), pane(2, false, None)];
         assert_ne!(key(vec![session("a", named("build"), &two)]), was);
         let other = session("b", String::new(), &[pane(3, false, None)]);

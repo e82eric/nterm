@@ -24,10 +24,15 @@ windows remain open. Closing a native window releases all its terminals.
 The workspace picker and move-pane destination picker use NFM with fuzzy search
 by index. Both appear at the bottom of the workspace, spanning its panes,
 and show each workspace's layout, pane count, and current-workspace marker.
-The current workspace's name has `*` before it, and a workspace or session
-whose shells are on a remote has `@` and the remote's name after it, as
-`*nterm-plexer3@vm`. Enter accepts the selected workspace; Escape dismisses
-the picker.
+A row calls a workspace or session by the folders its panes' shells are in,
+each folder once, in the order of the panes, and says what runs in them in
+its last column. One none of whose shells has said its folder (see OSC 7
+below) is called by what runs in it. A name given with `RenameWorkspace` is
+not shown here, and typing it finds nothing. The current workspace's folders
+have `*` before them, and a workspace or session whose shells are on a
+remote has `@` and the remote's name after them, as
+`*C:/src/nterm-plexer3, C:/src/swm@vm`. Enter accepts the selected workspace;
+Escape dismisses the picker.
 
 The workspace picker lists, in groups and each under its title: Attached,
 this window's workspaces (on any machine); Detached, the sessions waiting in
@@ -52,7 +57,7 @@ machine, called after the folder, whose first shell starts there.
 
 As the picker opens it connects to every remote it is not connected to, once,
 to list the sessions waiting there. It does not wait for them: a remote's
-sessions are added when it answers, each called by its name and `@` and the
+sessions are added when it answers, each called by its folders and `@` and the
 remote's, and Enter on one shows it here. A remote that cannot be reached
 says so on its row, and is tried again when the picker next opens. The
 connection stays for as long as the window does, and a remote's daemon runs

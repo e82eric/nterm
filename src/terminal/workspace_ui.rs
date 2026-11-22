@@ -27,11 +27,12 @@ pub(crate) fn workspace_picker_options(
                     id: format!("workspace.{}", w.id),
                     label: w.index.to_string(),
                     shortcut: None,
-                    // Name, state, layout and panes. What runs, and what to
-                    // call one without a name, is for whoever has its panes
-                    // to say. A workspace of the window has no state.
+                    // What it is called, state, layout and panes. It is
+                    // called by the folders its shells are in, which, with
+                    // what runs, is for whoever has its panes to say. A
+                    // workspace of the window has no state.
                     cells: vec![
-                        row_name(&w.name.clone().unwrap_or_default(), w.id == current, &w.place),
+                        row_name("", w.id == current, &w.place),
                         String::new(),
                         w.layout.tag().to_owned(),
                         w.panes.len().to_string(),
@@ -43,9 +44,9 @@ pub(crate) fn workspace_picker_options(
         ..Options::default()
     }
 }
-/// What a workspace's row calls it: `*` before the name of the window's
-/// current one, and `@` and the machine its shells are on when that is
-/// another. Both are where the eye reads the name.
+/// What a workspace's row calls it: its folders, with `*` before those of
+/// the window's current one, and `@` and the machine its shells are on when
+/// that is another. Both are where the eye reads the folders.
 fn row_name(name: &str, current: bool, place: &crate::session::Place) -> String {
     let name = super::restore::at_place(name, place);
     if current { format!("*{name}") } else { name }
@@ -561,17 +562,16 @@ impl TerminalView {
             entry.cells[3] = super::restore::counted(workspace.panes.len(), floats);
         }
         // So far all a workspace's row says is the user's doing, with which
-        // is current and where its shells are. What they call themselves
-        // and where they are in their machine is left out of what the rows
-        // are of, as for a session: see `session_rows_key`.
+        // is current and which machine its shells are on. What they call
+        // themselves and the folders they are in is left out of what the
+        // rows are of, as for a session: see `session_rows_key`.
         let mut of: String =
             entries.iter().map(|row| format!("{:?}{:?}", row.label, row.cells)).collect();
         for (entry, workspace) in entries.iter_mut().zip(&self.workspaces) {
             let panes = workspace.panes.iter().filter_map(|id| self.tiled_ref(*id));
             let titles: Vec<String> = panes.clone().map(|pane| pane.title()).collect();
             let places: Vec<String> = panes.filter_map(|pane| pane.pwd()).collect();
-            let (name, running) =
-                super::restore::called(workspace.name.clone(), &titles, places.first());
+            let (name, running) = super::restore::called(&titles, &places);
             entry.cells[0] = row_name(&name, workspace.id == self.current, &workspace.place);
             entry.cells.push(running);
         }
