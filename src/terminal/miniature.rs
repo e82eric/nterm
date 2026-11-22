@@ -8,8 +8,10 @@
 //! it.
 //!
 //! A waiting session has no panes here. Once the selection has rested on
-//! its row, a pane is made for each of its shells that only looks: it is the size the
-//! shell's terminal has in the daemon, it is given that terminal's screen,
+//! its row, a pane is made for each of its shells that only looks; the
+//! preview of the session whose row it left is drawn until those have
+//! frames. A looking pane only looks: it is the size the shell's terminal
+//! has in the daemon, it is given that terminal's screen,
 //! and it asks for the screen again every so often. It has no shell, takes
 //! no input, and the daemon does not count it as showing the session. Its
 //! frames are drawn like any other pane's.
@@ -32,6 +34,9 @@ const REFRESH: Duration = Duration::from_secs(1);
 /// destroyed. Both are done where the window draws, and take that much of a
 /// frame for each shell: a selection that is moving does neither.
 const REST: Duration = Duration::from_millis(100);
+/// How long the preview of the row the selection left is still drawn while
+/// the next is not ready. One that never is must not leave it there.
+const STALE: Duration = Duration::from_secs(1);
 /// The pixels a looking pane is given until it has said how big its cells
 /// are. Any size with room for a grid does.
 const FIRST: [u32; 2] = [640, 480];
@@ -49,18 +54,49 @@ pub(super) struct Peek {
     asked: Instant,
 }
 
+impl Peek {
+    /// Whether every pane has a frame of the size it is drawn at, so that
+    /// drawing this shows the session. One with no panes waits for nothing.
+    fn ready(&self) -> bool {
+        self.panes.iter().all(|looking| {
+            let size = looking.pane.miniature().map(|(_, size)| size);
+            looking.pixels.is_some() && size == looking.pixels
+        })
+    }
+
+    fn into_panes(self) -> impl Iterator<Item = TerminalPane> {
+        self.panes.into_iter().map(|looking| looking.pane)
+    }
+}
+
+/// Which of two previews of waiting sessions is drawn: `new`, of the row
+/// selected, once it is `ready`, and until then `old`, of the row the
+/// selection left, so that nothing empty is drawn between the two. With no
+/// old one the new one is drawn as far as it has come.
+fn shown<'a, T>(new: Option<&'a T>, ready: bool, old: Option<&'a T>) -> Option<&'a T> {
+    match (new, old) {
+        (Some(new), _) if ready => Some(new),
+        (_, Some(old)) => Some(old),
+        (new, None) => new,
+    }
+}
+
 /// Where the selection is among the waiting sessions, and since when: what
-/// decides when panes are made to look at one. With it, the panes that looked
-/// at a row the selection has left, kept until it rests.
+/// decides when panes are made to look at one. With it, what is kept of the
+/// rows the selection has left.
 pub(super) struct Rest {
     selected: Option<crate::session::Held>,
     since: Instant,
-    left: Vec<TerminalPane>,
+    /// The preview of the row the selection left, drawn until the next one
+    /// is ready.
+    left: Option<Peek>,
+    /// Panes that are destroyed once the selection rests.
+    closing: Vec<TerminalPane>,
 }
 
 impl Default for Rest {
     fn default() -> Self {
-        Self { selected: None, since: Instant::now(), left: Vec::new() }
+        Self { selected: None, since: Instant::now(), left: None, closing: Vec::new() }
     }
 }
 
@@ -144,18 +180,42 @@ impl TerminalView {
         };
         // Making the panes that look at a session, and destroying those
         // that looked at the last, is work done here, in the frame. So it
-        // waits until the selection rests: a row passed over costs nothing,
-        // and the row left shows nothing meanwhile.
+        // waits until the selection rests: a row passed over costs nothing.
         let (moved, wait) = self.peek_rest.on(session, Instant::now());
-        if moved && let Some(peek) = self.peek.take() {
-            self.peek_rest.left.extend(peek.panes.into_iter().map(|looking| looking.pane));
+        if moved {
+            let rest = &mut self.peek_rest;
+            // What was drawn for the row left stays to be drawn until the
+            // next session's is ready. One that had not come that far does
+            // not, and neither does any when the row is not a session's:
+            // such a row has its own preview, or none, at once.
+            let mut gone = Vec::new();
+            match self.peek.take() {
+                Some(peek) if peek.ready() => gone.extend(rest.left.replace(peek)),
+                Some(peek) => gone.push(peek),
+                None => {}
+            }
+            if session.is_none() {
+                gone.extend(rest.left.take());
+            }
+            rest.closing.extend(gone.into_iter().flat_map(Peek::into_panes));
         }
         if !wait.is_zero() {
             ctx.request_repaint_after(wait);
         } else {
-            self.closed_panes.append(&mut self.peek_rest.left);
+            self.closed_panes.append(&mut self.peek_rest.closing);
             if self.peek.is_none() {
                 self.peek = session.map(|held| self.open_peek(held, gl));
+            }
+        }
+        // The one left goes when the next can be drawn in its place, or has
+        // had long enough to.
+        if self.peek_rest.left.is_some() {
+            let stale = STALE.saturating_sub(self.peek_rest.since.elapsed());
+            if stale.is_zero() || self.peek.as_ref().is_some_and(Peek::ready) {
+                let left = self.peek_rest.left.take();
+                self.closed_panes.extend(left.into_iter().flat_map(Peek::into_panes));
+            } else {
+                ctx.request_repaint_after(stale);
             }
         }
         self.refresh_peek(ctx);
@@ -217,7 +277,10 @@ impl TerminalView {
                 }
             }
             AppAction::AttachSession(_) => {
-                let Some(peek) = self.peek.as_ref().filter(|peek| !peek.panes.is_empty()) else {
+                let new = self.peek.as_ref();
+                let ready = new.is_some_and(Peek::ready);
+                let peek = shown(new, ready, self.peek_rest.left.as_ref());
+                let Some(peek) = peek.filter(|peek| !peek.panes.is_empty()) else {
                     return;
                 };
                 let looking = |number: u64| {
@@ -313,11 +376,10 @@ impl TerminalView {
     /// Stop looking at a waiting session. Its panes are destroyed with the
     /// others that have closed.
     pub(super) fn drop_peek(&mut self) {
-        if let Some(peek) = self.peek.take() {
-            self.closed_panes.extend(peek.panes.into_iter().map(|looking| looking.pane));
-        }
-        // And those kept from a row the selection left.
-        self.closed_panes.append(&mut self.peek_rest.left);
+        // And what is kept from the rows the selection left.
+        let peeks = self.peek.take().into_iter().chain(self.peek_rest.left.take());
+        self.closed_panes.extend(peeks.flat_map(Peek::into_panes));
+        self.closed_panes.append(&mut self.peek_rest.closing);
     }
 
     /// Take the latest frame of each looking pane. True if any had one.
@@ -354,7 +416,7 @@ mod tests {
         let (one, two) = (Held::from("one"), Held::from("two"));
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        let mut rest = Rest { selected: None, since: start, left: Vec::new() };
+        let mut rest = Rest { selected: None, since: start, left: None, closing: Vec::new() };
         // Onto a row: it has moved, and has all the rest to wait.
         assert_eq!(rest.on(Some(&one), at(0)), (true, REST));
         // Still there: it has not moved, and waits what is left, then nothing.
@@ -369,6 +431,21 @@ mod tests {
         // the panes that looked at the one before go when it has rested.
         assert_eq!(rest.on(None, at(6000)), (true, REST));
         assert_eq!(rest.on(None, at(6100)), (false, Duration::ZERO));
+    }
+
+    #[test]
+    fn the_preview_of_the_row_left_is_drawn_until_the_next_is_ready() {
+        let (new, old) = ("new", "old");
+        // Nothing made yet for the row selected: the one left is drawn.
+        assert_eq!(shown(None, false, Some(&old)), Some(&old));
+        // Made, with no frame yet: still the one left.
+        assert_eq!(shown(Some(&new), false, Some(&old)), Some(&old));
+        // Ready: the new one, whether or not the one left is still held.
+        assert_eq!(shown(Some(&new), true, Some(&old)), Some(&new));
+        assert_eq!(shown(Some(&new), true, None), Some(&new));
+        // None left, as for the first row: the new one as far as it has come.
+        assert_eq!(shown(Some(&new), false, None), Some(&new));
+        assert_eq!(shown::<&str>(None, false, None), None);
     }
 
     #[test]
