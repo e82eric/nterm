@@ -195,6 +195,9 @@ impl Remote {
         for option in [
             "BatchMode=yes",
             "StrictHostKeyChecking=yes",
+            // A machine that does not answer is given up on, not waited for
+            // as long as the system would.
+            "ConnectTimeout=5",
             "ForwardAgent=no",
             "ForwardX11=no",
             "ClearAllForwardings=yes",
@@ -595,6 +598,18 @@ pub(crate) fn set_ui(wake: impl Fn() + Send + 'static) {
 /// once; the UI is woken when it has succeeded or failed. After a failure or
 /// a loss this tries again.
 pub(crate) fn connect(place: &Place) {
+    connect_saying(place, true);
+}
+
+/// As `connect`, for a place nobody asked for: the picker of workspaces
+/// looks at every remote for the sessions that wait there. One that cannot
+/// be reached says so in its status, which its row shows, and in the log,
+/// and is not reported as an error: nothing was asked of it.
+pub(crate) fn look(place: &Place) {
+    connect_saying(place, false);
+}
+
+fn connect_saying(place: &Place, reports: bool) {
     let client = client(place);
     {
         let mut state = client.state.lock().unwrap();
@@ -617,7 +632,9 @@ pub(crate) fn connect(place: &Place) {
                 let error = connection_error(&error);
                 let after = nterm_session::log::duration(began.elapsed());
                 log(format_args!("connection {number} to {place}: failed after {after}: {error}"));
-                report("Session daemon unavailable", &error);
+                if reports {
+                    report("Session daemon unavailable", &error);
+                }
                 Conn::Unavailable(error)
             }
         });
@@ -625,7 +642,9 @@ pub(crate) fn connect(place: &Place) {
     let started = std::thread::Builder::new().name("session-connect".into()).spawn(connect);
     if let Err(error) = started {
         let error = error.to_string();
-        report("Session daemon unavailable", &error);
+        if reports {
+            report("Session daemon unavailable", &error);
+        }
         client.set(Conn::Unavailable(error));
     }
 }
@@ -2482,6 +2501,8 @@ mod tests {
                 "BatchMode=yes",
                 "-o",
                 "StrictHostKeyChecking=yes",
+                "-o",
+                "ConnectTimeout=5",
                 "-o",
                 "ForwardAgent=no",
                 "-o",

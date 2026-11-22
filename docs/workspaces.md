@@ -31,8 +31,8 @@ the picker.
 
 The workspace picker lists, in groups and each under its title: Attached,
 this window's workspaces (on any machine); Detached, the sessions waiting in
-this machine's daemon; Remotes, a row for each of `remotes`; and Folders, the
-folders a workspace can be started in:
+this machine's daemon and in each remote's; Remotes, a row for each of
+`remotes`; and Folders, the folders a workspace can be started in:
 
 ```lua
 workspaces = {
@@ -49,6 +49,14 @@ best 200 for what is typed are shown, in the order the daemon finds them;
 typing more finds the rest. Until the daemon answers what was typed, the
 folders it gave last stay as they are. Enter on one makes a workspace on this
 machine, called after the folder, whose first shell starts there.
+
+As the picker opens it connects to every remote it is not connected to, once,
+to list the sessions waiting there. It does not wait for them: a remote's
+sessions are added when it answers, each called by its name and `@` and the
+remote's, and Enter on one shows it here. A remote that cannot be reached
+says so on its row, and is tried again when the picker next opens. The
+connection stays for as long as the window does, and a remote's daemon runs
+while a window is connected to it, with or without shells.
 
 Enter on a remote's row connects to it and shows its page: the window's
 workspaces on that machine, the sessions waiting there, and its own folders,

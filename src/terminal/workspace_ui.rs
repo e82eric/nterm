@@ -515,6 +515,27 @@ pub(crate) fn install_lua_helpers(lua: &mlua::Lua, nterm: &mlua::Table) -> mlua:
         })?,
     )
 }
+/// The places whose waiting sessions a page of the picker of workspaces
+/// lists: a remote's own page its own, and the first page this machine's and
+/// then those of every remote, in the order `remotes` names them.
+fn session_places<'a>(
+    page: Option<&crate::session::Place>,
+    remotes: impl Iterator<Item = &'a str>,
+) -> Vec<crate::session::Place> {
+    use crate::session::Place;
+    match page {
+        Some(page) => vec![page.clone()],
+        None => std::iter::once(Place::Here).chain(remotes.map(|name| Place::Remote(name.to_owned()))).collect(),
+    }
+}
+
+/// Whether the first page tries a remote as it opens: one not connected to
+/// and not being tried already.
+fn looks_at(status: &crate::session::Status) -> bool {
+    use crate::session::Status;
+    matches!(status, Status::Idle | Status::Unavailable(_) | Status::Lost)
+}
+
 /// Why a pane stays in its workspace: its shell is where it is.
 const OTHER_PLACE: &str = "A pane cannot move to a workspace on another machine.";
 
@@ -561,23 +582,26 @@ impl TerminalView {
             entries.retain(|_| on_page.next().unwrap_or(false));
             of.push_str(&format!("{page:?}"));
         }
-        // The sessions of the page's place that no window shows: this
-        // machine's on the first page, a remote's on its own, once the
-        // window is connected to its daemon. Until it is, there are none.
+        // The sessions that no window shows, of each place the page lists,
+        // once the window is connected to its daemon. Until it is, there
+        // are none of that place: the first page looks at every remote as
+        // it opens, and each one's are added when it answers.
         use crate::session::{Place, Status};
-        let place = page.clone().unwrap_or(Place::Here);
-        let status = crate::session::status(&place);
-        of.push_str(&format!("{status:?}"));
-        if status == Status::Connected
-            && let Some(listing) = crate::session::sessions(&place)
-        {
-            entries.extend(super::restore::session_rows(&listing));
-            of.push_str(&super::restore::session_rows_key(&listing));
+        let remotes = crate::session::remotes();
+        for place in session_places(page.as_ref(), remotes.iter().map(|remote| remote.name.as_str())) {
+            let status = crate::session::status(&place);
+            of.push_str(&format!("{place:?}{status:?}"));
+            if status == Status::Connected
+                && let Some(listing) = crate::session::sessions(&place)
+            {
+                entries.extend(super::restore::session_rows(&listing));
+                of.push_str(&super::restore::session_rows_key(&listing));
+            }
         }
         // The first page has a row for each remote, which goes to its page.
         let mut starts = Vec::new();
         if page.is_none() {
-            for remote in crate::session::remotes() {
+            for remote in remotes {
                 let place = Place::Remote(remote.name.clone());
                 let status = crate::session::status(&place);
                 of.push_str(&format!("{}{status:?}", remote.name));
@@ -615,6 +639,18 @@ impl TerminalView {
         let page = self.window_picker_page.clone();
         self.close_window_picker();
         self.window_picker_page = page;
+        // The first page lists the sessions that wait on every remote, so
+        // each one not connected to is tried, once, as it opens. The picker
+        // does not wait for them: a remote's sessions are added when it
+        // answers, and its row says if it cannot be reached.
+        if self.window_picker_page.is_none() {
+            for remote in crate::session::remotes() {
+                let place = crate::session::Place::Remote(remote.name);
+                if looks_at(&crate::session::status(&place)) {
+                    crate::session::look(&place);
+                }
+            }
+        }
         let (rows, of) = self.workspace_picker_rows();
         self.window_picker_rows = of;
         self.window_picker = Some(Box::new(crate::picker::Picker::start_replacing(
@@ -2319,6 +2355,31 @@ impl TerminalView {
 #[cfg(test)]
 mod tests {
     use super::WorkspaceAction;
+
+    #[test]
+    fn the_first_page_lists_the_sessions_of_every_remote_and_a_remotes_page_its_own() {
+        use crate::session::{Place, Status};
+        let remote = |name: &str| Place::Remote(name.into());
+        // This machine's first, then each remote's as `remotes` names them.
+        assert_eq!(
+            super::session_places(None, ["vm", "linux"].into_iter()),
+            [Place::Here, remote("vm"), remote("linux")]
+        );
+        assert_eq!(super::session_places(None, std::iter::empty()), [Place::Here]);
+        // A remote's page has that remote's alone.
+        assert_eq!(super::session_places(Some(&remote("vm")), ["vm", "linux"].into_iter()), [remote("vm")]);
+        // As the first page opens, a remote is tried unless it is connected
+        // to or being tried: one that failed or was lost is tried again.
+        for (status, tried) in [
+            (Status::Idle, true),
+            (Status::Unavailable("ssh: connect to host vm port 22: Connection timed out".into()), true),
+            (Status::Lost, true),
+            (Status::Connecting, false),
+            (Status::Connected, false),
+        ] {
+            assert_eq!(super::looks_at(&status), tried, "{status:?}");
+        }
+    }
 
     #[test]
     fn a_workspace_row_names_the_current_one_and_where_its_shells_are() {
