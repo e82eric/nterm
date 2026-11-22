@@ -59,7 +59,7 @@ As the picker opens it connects to every remote it is not connected to, once,
 to list the sessions waiting there. It does not wait for them: a remote's
 sessions are added when it answers, each called by its folders and `@` and the
 remote's, and Enter on one shows it here. A remote that cannot be reached
-says so on its row, and is tried again when the picker next opens. The
+says so on its row, with the reason in the row's last column, and is tried again when the picker next opens. The
 connection stays for as long as the window does, and a remote's daemon runs
 while a window is connected to it, with or without shells.
 

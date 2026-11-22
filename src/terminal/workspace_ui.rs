@@ -537,6 +537,25 @@ fn looks_at(status: &crate::session::Status) -> bool {
     matches!(status, Status::Idle | Status::Unavailable(_) | Status::Lost)
 }
 
+/// What a remote's row says of the connection to it: its state, in a few
+/// words, as every row's state is, and why it cannot be reached when it
+/// cannot. The reason is the last line of what was said, and can be long.
+fn remote_state(status: &crate::session::Status) -> (String, String) {
+    use crate::session::Status;
+    let state = match status {
+        Status::Connected => "connected",
+        Status::Idle => "not connected",
+        Status::Connecting => "connecting\u{2026}",
+        Status::Lost => "connection lost",
+        Status::Unavailable(_) => "cannot be reached",
+    };
+    let why = match status {
+        Status::Unavailable(reason) => reason.lines().last().unwrap_or_default().trim().to_owned(),
+        _ => String::new(),
+    };
+    (state.to_owned(), why)
+}
+
 /// Why a pane stays in its workspace: its shell is where it is.
 const OTHER_PLACE: &str = "A pane cannot move to a workspace on another machine.";
 
@@ -605,20 +624,14 @@ impl TerminalView {
                 let place = Place::Remote(remote.name.clone());
                 let status = crate::session::status(&place);
                 of.push_str(&format!("{}{status:?}", remote.name));
-                let state = match status {
-                    Status::Connected => "connected".to_owned(),
-                    Status::Idle => "not connected".to_owned(),
-                    Status::Connecting => "connecting\u{2026}".to_owned(),
-                    Status::Lost => "connection lost".to_owned(),
-                    Status::Unavailable(reason) => {
-                        format!("cannot be reached: {}", reason.lines().last().unwrap_or_default().trim())
-                    }
-                };
+                let (state, why) = remote_state(&status);
                 starts.push(crate::actions::Entry {
                     id: format!("place.{}", remote.name),
                     label: String::new(),
                     shortcut: None,
-                    cells: vec![remote.name, state],
+                    // Why is in the last column, under what runs: however
+                    // long, it makes no column before it wider.
+                    cells: vec![remote.name, state, String::new(), String::new(), why],
                     action: AppAction::PlacePage(place),
                 });
             }
@@ -2379,6 +2392,16 @@ mod tests {
         ] {
             assert_eq!(super::looks_at(&status), tried, "{status:?}");
         }
+    }
+
+    #[test]
+    fn a_remotes_row_says_its_state_shortly_and_why_apart() {
+        use crate::session::Status;
+        let failed = Status::Unavailable("ssh said:\n  the nterm on linux is another build \n".into());
+        let said = super::remote_state(&failed);
+        assert_eq!(said, ("cannot be reached".into(), "the nterm on linux is another build".into()));
+        assert_eq!(super::remote_state(&Status::Connected), ("connected".into(), String::new()));
+        assert_eq!(super::remote_state(&Status::Lost), ("connection lost".into(), String::new()));
     }
 
     #[test]
