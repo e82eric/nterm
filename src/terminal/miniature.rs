@@ -7,8 +7,8 @@
 //! laid out as the workspace lays out its panes. Nothing is drawn again for
 //! it.
 //!
-//! A waiting session has no panes here. While its row is selected, a pane
-//! is made for each of its shells that only looks: it is the size the
+//! A waiting session has no panes here. Once the selection has rested on
+//! its row, a pane is made for each of its shells that only looks: it is the size the
 //! shell's terminal has in the daemon, it is given that terminal's screen,
 //! and it asks for the screen again every so often. It has no shell, takes
 //! no input, and the daemon does not count it as showing the session. Its
@@ -27,14 +27,17 @@ const MARGIN: f32 = 6.0;
 const DIM: f32 = 90.0 / 255.0;
 /// How often a waiting session's screens are asked for again.
 const REFRESH: Duration = Duration::from_secs(1);
+/// How long the selection rests on a row before panes are made to look at
+/// its session, and before those that looked at the row it left are
+/// destroyed. Both are done where the window draws, and take that much of a
+/// frame for each shell: a selection that is moving does neither.
+const REST: Duration = Duration::from_millis(100);
 /// The pixels a looking pane is given until it has said how big its cells
 /// are. Any size with room for a grid does.
 const FIRST: [u32; 2] = [640, 480];
 
 /// The waiting session whose row is selected, and the panes looking at it.
 pub(super) struct Peek {
-    /// The session's id; empty for the shells no session describes.
-    session: crate::session::Held,
     /// The session's layout. Its pane ids are the daemon's pane numbers.
     workspace: Workspace,
     panes: Vec<Looking>,
@@ -44,6 +47,35 @@ pub(super) struct Peek {
     /// Where the session shows its floats, if they were moved or resized.
     float_size: Option<crate::config::FloatingPadding>,
     asked: Instant,
+}
+
+/// Where the selection is among the waiting sessions, and since when: what
+/// decides when panes are made to look at one. With it, the panes that looked
+/// at a row the selection has left, kept until it rests.
+pub(super) struct Rest {
+    selected: Option<crate::session::Held>,
+    since: Instant,
+    left: Vec<TerminalPane>,
+}
+
+impl Default for Rest {
+    fn default() -> Self {
+        Self { selected: None, since: Instant::now(), left: Vec::new() }
+    }
+}
+
+impl Rest {
+    /// The selection is on `selected` at `now`: a waiting session's row, or
+    /// some other row or none. Whether it has just moved there, and how long
+    /// until it has rested there: nothing once it has.
+    fn on(&mut self, selected: Option<&crate::session::Held>, now: Instant) -> (bool, Duration) {
+        let moved = self.selected.as_ref() != selected;
+        if moved {
+            self.selected = selected.cloned();
+            self.since = now;
+        }
+        (moved, REST.saturating_sub(now.saturating_duration_since(self.since)))
+    }
 }
 
 /// A pane that looks at one of a waiting session's shells.
@@ -110,9 +142,21 @@ impl TerminalView {
             Some((AppAction::AttachSession(held), _)) => Some(held),
             _ => None,
         };
-        if self.peek.as_ref().map(|peek| &peek.session) != session {
-            self.drop_peek();
-            self.peek = session.map(|held| self.open_peek(held, gl));
+        // Making the panes that look at a session, and destroying those
+        // that looked at the last, is work done here, in the frame. So it
+        // waits until the selection rests: a row passed over costs nothing,
+        // and the row left shows nothing meanwhile.
+        let (moved, wait) = self.peek_rest.on(session, Instant::now());
+        if moved && let Some(peek) = self.peek.take() {
+            self.peek_rest.left.extend(peek.panes.into_iter().map(|looking| looking.pane));
+        }
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+        } else {
+            self.closed_panes.append(&mut self.peek_rest.left);
+            if self.peek.is_none() {
+                self.peek = session.map(|held| self.open_peek(held, gl));
+            }
         }
         self.refresh_peek(ctx);
         let Some((action, preview)) = selected else { return };
@@ -206,7 +250,6 @@ impl TerminalView {
     /// asked about again every frame.
     fn open_peek(&mut self, held: &crate::session::Held, gl: &glow::Context) -> Peek {
         let mut peek = Peek {
-            session: held.clone(),
             workspace: Workspace::new(0, 0),
             panes: Vec::new(),
             float: None,
@@ -273,6 +316,8 @@ impl TerminalView {
         if let Some(peek) = self.peek.take() {
             self.closed_panes.extend(peek.panes.into_iter().map(|looking| looking.pane));
         }
+        // And those kept from a row the selection left.
+        self.closed_panes.append(&mut self.peek_rest.left);
     }
 
     /// Take the latest frame of each looking pane. True if any had one.
@@ -301,6 +346,29 @@ mod tests {
         // for anything shows nothing.
         assert_eq!(fit(preview, egui::vec2(400.0, 800.0)).unwrap().size(), egui::vec2(100.0, 200.0));
         assert!(fit(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 20.0)), egui::vec2(1600.0, 800.0)).is_none());
+    }
+
+    #[test]
+    fn a_session_is_looked_at_once_the_selection_has_rested_on_its_row() {
+        use crate::session::Held;
+        let (one, two) = (Held::from("one"), Held::from("two"));
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut rest = Rest { selected: None, since: start, left: Vec::new() };
+        // Onto a row: it has moved, and has all the rest to wait.
+        assert_eq!(rest.on(Some(&one), at(0)), (true, REST));
+        // Still there: it has not moved, and waits what is left, then nothing.
+        assert_eq!(rest.on(Some(&one), at(40)), (false, REST - Duration::from_millis(40)));
+        assert_eq!(rest.on(Some(&one), at(100)), (false, Duration::ZERO));
+        assert_eq!(rest.on(Some(&one), at(5000)), (false, Duration::ZERO));
+        // A row passed over starts the wait again, as does the next.
+        assert_eq!(rest.on(Some(&two), at(5010)), (true, REST));
+        assert_eq!(rest.on(Some(&one), at(5050)), (true, REST));
+        assert_eq!(rest.on(Some(&one), at(5149)), (false, Duration::from_millis(1)));
+        // Onto a row that is no session's, which is waited on as well:
+        // the panes that looked at the one before go when it has rested.
+        assert_eq!(rest.on(None, at(6000)), (true, REST));
+        assert_eq!(rest.on(None, at(6100)), (false, Duration::ZERO));
     }
 
     #[test]

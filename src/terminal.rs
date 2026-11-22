@@ -71,6 +71,8 @@ pub(crate) struct TerminalView {
     /// The waiting session whose row the picker has selected, and the
     /// panes that look at it.
     peek: Option<miniature::Peek>,
+    /// Where the selection is among the waiting sessions, and since when.
+    peek_rest: miniature::Rest,
     pane_drag: Option<pane_resize::Drag>,
     /// The `key_tables` entry whose keys are active, if any.
     key_table: Option<String>,
@@ -283,6 +285,7 @@ impl TerminalView {
             close_requested: false,
             stay_open: false,
             peek: None,
+            peek_rest: Default::default(),
             pane_drag: None,
             key_table: None,
             nudge_step: false,
