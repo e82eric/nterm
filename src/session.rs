@@ -1469,6 +1469,12 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     wake_ui();
                 }
             }
+            Frame::Control(Control::Added { request, pane }) => {
+                let link = daemon.starting.lock().unwrap().remove(&request);
+                if let Some(link) = link {
+                    link.added(pane);
+                }
+            }
             Frame::Control(Control::Spawned { request, info }) => {
                 let link = daemon.starting.lock().unwrap().remove(&request);
                 if let Some(link) = link {
@@ -1767,7 +1773,6 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
 struct SpawnSpec {
     command: String,
     cwd: Option<String>,
-    env: Vec<(String, String)>,
 }
 
 /// What a link does once its surface has a size.
@@ -1786,6 +1791,9 @@ enum Phase {
     /// The surface is being made and laid out. `grid` is its grid at the
     /// last layout, to tell when it has settled.
     Sizing { want: Want, grid: Option<(u16, u16)> },
+    /// The daemon has been asked for a pane, which is to be started at
+    /// `size` once the daemon has said which it is.
+    Adding { size: Size },
     /// The daemon has been asked to start the shell.
     Spawning,
     /// The daemon has been asked to attach this link to `pane`, at the size
@@ -1993,15 +2001,15 @@ impl Link {
         match want {
             Want::Adopt(info) => self.ask_attach(state, &info),
             Want::Spawn(Some(spec)) => {
-                state.phase = Phase::Spawning;
+                // The pane first, then its size: the daemon starts the shell
+                // when it has both.
+                state.phase = Phase::Adding { size };
                 drop(state);
-                self.ask(|request| Control::Spawn {
+                self.ask(|request| Control::Add {
                     request,
                     command: spec.command,
                     cwd: spec.cwd,
                     beside: self.beside,
-                    env: spec.env,
-                    size,
                 });
             }
             // Dealt with above.
@@ -2053,6 +2061,21 @@ impl Link {
         // Registered before the attach is sent, so its screen finds us.
         self.daemon.panes.lock().unwrap().insert(pane, self.clone());
         self.ask(|request| Control::Attach { request, pane, size });
+    }
+
+    /// The daemon has the pane this link asked for: its shell is started
+    /// at the size the surface settled at.
+    fn added(self: &Arc<Self>, pane: PaneId) {
+        let mut state = self.state.lock().unwrap();
+        let Phase::Adding { size } = state.phase else {
+            // The pane was closed before the daemon answered.
+            drop(state);
+            self.daemon.control(Control::Close { pane });
+            return;
+        };
+        state.phase = Phase::Spawning;
+        drop(state);
+        self.ask(|request| Control::Start { request, pane, size });
     }
 
     /// The daemon has started the shell this link asked for.
@@ -2326,25 +2349,17 @@ extern "C" fn on_spawn(userdata: *mut c_void, spawn: *const HostSpawn) {
         let link = link(userdata);
         let spawn = unsafe { &*spawn };
         let text = |ptr| unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
-        let env = if spawn.env_len == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(spawn.env, spawn.env_len) }
-        };
         let spec = match link.daemon.remote.clone() {
             // The terminal describes a shell for this machine. Another
-            // machine's is its remote's command, in the daemon's own
-            // environment, and in the remote's directory or a folder of
+            // machine's is its remote's command, in the remote's directory or a folder of
             // that machine its daemon listed.
             Some(remote) => SpawnSpec {
                 command: remote.command.unwrap_or_else(|| REMOTE_COMMAND.into()),
                 cwd: link.there.clone().or(remote.directory),
-                env: Vec::new(),
             },
             None => SpawnSpec {
                 command: text(spawn.command),
                 cwd: (!spawn.cwd.is_null()).then(|| text(spawn.cwd)),
-                env: env.iter().map(|var| (text(var.key), text(var.value))).collect(),
             },
         };
         // A link that takes a running shell has no use for it.
@@ -2596,12 +2611,11 @@ mod tests {
 
         // A shell is started, and the list follows without being asked for.
         let daemon_now = daemon().unwrap();
-        daemon_now.control(Control::Spawn {
-            request: 9,
-            command: "cmd.exe /d /q /k".into(),
-            cwd: None,
-            beside: None,
-            env: vec![],
+        // The first pane of a daemon is pane 1.
+        daemon_now.control(Control::Add { request: 9, command: "cmd.exe /d /q /k".into(), cwd: None, beside: None });
+        daemon_now.control(Control::Start {
+            request: 10,
+            pane: 1,
             size: Size { cols: 80, rows: 24, cell_width: 9, cell_height: 18 },
         });
         let listed = until("the shell", || sessions().filter(|held| !held.sessions.is_empty()));

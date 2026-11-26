@@ -405,6 +405,13 @@ configuration; theme and font changes apply to all windows. Closing a window
 leaves its shells running in the session daemon, and the app exits after the
 last window closes.
 
+The session daemon starts every shell, and a shell has the daemon's
+environment, not the window's: on this machine as on a remote. The daemon
+keeps running while it has shells, so a variable changed since it started
+(`PATH`, say) reaches new shells once the daemon has been started again.
+It exits a while after its last shell has ended and its last window has
+closed, and the next window starts a new one.
+
 `MovePaneToNewWindow` (unbound by default; also in the command palette) moves
 the visible float, or else the focused tiled pane, into a new window. The shell
 keeps running, and copy mode, search, quick select, and pane-scope pickers

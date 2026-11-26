@@ -51,6 +51,10 @@ const CLOSE: &[u8] = &[];
 struct Session {
     name: String,
     panes: Mutex<HashMap<PaneId, Arc<Pane>>>,
+    /// The panes a UI has asked for whose shells are not started: each waits
+    /// for the UI to say what size it is. They are kept apart from `panes`,
+    /// every one of which has a shell.
+    waiting: Mutex<HashMap<PaneId, Waiting>>,
     next_pane: AtomicU32,
     next_client: AtomicU64,
     /// What the UI last sent; new panes start from it.
@@ -85,6 +89,14 @@ struct Channel {
 struct Saved {
     panes: Vec<PaneId>,
     layout: String,
+}
+
+/// A pane asked for and not started: what it is to run and where, and the
+/// client that asked, which alone starts it.
+struct Waiting {
+    client: u64,
+    command: String,
+    cwd: Option<String>,
 }
 
 struct Pane {
@@ -241,11 +253,22 @@ impl Session {
         }
     }
 
-    fn spawn(
+    /// A pane that is to run `command` for client `client`, its shell not
+    /// started: see `Control::Add`. The shell is told which pane it is, so
+    /// the number is taken now. One whose shell does not start is not used
+    /// again.
+    fn add(&self, client: u64, command: String, cwd: Option<String>) -> PaneId {
+        let id = self.next_pane.fetch_add(1, Ordering::Relaxed);
+        self.waiting.lock().unwrap().insert(id, Waiting { client, command, cwd });
+        id
+    }
+
+    /// Start the shell of pane `id`, which waited for its size.
+    fn start(
         self: &Arc<Self>,
+        id: PaneId,
         command: String,
         cwd: Option<String>,
-        mut env: Vec<(String, String)>,
         size: Size,
     ) -> Result<Arc<Pane>, String> {
         if size.cols == 0 || size.rows == 0 {
@@ -254,19 +277,12 @@ impl Session {
         // The settings are in place before the shell can write a byte.
         let settings = self.settings.lock().unwrap().clone();
         let terminal = Terminal::new(size, &settings)?;
-        // The shell is told which pane it is, so the number is taken before
-        // it is started. One whose shell does not start is not used again.
-        let id = self.next_pane.fetch_add(1, Ordering::Relaxed);
-        // With none given the shell has the daemon's own, and still does.
-        if env.is_empty() {
-            env = std::env::vars_os()
-                .map(|(key, value)| {
-                    (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())
-                })
-                .collect();
-        }
+        // The shell has the daemon's own environment: a UI names none.
+        let mut env: Vec<(String, String)> = std::env::vars_os()
+            .map(|(key, value)| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+            .collect();
         // A profile loads code from the share folder, so its path is only
-        // ever this daemon's own: one a UI names, from wherever, is dropped.
+        // ever this daemon's own: one the daemon was started with is dropped.
         let ours = [DAEMON_VARIABLE, PANE_VARIABLE, PIPE_VARIABLE, PROGRAM_VARIABLE, SHARE_VARIABLE];
         env.retain(|(key, _)| !ours.iter().any(|ours| same_variable(key, ours)));
         // A terminal's program is told what terminal it is in. Ghostty's
@@ -472,6 +488,7 @@ pub fn run(options: Options) -> io::Result<()> {
         sessions_changed,
         name: options.session,
         panes: Mutex::default(),
+        waiting: Mutex::default(),
         next_pane: AtomicU32::new(1),
         next_client: AtomicU64::new(1),
         settings: Mutex::default(),
@@ -603,6 +620,8 @@ fn serve(session: &Arc<Session>, connection: Connection) {
         clients.remove(&id);
         clients.is_empty()
     };
+    // The panes it asked for and never started: nobody else can.
+    session.waiting.lock().unwrap().retain(|_, waiting| waiting.client != id);
     let panes: Vec<_> = session.panes.lock().unwrap().values().cloned().collect();
     for pane in panes {
         let mut state = pane.state.lock().unwrap();
@@ -784,9 +803,22 @@ fn converse(
                     }
                 }
             }
-            Control::Spawn { request, command, cwd, beside, env, size } => {
+            Control::Add { request, command, cwd, beside } => {
                 let cwd = beside.and_then(|pane| session.folder_of(pane)).or(cwd);
-                match session.spawn(command, cwd, env, size) {
+                send(Control::Added { request, pane: session.add(id, command, cwd) });
+            }
+            Control::Start { request, pane, size } => {
+                // Only the UI that asked for the pane starts it.
+                let mut waiting = session.waiting.lock().unwrap();
+                let Some(Waiting { command, cwd, .. }) =
+                    waiting.remove(&pane).filter(|waiting| waiting.client == id)
+                else {
+                    drop(waiting);
+                    fail(Some(request), format!("no pane {pane} waits to be started"));
+                    continue;
+                };
+                drop(waiting);
+                match session.start(pane, command, cwd, size) {
                     Ok(pane) => send(Control::Spawned { request, info: pane.info() }),
                     Err(message) => fail(Some(request), message),
                 }
@@ -882,6 +914,10 @@ fn converse(
                 let _ = outbox.send(Frame::Snapshot { request, bytes }.encode());
             }
             Control::Close { pane: pane_id } => {
+                // One that waits to be started has no shell to end.
+                if session.waiting.lock().unwrap().remove(&pane_id).is_some() {
+                    continue;
+                }
                 let Some(pane) = session.pane(pane_id) else { continue };
                 // An exit that follows is this client's doing, and the log
                 // of a lost shell says so.

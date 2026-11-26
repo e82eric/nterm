@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -232,18 +232,27 @@ pub enum Control {
     },
     /// Applies to panes made afterwards and to every pane that exists.
     Settings { settings: TerminalSettings },
-    Spawn {
+    /// A pane that is to run `command`, which is not started yet: nothing
+    /// says what size it is. Answered with `Added` and the pane's number.
+    /// Its shell has the daemon's own environment. It is forgotten when it
+    /// is closed, or when the UI that asked goes before starting it.
+    Add {
         request: u32,
         command: String,
         #[serde(default)]
         cwd: Option<String>,
         /// A pane of the daemon's. The shell starts in the folder that pane's
         /// shell last reported, if there is one there; otherwise in `cwd`.
-        /// A daemon from before it takes no notice of it.
         #[serde(default)]
         beside: Option<PaneId>,
-        /// The complete environment of the new shell.
-        env: Vec<(String, String)>,
+    },
+    /// Start the shell of a pane asked for with `Add`, at `size`: the size
+    /// it is shown at, so that it starts at the size it keeps. Answered
+    /// with `Spawned`, or with `Error` when there is no such pane waiting
+    /// or its command does not start, and then the pane is forgotten.
+    Start {
+        request: u32,
+        pane: PaneId,
         size: Size,
     },
     /// Resize the pane to `size`, send its screen, then its output.
@@ -349,6 +358,8 @@ pub enum Control {
         #[serde(default)]
         user: String,
     },
+    /// The pane asked for with `Add`, whose shell waits for `Start`.
+    Added { request: u32, pane: PaneId },
     Spawned { request: u32, info: PaneInfo },
     /// The attach asked for by `request` was done. `info.attached` is true:
     /// the asker shows it.
@@ -714,26 +725,14 @@ mod tests {
             Control::Hello { protocol: PROTOCOL_VERSION, ghostty: "abc".into(), snapshot: 1 }.into(),
         );
         round_trip(
-            Control::Spawn {
-                request: 1,
-                command: "pwsh.exe".into(),
-                cwd: Some(r"C:\src".into()),
-                beside: Some(4),
-                env: vec![("PATH".into(), r"C:\Windows".into())],
-                size: Size { cols: 120, rows: 30, cell_width: 9, cell_height: 18 },
-            }
-            .into(),
+            Control::Add { request: 1, command: "pwsh.exe".into(), cwd: Some(r"C:\src".into()), beside: Some(4) }
+                .into(),
         );
-    }
-
-    #[test]
-    fn a_shell_asked_for_by_a_ui_from_before_beside_starts_in_its_folder() {
-        let asked = r#"{"type":"spawn","request":2,"command":"cmd.exe","cwd":"C:\\src","env":[],
-            "size":{"cols":80,"rows":24,"cell_width":9,"cell_height":18}}"#;
-        let Control::Spawn { cwd, beside, .. } = serde_json::from_str(asked).unwrap() else {
-            panic!("not a spawn")
-        };
-        assert_eq!((cwd.as_deref(), beside), (Some(r"C:\src"), None));
+        round_trip(Control::Added { request: 1, pane: 7 }.into());
+        round_trip(
+            Control::Start { request: 2, pane: 7, size: Size { cols: 120, rows: 30, cell_width: 9, cell_height: 18 } }
+                .into(),
+        );
     }
 
     #[test]

@@ -43,14 +43,6 @@ fn native(path: &str) -> String {
     path.replace('/', std::path::MAIN_SEPARATOR_STR)
 }
 
-/// Enough of this process's environment for a shell to run its programs.
-fn program_env() -> Vec<(String, String)> {
-    os!(&["SystemRoot", "PATH"][..], &["PATH"][..])
-        .iter()
-        .map(|name| ((*name).to_owned(), std::env::var(name).unwrap()))
-        .collect()
-}
-
 /// The programs a file of pickers runs, written for `cmd.exe`, as they are
 /// run where there is none: the same output.
 fn lua_programs(text: &str) -> String {
@@ -330,16 +322,29 @@ impl Ui {
         }
     }
 
+    /// Ask for a pane and start its shell at `size`, as a UI does: the pane
+    /// first, then its size. Returns what the daemon answers the start with.
+    fn started(
+        &mut self,
+        request: u32,
+        command: &str,
+        cwd: Option<&str>,
+        beside: Option<PaneId>,
+        size: Size,
+    ) -> Control {
+        self.send(Control::Add { request, command: command.into(), cwd: cwd.map(Into::into), beside });
+        let added = self.control(|c| matches!(c, Control::Added { request: r, .. } if *r == request));
+        let Control::Added { pane, .. } = added else { unreachable!() };
+        self.send(Control::Start { request, pane, size });
+        self.control(|c| match c {
+            Control::Spawned { request: r, .. } => *r == request,
+            Control::Error { request: r, .. } => *r == Some(request),
+            _ => false,
+        })
+    }
+
     fn spawn(&mut self, command: &str, size: Size) -> PaneInfo {
-        self.send(Control::Spawn {
-            request: 1,
-            command: command.into(),
-            cwd: None,
-            beside: None,
-            env: vec![],
-            size,
-        });
-        match self.control(|c| matches!(c, Control::Spawned { .. } | Control::Error { .. })) {
+        match self.started(1, command, None, None, size) {
             Control::Spawned { info, .. } => info,
             other => panic!("spawn failed: {other:?}"),
         }
@@ -652,22 +657,14 @@ fn a_pane_goes_from_one_ui_to_another() {
 fn errors_are_reported_and_the_daemon_carries_on() {
     let session = session("errors");
     let mut ui = Ui::connect(&session);
-    ui.send(Control::Spawn {
-        request: 9,
-        command: "no-such-program-nterm.exe".into(),
-        cwd: None,
-        beside: None,
-        env: vec![],
-        size: size(80, 24),
-    });
+    // The pane is given, and its command is found not to start when it is
+    // started.
+    let answer = ui.started(9, "no-such-program-nterm.exe", None, None, size(80, 24));
     if cfg!(windows) {
-        let error = ui.control(|c| matches!(c, Control::Error { .. }));
-        assert!(matches!(error, Control::Error { request: Some(9), .. }), "{error:?}");
+        assert!(matches!(answer, Control::Error { request: Some(9), .. }), "{answer:?}");
     } else {
         // A command line is run by `sh`, which starts, and says why it ends.
-        let Control::Spawned { info, .. } = ui.control(|c| matches!(c, Control::Spawned { .. })) else {
-            unreachable!()
-        };
+        let Control::Spawned { info, .. } = answer else { panic!("{answer:?}") };
         let exited = ui.control(|c| matches!(c, Control::Exited { .. }));
         assert_eq!(exited, Control::Exited { pane: info.pane, code: 127 });
         let text = ui.snapshot(info.pane).text();
@@ -678,79 +675,76 @@ fn errors_are_reported_and_the_daemon_carries_on() {
     let error = ui.control(|c| matches!(c, Control::Error { .. }));
     assert!(matches!(error, Control::Error { request: Some(10), .. }), "{error:?}");
 
-    // The environment and directory the UI names are the shell's.
-    let mut env = program_env();
-    env.push(("NTERM_TEST_VALUE".into(), "from-the-ui".into()));
-    ui.send(Control::Spawn {
-        request: 11,
-        command: os!("cmd.exe /d /q /c echo %NTERM_TEST_VALUE% in %CD%", "echo $NTERM_TEST_VALUE in $(pwd)").into(),
-        cwd: Some(os!(r"C:\Windows", "/usr").into()),
-        beside: None,
-        env,
-        size: size(80, 24),
-    });
-    let Control::Spawned { info, .. } = ui.control(|c| matches!(c, Control::Spawned { .. })) else {
-        unreachable!()
-    };
+    // A pane that waits to be started is started once, by whoever asked
+    // for it, and one that was closed is not started at all.
+    ui.send(Control::Add { request: 12, command: SHELL.into(), cwd: None, beside: None });
+    let Control::Added { pane, .. } = ui.control(|c| matches!(c, Control::Added { .. })) else { unreachable!() };
+    assert!(ui.panes().iter().all(|listed| listed.pane != pane), "a pane not started is not a running shell");
+    let mut other = Ui::connect(&session);
+    other.send(Control::Start { request: 13, pane, size: size(80, 24) });
+    let error = other.control(|c| matches!(c, Control::Error { .. }));
+    assert!(matches!(error, Control::Error { request: Some(13), .. }), "{error:?}");
+    ui.send(Control::Close { pane });
+    ui.send(Control::Start { request: 14, pane, size: size(80, 24) });
+    let error = ui.control(|c| matches!(c, Control::Error { .. }));
+    assert!(matches!(error, Control::Error { request: Some(14), .. }), "{error:?}");
+
+    // The directory the UI names is the shell's, and its environment is the
+    // daemon's own, which here is this test's.
+    let answer = ui.started(
+        11,
+        os!("cmd.exe /d /q /c echo %CARGO_PKG_NAME% in %CD%", "echo $CARGO_PKG_NAME in $(pwd)"),
+        Some(os!(r"C:\Windows", "/usr")),
+        None,
+        size(80, 24),
+    );
+    let Control::Spawned { info, .. } = answer else { panic!("{answer:?}") };
     ui.control(|c| matches!(c, Control::Exited { .. }));
     let text = ui.snapshot(info.pane).text();
-    assert!(text.contains(os!(r"from-the-ui in C:\Windows", "from-the-ui in /usr")), "{text}");
+    assert!(text.contains(os!(r"nterm-daemon in C:\Windows", "nterm-daemon in /usr")), "{text}");
     ui.shutdown();
 }
 
 #[test]
-fn the_share_folder_is_never_one_the_ui_names() {
-    // A profile loads code from NTERM_SHARE, so a UI, which may be on
-    // another machine, cannot choose it, in any spelling. The test daemon
-    // has no share folder beside or above it, so the shell has none.
+fn the_share_folder_is_never_one_the_daemon_was_started_with() {
+    // A profile loads code from NTERM_SHARE, so it is only ever the folder
+    // beside or above the daemon, and not one the daemon found in its own
+    // environment, as one started in a shell of another nterm does. The
+    // test daemon has no share folder, so the shell has none.
     let session = session("share");
-    let mut ui = Ui::connect(&session);
-    // Names differ only in case on Windows; elsewhere only the one is it.
-    let mut env = program_env();
-    env.push(("NTERM_SHARE".into(), r"C:\from-the-ui".into()));
-    if cfg!(windows) {
-        env.push(("nterm_share".into(), r"C:\from-the-ui-too".into()));
+    let mut daemon = std::process::Command::new(DAEMON)
+        .args(["--session", &session])
+        .env("NTERM_SHARE", "from-outside")
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    while let Err(error) = pipe::connect(&session) {
+        assert!(Instant::now() < deadline, "the daemon never served: {error}");
+        std::thread::sleep(Duration::from_millis(10));
     }
-    ui.send(Control::Spawn {
-        request: 1,
-        command: os!("cmd.exe /d /q /c echo [%NTERM_SHARE%]", "echo [$NTERM_SHARE]").into(),
-        cwd: None,
-        beside: None,
-        env,
-        size: size(80, 24),
-    });
-    let Control::Spawned { info, .. } = ui.control(|c| matches!(c, Control::Spawned { .. })) else {
-        unreachable!()
-    };
+    let mut ui = Ui::connect(&session);
+    let info = ui.spawn(os!("cmd.exe /d /q /c echo [%NTERM_SHARE%]", "echo [$NTERM_SHARE]"), size(80, 24));
     ui.control(|c| matches!(c, Control::Exited { .. }));
     let text = ui.snapshot(info.pane).text();
     assert!(text.contains(os!("[%NTERM_SHARE%]", "[]")), "{text}");
-    assert!(!text.contains("from-the-ui"), "{text}");
+    assert!(!text.contains("from-outside"), "{text}");
     ui.shutdown();
+    daemon.wait().unwrap();
 }
 
 #[test]
 fn a_shell_started_beside_a_pane_starts_in_the_folder_that_pane_reported() {
     let session = session("beside");
     let mut ui = Ui::connect(&session);
-    let env = program_env;
     // A shell whose prompt reports a folder, as a profile's would; on Unix
     // one that reports it once and waits.
     let reporting = |ui: &mut Ui, request, folder: &str| {
-        ui.send(Control::Spawn {
-            request,
-            command: os!(
-                format!("cmd.exe /d /q /k prompt $E]7;file://localhost/{folder}$E\\$G"),
-                format!("printf '\\033]7;file://localhost{folder}\\033\\\\'; exec sleep 60"),
-            ),
-            cwd: None,
-            beside: None,
-            env: env(),
-            size: size(80, 24),
-        });
-        let Control::Spawned { info, .. } = ui.control(|c| matches!(c, Control::Spawned { .. })) else {
-            unreachable!()
-        };
+        let command = os!(
+            format!("cmd.exe /d /q /k prompt $E]7;file://localhost/{folder}$E\\$G"),
+            format!("printf '\\033]7;file://localhost{folder}\\033\\\\'; exec sleep 60"),
+        );
+        let answer = ui.started(request, &command, None, None, size(80, 24));
+        let Control::Spawned { info, .. } = answer else { panic!("{answer:?}") };
         info.pane
     };
     let there = reporting(&mut ui, 1, os!("C:/Windows/System32", "/usr/share"));
@@ -765,19 +759,9 @@ fn a_shell_started_beside_a_pane_starts_in_the_folder_that_pane_reported() {
     let (named, inside) = os!((r"C:\Windows", r"C:\Windows\System32"), ("/usr", "/usr/share"));
     for (request, beside, wanted) in [(3, there, inside), (4, gone, named), (5, 999, named)] {
         let wanted = format!("in {wanted}");
-        ui.send(Control::Spawn {
-            request,
-            command: os!("cmd.exe /d /q /c echo in %CD%", "echo in $(pwd)").into(),
-            cwd: Some(named.into()),
-            beside: Some(beside),
-            env: env(),
-            size: size(80, 24),
-        });
-        let Control::Spawned { info, .. } =
-            ui.control(|c| matches!(c, Control::Spawned { request: r, .. } if *r == request))
-        else {
-            unreachable!()
-        };
+        let command = os!("cmd.exe /d /q /c echo in %CD%", "echo in $(pwd)");
+        let answer = ui.started(request, command, Some(named), Some(beside), size(80, 24));
+        let Control::Spawned { info, .. } = answer else { panic!("{answer:?}") };
         ui.control(|c| matches!(c, Control::Exited { pane, .. } if *pane == info.pane));
         let text = ui.snapshot(info.pane).text();
         let line = text.lines().find(|line| line.starts_with("in ")).unwrap_or_default().trim_end();
