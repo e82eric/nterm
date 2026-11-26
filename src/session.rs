@@ -27,7 +27,8 @@ use nterm_session::{
     DEFAULT_SESSION, GHOSTTY_REVISION,
     pipe::{self, Connection},
     protocol::{
-        Control, CursorStyle, Frame, Identity, PROTOCOL_VERSION, PaneId, PaneInfo, SessionInfo,
+        Control, CursorStyle, Frame, Identity, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid,
+        SessionInfo,
         Size, TerminalSettings,
     },
 };
@@ -484,7 +485,7 @@ impl Folders {
     fn say(&self, state: &FolderSearch) {
         if let Some(picker) = state.picker {
             let (revision, query) = (state.revision, state.query.clone());
-            self.daemon.control(Control::PickerQuery { picker, revision, query, rows: FOLDERS_ASKED });
+            self.daemon.control(Control::Picker { picker, said: PickerSaid::Query { revision, query, rows: FOLDERS_ASKED } });
         }
     }
 
@@ -516,7 +517,7 @@ impl Drop for Folders {
         self.daemon.folders.lock().unwrap().remove(&self.ask);
         if let Some(picker) = self.state.lock().unwrap().picker {
             self.daemon.folder_searches.lock().unwrap().remove(&picker);
-            self.daemon.control(Control::PickerClose { picker, refused: None });
+            self.daemon.control(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
         }
     }
 }
@@ -1231,7 +1232,7 @@ impl Shown {
             state.previews += 1;
             let (said, answer) = mpsc::channel();
             state.previewing = Some((state.previews, said));
-            (Control::PickerPreview { picker: self.picker, request: state.previews, serial, row: row as u64 }, answer)
+            (Control::Picker { picker: self.picker, said: PickerSaid::Preview { request: state.previews, serial, row: row as u64 } }, answer)
         };
         (self.tell)(request);
         let deadline = std::time::Instant::now() + PREVIEW_WAIT;
@@ -1264,11 +1265,13 @@ impl Shown {
         if self.state.lock().unwrap().over {
             return;
         }
-        (self.tell)(Control::PickerQuery {
+        (self.tell)(Control::Picker {
             picker: self.picker,
-            revision: asked.revision,
-            query: asked.query,
-            rows: asked.rows.min(u32::MAX as usize) as u32,
+            said: PickerSaid::Query {
+                revision: asked.revision,
+                query: asked.query,
+                rows: asked.rows.min(u32::MAX as usize) as u32,
+            },
         });
     }
 
@@ -1314,7 +1317,7 @@ impl Shown {
         // The daemon says what the row is, to a pane that asked for itself.
         state.awaiting = self.asked.is_some();
         drop(state);
-        (self.tell)(Control::PickerAccept { picker: self.picker, serial, row: row as u64 });
+        (self.tell)(Control::Picker { picker: self.picker, said: PickerSaid::Accept { serial, row: row as u64 } });
         true
     }
 
@@ -1325,7 +1328,7 @@ impl Shown {
         if std::mem::replace(&mut self.state.lock().unwrap().over, true) {
             return false;
         }
-        (self.tell)(Control::PickerSubmit { picker: self.picker, text });
+        (self.tell)(Control::Picker { picker: self.picker, said: PickerSaid::Submit { text } });
         true
     }
 
@@ -1340,7 +1343,7 @@ impl Shown {
         let serial = state.answers.iter().find(|(answer, _)| Arc::ptr_eq(answer, rows)).map(|(_, serial)| *serial);
         drop(state);
         if let Some(serial) = serial {
-            (self.tell)(Control::PickerKey { picker: self.picker, serial, row: row as u64, key });
+            (self.tell)(Control::Picker { picker: self.picker, said: PickerSaid::Key { serial, row: row as u64, key } });
         }
     }
 
@@ -1375,7 +1378,7 @@ impl Shown {
         if std::mem::replace(&mut self.state.lock().unwrap().over, true) {
             return;
         }
-        (self.tell)(Control::PickerClose { picker: self.picker, refused });
+        (self.tell)(Control::Picker { picker: self.picker, said: PickerSaid::Close { refused } });
     }
 
     /// The daemon ended it: its program went, or the daemon did.
@@ -1484,8 +1487,8 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                         // but for what the row chosen is, of one the pane
                         // asked for itself.
                         let ends = match control {
-                            Control::PickerAccept { .. } => ask.is_none(),
-                            Control::PickerClose { .. } | Control::PickerSubmit { .. } => true,
+                            Control::Picker { said: PickerSaid::Accept { .. }, .. } => ask.is_none(),
+                            Control::Picker { said: PickerSaid::Close { .. }, .. } | Control::Picker { said: PickerSaid::Submit { .. }, .. } => true,
                             _ => false,
                         };
                         if ends {
@@ -1511,13 +1514,13 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                             daemon.folder_searches.lock().unwrap().insert(picker, Arc::downgrade(&search));
                             search.opened(picker);
                         }
-                        None => daemon.control(Control::PickerClose { picker, refused: None }),
+                        None => daemon.control(Control::Picker { picker, said: PickerSaid::Close { refused: None } }),
                     }
                 }
                 // The pane went as the program asked.
                 None => {
                     let refused = Some("the pane is not shown".to_owned());
-                    daemon.control(Control::PickerClose { picker, refused });
+                    daemon.control(Control::Picker { picker, said: PickerSaid::Close { refused } });
                 }
             },
             Frame::Control(Control::PickerRows {
@@ -1539,13 +1542,13 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 let search = daemon.folder_searches.lock().unwrap().get(&picker).and_then(std::sync::Weak::upgrade);
                 if let Some(search) = search {
                     // A search of folders for the UI itself, not a picker.
-                    daemon.control(Control::PickerSeen { picker, serial });
+                    daemon.control(Control::Picker { picker, said: PickerSaid::Seen { serial } });
                     search.rows(revision, rows.into_iter().map(|row| row.text).collect(), done);
                     wake_ui();
                 } else if let Some(shown) = shown {
                     // Said as it is taken, so that the daemon sends the next
                     // no faster than they arrive.
-                    daemon.control(Control::PickerSeen { picker, serial });
+                    daemon.control(Control::Picker { picker, said: PickerSaid::Seen { serial } });
                     let rows = rows
                         .into_iter()
                         .map(|row| Row { index: row.index as usize, text: row.text, fields: None })

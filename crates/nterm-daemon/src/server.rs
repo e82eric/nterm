@@ -10,7 +10,7 @@
 use crate::{
     conpty,
     log::{log, trace},
-    picker::{Pickers, Showing},
+    picker::{Opening, Pickers, Showing},
     vt::Terminal,
 };
 use nterm_session::{
@@ -753,7 +753,8 @@ fn converse(
         let missing = |request: Option<u32>, pane: PaneId| {
             fail(request, format!("no pane {pane}"));
         };
-        if session.pickers.from_ui(id, &control) {
+        if let Control::Picker { picker, said } = &control {
+            session.pickers.from_ui(id, *picker, said);
             continue;
         }
         if let Control::FoldersAsk { ask, roots, depth } = &control {
@@ -981,14 +982,17 @@ fn pick(
     let shown_by = |ui: u64| {
         pane.state.lock().unwrap().shown.as_ref().is_some_and(|(shown, _)| *shown == ui)
     };
-    let mut mine = None;
-    loop {
-        let bytes = match Frame::read(reader) {
-            Ok(Frame::Shell { bytes, .. }) => bytes,
-            Ok(_) => continue,
-            Err(_) => break,
-        };
-        let had = mine;
+    // What the program says next: none once it has gone.
+    let mut next = || loop {
+        match Frame::read(&mut *reader) {
+            Ok(Frame::Shell { bytes, .. }) => return Some(bytes),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    };
+    // Until it has a picker open.
+    let mine = loop {
+        let Some(bytes) = next() else { return Ok(()) };
         let mut ui = None;
         let showing = || {
             let (shown, ui_outbox) =
@@ -997,22 +1001,27 @@ fn pick(
             Ok(Showing { pane: pane_id, ui: shown, ui_outbox, program: outbox.clone() })
         };
         let at_cursor = || pane.state.lock().unwrap().terminal.at_cursor();
-        let goes_on = session.pickers.said(&bytes, &mut mine, showing, outbox, &at_cursor);
-        // A UI that left the pane while the picker was being opened did not
-        // find it to end.
-        if had.is_none()
-            && mine.is_some()
-            && let Some(ui) = ui
-            && !shown_by(ui)
-        {
-            session.pickers.end_where(|of, by| of == Some(pane_id) && by == ui, true);
+        match session.pickers.opening(&bytes, showing, outbox, &at_cursor) {
+            Opening::Opened(mine) => {
+                // A UI that left the pane while the picker was being opened
+                // did not find it to end.
+                if let Some(ui) = ui
+                    && !shown_by(ui)
+                {
+                    session.pickers.end_where(|of, by| of == Some(pane_id) && by == ui, true);
+                }
+                break mine;
+            }
+            Opening::NotYet => {}
+            Opening::Over => return Ok(()),
         }
-        if !goes_on {
+    };
+    // And while it has.
+    while let Some(bytes) = next() {
+        if !session.pickers.said(&bytes, &mine, outbox) {
             break;
         }
     }
-    if let Some(number) = mine {
-        session.pickers.program_gone(number);
-    }
+    session.pickers.program_gone(mine.number);
     Ok(())
 }

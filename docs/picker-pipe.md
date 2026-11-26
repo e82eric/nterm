@@ -220,8 +220,7 @@ __npick_grep() {
 ```
 
 The prompt and the picker after it are two requests, one closing before the
-next opens. A window from before `prompt` shows it as a picker that goes on
-waiting for rows it is never sent, which Escape closes.
+next opens.
 
 `completions.powershell()`, from `nterm.completions`, is a picker of what is
 piped in that has a preview: `Complete-NtermLine -DaemonPicker Completions`

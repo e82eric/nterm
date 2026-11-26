@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -174,6 +174,41 @@ pub struct PickerRow {
     pub text: String,
 }
 
+/// What a UI says of a picker it shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "says", rename_all = "snake_case")]
+pub enum PickerSaid {
+    /// Find rows for `query`, and answer with no more than `rows` of them.
+    /// `revision` counts the UI's queries for this picker from none, and
+    /// what is found says which it is for.
+    Query { revision: u64, query: String, rows: u32 },
+    /// It has taken the `PickerRows` with this serial. More found for a
+    /// query already answered is sent only after this.
+    Seen { serial: u64 },
+    /// Row `row` was chosen, of the rows sent with `serial`. The picker is
+    /// over.
+    Accept { serial: u64, row: u64 },
+    /// The picker is over with nothing chosen. With a reason when the UI
+    /// would not show it at all.
+    Close {
+        #[serde(default)]
+        refused: Option<String>,
+    },
+    /// `text` was typed and entered in a picker that asks for a line of
+    /// text, one opened with `prompt`. The picker is over, and its program
+    /// is given the text. Nothing is done with it for a picker of rows.
+    Submit { text: String },
+    /// What would show for row `row` of the rows sent with `serial`.
+    /// Answered `PickerPreviewed` with the same `request`; a UI that has
+    /// asked again wants only the last.
+    Preview { request: u64, serial: u64, row: u64 },
+    /// A key of the picker's was pressed on a row, of those sent with
+    /// `serial`. `key` is its place in the keys the picker opened with.
+    /// What is to be done comes back as `PickerActed`; the picker stays
+    /// open unless that is followed by `PickerClosed`.
+    Key { serial: u64, row: u64, key: u32 },
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Control {
@@ -250,28 +285,9 @@ pub enum Control {
     /// to the pane shows them; see `PickerOpen`. Refused with `Error` as
     /// `Shell` is.
     Pick { pane: PaneId },
-    /// From a UI showing picker `picker`: find rows for `query`, and answer
-    /// with no more than `rows` of them. `revision` counts the UI's queries
-    /// for this picker from none, and what is found says which it is for.
-    PickerQuery { picker: u32, revision: u64, query: String, rows: u32 },
-    /// From a UI: it has taken the `PickerRows` with this serial. More
-    /// found for a query already answered is sent only after this.
-    PickerSeen { picker: u32, serial: u64 },
-    /// From a UI: row `row` was chosen, of the rows sent with `serial`. The
-    /// picker is over.
-    PickerAccept { picker: u32, serial: u64, row: u64 },
-    /// From a UI: the picker is over with nothing chosen. With a reason
-    /// when the UI would not show it at all.
-    PickerClose {
-        picker: u32,
-        #[serde(default)]
-        refused: Option<String>,
-    },
-    /// From a UI: `text` was typed and entered in a picker that asks for a
-    /// line of text, one opened with `prompt`. The picker is over, and its
-    /// program is given the text. Nothing is done with it for a picker of
-    /// rows.
-    PickerSubmit { picker: u32, text: String },
+    /// From a UI showing picker `picker`: what it says of it. Nothing is
+    /// done with it for a picker that has ended, or that another UI shows.
+    Picker { picker: u32, said: PickerSaid },
     /// From a UI: run the picker named `picker` over `pane`, which the UI
     /// shows, for the UI itself and not for a program: as when its user
     /// asks for one with a key. `ask` is the UI's own number for this, said
@@ -297,10 +313,6 @@ pub enum Control {
         #[serde(default)]
         depth: i32,
     },
-    /// From a UI: what would show for row `row` of the rows sent with
-    /// `serial`. Answered `PickerPreviewed` with the same `request`; a UI
-    /// that has asked again wants only the last.
-    PickerPreview { picker: u32, request: u64, serial: u64, row: u64 },
     /// End every shell and the daemon.
     Shutdown,
 
@@ -348,8 +360,9 @@ pub enum Control {
     FileKept { request: u32, path: String },
 
     /// To the UI attached to `pane`: show a picker over it, whose rows the
-    /// daemon finds. The UI asks for them with `PickerQuery`, first for
-    /// `query`, and ends the picker with `PickerAccept` or `PickerClose`.
+    /// daemon finds. The UI asks for them with `PickerSaid::Query`, first
+    /// for `query`, and ends the picker with `PickerSaid::Accept` or
+    /// `PickerSaid::Close`.
     PickerOpen {
         picker: u32,
         /// The pane it is over. None for a search of folders the UI asked
@@ -361,7 +374,7 @@ pub enum Control {
         /// The query it starts with.
         query: String,
         /// Whether its rows have previews, to be asked for with
-        /// `PickerPreview`, and if so whether it opens showing them.
+        /// `PickerSaid::Preview`, and if so whether it opens showing them.
         #[serde(default)]
         preview: Option<bool>,
         /// Whether it is shown at the pane's cursor, as a picker of what to
@@ -369,16 +382,15 @@ pub enum Control {
         #[serde(default)]
         at_cursor: bool,
         /// The keys the picker's own machine does something for, each
-        /// known by its place here: see `PickerKey`.
+        /// known by its place here: see `PickerSaid::Key`.
         #[serde(default)]
         keys: Vec<PickerBinding>,
         /// The UI's number for it, when the UI asked with `PickerAsk`.
         #[serde(default)]
         ask: Option<u64>,
         /// With this the picker has no rows: it asks for a line of text,
-        /// which opens as `query`, and the UI ends it with `PickerSubmit`
-        /// or `PickerClose`. A UI from before it takes it for a picker of
-        /// rows, and is sent none.
+        /// which opens as `query`, and the UI ends it with
+        /// `PickerSaid::Submit` or `PickerSaid::Close`.
         #[serde(default)]
         prompt: Option<PickerPrompt>,
     },
@@ -393,11 +405,6 @@ pub enum Control {
     /// UI does for a picker beyond drawing it: text for the pane's shell,
     /// which is the daemon's own, and a note to show.
     PickerActed { picker: u32, steps: Vec<PickerStep> },
-    /// From a UI: a key of the picker's was pressed on a row, of those
-    /// sent with `serial`. `key` is its place in the keys the picker
-    /// opened with. What is to be done comes back as `PickerActed`; the
-    /// picker stays open unless that is followed by `PickerClosed`.
-    PickerKey { picker: u32, serial: u64, row: u64, key: u32 },
     /// What was found for the query with this revision. There can be
     /// several for one revision while the picker's source is still being
     /// added to, each in place of the one before.
@@ -693,7 +700,8 @@ mod tests {
         round_trip(Frame::File { request: 3, extension: "png".into(), bytes: vec![137, 80, 0, 255] });
         round_trip(Frame::File { request: 4, extension: String::new(), bytes: vec![] });
         round_trip(Control::FileKept { request: 3, path: r"C:\a\b.png".into() }.into());
-        round_trip(Control::PickerSubmit { picker: 4, text: "fn \"main\"".into() }.into());
+        round_trip(Control::Picker { picker: 4, said: PickerSaid::Submit { text: "fn \"main\"".into() } }.into());
+        round_trip(Control::Picker { picker: 4, said: PickerSaid::Close { refused: None } }.into());
         round_trip(
             Control::Hello { protocol: PROTOCOL_VERSION, ghostty: "abc".into(), snapshot: 1 }.into(),
         );

@@ -42,7 +42,7 @@ use nfm_search_core::{
         ItemsSource, PublishingStreamingItemStoreWithPayload, SearchPlan, StreamingItemSnapshotWithPayload,
     },
 };
-use nterm_session::protocol::{Control, Frame, PaneId, PickerBinding, PickerPrompt, PickerRow, PickerStep, PreviewKind};
+use nterm_session::protocol::{Control, Frame, PaneId, PickerBinding, PickerPrompt, PickerRow, PickerSaid, PickerStep, PreviewKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -118,6 +118,12 @@ enum Said {
     Cancel,
     #[serde(other)]
     Other,
+}
+impl Said {
+    /// What a program's message asks for, if it is understood.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > MAX_REQUEST { None } else { serde_json::from_slice(bytes).ok() }
+    }
 }
 
 /// One of the rows a program gives a picker of its own rows.
@@ -731,7 +737,7 @@ enum Source {
     /// as it was printed, which is what its row is.
     Table { store: Arc<SnapshotStore<Table>>, cancelled: Arc<AtomicBool>, whole: StreamValues },
     /// What the program gives.
-    Given { store: Arc<SnapshotStore<Lines>>, given: Mutex<Given> },
+    Given(Arc<Feed>),
 }
 /// The rows a program has given.
 struct Given {
@@ -740,11 +746,66 @@ struct Given {
     /// By row: the program's name for it, what it is, and what it said of it.
     rows: Vec<(String, Value, Option<String>)>,
 }
+/// The rows a program gives a picker, and where they are put. The program's
+/// connection has it as the picker does, so what it gives is put there
+/// without the picker being looked for.
+struct Feed {
+    store: Arc<SnapshotStore<Lines>>,
+    given: Mutex<Given>,
+}
+impl Feed {
+    /// The program gives rows. They are not taken once it has said it has
+    /// no more, or its picker has ended.
+    fn add(&self, items: Vec<Item>) {
+        let mut given = self.given.lock().unwrap();
+        let Given { adding: Some(adding), rows } = &mut *given else { return };
+        let mut left_out = 0;
+        for item in items {
+            if rows.len() >= MOST_GIVEN {
+                left_out += 1;
+                continue;
+            }
+            // A row is one line, whatever is in what it shows.
+            let shows: String =
+                item.text.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect();
+            adding.add_item(shows.as_bytes(), ());
+            let id = item.id.unwrap_or_else(|| rows.len().to_string());
+            rows.push((id, item.value.unwrap_or(Value::String(item.text)), item.description));
+        }
+        adding.publish();
+        if left_out > 0 {
+            self.store.add_skipped(left_out);
+        }
+    }
+
+    /// The program has given all its rows.
+    fn complete(&self) {
+        if let Some(mut adding) = self.given.lock().unwrap().adding.take() {
+            adding.complete();
+        }
+    }
+}
+/// The picker a program has open.
+pub(crate) struct Mine {
+    pub(crate) number: u32,
+    /// Where its rows are put, if it is a picker of the program's own rows.
+    feed: Option<Arc<Feed>>,
+}
+/// What came of the message of a program that has no picker yet.
+pub(crate) enum Opening {
+    /// It asked for one, which is open.
+    Opened(Mine),
+    /// It has not asked for one.
+    NotYet,
+    /// The conversation is over: it was refused one, or is done.
+    Over,
+}
 impl Source {
     fn found(&self) -> Found {
         match self {
             Self::Walk { store, .. } => Found::Walk(store.clone()),
-            Self::Read { store, .. } | Self::Given { store, .. } => Found::Lines(store.clone()),
+            Self::Read { store, .. } => Found::Lines(store.clone()),
+            Self::Given(feed) => Found::Lines(feed.store.clone()),
             Self::Table { store, .. } => Found::Table(store.clone()),
         }
     }
@@ -755,7 +816,7 @@ impl Source {
         match self {
             Self::Walk { scan, .. } => scan.cancel(),
             Self::Read { cancelled, .. } | Self::Table { cancelled, .. } => cancelled.store(true, Ordering::Release),
-            Self::Given { given, .. } => given.lock().unwrap().adding = None,
+            Self::Given(feed) => feed.given.lock().unwrap().adding = None,
         }
     }
 }
@@ -966,16 +1027,15 @@ impl Pickers {
         }
     }
 
-    /// A program's message. `mine` is the picker it has open, if it has.
-    /// Returns false when the conversation is over.
-    pub(crate) fn said(&self, bytes: &[u8], mine: &mut Option<u32>, showing: impl FnOnce() -> Result<Showing, String>, program: &Outbox, at_cursor: &dyn Fn() -> crate::vt::AtCursor) -> bool {
-        let said = if bytes.len() > MAX_REQUEST { None } else { serde_json::from_slice(bytes).ok() };
-        match said {
-            Some(Said::Open { request_id, picker, params }) if mine.is_none() => {
+    /// The message of a program that has no picker yet: one is opened when
+    /// it asks for it.
+    pub(crate) fn opening(&self, bytes: &[u8], showing: impl FnOnce() -> Result<Showing, String>, program: &Outbox, at_cursor: &dyn Fn() -> crate::vt::AtCursor) -> Opening {
+        match Said::read(bytes) {
+            Some(Said::Open { request_id, picker, params }) => {
                 let refuse = |code: &'static str, message: String| {
                     log(format_args!("picker {picker} refused: {message}"));
                     result(program, &request_id, "error", json!({"code": code, "message": message}));
-                    false
+                    Opening::Over
                 };
                 let definition = match self.define(&picker, &params, at_cursor) {
                     Ok(definition) => definition,
@@ -987,31 +1047,41 @@ impl Pickers {
                 };
                 let opened = json!({"type": "opened", "request_id": request_id});
                 let asker = Asker::Program { to: showing.program, request_id };
-                *mine = Some(self.open(definition, asker, None, Some(showing.pane), showing.ui, showing.ui_outbox));
+                let (number, feed) = self.open(definition, asker, None, Some(showing.pane), showing.ui, showing.ui_outbox);
                 reply(program, opened);
-                true
+                Opening::Opened(Mine { number, feed })
+            }
+            // It is done before it has asked for one.
+            Some(Said::Cancel) => Opening::Over,
+            // Anything else is left unanswered: what is not understood, and
+            // rows, which it has no picker to give to yet.
+            _ => Opening::NotYet,
+        }
+    }
+
+    /// The message of a program that has the picker `mine` open. Returns
+    /// false when the conversation is over.
+    pub(crate) fn said(&self, bytes: &[u8], mine: &Mine, program: &Outbox) -> bool {
+        match Said::read(bytes) {
+            Some(Said::Cancel) => {
+                self.end(mine.number, Outcome::Cancelled("cancelled"), true);
+                false
             }
             // Each lot of rows is answered, so that a program sends no more
             // at a time than are taken; also when they are not wanted.
             Some(Said::Items { request_id, sequence, items }) => {
-                if let Some(number) = *mine {
-                    self.given(number, items);
+                if let Some(feed) = &mine.feed {
+                    feed.add(items);
                 }
                 reply(program, json!({"type": "ack", "request_id": request_id, "sequence": sequence}));
                 true
             }
             Some(Said::EndItems { request_id }) => {
-                if let Some(number) = *mine {
-                    self.given_all(number);
+                if let Some(feed) = &mine.feed {
+                    feed.complete();
                 }
                 reply(program, json!({"type": "input_complete", "request_id": request_id}));
                 true
-            }
-            Some(Said::Cancel) => {
-                if let Some(number) = *mine {
-                    self.end(number, Outcome::Cancelled("cancelled"), true);
-                }
-                false
             }
             // Not understood, or a second picker asked for: left unanswered,
             // as a message from a newer program would be.
@@ -1019,7 +1089,7 @@ impl Pickers {
         }
     }
 
-    fn open(&self, definition: Definition, asker: Asker, ask: Option<u64>, pane: Option<PaneId>, ui: u64, ui_outbox: Outbox) -> u32 {
+    fn open(&self, definition: Definition, asker: Asker, ask: Option<u64>, pane: Option<PaneId>, ui: u64, ui_outbox: Outbox) -> (u32, Option<Arc<Feed>>) {
         limit_search_threads();
         let number = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let of = match &definition.lists {
@@ -1040,6 +1110,8 @@ impl Pickers {
         // of those open: it may fail at once, and that ends the picker.
         let mut begin: Option<Box<dyn FnOnce()>> = None;
         let mut prompt = None;
+        // Where a program puts rows of its own, which it is handed.
+        let mut feed = None;
         let source = 'listed: {
             Some(match definition.lists {
                 // Nothing is listed.
@@ -1159,12 +1231,14 @@ impl Pickers {
                     }
                     adding.publish();
                     adding.complete();
-                    Source::Given { store, given: Mutex::new(Given { adding: None, rows }) }
+                    Source::Given(Arc::new(Feed { store, given: Mutex::new(Given { adding: None, rows }) }))
                 }
                 Lists::Given => {
                     let store = Arc::new(SnapshotStore::new_append_only());
                     let adding = Some(PublishingStreamingItemStoreWithPayload::new(store.clone()));
-                    Source::Given { store, given: Mutex::new(Given { adding, rows: Vec::new() }) }
+                    let given = Arc::new(Feed { store, given: Mutex::new(Given { adding, rows: Vec::new() }) });
+                    feed = Some(given.clone());
+                    Source::Given(given)
                 }
             })
         };
@@ -1199,7 +1273,7 @@ impl Pickers {
         if let Some(begin) = begin {
             begin();
         }
-        number
+        (number, feed)
     }
 
     /// A picker of lines that are read as they come, of a file or of what a
@@ -1290,116 +1364,65 @@ impl Pickers {
         }
     }
 
-    /// The program that asked for `number` gives it rows. They are not
-    /// taken by a picker that lists something else, or one that has ended.
-    fn given(&self, number: u32, items: Vec<Item>) {
-        let Some(picker) = self.open.lock().unwrap().get(&number).cloned() else { return };
-        let Some(Source::Given { store, given }) = picker.listing().map(|listing| &listing.source) else { return };
-        let mut given = given.lock().unwrap();
-        let Given { adding: Some(adding), rows } = &mut *given else { return };
-        let mut left_out = 0;
-        for item in items {
-            if rows.len() >= MOST_GIVEN {
-                left_out += 1;
-                continue;
-            }
-            // A row is one line, whatever is in what it shows.
-            let shows: String =
-                item.text.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect();
-            adding.add_item(shows.as_bytes(), ());
-            let id = item.id.unwrap_or_else(|| rows.len().to_string());
-            rows.push((id, item.value.unwrap_or(Value::String(item.text)), item.description));
-        }
-        adding.publish();
-        if left_out > 0 {
-            store.add_skipped(left_out);
-        }
-    }
-
-    /// The program has given `number` all its rows.
-    fn given_all(&self, number: u32) {
-        let Some(picker) = self.open.lock().unwrap().get(&number).cloned() else { return };
-        let Some(Source::Given { given, .. }) = picker.listing().map(|listing| &listing.source) else { return };
-        if let Some(mut adding) = given.lock().unwrap().adding.take() {
-            adding.complete();
-        }
-    }
-
     /// The picker `number`, if UI `ui` is the one that shows it.
     fn shown_by(&self, number: u32, ui: u64) -> Option<Arc<Picker>> {
         self.open.lock().unwrap().get(&number).filter(|picker| picker.ui == ui).cloned()
     }
 
-    /// The rows of the picker `number`, if UI `ui` is the one that shows it
-    /// and it has rows: what a UI says of rows is nothing to one that asks
-    /// for text.
-    fn rows_shown_by(&self, number: u32, ui: u64) -> Option<Arc<Listing>> {
-        self.shown_by(number, ui)?.listing().cloned()
-    }
-
-    /// What the UI `ui` said of a picker. False for a message that is not
-    /// about pickers.
-    pub(crate) fn from_ui(&self, ui: u64, control: &Control) -> bool {
-        match control {
-            Control::PickerQuery { picker, revision, query, rows } => {
-                if let Some(listing) = self.rows_shown_by(*picker, ui) {
-                    listing.query(*revision, query.clone(), *rows as usize);
-                }
+    /// What the UI `ui` said of the picker `number`. Nothing is done with
+    /// it for a picker that has ended, or that another UI shows.
+    pub(crate) fn from_ui(&self, ui: u64, number: u32, said: &PickerSaid) {
+        let Some(picker) = self.shown_by(number, ui) else { return };
+        match (&picker.body, said) {
+            (Body::Rows(listing), PickerSaid::Query { revision, query, rows }) => {
+                listing.query(*revision, query.clone(), *rows as usize);
             }
-            Control::PickerSeen { picker, serial } => {
-                if let Some(listing) = self.rows_shown_by(*picker, ui) {
-                    listing.seen(*serial);
+            (Body::Rows(listing), PickerSaid::Seen { serial }) => listing.seen(*serial),
+            (Body::Rows(listing), PickerSaid::Accept { serial, row }) => {
+                // Where its file says what is done with a row, and a UI
+                // asked for it, that is done: a program that asked is
+                // given the row.
+                let acts = listing.resolves.as_ref().is_some_and(|resolves| resolves.action);
+                if acts && matches!(picker.asker, Asker::Ui) && listing.act(*serial, *row) {
+                    return;
                 }
+                let outcome = listing.chosen(*serial, *row);
+                self.end(number, outcome, false);
             }
-            Control::PickerAccept { picker, serial, row } => {
-                let found = self.shown_by(*picker, ui);
-                if let Some((found, listing)) = found.as_ref().and_then(|found| Some((found, found.listing()?))) {
-                    // Where its file says what is done with a row, and a UI
-                    // asked for it, that is done: a program that asked is
-                    // given the row.
-                    let acts = listing.resolves.as_ref().is_some_and(|resolves| resolves.action);
-                    if acts && matches!(found.asker, Asker::Ui) && listing.act(*serial, *row) {
-                        return true;
-                    }
-                    let outcome = listing.chosen(*serial, *row);
-                    self.end(*picker, outcome, false);
-                }
+            (Body::Rows(listing), PickerSaid::Key { serial, row, key }) => listing.key(*serial, *row, *key),
+            (Body::Rows(listing), PickerSaid::Preview { request, serial, row }) => {
+                listing.preview(*request, *serial, *row);
             }
             // What was typed is what is chosen, of a picker that asks for
             // text: its program is given it, as it is a row.
-            Control::PickerSubmit { picker, text } => {
-                if self.shown_by(*picker, ui).is_some_and(|found| matches!(found.body, Body::Text)) {
-                    let row = Row {
-                        id: "0".to_owned(),
-                        text: text.clone(),
-                        value: Value::String(text.clone()),
-                        description: None,
-                    };
-                    self.end(*picker, Outcome::Accepted(row), false);
-                }
+            (Body::Text, PickerSaid::Submit { text }) => {
+                let row = Row {
+                    id: "0".to_owned(),
+                    text: text.clone(),
+                    value: Value::String(text.clone()),
+                    description: None,
+                };
+                self.end(number, Outcome::Accepted(row), false);
             }
-            Control::PickerKey { picker, serial, row, key } => {
-                if let Some(listing) = self.rows_shown_by(*picker, ui) {
-                    listing.key(*serial, *row, *key);
-                }
+            (_, PickerSaid::Close { refused }) => {
+                let outcome = match refused {
+                    Some(message) => Outcome::Error { code: "refused", message: message.clone() },
+                    None => Outcome::Cancelled("picker_closed"),
+                };
+                self.end(number, outcome, false);
             }
-            Control::PickerPreview { picker, request, serial, row } => {
-                if let Some(listing) = self.rows_shown_by(*picker, ui) {
-                    listing.preview(*request, *serial, *row);
-                }
-            }
-            Control::PickerClose { picker, refused } => {
-                if self.shown_by(*picker, ui).is_some() {
-                    let outcome = match refused {
-                        Some(message) => Outcome::Error { code: "refused", message: message.clone() },
-                        None => Outcome::Cancelled("picker_closed"),
-                    };
-                    self.end(*picker, outcome, false);
-                }
-            }
-            _ => return false,
+            // What a UI says of rows is nothing to a picker that asks for
+            // text, and what was typed is nothing to one of rows.
+            (
+                Body::Text,
+                PickerSaid::Query { .. }
+                | PickerSaid::Seen { .. }
+                | PickerSaid::Accept { .. }
+                | PickerSaid::Key { .. }
+                | PickerSaid::Preview { .. },
+            )
+            | (Body::Rows(_), PickerSaid::Submit { .. }) => {}
         }
-        true
     }
 
     /// End every picker `which` picks: its UI has left its pane or gone, or
@@ -1498,14 +1521,6 @@ fn end(open: &Mutex<HashMap<u32, Arc<Picker>>>, number: u32, outcome: Outcome, t
 impl Picker {
     fn tell_ui(&self, control: Control) {
         let _ = self.ui_outbox.send(Frame::Control(control).encode());
-    }
-
-    /// Its rows, of a picker that has them.
-    fn listing(&self) -> Option<&Arc<Listing>> {
-        match &self.body {
-            Body::Rows(listing) => Some(listing),
-            Body::Text => None,
-        }
     }
 }
 
@@ -1628,8 +1643,8 @@ impl Listing {
                 let whole = whole.lock().unwrap().get(&index).cloned();
                 Row { id: row.to_string(), text, value: Value::String(whole.unwrap_or(shown)), description: None }
             }
-            Source::Given { given, .. } => {
-                let (id, value, description) = given.lock().unwrap().rows.get(index)?.clone();
+            Source::Given(feed) => {
+                let (id, value, description) = feed.given.lock().unwrap().rows.get(index)?.clone();
                 Row { id, text, value, description }
             }
         })

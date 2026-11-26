@@ -284,7 +284,7 @@ impl Drop for Fed {
 mod asked_tests {
     use super::*;
     use nfm_egui::fed::{Found, Page, Row};
-    use nterm_session::protocol::Control;
+    use nterm_session::protocol::{Control, PickerSaid};
     use std::sync::mpsc;
 
     /// A picker the pane asked the daemon for, with what the page tells
@@ -363,7 +363,7 @@ mod asked_tests {
         // The daemon is told which row, and the page waits for what it is.
         assert!(frame(&ctx, &mut fed, vec![enter()]).is_none());
         let told: Vec<Control> = daemon.try_iter().collect();
-        assert_eq!(told, [Control::PickerAccept { picker: 9, serial: 1, row: 5 }]);
+        assert_eq!(told, [Control::Picker { picker: 9, said: PickerSaid::Accept { serial: 1, row: 5 } }]);
         assert!(frame(&ctx, &mut fed, vec![]).is_none());
         // With no action of its own, what the row is is typed into the pane.
         shown.chose("src/main.rs:3:1:fn main() {".into(), "the value".into());
@@ -395,7 +395,7 @@ mod asked_tests {
 mod tests {
     use super::*;
     use nfm_egui::fed::{Found, Page, Row};
-    use nterm_session::protocol::Control;
+    use nterm_session::protocol::{Control, PickerSaid};
     use std::sync::mpsc;
 
     /// A picker as the daemon would have asked for it, with what the page
@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(told(&daemon), []);
         let typed = vec![egui::Event::Text("fn main".into()), key(egui::Key::Enter)];
         assert!(matches!(frame(&ctx, &mut fed, typed), Some(Action::Close)));
-        assert_eq!(told(&daemon), [Control::PickerSubmit { picker: 7, text: "fn main".into() }]);
+        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Submit { text: "fn main".into() } }]);
         // The page going says nothing more.
         drop(fed);
         assert_eq!(told(&daemon), []);
@@ -500,7 +500,7 @@ mod tests {
         frame(&ctx, &mut fed, vec![]);
         let action = frame(&ctx, &mut fed, vec![key(egui::Key::Escape)]);
         assert!(matches!(action, Some(Action::Cancel)));
-        assert_eq!(told(&daemon), [Control::PickerClose { picker: 7, refused: None }]);
+        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Close { refused: None } }]);
     }
 
     #[test]
@@ -510,7 +510,7 @@ mod tests {
         let mut fed = Fed::start(ctx.clone(), shown.clone());
         assert_eq!((fed.label(), fed.query()), ("FILES", "al"));
         // It asks at once for the query it opens with.
-        let asked = Control::PickerQuery { picker: 7, revision: 0, query: "al".into(), rows: 200 };
+        let asked = Control::Picker { picker: 7, said: PickerSaid::Query { revision: 0, query: "al".into(), rows: 200 } };
         assert_eq!(told(&daemon), [asked]);
 
         found(&shown, 1, 0, "al", &[(12, "a\\alpha.txt"), (3, "b\\also.rs")]);
@@ -521,7 +521,7 @@ mod tests {
 
         // What is typed is asked for, as the next revision.
         frame(&ctx, &mut fed, vec![egui::Event::Text("s".into())]);
-        let asked = Control::PickerQuery { picker: 7, revision: 1, query: "als".into(), rows: 200 };
+        let asked = Control::Picker { picker: 7, said: PickerSaid::Query { revision: 1, query: "als".into(), rows: 200 } };
         assert_eq!(told(&daemon), [asked]);
         // An answer to what was asked before is not what Enter chooses from.
         assert!(frame(&ctx, &mut fed, vec![key(egui::Key::Enter)]).is_none());
@@ -532,7 +532,7 @@ mod tests {
         let action = frame(&ctx, &mut fed, vec![key(egui::Key::Enter)]);
         assert!(matches!(action, Some(Action::Close)));
         // Only which row, of which answer: the daemon knows what it is.
-        assert_eq!(told(&daemon), [Control::PickerAccept { picker: 7, serial: 2, row: 3 }]);
+        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Accept { serial: 2, row: 3 } }]);
         // The page going says nothing more.
         drop(fed);
         assert_eq!(told(&daemon), []);
@@ -575,7 +575,7 @@ mod tests {
         told(&daemon);
         let action = frame(&ctx, &mut fed, vec![key(egui::Key::Escape)]);
         assert!(matches!(action, Some(Action::Cancel)));
-        assert_eq!(told(&daemon), [Control::PickerClose { picker: 7, refused: None }]);
+        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Close { refused: None } }]);
         drop(fed);
         assert_eq!(told(&daemon), []);
 
@@ -584,7 +584,7 @@ mod tests {
         let fed = Fed::start(ctx.clone(), shown);
         told(&daemon);
         drop(fed);
-        assert_eq!(told(&daemon), [Control::PickerClose { picker: 7, refused: None }]);
+        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Close { refused: None } }]);
     }
 
     #[test]
@@ -618,7 +618,7 @@ mod preview_tests {
     use super::*;
     use crate::session::Previewed;
     use nfm_egui::fed::{Found, Page, Row};
-    use nterm_session::protocol::Control;
+    use nterm_session::protocol::{Control, PickerSaid};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
@@ -678,7 +678,7 @@ mod preview_tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         let asked = loop {
             frame(&ctx, &mut fed);
-            let asked = daemon.try_iter().find(|said| matches!(said, Control::PickerPreview { .. }));
+            let asked = daemon.try_iter().find(|said| matches!(said, Control::Picker { said: PickerSaid::Preview { .. }, .. }));
             if let Some(asked) = asked {
                 break asked;
             }
@@ -686,7 +686,7 @@ mod preview_tests {
             std::thread::sleep(Duration::from_millis(10));
         };
         // Which row of which answer, and nothing of what the row is.
-        assert_eq!(asked, Control::PickerPreview { picker: 7, request: 1, serial: 3, row: 5 });
+        assert_eq!(asked, Control::Picker { picker: 7, said: PickerSaid::Preview { request: 1, serial: 3, row: 5 } });
         let text = "fn main() {}\n".to_owned();
         shown.previewed(1, Ok(Previewed { text, name: Some("main.rs".into()), truncated: false, line: None, bytes: None, syntax: None, extension: None }));
         frame(&ctx, &mut fed);
@@ -699,7 +699,7 @@ mod preview_tests {
             frame(&ctx, &mut fed);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(!daemon.try_iter().any(|said| matches!(said, Control::PickerPreview { .. })));
+        assert!(!daemon.try_iter().any(|said| matches!(said, Control::Picker { said: PickerSaid::Preview { .. }, .. })));
     }
 
     #[test]
@@ -712,7 +712,7 @@ mod preview_tests {
         };
         let asked = |daemon: &mpsc::Receiver<Control>| loop {
             match daemon.recv_timeout(Duration::from_secs(10)).expect("no preview was asked for") {
-                Control::PickerPreview { request, serial, row, .. } => break (request, serial, row),
+                Control::Picker { said: PickerSaid::Preview { request, serial, row, .. }, .. } => break (request, serial, row),
                 _ => {}
             }
         };
