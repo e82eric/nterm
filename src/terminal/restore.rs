@@ -14,80 +14,9 @@ use super::{
     workspace::{self, Appearance, Layout},
 };
 use crate::{actions::AppAction, graphics as glow};
+use nterm_session::layout::{Float, VERSION, Workspace as Saved};
 use nterm_session::protocol::{PaneInfo, SessionInfo};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-
-/// Bumped when a description stops meaning what it did.
-const VERSION: u32 = 1;
-
-/// One workspace, by the daemon's pane numbers.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct Saved {
-    version: u32,
-    layout: Layout,
-    main_ratio: Option<f32>,
-    panes: Vec<u32>,
-    focused: Option<u32>,
-    weights: BTreeMap<Layout, BTreeMap<u32, f32>>,
-    appearance: Option<Appearance>,
-    floats: Vec<Float>,
-    visible_float: Option<u32>,
-    /// Where floats are shown, when they were moved or resized: the top,
-    /// bottom, left and right of `FloatingPadding`.
-    float_size: Option<[f32; 4]>,
-    /// What the user called the workspace.
-    name: Option<String>,
-}
-/// A float. Sessions kept before a float could hold several panes say only
-/// `pane`, and a build from then shows only that one.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct Float {
-    /// The pane with focus.
-    pane: u32,
-    /// Every pane in order, `pane` among them. Empty for `pane` alone.
-    panes: Vec<u32>,
-    layout: Option<Layout>,
-    main_ratio: Option<f32>,
-    weights: BTreeMap<Layout, BTreeMap<u32, f32>>,
-}
-
-impl Float {
-    fn all(&self) -> Vec<u32> {
-        if self.panes.is_empty() { vec![self.pane] } else { self.panes.clone() }
-    }
-}
-
-impl Saved {
-    /// Every shell the workspace holds, tiled and floating.
-    fn members(&self) -> Vec<u32> {
-        self.panes.iter().copied().chain(self.floats.iter().flat_map(Float::all)).collect()
-    }
-
-    /// Cut down to the shells `keep` accepts. Floats belong to a workspace,
-    /// which needs a tiled pane: left without one, they are tiled.
-    fn keep_only(&mut self, mut keep: impl FnMut(u32) -> bool) {
-        self.panes.retain(|pane| keep(*pane));
-        for float in &mut self.floats {
-            float.panes = float.all();
-            float.panes.retain(|pane| keep(*pane));
-            // A float is known by the pane with focus, which may have gone.
-            if !float.panes.contains(&float.pane) {
-                if self.visible_float == Some(float.pane) {
-                    self.visible_float = float.panes.first().copied();
-                }
-                float.pane = float.panes.first().copied().unwrap_or(float.pane);
-            }
-        }
-        self.floats.retain(|float| !float.panes.is_empty());
-        if self.panes.is_empty() {
-            self.panes = self.floats.drain(..).flat_map(|float| float.panes).collect();
-            self.visible_float = None;
-        }
-    }
-}
 
 /// A new session's name in the daemon. It only has to differ from the
 /// others there.
@@ -236,7 +165,7 @@ fn arrangement(session: &SessionInfo) -> Option<Saved> {
     if panes.is_empty() {
         return None;
     }
-    let read = serde_json::from_str::<Saved>(&session.layout).ok();
+    let read = session.layout.clone();
     let mut saved = read.filter(|saved| saved.version == VERSION).unwrap_or_default();
     saved.version = VERSION;
     saved.keep_only(|pane| panes.contains(&pane));
@@ -258,6 +187,13 @@ pub(super) struct Waiting {
     pub(super) float: Option<workspace::Group>,
     /// Where its floats are shown, if they were moved or resized.
     pub(super) float_size: Option<crate::config::FloatingPadding>,
+}
+
+/// How a saved workspace's frames and gaps are drawn, if it says and what
+/// it says can be drawn.
+fn appearance(saved: &Saved) -> Option<Appearance> {
+    let read = serde_json::from_value::<Appearance>(saved.appearance.clone()?).ok();
+    read.filter(|appearance| appearance.validate().is_ok())
 }
 
 /// Where a saved workspace shows its floats, if that is a size at all.
@@ -298,7 +234,7 @@ pub(super) fn waiting_workspace(held: &crate::session::Held) -> Option<Waiting> 
     };
     let mut shown = workspace::Workspace::new(0, 0);
     shown.group = group(saved.layout, saved.main_ratio, &saved.panes, saved.focused, &saved.weights);
-    shown.appearance = saved.appearance.clone().filter(|appearance| appearance.validate().is_ok());
+    shown.appearance = appearance(&saved);
     let float = saved
         .visible_float
         .and_then(|pane| saved.floats.iter().find(|float| float.pane == pane));
@@ -400,8 +336,7 @@ impl TerminalView {
             workspace.main_ratio = ratio.clamp(0.1, 0.9);
         }
         workspace.pane_weights = weights;
-        workspace.appearance =
-            saved.appearance.clone().filter(|appearance| appearance.validate().is_ok());
+        workspace.appearance = appearance(&saved);
         if let Some(size) = float_size(&saved) {
             workspace.floats.set_size(Some(size));
         }
@@ -507,7 +442,7 @@ impl TerminalView {
             main_ratio: Some(workspace.main_ratio),
             focused: workspace.focused.as_ref().and_then(number),
             weights,
-            appearance: workspace.appearance.clone(),
+            appearance: workspace.appearance.as_ref().and_then(|appearance| serde_json::to_value(appearance).ok()),
             floats: workspace.floats.ids().iter().filter_map(float).collect(),
             visible_float: workspace.floats.visible().and_then(|id| float(&id)).map(|float| float.pane),
             float_size: workspace.floats.size().map(|size| [size.top, size.bottom, size.left, size.right]),
@@ -532,7 +467,7 @@ impl TerminalView {
                 .get_or_insert_with(|| workspace::Session { id: new_id(), sent: String::new() });
             if session.sent != text {
                 let (id, panes) = (session.id.clone(), saved.members());
-                crate::session::set_session(&place, id, panes, text.clone());
+                crate::session::set_session(&place, id, panes, saved);
                 session.sent = text;
             }
         }
@@ -685,7 +620,7 @@ mod tests {
     }
 
     fn session(id: &str, layout: String, panes: &[PaneInfo]) -> SessionInfo {
-        SessionInfo { id: id.into(), panes: panes.to_vec(), layout }
+        SessionInfo { id: id.into(), panes: panes.to_vec(), layout: serde_json::from_str(&layout).ok() }
     }
 
     fn labels(sessions: Vec<SessionInfo>) -> Vec<String> {

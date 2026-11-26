@@ -390,8 +390,14 @@ pub(super) trait Arrange {
     }
 }
 
-impl Layout {
-    pub(super) fn arrange(self) -> &'static dyn Arrange {
+/// What arranges panes in a layout. A trait, as the layouts are named by
+/// the session daemon's crate.
+pub(super) trait Arranged {
+    fn arrange(self) -> &'static dyn Arrange;
+}
+
+impl Arranged for Layout {
+    fn arrange(self) -> &'static dyn Arrange {
         match self {
             Self::Tile => &Tile { main: Side::First },
             Self::TileReversed => &Tile { main: Side::Second },

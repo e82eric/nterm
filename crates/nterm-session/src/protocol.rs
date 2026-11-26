@@ -108,7 +108,8 @@ pub struct PaneInfo {
 pub struct SessionInfo {
     pub id: String,
     pub panes: Vec<PaneInfo>,
-    pub layout: String,
+    #[serde(default)]
+    pub layout: Option<crate::layout::Workspace>,
 }
 
 /// A key a picker's own machine does something for: as it is written in a
@@ -281,7 +282,7 @@ pub enum Control {
     /// the one that named it last, and a session is forgotten when none of
     /// its panes is running or another has taken them all: there is nothing
     /// to say to end one.
-    SessionSet { id: String, panes: Vec<PaneId>, layout: String },
+    SessionSet { id: String, panes: Vec<PaneId>, layout: crate::layout::Workspace },
     /// The first message of a program running in pane `pane`'s shell, in
     /// place of `Hello`. What it sends from then on, in `Frame::Shell`, is
     /// passed to the UI attached to the pane, and what that UI answers is

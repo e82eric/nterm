@@ -406,7 +406,12 @@ pub(crate) fn waiting(pane: &PaneInfo) -> bool {
 
 /// Tell the daemon of a workspace: the panes in it, and how they are laid
 /// out, for whichever UI shows it next. Does nothing without a connection.
-pub(crate) fn set_session(place: &Place, id: String, panes: Vec<PaneId>, layout: String) {
+pub(crate) fn set_session(
+    place: &Place,
+    id: String,
+    panes: Vec<PaneId>,
+    layout: nterm_session::layout::Workspace,
+) {
     if let Some(daemon) = daemon(place) {
         daemon.control(Control::SessionSet { id, panes, layout });
     }
@@ -2626,13 +2631,18 @@ mod tests {
         assert!(listed.adopt(pane + 1).is_none());
 
         // What is queued is written in order: the session is the shell's.
-        set_session(here, "one".into(), vec![pane], "a layout".into());
+        let called = |name: &str| nterm_session::layout::Workspace {
+            name: Some(name.into()),
+            panes: vec![pane],
+            ..Default::default()
+        };
+        set_session(here, "one".into(), vec![pane], called("a layout"));
         let listed = until("the session", || {
             sessions().filter(|held| held.sessions.iter().any(|session| session.id == "one"))
         });
-        assert_eq!(listed.sessions[0].layout, "a layout");
+        assert_eq!(listed.sessions[0].layout, Some(called("a layout")));
         // The shell is in the session that named it last; the other is gone.
-        set_session(here, "two".into(), vec![pane], "another".into());
+        set_session(here, "two".into(), vec![pane], called("another"));
         let listed = until("the other session", || {
             sessions().filter(|held| held.sessions.iter().any(|session| session.id == "two"))
         });

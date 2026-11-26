@@ -1,5 +1,5 @@
 //! Window-local workspaces. Layout geometry and behavior live in `layout`.
-use super::layout::{Area, Axis, DividerAt, DividerId, Motion, Splits};
+use super::layout::{Area, Arranged as _, Axis, DividerAt, DividerId, Motion, Splits};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -8,30 +8,9 @@ use std::collections::BTreeMap;
 pub(super) const RESIZE_STEP: f32 = 0.05;
 pub(super) const NUDGE_RESIZE_STEP: f32 = 0.01;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Layout {
-    #[default]
-    Tile,
-    Monocle,
-    Deck,
-    Grid,
-    TileReversed,
-    #[serde(alias = "horizontal_deck")]
-    HorizontalGrid,
-}
-impl Layout {
-    pub fn tag(self) -> &'static str {
-        match self {
-            Self::Tile => "T",
-            Self::TileReversed => "RT",
-            Self::Monocle => "M",
-            Self::Deck => "D",
-            Self::HorizontalGrid => "HQ",
-            Self::Grid => "Q",
-        }
-    }
-}
+/// How a group of panes is arranged: the session daemon keeps it with the
+/// workspace, so it is the daemon's and a window's alike.
+pub(crate) use nterm_session::layout::Mode as Layout;
 /// The config's `workspaces` table: window appearance defaults plus the layout
 /// new workspaces start in.
 #[derive(Clone, Debug)]

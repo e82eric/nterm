@@ -1110,17 +1110,19 @@ fn uis_are_told_of_the_sessions_as_they_change() {
     let shell = SHELL;
     let (a, b) = (ui.spawn(shell, size(80, 24)).pane, ui.spawn(shell, size(80, 24)).pane);
     let told = ui.sessions("two strays", |told| told.len() == 1 && told[0].panes.len() == 2);
-    assert_eq!((told[0].id.as_str(), told[0].layout.as_str()), ("", ""));
+    assert_eq!((told[0].id.as_str(), &told[0].layout), ("", &None));
 
+    // A layout is known here by the name it gives its workspace.
+    let called = |session: &SessionInfo| session.layout.as_ref().and_then(|layout| layout.name.clone()).unwrap_or_default();
     let set = |id: &str, panes: &[PaneId], layout: &str| Control::SessionSet {
         id: id.into(),
         panes: panes.to_vec(),
-        layout: layout.into(),
+        layout: nterm_session::layout::Workspace { name: Some(layout.into()), ..Default::default() },
     };
     let panes = |told: &SessionInfo| told.panes.iter().map(|pane| pane.pane).collect::<Vec<_>>();
     ui.send(set("one", &[a], "first layout"));
     let told = ui.sessions("a session and a stray", |told| told.len() == 2);
-    assert_eq!((told[0].id.as_str(), told[0].layout.as_str()), ("one", "first layout"));
+    assert_eq!((told[0].id.as_str(), called(&told[0])), ("one", "first layout".to_owned()));
     assert_eq!((panes(&told[0]), panes(&told[1])), (vec![a], vec![b]));
     assert_eq!(told[1].id, "");
 
@@ -1128,7 +1130,7 @@ fn uis_are_told_of_the_sessions_as_they_change() {
     // pane is forgotten. The panes come in the order the session gave.
     ui.send(set("two", &[b, a], "second layout"));
     let told = ui.sessions("one session", |told| told.len() == 1 && told[0].id == "two");
-    assert_eq!((panes(&told[0]), told[0].layout.as_str()), (vec![b, a], "second layout"));
+    assert_eq!((panes(&told[0]), called(&told[0])), (vec![b, a], "second layout".to_owned()));
 
     // Another UI starts from what there is, and hears of what this one does.
     let mut other = Ui::connect(&session);

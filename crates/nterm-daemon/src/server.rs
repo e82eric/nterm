@@ -88,7 +88,7 @@ struct Channel {
 /// they are laid out, which the daemon keeps and does not read.
 struct Saved {
     panes: Vec<PaneId>,
-    layout: String,
+    layout: nterm_session::layout::Workspace,
 }
 
 /// A pane asked for and not started: what it is to run and where, and the
@@ -222,13 +222,13 @@ impl Session {
                 saved.panes.iter().filter_map(|pane| running.remove(pane)).collect();
             let kept = !panes.is_empty();
             if kept {
-                listed.push(SessionInfo { id: id.clone(), panes, layout: saved.layout.clone() });
+                listed.push(SessionInfo { id: id.clone(), panes, layout: Some(saved.layout.clone()) });
             }
             kept
         });
         if !running.is_empty() {
             let panes = running.into_values().collect();
-            listed.push(SessionInfo { id: String::new(), panes, layout: String::new() });
+            listed.push(SessionInfo { id: String::new(), panes, layout: None });
         }
         listed
     }
