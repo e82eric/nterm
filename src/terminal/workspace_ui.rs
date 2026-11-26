@@ -2272,9 +2272,18 @@ impl TerminalView {
         {
             let origin_id = origin.and_then(|pane| self.pane_id(pane));
             let mut asked = Vec::new();
+            let mut floats = Vec::new();
             for (id, p) in &mut self.tiled {
                 p.handle_pipe_requests(&ctx, &bindings, origin_id == Some(*id));
                 asked.extend(p.pipe_panes.drain(..).map(|pane| (*id, pane)));
+                floats.append(&mut p.picker_floats);
+            }
+            // As one a function of the window's file asks for: in the
+            // workspace shown, starting where its active pane is.
+            for float in floats {
+                if let Err(error) = self.floating_request(super::floating::Request::Create(float), gl) {
+                    self.show_error("Floating pane action failed", error);
+                }
             }
             for (from, (spawn, focus, session)) in asked {
                 let command = spawn.command.clone();

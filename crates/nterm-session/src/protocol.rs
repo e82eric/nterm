@@ -148,6 +148,14 @@ pub enum PickerStep {
         #[serde(default)]
         params: std::collections::BTreeMap<String, String>,
     },
+    /// A floating pane on the pane's machine: one that runs `command`, in
+    /// `cwd`, or the shell in the pane's folder without them.
+    FloatingPane {
+        #[serde(default)]
+        command: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+    },
     /// A step from a newer version.
     #[serde(other)]
     Unknown,

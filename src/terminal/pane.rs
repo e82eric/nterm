@@ -357,6 +357,9 @@ pub(super) struct TerminalPane {
     search_worker: SnapshotSearchAdapter,
     copy_mode: CopyMode,
     quick_select: Option<ActiveQuickSelect>,
+    /// Floating panes a picker of the daemon's asked for from this pane,
+    /// for the window to make.
+    pub(super) picker_floats: Vec<super::floating::CreateOptions>,
     /// Panes a client of this pane's pipe asked for, for the window to make:
     /// what to start, whether it takes focus, and who to answer.
     #[cfg(any(windows, unix))]
@@ -488,6 +491,7 @@ impl TerminalPane {
             copy_mode: command_blocks::copy_mode(),
             quick_select: None,
             #[cfg(any(windows, unix))]
+            picker_floats: Vec::new(),
             pipe_panes: Vec::new(),
             pages: PageStack::new(),
             picker_font,
@@ -1778,6 +1782,10 @@ impl TerminalPane {
                             "The pane's shell has not started yet".into(),
                         ),
                     }
+                }
+                // The window makes it: the pane has no other panes.
+                PickerStep::FloatingPane { command, cwd } => {
+                    self.picker_floats.push(super::floating::CreateOptions { command, cwd });
                 }
                 PickerStep::Unknown => {}
             }

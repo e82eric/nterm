@@ -157,6 +157,29 @@ fn app(lua: &Lua) -> mlua::Result<mlua::Table<'_>> {
             Ok(())
         })?,
     )?;
+    // A floating pane of the window's, on the pane's machine. A window's answers
+    // with the pane it made; this one is made once the function is over.
+    app.set(
+        "create_floating_pane",
+        lua.create_function(|lua, (_, options): (mlua::Value, Option<mlua::Value>)| {
+            #[derive(Default, Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Options {
+                #[serde(default)]
+                command: Option<String>,
+                #[serde(default)]
+                cwd: Option<String>,
+            }
+            let Options { command, cwd } = match options {
+                Some(options) => lua.from_value(options)?,
+                None => Options::default(),
+            };
+            if [&command, &cwd].into_iter().flatten().any(|given| given.is_empty()) {
+                return Err(mlua::Error::RuntimeError("a pane's command and cwd are not empty".into()));
+            }
+            step(lua, PickerStep::FloatingPane { command: command.map(text).transpose()?, cwd: cwd.map(text).transpose()? })
+        })?,
+    )?;
     // Another picker of this machine, in place of this one. A window's
     // `push_picker` keeps the first under the second; here the first is over.
     for method in ["push_picker", "replace_picker"] {
@@ -964,6 +987,13 @@ mod acting_tests {
                 error("it went wrong", 0)
               elseif item.value == "loop" then
                 while true do end
+              elseif item.value == "float" then
+                app:create_floating_pane({ command = 'yazi "' .. item.text .. '"', cwd = params.cwd })
+                app:create_floating_pane()
+              elseif item.value == "empty" then
+                app:create_floating_pane({ command = "" })
+              elseif item.value == "more" then
+                app:create_floating_pane({ command = "yazi", size = 3 })
               elseif item.value == "long" then
                 app:show_toast("T", "M", 99999999)
               end
@@ -989,6 +1019,16 @@ mod acting_tests {
         let acted = previewer.act("found", "next", None, None).unwrap();
         let with = [("pattern".to_owned(), "found".to_owned())].into_iter().collect();
         assert_eq!(acted.steps, [PickerStep::Picker { name: "Other".into(), params: with }]);
+        let acted = previewer.act("the folder", "float", None, None).unwrap();
+        assert_eq!(
+            acted.steps,
+            [
+                PickerStep::FloatingPane { command: Some("yazi \"the folder\"".into()), cwd: Some(cwd.clone()) },
+                PickerStep::FloatingPane { command: None, cwd: None },
+            ]
+        );
+        assert!(previewer.act("t", "empty", None, None).unwrap_err().contains("are not empty"));
+        assert!(previewer.act("t", "more", None, None).unwrap_err().contains("size"));
         // What only a window has says so, and nothing is done.
         assert!(previewer.act("t", "window", None, None).unwrap_err().contains("app:navigate is not something the daemon has"));
         // Of an action that goes wrong, nothing it asked for is done.
