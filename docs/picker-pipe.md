@@ -101,7 +101,7 @@ Invoke-NtermPicker -DaemonPicker Directories -Parameters @{
 }
 ```
 
-The daemon has one picker of its own, `items`. The rest are the pickers of the
+The daemon has two pickers of its own, `items` and `prompt`. The rest are the pickers of the
 machine's file, `nterm-daemon.lua` (below), and modules that come with nterm
 make the usual ones:
 
@@ -178,6 +178,50 @@ is called `label`. It takes up to 100,000 rows. It has no previews.
 Get-Process | Invoke-NtermPicker -DaemonPicker items -DisplayProperty Name `
     -Parameters @{ label = 'Processes' }
 ```
+
+`prompt` has no rows: it asks for a line of text, as an `Argument` of
+`nterm.lua` does, and the program is given what was typed at Enter, or nothing
+at Escape. `prompt` is shown before the text in place of `>`, `placeholder`
+muted while nothing is typed, and `query` is the text it opens with. What is
+done with the text is the program's, so a picker that first asks what to look
+for is written in the shell: ask, then open the picker of the results with
+what was typed.
+
+```powershell
+# Read-NtermPrompt is Invoke-NtermPicker -DaemonPicker prompt.
+Set-PSReadLineKeyHandler -Chord Ctrl+g -ScriptBlock {
+    $pattern = ''
+    while ($true) {
+        $pattern = Read-NtermPrompt -Prompt 'Grep:' -Query $pattern
+        if (-not $pattern) { return }
+        $match = Invoke-NtermPicker -DaemonPicker Ripgrep -Parameters @{ pattern = $pattern; cwd = $PWD.Path }
+        # Escape on the matches comes back to the prompt, as it was.
+        if ($null -ne $match) { break }
+    }
+    [Microsoft.PowerShell.PSConsoleReadLine]::Insert([string]$match)
+}
+```
+
+`Set-NtermLineFromRipgrep -DaemonPicker Ripgrep -Prompt 'Grep:'` is that, with
+the match put on the line as a command opening it in an editor. In bash:
+
+```bash
+__npick_grep() {
+  local pattern match
+  while pattern=$(npick --daemon -q "$pattern" prompt prompt=Grep:) && [[ -n $pattern ]]; do
+    if match=$(npick --daemon Ripgrep pattern="$pattern"); then
+      READLINE_LINE="${READLINE_LINE:0:READLINE_POINT}$match${READLINE_LINE:READLINE_POINT}"
+      READLINE_POINT=$((READLINE_POINT + ${#match}))
+      return
+    fi
+  done
+}
+[[ -n $NTERM_DAEMON ]] && bind -x '"\C-g": __npick_grep'
+```
+
+The prompt and the picker after it are two requests, one closing before the
+next opens. A window from before `prompt` shows it as a picker that goes on
+waiting for rows it is never sent, which Escape closes.
 
 `completions.powershell()`, from `nterm.completions`, is a picker of what is
 piped in that has a preview: `Complete-NtermLine -DaemonPicker Completions`
@@ -344,8 +388,8 @@ Not yet: previews of types
 other than `Dynamic` and `items` that is a
 function are refused. A picker that cannot be one is refused
 when it is opened, saying why, and the file's other pickers still open. The
-name `items` is the daemon's own and cannot be given to a picker of the
-file.
+names `items` and `prompt` are the daemon's own and cannot be given to a
+picker of the file.
 
 ## npick
 
@@ -480,7 +524,7 @@ Then add this to your PowerShell `$PROFILE`, replacing the path:
 
 What each key does is in the NTerm PowerShell module (`powershell\NTerm`):
 `Add-NtermPickedPath`, `Set-NtermLocationFromPicker`, `Set-NtermLineFromHistory`,
-`Set-NtermLineFromRipgrep`, `Complete-NtermLine` and `Enable-NtermShellIntegration`,
+`Set-NtermLineFromRipgrep`, `Read-NtermPrompt`, `Complete-NtermLine` and `Enable-NtermShellIntegration`,
 with `Invoke-NtermPicker`. The example only says which key opens which picker,
 so a profile can copy it and change those. build.ps1 installs the module as
 `share\nterm\powershell\NTerm`, beside the Lua modules, and the session daemon

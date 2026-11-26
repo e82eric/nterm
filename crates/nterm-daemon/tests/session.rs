@@ -1795,6 +1795,56 @@ fn a_picker_of_rows_its_program_gives_and_what_the_program_is_told_of_one() {
 }
 
 #[test]
+fn a_picker_that_asks_for_text_gives_its_program_what_was_typed() {
+    use nterm_session::protocol::PickerPrompt;
+    let session = session("pick-prompt");
+    let _pickers = with_pickers(&session);
+    let mut ui = Ui::connect(&session);
+    let pane = ui.shell();
+
+    // The UI is told it is one, what to show with it, and what it opens with.
+    let params = serde_json::json!({
+        "prompt": " Grep: ", "placeholder": "<pattern>", "query": "fn", "position": "cursor",
+    });
+    let asker = Asker::ask(&session, pane, "prompt", params);
+    let opened = ui.control(|c| matches!(c, Control::PickerOpen { .. }));
+    let Control::PickerOpen { picker, query, preview, at_cursor, prompt, keys, .. } = opened else { unreachable!() };
+    let asks = PickerPrompt { prompt: Some("Grep:".into()), placeholder: "<pattern>".into() };
+    assert_eq!(prompt, Some(asks));
+    assert_eq!((query.as_str(), preview, at_cursor, keys.len()), ("fn", None, true, 0));
+    assert_eq!(asker.told()["type"], "opened");
+
+    // The program is given what was typed, as it is given a row.
+    ui.send(Control::PickerSubmit { picker, text: "fn \"main\" ".into() });
+    let (status, result) = asker.result();
+    assert_eq!(status, "accepted");
+    assert_eq!(result["query"], "fn \"main\" ");
+    let chosen = &result["selected"][0];
+    assert_eq!((&chosen["text"], &chosen["value"]), (&"fn \"main\" ".into(), &"fn \"main\" ".into()));
+    assert!(matches!(asker.told()["type"].as_str(), Some("closed" | "lost")));
+
+    // With nothing said of it, it shows nothing of its own; closed, nothing
+    // was typed.
+    let (asker, picker) = ui.picker(&session, pane, "prompt", serde_json::json!({}));
+    ui.send(Control::PickerClose { picker, refused: None });
+    assert_eq!(asker.result().0, "cancelled");
+
+    // Text is nothing to a picker of rows, which goes on.
+    let (asker, picker) = ui.picker(&session, pane, "items", serde_json::json!({}));
+    ui.send(Control::PickerSubmit { picker, text: "typed".into() });
+    ui.send(Control::PickerClose { picker, refused: None });
+    assert_eq!(asker.result().0, "cancelled");
+
+    // It is a program's to ask for: a UI has its own.
+    ui.send(Control::PickerAsk { ask: 5, pane, picker: "prompt".into(), params: Default::default() });
+    let refused = ui.control(|c| matches!(c, Control::PickerRefused { .. }));
+    let Control::PickerRefused { ask, message } = refused else { unreachable!() };
+    assert_eq!(ask, 5);
+    assert!(message.contains("for a program"), "{message}");
+    ui.shutdown();
+}
+
+#[test]
 fn a_picker_of_the_machines_file_takes_the_rows_its_program_gives_and_shows_what_it_said_of_them() {
     let session = session("pick-completions");
     let folder = Tree(std::env::temp_dir().join(format!("nterm-pickers-{session}")));

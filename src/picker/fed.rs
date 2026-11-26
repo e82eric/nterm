@@ -2,6 +2,9 @@
 //! daemon lists and searches where the program is, which may be another
 //! machine; this page draws the rows it is sent and says what is typed and
 //! which row is chosen. It reads no file and runs nothing here.
+//!
+//! One the daemon opens as a prompt has no rows: it draws a line to type
+//! in, and says what was typed.
 use super::{Action, config, font};
 use crate::session::Shown;
 use nfm_egui::fed::Rows;
@@ -15,9 +18,17 @@ pub(crate) struct Accept {
     pub(crate) params: std::collections::BTreeMap<String, String>,
 }
 
+/// What the page draws.
+enum View {
+    /// The rows the daemon finds for what is typed.
+    Rows(nfm_egui::Picker<Rows>),
+    /// A line to type in, of a picker that asks for text.
+    Text(nfm_egui::Prompt),
+}
+
 pub(crate) struct Fed {
     context: egui::Context,
-    shared: nfm_egui::Picker<Rows>,
+    shared: View,
     shown: Arc<Shown>,
     /// What is done with the row chosen, of a picker the pane asked for.
     accept: Option<Accept>,
@@ -39,6 +50,27 @@ impl Fed {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let label = shown.label.to_uppercase();
+        if let Some(asks) = &shown.prompt {
+            let defaults = nfm_egui::PromptConfig::default();
+            let shared = nfm_egui::Prompt::new(
+                ("nterm-fed-prompt", id),
+                nfm_egui::PromptConfig {
+                    prompt: asks.prompt.clone().unwrap_or(defaults.prompt),
+                    placeholder: asks.placeholder.clone(),
+                    initial_text: shown.query.chars().take(4096).collect(),
+                },
+            );
+            return Self {
+                context: ctx,
+                shared: View::Text(shared),
+                shown,
+                accept: None,
+                label,
+                anchor_bounds: None,
+                cursor_row: None,
+                typography: font::Typography::default(),
+            };
+        }
         let asked = shown.clone();
         let (shared, feed) = nfm_egui::Picker::new_fed(
             ("nterm-fed-picker", id),
@@ -87,7 +119,7 @@ impl Fed {
         shown.feed(feed);
         Self {
             context: ctx,
-            shared,
+            shared: View::Rows(shared),
             shown,
             accept: None,
             label,
@@ -109,7 +141,10 @@ impl Fed {
     }
     #[cfg(test)]
     pub(crate) fn query(&self) -> &str {
-        self.shared.query()
+        match &self.shared {
+            View::Rows(picker) => picker.query(),
+            View::Text(prompt) => prompt.text(),
+        }
     }
     pub(crate) fn surrender_focus(&self) {
         self.context.memory_mut(|memory| {
@@ -121,7 +156,8 @@ impl Fed {
     }
     /// Draw the picker and report what the user did. Escape closes it with
     /// nothing chosen; Enter tells the daemon which row, and the daemon
-    /// gives the program what the row is.
+    /// gives the program what the row is. In one that asks for text, Enter
+    /// tells the daemon what was typed.
     pub(crate) fn show_scoped(
         &mut self,
         ctx: &egui::Context,
@@ -153,7 +189,22 @@ impl Fed {
             self.typography.row_height,
             pane,
         );
-        match self.shared.show(ctx, placement, &appearance, !interactive).event {
+        let picker = match &mut self.shared {
+            View::Rows(picker) => picker,
+            View::Text(prompt) => {
+                return match prompt.show(ctx, placement, &appearance, !interactive).event {
+                    Some(nfm_egui::PromptEvent::Cancelled) => {
+                        self.shown.close(None);
+                        Some(Action::Cancel)
+                    }
+                    Some(nfm_egui::PromptEvent::Submitted(text)) => {
+                        self.shown.submit(text).then_some(Action::Close)
+                    }
+                    None => None,
+                };
+            }
+        };
+        match picker.show(ctx, placement, &appearance, !interactive).event {
             Some(nfm_egui::PickerEvent::Cancelled) => {
                 self.shown.close(None);
                 Some(Action::Cancel)
@@ -413,6 +464,43 @@ mod tests {
     }
     fn told(told: &mpsc::Receiver<Control>) -> Vec<Control> {
         told.try_iter().collect()
+    }
+
+    /// A picker that asks for text, opening with `query`.
+    fn asking(query: &str) -> (Arc<Shown>, mpsc::Receiver<Control>) {
+        let (mut shown, daemon) = shown(query);
+        Arc::get_mut(&mut shown).unwrap().prompt = Some(nterm_session::protocol::PickerPrompt {
+            prompt: Some("Grep:".into()),
+            placeholder: "<pattern>".into(),
+        });
+        (shown, daemon)
+    }
+
+    #[test]
+    fn a_picker_that_asks_for_text_tells_the_daemon_what_was_typed() {
+        let ctx = egui::Context::default();
+        let (shown, daemon) = asking("");
+        let mut fed = Fed::start(ctx.clone(), shown.clone());
+        frame(&ctx, &mut fed, vec![]);
+        frame(&ctx, &mut fed, vec![]);
+        // It has no rows to ask for.
+        assert_eq!(told(&daemon), []);
+        let typed = vec![egui::Event::Text("fn main".into()), key(egui::Key::Enter)];
+        assert!(matches!(frame(&ctx, &mut fed, typed), Some(Action::Close)));
+        assert_eq!(told(&daemon), [Control::PickerSubmit { picker: 7, text: "fn main".into() }]);
+        // The page going says nothing more.
+        drop(fed);
+        assert_eq!(told(&daemon), []);
+
+        // It opens with the text it was given, and Escape closes it.
+        let (shown, daemon) = asking("fn");
+        let mut fed = Fed::start(ctx.clone(), shown.clone());
+        assert_eq!(fed.query(), "fn");
+        frame(&ctx, &mut fed, vec![]);
+        frame(&ctx, &mut fed, vec![]);
+        let action = frame(&ctx, &mut fed, vec![key(egui::Key::Escape)]);
+        assert!(matches!(action, Some(Action::Cancel)));
+        assert_eq!(told(&daemon), [Control::PickerClose { picker: 7, refused: None }]);
     }
 
     #[test]

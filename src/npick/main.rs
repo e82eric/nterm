@@ -47,10 +47,12 @@ arguments.
 
 With --daemon the session daemon that runs this shell runs the picker:
 NAME is one of the pickers of the nterm-daemon.lua of this machine, or
-items, whose rows are stdin's lines (with --stdin). It lists and searches
-here, and the window only shows it, so it works the same in a window on
-another machine. KEY=VALUE are the picker's parameters; cwd is this
-directory unless one is given.
+items, whose rows are stdin's lines (with --stdin), or prompt, which has
+no rows: it asks for a line of text and prints what is typed (prompt=TEXT
+is shown before it, placeholder=TEXT while there is none). It lists and
+searches here, and the window only shows it, so it works the same in a
+window on another machine. KEY=VALUE are the picker's parameters; cwd is
+this directory unless one is given.
 
 Options:
   -q, --query TEXT       initial query

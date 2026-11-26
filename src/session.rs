@@ -1133,6 +1133,8 @@ pub(crate) struct Shown {
     pub(crate) asked: Option<u64>,
     /// The keys the picker's own machine does something for.
     pub(crate) keys: Vec<nterm_session::protocol::PickerBinding>,
+    /// With this it has no rows: it asks for a line of text, shown so.
+    pub(crate) prompt: Option<nterm_session::protocol::PickerPrompt>,
     state: Mutex<Showing>,
 }
 
@@ -1202,6 +1204,7 @@ impl Shown {
             at_cursor: false,
             asked: None,
             keys: Vec::new(),
+            prompt: None,
             state: Mutex::default(),
         }
     }
@@ -1312,6 +1315,17 @@ impl Shown {
         state.awaiting = self.asked.is_some();
         drop(state);
         (self.tell)(Control::PickerAccept { picker: self.picker, serial, row: row as u64 });
+        true
+    }
+
+    /// `text` was typed and entered, in a picker that asks for text: the
+    /// daemon is told it, and gives it to the program. False when the
+    /// picker is over already.
+    pub(crate) fn submit(&self, text: String) -> bool {
+        if std::mem::replace(&mut self.state.lock().unwrap().over, true) {
+            return false;
+        }
+        (self.tell)(Control::PickerSubmit { picker: self.picker, text });
         true
     }
 
@@ -1462,7 +1476,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             // it to be shown. The daemon finds the rows, where the program
             // is; only what it sends is drawn here, so this is the same for
             // a daemon on another machine.
-            Frame::Control(Control::PickerOpen { picker, pane, label, query, preview, at_cursor, ask, keys }) => match pane.and_then(|pane| daemon.pane(pane)) {
+            Frame::Control(Control::PickerOpen { picker, pane, label, query, preview, at_cursor, ask, keys, prompt }) => match pane.and_then(|pane| daemon.pane(pane)) {
                 Some(link) => {
                     let (to, woken) = (daemon.clone(), link.clone());
                     let tell = move |control: Control| {
@@ -1471,7 +1485,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                         // asked for itself.
                         let ends = match control {
                             Control::PickerAccept { .. } => ask.is_none(),
-                            Control::PickerClose { .. } => true,
+                            Control::PickerClose { .. } | Control::PickerSubmit { .. } => true,
                             _ => false,
                         };
                         if ends {
@@ -1480,7 +1494,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                         to.control(control);
                     };
                     let shown = Shown::new(picker, label, query, tell, move || woken.wake_pane());
-                    let shown = Arc::new(Shown { preview, at_cursor, asked: ask, keys, ..shown });
+                    let shown = Arc::new(Shown { preview, at_cursor, asked: ask, keys, prompt, ..shown });
                     if let Some(ask) = ask {
                         daemon.asks.lock().unwrap().remove(&ask);
                     }

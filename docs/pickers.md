@@ -435,7 +435,8 @@ shown muted while nothing is typed. Of the options every picker takes, it uses
 `position`, `scope` and `initial_query`. The prompt stays open after Enter, so the
 action either shows a page on top with `app:push_picker` or closes it with
 `app:close_picker()`. The sample `Grep` picker asks for text and pushes
-`Ripgrep` with it as `pattern`.
+`Ripgrep` with it as `pattern`. A shell can ask for text the same way and do
+what it likes with it: see `prompt` in [picker-pipe.md](picker-pipe.md).
 
 `Daemon` is one of the pickers of that machine's `nterm-daemon.lua`, named by
 `picker`, such as `Files`, `Directories`, `History` and `Ripgrep` made with the

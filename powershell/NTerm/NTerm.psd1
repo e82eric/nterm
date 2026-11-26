@@ -12,6 +12,7 @@
         'Add-NtermPickedPath'
         'Set-NtermLocationFromPicker'
         'Set-NtermLineFromHistory'
+        'Read-NtermPrompt'
         'Set-NtermLineFromRipgrep'
         'Complete-NtermLine'
     )

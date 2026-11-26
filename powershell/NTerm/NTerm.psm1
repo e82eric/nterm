@@ -108,6 +108,36 @@ function Set-NtermLineFromHistory {
     }
 }
 
+function Read-NtermPrompt {
+    <#
+    .SYNOPSIS
+    Asks for a line of text in a prompt over the pane, and returns it.
+    .DESCRIPTION
+    The session daemon's own picker `prompt`: it has no rows, and what is
+    typed is what is returned at Enter. Nothing is returned at Escape. What
+    is done with the text is the caller's: open a picker with it, say.
+    .EXAMPLE
+    $pattern = Read-NtermPrompt -Prompt 'Grep:' -Placeholder '<pattern>'
+    #>
+    [CmdletBinding()]
+    param(
+        # Shown before the text.
+        [string] $Prompt,
+        # Shown muted while nothing is typed.
+        [string] $Placeholder,
+        # The text it opens with.
+        [string] $Query,
+        # At the pane's cursor, and not in the middle of the pane.
+        [switch] $AtCursor
+    )
+    $parameters = @{}
+    if ($Prompt) { $parameters.prompt = $Prompt }
+    if ($Placeholder) { $parameters.placeholder = $Placeholder }
+    if ($Query) { $parameters.query = $Query }
+    if ($AtCursor) { $parameters.position = 'cursor' }
+    Invoke-NtermPicker -DaemonPicker prompt -Parameters $parameters
+}
+
 function Set-NtermLineFromRipgrep {
     <#
     .SYNOPSIS
@@ -116,19 +146,37 @@ function Set-NtermLineFromRipgrep {
     .DESCRIPTION
     The picker is opened with the line as `pattern`. Its rows are ripgrep's
     --vimgrep ones: PATH:LINE:COLUMN:TEXT.
+
+    With -Prompt what to search for is asked for instead, in a prompt that
+    opens with what is on the line. Escape on the matches comes back to the
+    prompt, to change what was asked; Escape there ends it.
     #>
     [CmdletBinding(DefaultParameterSetName = 'Daemon')]
     param(
         [Parameter(Mandatory, ParameterSetName = 'Daemon')][string] $DaemonPicker,
         [Parameter(Mandatory, ParameterSetName = 'Window')][string] $Picker,
         # Run as: EDITOR +LINE 'PATH'.
-        [string] $Editor = 'nvim'
+        [string] $Editor = 'nvim',
+        # Ask what to search for, with this before the text: 'Grep:', say.
+        [string] $Prompt
     )
     $line = ''; $cursor = 0
     [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
-    if ([string]::IsNullOrWhiteSpace($line)) { return }
-    $result = Invoke-NtermChosenPicker -Picker $Picker -DaemonPicker $DaemonPicker `
-        -Parameters @{ pattern = $line; cwd = $PWD.Path }
+    $result = $null
+    if ($Prompt) {
+        $pattern = $line
+        while ($null -eq $result) {
+            $pattern = Read-NtermPrompt -Prompt $Prompt -Query $pattern `
+                -Placeholder '<pattern>  Search the files here'
+            if ([string]::IsNullOrWhiteSpace($pattern)) { return }
+            $result = Invoke-NtermChosenPicker -Picker $Picker -DaemonPicker $DaemonPicker `
+                -Parameters @{ pattern = [string]$pattern; cwd = $PWD.Path }
+        }
+    } else {
+        if ([string]::IsNullOrWhiteSpace($line)) { return }
+        $result = Invoke-NtermChosenPicker -Picker $Picker -DaemonPicker $DaemonPicker `
+            -Parameters @{ pattern = $line; cwd = $PWD.Path }
+    }
     if ($null -eq $result) { return }
     $match = [regex]::Match([string]$result, '^(.+?):(\d+):\d+:')
     if (-not $match.Success) { return }

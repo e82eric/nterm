@@ -153,6 +153,18 @@ pub enum PickerStep {
     Unknown,
 }
 
+/// What a picker that asks for a line of text shows, in place of rows: see
+/// `Control::PickerOpen`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PickerPrompt {
+    /// Shown before the text. Without one the UI shows its own mark.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// Shown muted while nothing is typed.
+    #[serde(default)]
+    pub placeholder: String,
+}
+
 /// One row a picker shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PickerRow {
@@ -255,6 +267,11 @@ pub enum Control {
         #[serde(default)]
         refused: Option<String>,
     },
+    /// From a UI: `text` was typed and entered in a picker that asks for a
+    /// line of text, one opened with `prompt`. The picker is over, and its
+    /// program is given the text. Nothing is done with it for a picker of
+    /// rows.
+    PickerSubmit { picker: u32, text: String },
     /// From a UI: run the picker named `picker` over `pane`, which the UI
     /// shows, for the UI itself and not for a program: as when its user
     /// asks for one with a key. `ask` is the UI's own number for this, said
@@ -358,6 +375,12 @@ pub enum Control {
         /// The UI's number for it, when the UI asked with `PickerAsk`.
         #[serde(default)]
         ask: Option<u64>,
+        /// With this the picker has no rows: it asks for a line of text,
+        /// which opens as `query`, and the UI ends it with `PickerSubmit`
+        /// or `PickerClose`. A UI from before it takes it for a picker of
+        /// rows, and is sent none.
+        #[serde(default)]
+        prompt: Option<PickerPrompt>,
     },
     /// To a UI: the picker it asked for with `ask` is not run, and why.
     PickerRefused { ask: u64, message: String },
@@ -670,6 +693,7 @@ mod tests {
         round_trip(Frame::File { request: 3, extension: "png".into(), bytes: vec![137, 80, 0, 255] });
         round_trip(Frame::File { request: 4, extension: String::new(), bytes: vec![] });
         round_trip(Control::FileKept { request: 3, path: r"C:\a\b.png".into() }.into());
+        round_trip(Control::PickerSubmit { picker: 4, text: "fn \"main\"".into() }.into());
         round_trip(
             Control::Hello { protocol: PROTOCOL_VERSION, ghostty: "abc".into(), snapshot: 1 }.into(),
         );

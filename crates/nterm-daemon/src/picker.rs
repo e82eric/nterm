@@ -15,6 +15,8 @@
 //!   answered `{"type":"ack","request_id":ID,"sequence":N}`;
 //!   `{"type":"end_items","request_id":ID}` says there are no more, and is
 //!   answered `{"type":"input_complete","request_id":ID}`;
+//!   a picker `prompt` has no rows and takes none: it asks for a line of
+//!   text, and what is typed is what is chosen;
 //! - `{"type":"cancel"}`, or leaving, ends it;
 //! - `{"type":"result","request_id":ID,"status":...}` is how it ended:
 //!   `accepted` with `selected` and `query`, `cancelled`, or `error` with
@@ -40,7 +42,7 @@ use nfm_search_core::{
         ItemsSource, PublishingStreamingItemStoreWithPayload, SearchPlan, StreamingItemSnapshotWithPayload,
     },
 };
-use nterm_session::protocol::{Control, Frame, PaneId, PickerBinding, PickerRow, PickerStep, PreviewKind};
+use nterm_session::protocol::{Control, Frame, PaneId, PickerBinding, PickerPrompt, PickerRow, PickerStep, PreviewKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -67,6 +69,9 @@ const MAX_REQUEST: usize = 1 << 20;
 const MOST_GIVEN: usize = 100_000;
 /// The most characters of the name a program gives a picker of its rows.
 const MOST_LABEL: usize = 64;
+/// The most characters of what a program has a picker that asks for text
+/// open with, and show while nothing is typed.
+const MOST_TYPED: usize = 4096;
 /// The most lines a picker reads of a file or of what a command prints.
 const MOST_LINES: usize = 1_000_000;
 
@@ -163,6 +168,9 @@ enum Lists {
     Fixed(Vec<crate::configured::Item>),
     /// What the program that asked gives, as `items`.
     Given,
+    /// Nothing: the picker asks for a line of text, and what is typed is
+    /// what is chosen.
+    Typed(PickerPrompt),
 }
 
 
@@ -266,19 +274,34 @@ pub(crate) fn in_home(path: PathBuf) -> Result<PathBuf, String> {
     Ok(if rest.is_empty() { home } else { home.join(rest) })
 }
 
-/// The one picker the daemon has of its own, `items`: what the program
-/// that asked gives after it, called `label`. It starts with `query`, and is
-/// shown at the pane's cursor when `position` is `cursor`. Any other is the
-/// machine's file's to say: see `configured`.
+/// The pickers the daemon has of its own. `items` is what the program that
+/// asked gives after it, called `label`. `prompt` has no rows: it asks for a
+/// line of text, with `prompt` before it and `placeholder` while there is
+/// none, and the program is given what is typed. Each starts with `query`,
+/// and is shown at the pane's cursor when `position` is `cursor`. Any other
+/// is the machine's file's to say: see `configured`.
 fn define(name: &str, params: &BTreeMap<String, String>) -> Result<Definition, String> {
-    if name != "items" {
-        return Err(format!("no picker named {name}"));
-    }
-    let given = params.get("label").map(|label| label.trim()).filter(|label| !label.is_empty());
+    let given = |name: &str| params.get(name).map(|text| text.trim()).filter(|text| !text.is_empty());
+    // One line, whatever is in it.
+    let line = |text: &str, most: usize| -> String {
+        text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(most).collect()
+    };
+    let query = params.get("query").cloned().unwrap_or_default();
+    let (label, lists, query) = match name {
+        "items" => (given("label").unwrap_or("Items").chars().take(MOST_LABEL).collect(), Lists::Given, query),
+        "prompt" => {
+            let asks = PickerPrompt {
+                prompt: given("prompt").map(|prompt| line(prompt, MOST_LABEL)),
+                placeholder: line(given("placeholder").unwrap_or_default(), MOST_TYPED),
+            };
+            ("Prompt".to_owned(), Lists::Typed(asks), line(&query, MOST_TYPED))
+        }
+        _ => return Err(format!("no picker named {name}")),
+    };
     Ok(Definition {
-        label: given.unwrap_or("Items").chars().take(MOST_LABEL).collect(),
-        lists: Lists::Given,
-        query: params.get("query").cloned().unwrap_or_default(),
+        label,
+        lists,
+        query,
         sort: SearchSortMode::Score,
         preview: None,
         at_cursor: params.get("position").is_some_and(|position| position == "cursor"),
@@ -321,7 +344,7 @@ fn search_of_folders(roots: &[String], depth: i32) -> Result<Definition, String>
 
 /// The names of the pickers the daemon has of its own. The file of the
 /// machine's pickers has none of these names: see `configured`.
-pub(crate) const BUILT_IN: [&str; 1] = ["items"];
+pub(crate) const BUILT_IN: [&str; 2] = ["items", "prompt"];
 
 /// What is given for `{name}`, where `text` is that and no more.
 fn given<'a>(text: &'a str, params: &'a BTreeMap<String, String>) -> Result<&'a str, String> {
@@ -755,6 +778,24 @@ struct Picker {
     ui_outbox: Outbox,
     /// Who asked for it, and is told how it ended.
     asker: Asker,
+    body: Body,
+}
+/// What a picker is of.
+enum Body {
+    /// Rows, which are listed and searched, and one of them chosen.
+    Rows(Arc<Listing>),
+    /// A line of text, which is asked for: nothing is listed, and what is
+    /// typed is what is chosen.
+    Text,
+}
+/// The rows of a picker that has them: what lists them, how they are
+/// searched, and what shows for one.
+struct Listing {
+    /// The picker's number, and the way to the UI that shows it.
+    number: u32,
+    ui_outbox: Outbox,
+    /// The pickers under way, of which its own is one: its thread ends it.
+    open: std::sync::Weak<Mutex<HashMap<u32, Arc<Picker>>>>,
     source: Source,
     sort: SearchSortMode,
     /// The way to the thread that reads previews, once one was asked for.
@@ -765,8 +806,6 @@ struct Picker {
     /// being found for one before it is stopped. The most there is once
     /// the picker has ended.
     wanted: Arc<AtomicU64>,
-    /// The pickers under way, of which this is one: its own thread ends it.
-    open: std::sync::Weak<Mutex<HashMap<u32, Arc<Picker>>>>,
     state: Mutex<State>,
 }
 #[derive(Default)]
@@ -992,6 +1031,7 @@ impl Pickers {
                 command.command.working_directory.as_deref().unwrap_or(Path::new(".")).display()
             ),
             Lists::Given => "of what its program gives".to_owned(),
+            Lists::Typed(_) => "of no rows, asking for text".to_owned(),
             Lists::Fixed(rows) => format!("of {} rows", rows.len()),
         };
         let over = pane.map(|pane| format!("pane {pane}")).unwrap_or_else(|| "no pane".to_owned());
@@ -999,141 +1039,151 @@ impl Pickers {
         // What reads a file or runs a command, begun once the picker is one
         // of those open: it may fail at once, and that ends the picker.
         let mut begin: Option<Box<dyn FnOnce()>> = None;
-        let source = match definition.lists {
-            Lists::Walk(scan) => {
-                let store = Arc::new(FileSystemSearchStore::new_append_only());
-                let scan = start_scan(scan, store.clone());
-                Source::Walk { store, scan }
-            }
-            Lists::File(options) => {
-                let (source, sink, control) = self.read(number);
-                begin = Some(Box::new(move || {
-                    let failed = control.failed.clone();
-                    if let Err(message) = file::start(options, sink, control) {
-                        failed(&message);
-                    }
-                }));
-                source
-            }
-            Lists::Command(command) => {
-                let (source, sink, control) = self.read(number);
-                begin = Some(Box::new(move || {
-                    let failed = control.failed.clone();
-                    if let Err(message) = command::start(command, sink, control) {
-                        failed(&message);
-                    }
-                }));
-                source
-            }
-            Lists::Table { command, names, delimiter } => {
-                use nfm_picker_sources::structured::{StructuredSchema, StructuredStreamingStore};
-                let store: Arc<SnapshotStore<Table>> = Arc::new(SnapshotStore::new());
-                let cancelled = Arc::new(AtomicBool::new(false));
-                let whole = StreamValues::default();
-                let (open, to, stop, lines) = (self.open.clone(), store.clone(), cancelled.clone(), whole.clone());
-                begin = Some(Box::new(move || {
-                    let read = move || {
-                        // The names were looked at when the picker was defined.
-                        let Ok(schema) = StructuredSchema::new(names.clone()) else { return };
-                        let mut rows = StructuredStreamingStore::new(schema);
-                        // A line is a row: its columns, and the line as it
-                        // was printed, which is what the row is.
-                        let add = |rows: &mut StructuredStreamingStore, line: &[u8]| {
-                            let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line)).into_owned();
-                            if line.is_empty() || rows.len() >= MOST_LINES {
-                                return;
-                            }
-                            let mut fields: Vec<&str> = line.splitn(names.len(), delimiter.as_str()).collect();
-                            fields.resize(names.len(), "");
-                            if rows.add_record(&csv::StringRecord::from(fields)).is_ok() {
-                                lines.lock().unwrap().insert(rows.len() - 1, line);
-                            }
-                        };
-                        let mut pending = Vec::new();
-                        let output = nfm_preview_command::run_streaming(
-                            &command.command,
-                            || stop.load(Ordering::Acquire),
-                            |stream, bytes| {
-                                if stream != nfm_preview_command::Stream::Stdout {
-                                    return true;
-                                }
-                                pending.extend_from_slice(bytes);
-                                let mut start = 0;
-                                while let Some(end) = pending[start..].iter().position(|&byte| byte == b'\n') {
-                                    add(&mut rows, &pending[start..start + end]);
-                                    start += end + 1;
-                                }
-                                pending.drain(..start);
-                                if start > 0 {
-                                    to.publish(rows.snapshot());
-                                }
-                                rows.len() < MOST_LINES
-                            },
-                        );
-                        let stopped = stop.load(Ordering::Acquire);
-                        if !stopped {
-                            add(&mut rows, &std::mem::take(&mut pending));
-                        }
-                        to.publish(rows.snapshot());
-                        to.complete();
-                        let failed = match output {
-                            _ if stopped || rows.len() >= MOST_LINES => None,
-                            Ok(output) if output.status.code().is_some_and(|code| command.success_exit_codes.contains(&code)) => None,
-                            Ok(output) => Some(format!(
-                                "{} ended with {}: {}",
-                                command.command.program.display(),
-                                output.status,
-                                String::from_utf8_lossy(&output.stderr).trim()
-                            )),
-                            Err(message) => Some(message),
-                        };
-                        if let Some(message) = failed {
-                            log(format_args!("picker {number}: what it lists was not read: {message}"));
-                            // As of lines: with rows it goes on with those.
-                            if rows.len() == 0 {
-                                end(&open, number, Outcome::Error { code: "source_failed", message }, true);
-                            }
-                        }
-                    };
-                    let _ = std::thread::Builder::new().name(format!("picker {number} table")).spawn(read);
-                }));
-                Source::Table { store, cancelled, whole }
-            }
-            Lists::Fixed(items) => {
-                let store = Arc::new(SnapshotStore::new_append_only());
-                let mut adding = PublishingStreamingItemStoreWithPayload::new(store.clone());
-                let mut rows = Vec::with_capacity(items.len());
-                for item in items {
-                    // A row is one line, whatever is in what it shows.
-                    let shows: String =
-                        item.text.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect();
-                    adding.add_item(shows.as_bytes(), ());
-                    rows.push((rows.len().to_string(), Value::String(item.value), None));
+        let mut prompt = None;
+        let source = 'listed: {
+            Some(match definition.lists {
+                // Nothing is listed.
+                Lists::Typed(asks) => {
+                    prompt = Some(asks);
+                    break 'listed None;
                 }
-                adding.publish();
-                adding.complete();
-                Source::Given { store, given: Mutex::new(Given { adding: None, rows }) }
-            }
-            Lists::Given => {
-                let store = Arc::new(SnapshotStore::new_append_only());
-                let adding = Some(PublishingStreamingItemStoreWithPayload::new(store.clone()));
-                Source::Given { store, given: Mutex::new(Given { adding, rows: Vec::new() }) }
-            }
+                Lists::Walk(scan) => {
+                    let store = Arc::new(FileSystemSearchStore::new_append_only());
+                    let scan = start_scan(scan, store.clone());
+                    Source::Walk { store, scan }
+                }
+                Lists::File(options) => {
+                    let (source, sink, control) = self.read(number);
+                    begin = Some(Box::new(move || {
+                        let failed = control.failed.clone();
+                        if let Err(message) = file::start(options, sink, control) {
+                            failed(&message);
+                        }
+                    }));
+                    source
+                }
+                Lists::Command(command) => {
+                    let (source, sink, control) = self.read(number);
+                    begin = Some(Box::new(move || {
+                        let failed = control.failed.clone();
+                        if let Err(message) = command::start(command, sink, control) {
+                            failed(&message);
+                        }
+                    }));
+                    source
+                }
+                Lists::Table { command, names, delimiter } => {
+                    use nfm_picker_sources::structured::{StructuredSchema, StructuredStreamingStore};
+                    let store: Arc<SnapshotStore<Table>> = Arc::new(SnapshotStore::new());
+                    let cancelled = Arc::new(AtomicBool::new(false));
+                    let whole = StreamValues::default();
+                    let (open, to, stop, lines) = (self.open.clone(), store.clone(), cancelled.clone(), whole.clone());
+                    begin = Some(Box::new(move || {
+                        let read = move || {
+                            // The names were looked at when the picker was defined.
+                            let Ok(schema) = StructuredSchema::new(names.clone()) else { return };
+                            let mut rows = StructuredStreamingStore::new(schema);
+                            // A line is a row: its columns, and the line as it
+                            // was printed, which is what the row is.
+                            let add = |rows: &mut StructuredStreamingStore, line: &[u8]| {
+                                let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line)).into_owned();
+                                if line.is_empty() || rows.len() >= MOST_LINES {
+                                    return;
+                                }
+                                let mut fields: Vec<&str> = line.splitn(names.len(), delimiter.as_str()).collect();
+                                fields.resize(names.len(), "");
+                                if rows.add_record(&csv::StringRecord::from(fields)).is_ok() {
+                                    lines.lock().unwrap().insert(rows.len() - 1, line);
+                                }
+                            };
+                            let mut pending = Vec::new();
+                            let output = nfm_preview_command::run_streaming(
+                                &command.command,
+                                || stop.load(Ordering::Acquire),
+                                |stream, bytes| {
+                                    if stream != nfm_preview_command::Stream::Stdout {
+                                        return true;
+                                    }
+                                    pending.extend_from_slice(bytes);
+                                    let mut start = 0;
+                                    while let Some(end) = pending[start..].iter().position(|&byte| byte == b'\n') {
+                                        add(&mut rows, &pending[start..start + end]);
+                                        start += end + 1;
+                                    }
+                                    pending.drain(..start);
+                                    if start > 0 {
+                                        to.publish(rows.snapshot());
+                                    }
+                                    rows.len() < MOST_LINES
+                                },
+                            );
+                            let stopped = stop.load(Ordering::Acquire);
+                            if !stopped {
+                                add(&mut rows, &std::mem::take(&mut pending));
+                            }
+                            to.publish(rows.snapshot());
+                            to.complete();
+                            let failed = match output {
+                                _ if stopped || rows.len() >= MOST_LINES => None,
+                                Ok(output) if output.status.code().is_some_and(|code| command.success_exit_codes.contains(&code)) => None,
+                                Ok(output) => Some(format!(
+                                    "{} ended with {}: {}",
+                                    command.command.program.display(),
+                                    output.status,
+                                    String::from_utf8_lossy(&output.stderr).trim()
+                                )),
+                                Err(message) => Some(message),
+                            };
+                            if let Some(message) = failed {
+                                log(format_args!("picker {number}: what it lists was not read: {message}"));
+                                // As of lines: with rows it goes on with those.
+                                if rows.len() == 0 {
+                                    end(&open, number, Outcome::Error { code: "source_failed", message }, true);
+                                }
+                            }
+                        };
+                        let _ = std::thread::Builder::new().name(format!("picker {number} table")).spawn(read);
+                    }));
+                    Source::Table { store, cancelled, whole }
+                }
+                Lists::Fixed(items) => {
+                    let store = Arc::new(SnapshotStore::new_append_only());
+                    let mut adding = PublishingStreamingItemStoreWithPayload::new(store.clone());
+                    let mut rows = Vec::with_capacity(items.len());
+                    for item in items {
+                        // A row is one line, whatever is in what it shows.
+                        let shows: String =
+                            item.text.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect();
+                        adding.add_item(shows.as_bytes(), ());
+                        rows.push((rows.len().to_string(), Value::String(item.value), None));
+                    }
+                    adding.publish();
+                    adding.complete();
+                    Source::Given { store, given: Mutex::new(Given { adding: None, rows }) }
+                }
+                Lists::Given => {
+                    let store = Arc::new(SnapshotStore::new_append_only());
+                    let adding = Some(PublishingStreamingItemStoreWithPayload::new(store.clone()));
+                    Source::Given { store, given: Mutex::new(Given { adding, rows: Vec::new() }) }
+                }
+            })
         };
-        let picker = Arc::new(Picker {
-            number,
-            pane,
-            ui,
-            ui_outbox,
-            asker,
-            source,
-            sort: definition.sort,
-            previews: Mutex::default(),
-            resolves: definition.resolves,
-            wanted: Arc::default(),
-            open: Arc::downgrade(&self.open),
-            state: Mutex::new(State { flow: Some(Flow::new()), ..Default::default() }),
-        });
+        let keys = definition.resolves.as_ref().map(|resolves| resolves.keys.clone()).unwrap_or_default();
+        let body = match source {
+            Some(source) => Body::Rows(Arc::new(Listing {
+                number,
+                ui_outbox: ui_outbox.clone(),
+                open: Arc::downgrade(&self.open),
+                source,
+                sort: definition.sort,
+                previews: Mutex::default(),
+                resolves: definition.resolves,
+                wanted: Arc::default(),
+                state: Mutex::new(State { flow: Some(Flow::new()), ..Default::default() }),
+            })),
+            None => Body::Text,
+        };
+        let picker = Arc::new(Picker { number, pane, ui, ui_outbox, asker, body });
         self.open.lock().unwrap().insert(number, picker.clone());
         picker.tell_ui(Control::PickerOpen {
             picker: number,
@@ -1142,8 +1192,9 @@ impl Pickers {
             query: definition.query,
             preview: definition.preview,
             at_cursor: definition.at_cursor,
-            keys: picker.resolves.as_ref().map(|resolves| resolves.keys.clone()).unwrap_or_default(),
+            keys,
             ask,
+            prompt,
         });
         if let Some(begin) = begin {
             begin();
@@ -1206,8 +1257,10 @@ impl Pickers {
     ) {
         let definition = if shows { self.define(name, params, at_cursor) } else { Err(format!("pane {pane} is not shown here")) };
         let definition = match definition {
-            // It has no program to give it rows.
-            Ok(Definition { lists: Lists::Given, .. }) => Err(format!("{name} is a picker for a program")),
+            // It has no program to give it rows, or to give the text to.
+            Ok(Definition { lists: Lists::Given | Lists::Typed(_), .. }) => {
+                Err(format!("{name} is a picker for a program"))
+            }
             other => other,
         };
         match definition {
@@ -1241,7 +1294,7 @@ impl Pickers {
     /// taken by a picker that lists something else, or one that has ended.
     fn given(&self, number: u32, items: Vec<Item>) {
         let Some(picker) = self.open.lock().unwrap().get(&number).cloned() else { return };
-        let Source::Given { store, given } = &picker.source else { return };
+        let Some(Source::Given { store, given }) = picker.listing().map(|listing| &listing.source) else { return };
         let mut given = given.lock().unwrap();
         let Given { adding: Some(adding), rows } = &mut *given else { return };
         let mut left_out = 0;
@@ -1266,7 +1319,7 @@ impl Pickers {
     /// The program has given `number` all its rows.
     fn given_all(&self, number: u32) {
         let Some(picker) = self.open.lock().unwrap().get(&number).cloned() else { return };
-        let Source::Given { given, .. } = &picker.source else { return };
+        let Some(Source::Given { given, .. }) = picker.listing().map(|listing| &listing.source) else { return };
         if let Some(mut adding) = given.lock().unwrap().adding.take() {
             adding.complete();
         }
@@ -1277,41 +1330,62 @@ impl Pickers {
         self.open.lock().unwrap().get(&number).filter(|picker| picker.ui == ui).cloned()
     }
 
+    /// The rows of the picker `number`, if UI `ui` is the one that shows it
+    /// and it has rows: what a UI says of rows is nothing to one that asks
+    /// for text.
+    fn rows_shown_by(&self, number: u32, ui: u64) -> Option<Arc<Listing>> {
+        self.shown_by(number, ui)?.listing().cloned()
+    }
+
     /// What the UI `ui` said of a picker. False for a message that is not
     /// about pickers.
     pub(crate) fn from_ui(&self, ui: u64, control: &Control) -> bool {
         match control {
             Control::PickerQuery { picker, revision, query, rows } => {
-                if let Some(picker) = self.shown_by(*picker, ui) {
-                    picker.query(*revision, query.clone(), *rows as usize);
+                if let Some(listing) = self.rows_shown_by(*picker, ui) {
+                    listing.query(*revision, query.clone(), *rows as usize);
                 }
             }
             Control::PickerSeen { picker, serial } => {
-                if let Some(picker) = self.shown_by(*picker, ui) {
-                    picker.seen(*serial);
+                if let Some(listing) = self.rows_shown_by(*picker, ui) {
+                    listing.seen(*serial);
                 }
             }
             Control::PickerAccept { picker, serial, row } => {
-                if let Some(found) = self.shown_by(*picker, ui) {
+                let found = self.shown_by(*picker, ui);
+                if let Some((found, listing)) = found.as_ref().and_then(|found| Some((found, found.listing()?))) {
                     // Where its file says what is done with a row, and a UI
                     // asked for it, that is done: a program that asked is
                     // given the row.
-                    let acts = found.resolves.as_ref().is_some_and(|resolves| resolves.action);
-                    if acts && matches!(found.asker, Asker::Ui) && found.act(*serial, *row) {
+                    let acts = listing.resolves.as_ref().is_some_and(|resolves| resolves.action);
+                    if acts && matches!(found.asker, Asker::Ui) && listing.act(*serial, *row) {
                         return true;
                     }
-                    let outcome = found.chosen(*serial, *row);
+                    let outcome = listing.chosen(*serial, *row);
                     self.end(*picker, outcome, false);
                 }
             }
+            // What was typed is what is chosen, of a picker that asks for
+            // text: its program is given it, as it is a row.
+            Control::PickerSubmit { picker, text } => {
+                if self.shown_by(*picker, ui).is_some_and(|found| matches!(found.body, Body::Text)) {
+                    let row = Row {
+                        id: "0".to_owned(),
+                        text: text.clone(),
+                        value: Value::String(text.clone()),
+                        description: None,
+                    };
+                    self.end(*picker, Outcome::Accepted(row), false);
+                }
+            }
             Control::PickerKey { picker, serial, row, key } => {
-                if let Some(picker) = self.shown_by(*picker, ui) {
-                    picker.key(*serial, *row, *key);
+                if let Some(listing) = self.rows_shown_by(*picker, ui) {
+                    listing.key(*serial, *row, *key);
                 }
             }
             Control::PickerPreview { picker, request, serial, row } => {
-                if let Some(picker) = self.shown_by(*picker, ui) {
-                    picker.preview(*request, *serial, *row);
+                if let Some(listing) = self.rows_shown_by(*picker, ui) {
+                    listing.preview(*request, *serial, *row);
                 }
             }
             Control::PickerClose { picker, refused } => {
@@ -1354,17 +1428,24 @@ impl Pickers {
 /// program is told how, and its UI unless that is what ended it.
 fn end(open: &Mutex<HashMap<u32, Arc<Picker>>>, number: u32, outcome: Outcome, tell_ui: bool) {
     let Some(picker) = open.lock().unwrap().remove(&number) else { return };
-    picker.source.stop();
-    picker.wanted.store(u64::MAX, Ordering::Release);
-    let query = {
-        let mut state = picker.state.lock().unwrap();
-        if let Some(search) = state.search.take() {
-            search.stop();
+    let query = match &picker.body {
+        Body::Rows(listing) => {
+            listing.source.stop();
+            listing.wanted.store(u64::MAX, Ordering::Release);
+            let mut state = listing.state.lock().unwrap();
+            if let Some(search) = state.search.take() {
+                search.stop();
+            }
+            state.flow = None;
+            state.last = None;
+            state.sent.clear();
+            std::mem::take(&mut state.query)
         }
-        state.flow = None;
-        state.last = None;
-        state.sent.clear();
-        std::mem::take(&mut state.query)
+        // What was typed is all there was to find with.
+        Body::Text => match &outcome {
+            Outcome::Accepted(row) => row.text.clone(),
+            _ => String::new(),
+        },
     };
     let how = match &outcome {
         Outcome::Accepted(_) => "accepted".to_owned(),
@@ -1419,6 +1500,20 @@ impl Picker {
         let _ = self.ui_outbox.send(Frame::Control(control).encode());
     }
 
+    /// Its rows, of a picker that has them.
+    fn listing(&self) -> Option<&Arc<Listing>> {
+        match &self.body {
+            Body::Rows(listing) => Some(listing),
+            Body::Text => None,
+        }
+    }
+}
+
+impl Listing {
+    fn tell_ui(&self, control: Control) {
+        let _ = self.ui_outbox.send(Frame::Control(control).encode());
+    }
+
     fn query(self: &Arc<Self>, revision: u64, query: String, rows: usize) {
         let mut state = self.state.lock().unwrap();
         let Some(flow) = &mut state.flow else { return };
@@ -1444,15 +1539,15 @@ impl Picker {
             search.set_query(query);
             return;
         }
-        let picker = Arc::downgrade(self);
+        let listing = Arc::downgrade(self);
         let search = FuzzySearchSession::new_with_snapshot_observer(
             u64::from(self.number),
             Arc::new(self.source.found()),
             query,
             self.sort,
             move |update, source| {
-                if let Some(picker) = picker.upgrade() {
-                    picker.found(Answer { update: Arc::new(update), source });
+                if let Some(listing) = listing.upgrade() {
+                    listing.found(Answer { update: Arc::new(update), source });
                 }
             },
         );
