@@ -80,6 +80,27 @@ pub struct Float {
     pub weights: Weights,
 }
 
+/// A change to a workspace's layout that the daemon makes when asked: see
+/// `Control::LayoutChange`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum Change {
+    /// A float of one new pane, which shows. The pane runs `command`, or
+    /// what `beside` runs, in `cwd`, or in the folder `beside`'s shell is
+    /// in when it is known.
+    AddFloat {
+        #[serde(default)]
+        command: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        beside: Option<PaneId>,
+    },
+    /// A change from a newer version.
+    #[serde(other)]
+    Unknown,
+}
+
 impl Float {
     /// Every pane of the float, in order.
     pub fn all(&self) -> Vec<PaneId> {
@@ -91,6 +112,12 @@ impl Workspace {
     /// Every pane the workspace holds, tiled and floating.
     pub fn members(&self) -> Vec<PaneId> {
         self.panes.iter().copied().chain(self.floats.iter().flat_map(Float::all)).collect()
+    }
+
+    /// A float of `pane` alone, which shows.
+    pub fn add_float(&mut self, pane: PaneId) {
+        self.floats.push(Float { pane, panes: vec![pane], ..Float::default() });
+        self.visible_float = Some(pane);
     }
 
     /// Cut down to the panes `keep` accepts. Floats belong to a workspace,
@@ -144,6 +171,18 @@ mod tests {
         // it, and a name it had for a mode is still read.
         let old: Workspace = serde_json::from_str(r#"{"panes":[1],"layout":"horizontal_deck"}"#).unwrap();
         assert_eq!((old.layout, old.version, old.floats.len()), (Mode::HorizontalGrid, 0, 0));
+    }
+
+    #[test]
+    fn a_float_added_shows_and_a_change_from_a_newer_version_is_read_as_unknown() {
+        let mut workspace = Workspace { panes: vec![1], ..Workspace::default() };
+        workspace.add_float(5);
+        assert_eq!((workspace.floats[0].all(), workspace.visible_float), (vec![5], Some(5)));
+        assert_eq!(workspace.members(), [1, 5]);
+        let change = Change::AddFloat { command: Some("yazi".into()), cwd: None, beside: Some(1) };
+        let text = serde_json::to_string(&change).unwrap();
+        assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
+        assert_eq!(serde_json::from_str::<Change>(r#"{"change":"swap","a":1}"#).unwrap(), Change::Unknown);
     }
 
     #[test]

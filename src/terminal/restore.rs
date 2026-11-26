@@ -349,7 +349,7 @@ impl TerminalView {
             workspace.focus(id);
         }
         if !id.is_empty() {
-            let session = workspace::Session { id: id.to_owned(), sent: String::new() };
+            let session = workspace::Session { id: id.to_owned(), sent: String::new(), seen: 0 };
             workspace.session = Some(session);
         }
         self.select_workspace(workspace_id)?;
@@ -451,6 +451,58 @@ impl TerminalView {
         })
     }
 
+    /// Take up what the daemons have changed in the layouts of the
+    /// workspaces shown here. A float the daemon added has a pane made for
+    /// it here, whose shell starts once that pane has a size. Called every
+    /// frame, before the daemon is told how the workspaces are laid out.
+    pub(super) fn apply_layout_changes(&mut self, gl: &glow::Context) {
+        let mut places: Vec<crate::session::Place> = Vec::new();
+        for workspace in &self.workspaces {
+            if !places.contains(&workspace.place) {
+                places.push(workspace.place.clone());
+            }
+        }
+        for place in places {
+            for news in crate::session::layout_changes(&place) {
+                let shown = |w: &workspace::Workspace| {
+                    w.place == place && w.session.as_ref().is_some_and(|session| session.id == news.session)
+                };
+                // A session that has gone from here is another window's now.
+                let Some(at) = self.workspaces.iter().position(shown) else { continue };
+                if let Some(session) = &mut self.workspaces[at].session {
+                    session.seen = session.seen.max(news.changes);
+                    // The daemon is told how the workspace is laid out here
+                    // once this is taken up, whatever it was told last.
+                    session.sent.clear();
+                }
+                let here: Vec<u32> =
+                    self.tiled.iter().filter_map(|(_, pane)| pane.session_pane()).collect();
+                for float in &news.layout.floats {
+                    if float.all().iter().any(|pane| here.contains(pane)) {
+                        continue;
+                    }
+                    // The daemon adds a float of one pane.
+                    let options = super::pane::SpawnOptions {
+                        start: crate::session::Start::Added(float.pane),
+                        place: Some(place.clone()),
+                        ..Default::default()
+                    };
+                    match self.create_pane(gl, &options) {
+                        Ok(pane) => {
+                            let id = self.add_float(pane);
+                            self.workspaces[at].floats.add(id);
+                        }
+                        Err(error) => {
+                            crate::session::close_pane(&place, float.pane);
+                            self.window_error(format!("A floating pane could not be shown: {error}"));
+                        }
+                    }
+                }
+                self.context.request_repaint();
+            }
+        }
+    }
+
     /// Keep the daemon's copy of each workspace up to date. Called every
     /// frame; the daemon hears only of changes. A workspace that goes is
     /// not taken from the daemon: when its shells end, or another
@@ -464,10 +516,10 @@ impl TerminalView {
             let place = self.workspaces[at].place.clone();
             let session = self.workspaces[at]
                 .session
-                .get_or_insert_with(|| workspace::Session { id: new_id(), sent: String::new() });
+                .get_or_insert_with(|| workspace::Session { id: new_id(), sent: String::new(), seen: 0 });
             if session.sent != text {
                 let (id, panes) = (session.id.clone(), saved.members());
-                crate::session::set_session(&place, id, panes, saved);
+                crate::session::set_session(&place, id, panes, saved, session.seen);
                 session.sent = text;
             }
         }

@@ -355,6 +355,9 @@ pub(crate) enum Start {
     /// Start one.
     #[default]
     Shell,
+    /// Start the one the daemon has made this pane for and not started:
+    /// see `Control::LayoutChanged`.
+    Added(PaneId),
     /// Take this one, which the daemon is running with nothing showing it.
     Adopt(Box<Adopt>),
     /// Only look at this one, which the daemon is running: the pane is
@@ -411,10 +414,35 @@ pub(crate) fn set_session(
     id: String,
     panes: Vec<PaneId>,
     layout: nterm_session::layout::Workspace,
+    seen: u64,
 ) {
     if let Some(daemon) = daemon(place) {
-        daemon.control(Control::SessionSet { id, panes, layout });
+        daemon.control(Control::SessionSet { id, panes, layout, seen });
     }
+}
+
+/// Ask a place's daemon to change the layout of one of its sessions. It
+/// says how the session is laid out then: see `layout_changes`. One it
+/// refuses is reported.
+pub(crate) fn change_layout(place: &Place, session: String, change: nterm_session::layout::Change) {
+    if let Some(daemon) = daemon(place) {
+        let request = daemon.next_request.fetch_add(1, Ordering::Relaxed);
+        daemon.control(Control::LayoutChange { request, session, change });
+    }
+}
+
+/// A session's layout after its daemon changed it, and how many changes
+/// of its own the daemon has made to it.
+pub(crate) struct LayoutNews {
+    pub(crate) session: String,
+    pub(crate) changes: u64,
+    pub(crate) layout: nterm_session::layout::Workspace,
+}
+
+/// The layouts a place's daemon has changed since this was last asked, in
+/// the order it changed them.
+pub(crate) fn layout_changes(place: &Place) -> Vec<LayoutNews> {
+    daemon(place).map_or_else(Vec::new, |daemon| std::mem::take(&mut *daemon.layouts.lock().unwrap()))
 }
 
 /// End the shell of a daemon pane nothing here shows.
@@ -748,6 +776,8 @@ struct Daemon {
     panes: Mutex<HashMap<PaneId, Arc<Link>>>,
     /// Links that only look at a pane, by the pane looked at.
     looking: Mutex<HashMap<PaneId, Arc<Link>>>,
+    /// The layouts the daemon has changed, until the window takes them.
+    layouts: Mutex<Vec<LayoutNews>>,
     /// Links waiting for the daemon to answer a `Spawn` or an `Attach`, by
     /// request.
     starting: Mutex<HashMap<u32, Arc<Link>>>,
@@ -925,6 +955,7 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
             outbox: Mutex::new(Some(outbox)),
             panes: Mutex::default(),
             looking: Mutex::default(),
+            layouts: Mutex::default(),
             starting: Mutex::default(),
             programs: Mutex::default(),
             snapshots: Mutex::default(),
@@ -1474,6 +1505,10 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     wake_ui();
                 }
             }
+            Frame::Control(Control::LayoutChanged { session, changes, layout, .. }) => {
+                daemon.layouts.lock().unwrap().push(LayoutNews { session, changes, layout });
+                wake_ui();
+            }
             Frame::Control(Control::Added { request, pane }) => {
                 let link = daemon.starting.lock().unwrap().remove(&request);
                 if let Some(link) = link {
@@ -1785,6 +1820,8 @@ enum Want {
     /// Start what the surface would have run, once the fork has described
     /// it.
     Spawn(Option<SpawnSpec>),
+    /// Start the shell of a pane the daemon has and has not started.
+    Start(PaneId),
     /// Take a shell the daemon is running.
     Adopt(PaneInfo),
     /// Only look at a shell the daemon is running.
@@ -1799,8 +1836,8 @@ enum Phase {
     /// The daemon has been asked for a pane, which is to be started at
     /// `size` once the daemon has said which it is.
     Adding { size: Size },
-    /// The daemon has been asked to start the shell.
-    Spawning,
+    /// The daemon has been asked to start the shell of its pane `pane`.
+    Spawning { pane: PaneId },
     /// The daemon has been asked to attach this link to `pane`, at the size
     /// `sent`.
     Attaching { pane: PaneId, sent: Size },
@@ -1903,7 +1940,8 @@ impl Link {
         let daemon = daemon(place);
         let want = match (start, &daemon) {
             (Start::Shell, _) => Want::Spawn(None),
-            (Start::Adopt(_) | Start::Look(_), None) => {
+            (Start::Added(pane), Some(_)) => Want::Start(*pane),
+            (Start::Added(_) | Start::Adopt(_) | Start::Look(_), None) => {
                 return Err("the session daemon cannot be reached".into());
             }
             (Start::Adopt(adopt), Some(daemon)) => {
@@ -2017,6 +2055,11 @@ impl Link {
                     beside: self.beside,
                 });
             }
+            Want::Start(pane) => {
+                state.phase = Phase::Spawning { pane };
+                drop(state);
+                self.ask(|request| Control::Start { request, pane, size });
+            }
             // Dealt with above.
             Want::Look(_) => {}
             Want::Spawn(None) => {
@@ -2078,7 +2121,7 @@ impl Link {
             self.daemon.control(Control::Close { pane });
             return;
         };
-        state.phase = Phase::Spawning;
+        state.phase = Phase::Spawning { pane };
         drop(state);
         self.ask(|request| Control::Start { request, pane, size });
     }
@@ -2086,7 +2129,7 @@ impl Link {
     /// The daemon has started the shell this link asked for.
     fn spawned(self: &Arc<Self>, info: &PaneInfo) {
         let state = self.state.lock().unwrap();
-        if !matches!(state.phase, Phase::Spawning) {
+        if !matches!(state.phase, Phase::Spawning { .. }) {
             // The pane was closed while the shell was being started.
             drop(state);
             self.daemon.control(Control::Close { pane: info.pane });
@@ -2159,6 +2202,7 @@ impl Link {
         let state = self.state.lock().unwrap();
         match &state.phase {
             Phase::Sizing { want: Want::Adopt(info), .. } => Some(info.pane),
+            Phase::Sizing { want: Want::Start(pane), .. } | Phase::Spawning { pane } => Some(*pane),
             _ => state.pane(),
         }
     }
@@ -2636,13 +2680,13 @@ mod tests {
             panes: vec![pane],
             ..Default::default()
         };
-        set_session(here, "one".into(), vec![pane], called("a layout"));
+        set_session(here, "one".into(), vec![pane], called("a layout"), 0);
         let listed = until("the session", || {
             sessions().filter(|held| held.sessions.iter().any(|session| session.id == "one"))
         });
         assert_eq!(listed.sessions[0].layout, Some(called("a layout")));
         // The shell is in the session that named it last; the other is gone.
-        set_session(here, "two".into(), vec![pane], called("another"));
+        set_session(here, "two".into(), vec![pane], called("another"), 0);
         let listed = until("the other session", || {
             sessions().filter(|held| held.sessions.iter().any(|session| session.id == "two"))
         });

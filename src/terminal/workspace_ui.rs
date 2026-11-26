@@ -1077,6 +1077,29 @@ impl TerminalView {
         }
         Ok(id)
     }
+    /// Ask the daemon that keeps the workspace of pane `from` for a float
+    /// in it, which starts in the folder `from`'s shell is in unless
+    /// `options` says. False when the daemon keeps no such workspace yet.
+    fn ask_for_float(&self, from: u64, options: &super::floating::CreateOptions) -> bool {
+        let owner = self.workspaces.iter().find(|w| {
+            let in_float = |float: &u64| {
+                self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&from))
+            };
+            w.panes.contains(&from) || w.floats.ids().iter().any(in_float)
+        });
+        let session = owner.and_then(|w| w.session.as_ref().filter(|session| !session.sent.is_empty()));
+        let beside = self.tiled_ref(from).and_then(|pane| pane.session_pane());
+        let (Some(owner), Some(session), Some(beside)) = (owner, session, beside) else {
+            return false;
+        };
+        let change = nterm_session::layout::Change::AddFloat {
+            command: options.command.clone(),
+            cwd: options.cwd.clone(),
+            beside: Some(beside),
+        };
+        crate::session::change_layout(&owner.place, session.id.clone(), change);
+        true
+    }
     /// Answers those who asked for a pane over the pipe, once it is known
     /// whether its command started. A command that could not be started
     /// leaves a pane that never has a process: one in the session daemon
@@ -2267,6 +2290,9 @@ impl TerminalView {
                 })
             })
         };
+        // What the daemons changed in the layouts shown here, before anything
+        // is drawn from them.
+        self.apply_layout_changes(gl);
         let bindings = self.picker_bindings.clone();
         #[cfg(any(windows, unix))]
         {
@@ -2276,11 +2302,16 @@ impl TerminalView {
             for (id, p) in &mut self.tiled {
                 p.handle_pipe_requests(&ctx, &bindings, origin_id == Some(*id));
                 asked.extend(p.pipe_panes.drain(..).map(|pane| (*id, pane)));
-                floats.append(&mut p.picker_floats);
+                floats.extend(p.picker_floats.drain(..).map(|float| (*id, float)));
             }
-            // As one a function of the window's file asks for: in the
-            // workspace shown, starting where its active pane is.
-            for float in floats {
+            for (from, float) in floats {
+                // The daemon that keeps the pane's workspace adds the float
+                // and says so: see `apply_layout_changes`.
+                if self.ask_for_float(from, &float) {
+                    continue;
+                }
+                // A workspace the daemon has not been told of: as one a
+                // function of the window's file asks for.
                 if let Err(error) = self.floating_request(super::floating::Request::Create(float), gl) {
                     self.show_error("Floating pane action failed", error);
                 }

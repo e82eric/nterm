@@ -337,10 +337,11 @@ function has returned: `app:send_text(text)`, `app:paste(text)`,
 duration_ms)` or `app:show_toast { header, message, duration_ms }`,
 `app:create_floating_pane { command, cwd }`, and
 `app:push_picker(name, params)` (or `app:replace_picker`), which opens another
-of the daemon's pickers in place of this one. The floating pane is the
-window's, on the pane's machine: it runs `command` in `cwd`, or
-the shell in the pane's folder without them, and unlike a window's it gives
-nothing back, being made after the function has returned. The picker is over when a row
+of the daemon's pickers in place of this one. The floating pane is added by
+the daemon to the workspace the pane is in, and shown there: it runs
+`command` in `cwd`, or what the pane runs, in the folder the pane's shell is
+in, without them. Unlike a window's it gives nothing back, being made after
+the function has returned. The picker is over when a row
 is chosen, so `app:close_picker()` changes nothing. Anything else a window's
 `app` has is refused, saying so. An `action` that fails does nothing to the
 pane, and the window says why. A window entry `type = "Daemon"` whose picker

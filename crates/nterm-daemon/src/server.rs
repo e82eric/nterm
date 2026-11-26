@@ -89,6 +89,8 @@ struct Channel {
 struct Saved {
     panes: Vec<PaneId>,
     layout: nterm_session::layout::Workspace,
+    /// How many changes the daemon itself has made to the layout.
+    changes: u64,
 }
 
 /// A pane asked for and not started: what it is to run and where, and the
@@ -261,6 +263,43 @@ impl Session {
         let id = self.next_pane.fetch_add(1, Ordering::Relaxed);
         self.waiting.lock().unwrap().insert(id, Waiting { client, command, cwd });
         id
+    }
+
+    /// Change the layout of session `name` for client `client`, which
+    /// shows it. Returns how many changes the daemon has made to it, and
+    /// the layout after this one.
+    fn change_layout(
+        &self,
+        client: u64,
+        name: &str,
+        change: nterm_session::layout::Change,
+    ) -> Result<(u64, nterm_session::layout::Workspace), String> {
+        use nterm_session::layout::Change;
+        let unknown = || format!("there is no workspace {name:?} here");
+        if !self.sessions.lock().unwrap().contains_key(name) {
+            return Err(unknown());
+        }
+        // What is asked of the panes, before the sessions are held.
+        let added = match change {
+            Change::AddFloat { command, cwd, beside } => {
+                let like = beside.and_then(|pane| self.pane(pane));
+                let command = command.or_else(|| like.map(|pane| pane.command.clone()));
+                let command = command.filter(|command| !command.is_empty());
+                let command = command.ok_or("a float needs a command, or a pane whose command it runs")?;
+                let cwd = cwd.or_else(|| beside.and_then(|pane| self.folder_of(pane)));
+                self.add(client, command, cwd)
+            }
+            Change::Unknown => return Err("this daemon does not know that change".into()),
+        };
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(saved) = sessions.get_mut(name) else {
+            self.waiting.lock().unwrap().remove(&added);
+            return Err(unknown());
+        };
+        saved.layout.add_float(added);
+        saved.panes.push(added);
+        saved.changes += 1;
+        Ok((saved.changes, saved.layout.clone()))
     }
 
     /// Start the shell of pane `id`, which waited for its size.
@@ -869,11 +908,25 @@ fn converse(
                 session.pickers.end_where(|pane, ui| pane == Some(pane_id) && ui == id, true);
                 session.sessions_changed();
             }
-            Control::SessionSet { id: name, panes, layout } => {
+            Control::LayoutChange { request, session: name, change } => {
+                match session.change_layout(id, &name, change) {
+                    Ok((changes, layout)) => {
+                        send(Control::LayoutChanged { session: name, changes, layout, request: Some(request) });
+                    }
+                    Err(message) => fail(Some(request), message),
+                }
+            }
+            Control::SessionSet { id: name, panes, layout, seen } => {
                 if name.is_empty() {
                     continue;
                 }
                 let mut sessions = session.sessions.lock().unwrap();
+                // A UI that has not heard of the daemon's last change is
+                // describing the layout from before it.
+                let changes = sessions.get(&name).map_or(0, |saved| saved.changes);
+                if seen < changes {
+                    continue;
+                }
                 // A pane is in the session that named it last: the UI that
                 // shows it knows where it is.
                 for (other, saved) in sessions.iter_mut() {
@@ -882,7 +935,7 @@ fn converse(
                     }
                 }
                 sessions.retain(|_, saved| !saved.panes.is_empty());
-                sessions.insert(name, Saved { panes, layout });
+                sessions.insert(name, Saved { panes, layout, changes });
                 drop(sessions);
                 session.sessions_changed();
             }

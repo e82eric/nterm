@@ -180,6 +180,9 @@ pub(crate) struct Session {
     pub id: String,
     /// The layout the daemon was last told, to tell it only of changes.
     pub sent: String,
+    /// How many of the daemon's own changes to the layout are in the
+    /// workspace here: see `Control::LayoutChanged`.
+    pub seen: u64,
 }
 /// Panes arranged by a layout: which they are and in what order, the one
 /// with focus, the layout and the sizes it gives them. A workspace has one

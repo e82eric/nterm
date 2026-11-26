@@ -277,12 +277,23 @@ pub enum Control {
     Close { pane: PaneId },
     List { request: u32 },
     /// One workspace of a UI, so that it can be shown again when nothing
-    /// shows it: the panes it holds, and how the UI lays them out, which
-    /// only UIs read. Sent whenever either changes. A pane is in one session,
-    /// the one that named it last, and a session is forgotten when none of
-    /// its panes is running or another has taken them all: there is nothing
-    /// to say to end one.
-    SessionSet { id: String, panes: Vec<PaneId>, layout: crate::layout::Workspace },
+    /// shows it: the panes it holds, and how they are laid out. Sent
+    /// whenever either changes. A pane is in one session, the one that named
+    /// it last, and a session is forgotten when none of its panes is running
+    /// or another has taken them all: there is nothing to say to end one.
+    /// `seen` is how many of the daemon's own changes to the layout the UI
+    /// had heard of (see `LayoutChanged`): one that had not heard of the
+    /// last is describing a layout from before it, and is not listened to.
+    SessionSet {
+        id: String,
+        panes: Vec<PaneId>,
+        layout: crate::layout::Workspace,
+        #[serde(default)]
+        seen: u64,
+    },
+    /// Ask the daemon to change the layout of session `session`. It makes
+    /// the change and answers with `LayoutChanged`, or with `Error`.
+    LayoutChange { request: u32, session: String, change: crate::layout::Change },
     /// The first message of a program running in pane `pane`'s shell, in
     /// place of `Hello`. What it sends from then on, in `Frame::Shell`, is
     /// passed to the UI attached to the pane, and what that UI answers is
@@ -370,6 +381,17 @@ pub enum Control {
     /// Every session, to every UI: once after `Welcome`, and again whenever
     /// one changes.
     Sessions { sessions: Vec<SessionInfo> },
+    /// The daemon changed the layout of session `session`: this is how it
+    /// is laid out now, after `changes` changes of the daemon's. A pane in
+    /// it that the UI does not show waits to be started (see `Start`).
+    /// `request` when a UI's `LayoutChange` asked for it.
+    LayoutChanged {
+        session: String,
+        changes: u64,
+        layout: crate::layout::Workspace,
+        #[serde(default)]
+        request: Option<u32>,
+    },
     Error {
         #[serde(default)]
         request: Option<u32>,
@@ -730,6 +752,11 @@ mod tests {
                 .into(),
         );
         round_trip(Control::Added { request: 1, pane: 7 }.into());
+        let layout = crate::layout::Workspace { panes: vec![1], ..Default::default() };
+        let change = crate::layout::Change::AddFloat { command: None, cwd: None, beside: Some(1) };
+        round_trip(Control::SessionSet { id: "a".into(), panes: vec![1], layout: layout.clone(), seen: 2 }.into());
+        round_trip(Control::LayoutChange { request: 3, session: "a".into(), change }.into());
+        round_trip(Control::LayoutChanged { session: "a".into(), changes: 3, layout, request: Some(3) }.into());
         round_trip(
             Control::Start { request: 2, pane: 7, size: Size { cols: 120, rows: 30, cell_width: 9, cell_height: 18 } }
                 .into(),
