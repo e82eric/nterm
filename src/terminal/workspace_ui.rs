@@ -2616,8 +2616,9 @@ impl TerminalView {
                 floats.extend(p.picker_floats.drain(..).map(|float| (*id, float)));
             }
             for (from, float) in floats {
-                // The daemon that keeps the pane's workspace adds the float
-                // and says so: see `apply_layout_changes`.
+                // A float a daemon's picker asked for and the daemon did
+                // not add itself. If the daemon keeps the pane's workspace
+                // by now it is asked to: see `apply_layout_changes`.
                 if self.ask_for_float(from, &float) {
                     continue;
                 }

@@ -1794,7 +1794,8 @@ impl TerminalPane {
                         ),
                     }
                 }
-                // The window makes it: the pane has no other panes.
+                // A float its daemon did not add, as the pane's workspace
+                // is not one the daemon keeps yet: the window sees to it.
                 PickerStep::FloatingPane { command, cwd } => {
                     self.picker_floats.push(super::floating::CreateOptions { command, cwd });
                 }

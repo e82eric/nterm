@@ -436,6 +436,31 @@ impl Session {
         }
     }
 
+    /// Add a float to the workspace pane `beside` is in, for a picker over
+    /// that pane which client `client` shows, and tell the client how the
+    /// workspace is laid out then. False when no workspace has the pane,
+    /// or the float could not be added: it is the client's to make.
+    fn add_float_beside(&self, client: u64, beside: PaneId, command: Option<String>, cwd: Option<String>) -> bool {
+        let held = |(_, saved): &(&String, &Saved)| saved.panes.contains(&beside);
+        let name = self.sessions.lock().unwrap().iter().find(held).map(|(name, _)| name.clone());
+        let Some(name) = name else { return false };
+        let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
+        log(format_args!("workspace {name}: a picker over pane {beside} asks for {change:?}"));
+        let changed = match self.change_layout(client, &name, change.clone()) {
+            Ok(changed) => changed,
+            Err(error) => {
+                log(format_args!("workspace {name}: the float was not added: {error}"));
+                return false;
+            }
+        };
+        let Some(outbox) = self.clients.lock().unwrap().get(&client).cloned() else { return true };
+        for (session, changes, layout, added) in changed {
+            let told = Control::LayoutChanged { session, changes, layout, request: None, change: Some(change.clone()), added };
+            let _ = outbox.send(Frame::Control(told).encode());
+        }
+        true
+    }
+
     /// End the shell of pane `pane_id` for client `client`.
     fn close(&self, client: u64, pane_id: PaneId) {
         // One that waits to be started has no shell to end.
@@ -690,6 +715,10 @@ pub fn run(options: Options) -> io::Result<()> {
         next_channel: AtomicU32::new(1),
         pickers: Pickers::new(options.pickers.clone()),
     });
+    let floats = Arc::downgrade(&session);
+    session.pickers.floats_by(Arc::new(move |ui, pane, command, cwd| {
+        floats.upgrade().is_some_and(|session| session.add_float_beside(ui, pane, command, cwd))
+    }));
     log(format_args!(
         "serving session {:?}, pid {}, snapshot format {}, ghostty {GHOSTTY_REVISION}, conpty {}",
         session.name,
