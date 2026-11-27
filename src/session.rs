@@ -437,6 +437,8 @@ pub(crate) struct LayoutNews {
     pub(crate) session: String,
     pub(crate) changes: u64,
     pub(crate) layout: nterm_session::layout::Workspace,
+    /// The change that was asked for, when one was.
+    pub(crate) change: Option<nterm_session::layout::Change>,
 }
 
 /// The layouts a place's daemon has changed since this was last asked, in
@@ -1505,8 +1507,8 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     wake_ui();
                 }
             }
-            Frame::Control(Control::LayoutChanged { session, changes, layout, .. }) => {
-                daemon.layouts.lock().unwrap().push(LayoutNews { session, changes, layout });
+            Frame::Control(Control::LayoutChanged { session, changes, layout, change, .. }) => {
+                daemon.layouts.lock().unwrap().push(LayoutNews { session, changes, layout, change });
                 wake_ui();
             }
             Frame::Control(Control::Added { request, pane }) => {

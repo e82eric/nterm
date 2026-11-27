@@ -289,6 +289,15 @@ impl Session {
                 let cwd = cwd.or_else(|| beside.and_then(|pane| self.folder_of(pane)));
                 self.add(client, command, cwd)
             }
+            Change::Focus { pane } => {
+                let mut sessions = self.sessions.lock().unwrap();
+                let saved = sessions.get_mut(name).ok_or_else(unknown)?;
+                if !saved.layout.focus(pane) {
+                    return Err(format!("workspace {name:?} has no pane {pane}"));
+                }
+                saved.changes += 1;
+                return Ok((saved.changes, saved.layout.clone()));
+            }
             Change::Unknown => return Err("this daemon does not know that change".into()),
         };
         let mut sessions = self.sessions.lock().unwrap();
@@ -909,10 +918,14 @@ fn converse(
                 session.sessions_changed();
             }
             Control::LayoutChange { request, session: name, change } => {
-                match session.change_layout(id, &name, change) {
-                    Ok((changes, layout)) => {
-                        send(Control::LayoutChanged { session: name, changes, layout, request: Some(request) });
-                    }
+                match session.change_layout(id, &name, change.clone()) {
+                    Ok((changes, layout)) => send(Control::LayoutChanged {
+                        session: name,
+                        changes,
+                        layout,
+                        request: Some(request),
+                        change: Some(change),
+                    }),
                     Err(message) => fail(Some(request), message),
                 }
             }

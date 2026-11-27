@@ -1100,6 +1100,35 @@ impl TerminalView {
         crate::session::change_layout(&owner.place, session.id.clone(), change);
         true
     }
+    /// Ask the daemon that keeps the workspace of pane `id` to give that
+    /// pane focus. It has it here when the daemon says so: see
+    /// `apply_layout_changes`. False when the daemon keeps no such
+    /// workspace yet, and focus is for the window to give.
+    pub(super) fn ask_for_focus(&mut self, id: u64) -> bool {
+        // So that the daemon knows the workspace as it is here.
+        self.save_sessions();
+        let owner = self.workspaces.iter().find(|w| {
+            let in_float = |float: &u64| {
+                self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id))
+            };
+            w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
+        });
+        let session = owner.and_then(|w| w.session.as_ref().filter(|session| !session.sent.is_empty()));
+        let pane = self.tiled_ref(id).and_then(|pane| pane.session_pane());
+        let (Some(owner), Some(session), Some(pane)) = (owner, session, pane) else {
+            return false;
+        };
+        let change = nterm_session::layout::Change::Focus { pane };
+        crate::session::change_layout(&owner.place, session.id.clone(), change);
+        true
+    }
+    /// Give pane `id` focus in the group the keys act in: by its daemon
+    /// when that keeps the workspace, and here otherwise.
+    fn give_focus(&mut self, id: u64) {
+        if self.active_group().focused != Some(id) && !self.ask_for_focus(id) {
+            self.active_group_mut().focus(id);
+        }
+    }
     /// Answers those who asked for a pane over the pipe, once it is known
     /// whether its command started. A command that could not be started
     /// leaves a pane that never has a process: one in the session daemon
@@ -1570,7 +1599,9 @@ impl TerminalView {
                     .ok_or("pane does not exist")?
                     .id;
                 self.select_workspace(target)?;
-                self.workspace_mut().focus(id);
+                if self.workspace().focused != Some(id) && !self.ask_for_focus(id) {
+                    self.workspace_mut().focus(id);
+                }
                 Ok(Value::Null)
             }
             Request::FocusDirection(direction) | Request::MovePaneDirection(direction) => {
@@ -1809,7 +1840,11 @@ impl TerminalView {
                 return;
             }
             let rects = self.float_rects(rect, &style);
-            let changed = self.active_group_mut().navigate(motion, moving, &rects);
+            let changed = if moving {
+                self.active_group_mut().navigate(motion, moving, &rects)
+            } else {
+                self.navigate_focus(motion, &rects)
+            };
             if !changed && !moving {
                 let next = matches!(motion, Motion::Down | Motion::Right);
                 self.floats_mut().cycle(next);
@@ -1821,7 +1856,24 @@ impl TerminalView {
             return;
         }
         let rects = self.workspace().rectangles(bounds, &style);
-        self.workspace_mut().navigate(motion, moving, &rects);
+        if moving {
+            self.workspace_mut().navigate(motion, moving, &rects);
+        } else {
+            self.navigate_focus(motion, &rects);
+        }
+    }
+    /// Move focus in the group the keys act in. Where it goes is worked
+    /// out here, from where the panes are. Returns whether it has anywhere
+    /// to go.
+    fn navigate_focus(&mut self, motion: super::layout::Motion, rects: &[(u64, egui::Rect)]) -> bool {
+        let mut tried = self.active_group().clone();
+        if !tried.navigate(motion, false, rects) {
+            return false;
+        }
+        if let Some(id) = tried.focused {
+            self.give_focus(id);
+        }
+        true
     }
     fn workspace_bar_detail(&self, font: &egui::FontId) -> egui::text::LayoutJob {
         let palette = crate::colors::palette();
@@ -2129,7 +2181,7 @@ impl TerminalView {
             }) {
                 let pressed = if floating_active { &float_rects } else { &rects };
                 if let Some((id, _)) = pressed.iter().find(|(_, r)| r.contains(pos)) {
-                    self.active_group_mut().focus(*id);
+                    self.give_focus(*id);
                 }
             }
         }

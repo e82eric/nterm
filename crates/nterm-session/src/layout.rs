@@ -96,6 +96,9 @@ pub enum Change {
         #[serde(default)]
         beside: Option<PaneId>,
     },
+    /// Focus goes to `pane`, which is in the workspace. One in a float is
+    /// what its float is known by from then on, and that float shows.
+    Focus { pane: PaneId },
     /// A change from a newer version.
     #[serde(other)]
     Unknown,
@@ -118,6 +121,20 @@ impl Workspace {
     pub fn add_float(&mut self, pane: PaneId) {
         self.floats.push(Float { pane, panes: vec![pane], ..Float::default() });
         self.visible_float = Some(pane);
+    }
+
+    /// Give `pane` focus. False when the workspace has no such pane.
+    pub fn focus(&mut self, pane: PaneId) -> bool {
+        if self.panes.contains(&pane) {
+            self.focused = Some(pane);
+            return true;
+        }
+        let Some(float) = self.floats.iter_mut().find(|float| float.all().contains(&pane)) else {
+            return false;
+        };
+        float.pane = pane;
+        self.visible_float = Some(pane);
+        true
     }
 
     /// Cut down to the panes `keep` accepts. Floats belong to a workspace,
@@ -183,6 +200,19 @@ mod tests {
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         assert_eq!(serde_json::from_str::<Change>(r#"{"change":"swap","a":1}"#).unwrap(), Change::Unknown);
+    }
+
+    #[test]
+    fn focus_goes_to_a_pane_of_the_workspace_and_a_float_is_known_by_the_one_with_it() {
+        let float = Float { pane: 3, panes: vec![2, 3], ..Float::default() };
+        let mut workspace = Workspace { panes: vec![1, 4], floats: vec![float], ..Workspace::default() };
+        assert!(workspace.focus(4));
+        assert_eq!((workspace.focused, workspace.visible_float), (Some(4), None));
+        assert!(workspace.focus(2));
+        assert_eq!((workspace.focused, workspace.floats[0].pane, workspace.visible_float), (Some(4), 2, Some(2)));
+        assert!(!workspace.focus(9));
+        let text = serde_json::to_string(&Change::Focus { pane: 4 }).unwrap();
+        assert_eq!(text, r#"{"change":"focus","pane":4}"#);
     }
 
     #[test]

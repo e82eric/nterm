@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -384,13 +384,16 @@ pub enum Control {
     /// The daemon changed the layout of session `session`: this is how it
     /// is laid out now, after `changes` changes of the daemon's. A pane in
     /// it that the UI does not show waits to be started (see `Start`).
-    /// `request` when a UI's `LayoutChange` asked for it.
+    /// `request` and `change` when a UI's `LayoutChange` asked for it:
+    /// what it asked.
     LayoutChanged {
         session: String,
         changes: u64,
         layout: crate::layout::Workspace,
         #[serde(default)]
         request: Option<u32>,
+        #[serde(default)]
+        change: Option<crate::layout::Change>,
     },
     Error {
         #[serde(default)]
@@ -755,8 +758,9 @@ mod tests {
         let layout = crate::layout::Workspace { panes: vec![1], ..Default::default() };
         let change = crate::layout::Change::AddFloat { command: None, cwd: None, beside: Some(1) };
         round_trip(Control::SessionSet { id: "a".into(), panes: vec![1], layout: layout.clone(), seen: 2 }.into());
-        round_trip(Control::LayoutChange { request: 3, session: "a".into(), change }.into());
-        round_trip(Control::LayoutChanged { session: "a".into(), changes: 3, layout, request: Some(3) }.into());
+        round_trip(Control::LayoutChange { request: 3, session: "a".into(), change: change.clone() }.into());
+        let changed = Control::LayoutChanged { session: "a".into(), changes: 3, layout, request: Some(3), change: Some(change) };
+        round_trip(changed.into());
         round_trip(
             Control::Start { request: 2, pane: 7, size: Size { cols: 120, rows: 30, cell_width: 9, cell_height: 18 } }
                 .into(),

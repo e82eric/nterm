@@ -725,7 +725,7 @@ fn a_float_the_daemon_adds_waits_to_be_started_and_a_layout_from_before_it_is_no
     let says = os!("cmd.exe /d /q /c echo floated", "echo floated");
     ui.send(Control::LayoutChange { request: 21, session: "w".into(), change: float(Some(says)) });
     let changed = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
-    let Control::LayoutChanged { session: of, changes, layout, request } = changed else { unreachable!() };
+    let Control::LayoutChanged { session: of, changes, layout, request, .. } = changed else { unreachable!() };
     assert_eq!((of.as_str(), changes, request), ("w", 1, Some(21)));
     let added = layout.floats[0].pane;
     assert_eq!((layout.panes.clone(), layout.floats[0].all(), layout.visible_float), (vec![a], vec![added], Some(added)));
@@ -758,6 +758,35 @@ fn a_float_the_daemon_adds_waits_to_be_started_and_a_layout_from_before_it_is_no
     let started = ui.control(|c| matches!(c, Control::Spawned { .. } | Control::Error { .. }));
     let Control::Spawned { info, .. } = started else { panic!("{started:?}") };
     assert_eq!(info.command, SHELL);
+    ui.shutdown();
+}
+
+#[test]
+fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
+    use nterm_session::layout::{Change, Float, Workspace};
+    let session = session("focus");
+    let mut ui = Ui::connect(&session);
+    let (a, b, c) = (ui.shell(), ui.shell(), ui.shell());
+    let float = Float { pane: c, panes: vec![c], ..Default::default() };
+    let layout = Workspace { panes: vec![a, b], focused: Some(a), floats: vec![float], ..Default::default() };
+    ui.send(Control::SessionSet { id: "w".into(), panes: vec![a, b, c], layout, seen: 0 });
+    let mut focus = |ui: &mut Ui, request: u32, pane: PaneId| {
+        ui.send(Control::LayoutChange { request, session: "w".into(), change: Change::Focus { pane } });
+        ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }))
+    };
+
+    let Control::LayoutChanged { changes, layout, request, change, .. } = focus(&mut ui, 30, b) else { panic!() };
+    assert_eq!((changes, request, change), (1, Some(30), Some(Change::Focus { pane: b })));
+    assert_eq!((layout.focused, layout.visible_float), (Some(b), None));
+
+    // A pane of a float: the float shows, and the tiled pane that had
+    // focus has it still when the float is put away.
+    let Control::LayoutChanged { changes, layout, .. } = focus(&mut ui, 31, c) else { panic!() };
+    assert_eq!((changes, layout.focused, layout.visible_float), (2, Some(b), Some(c)));
+
+    // A pane the workspace does not hold.
+    let refused = focus(&mut ui, 32, 99);
+    assert!(matches!(refused, Control::Error { request: Some(32), .. }), "{refused:?}");
     ui.shutdown();
 }
 

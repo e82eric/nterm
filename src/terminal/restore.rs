@@ -475,6 +475,9 @@ impl TerminalView {
                     // once this is taken up, whatever it was told last.
                     session.sent.clear();
                 }
+                if let Some(nterm_session::layout::Change::Focus { pane }) = news.change {
+                    self.focus_as_told(at, pane);
+                }
                 let here: Vec<u32> =
                     self.tiled.iter().filter_map(|(_, pane)| pane.session_pane()).collect();
                 for float in &news.layout.floats {
@@ -499,6 +502,22 @@ impl TerminalView {
                     }
                 }
                 self.context.request_repaint();
+            }
+        }
+    }
+
+    /// Focus goes to the daemon's pane `pane`, in the workspace at `at`:
+    /// its daemon has said so.
+    fn focus_as_told(&mut self, at: usize, pane: u32) {
+        let found = self.tiled.iter().find(|(_, shown)| shown.session_pane() == Some(pane));
+        let Some(id) = found.map(|(id, _)| *id) else { return };
+        if self.workspaces[at].panes.contains(&id) {
+            self.workspaces[at].focus(id);
+            return;
+        }
+        for float in self.workspaces[at].floats.ids() {
+            if let Some(entry) = self.floating.get_mut(*float).filter(|entry| entry.panes.contains(&id)) {
+                entry.value.focus(id);
             }
         }
     }
