@@ -998,14 +998,11 @@ impl TerminalView {
     /// its tiled panes in `content` with the gaps of `style`, a float in
     /// `float`, at `scale` pixels to a point. The daemon then starts a
     /// pane it adds at the size the pane has here, with nothing more asked
-    /// of it. Said when it changes, and not while no pane's terminal bears
-    /// it out: the daemon is asked to start each pane then, as before.
+    /// of it. Said when it changes, and again to a daemon that has taken
+    /// the place of the one told.
     fn say_space(&mut self, content: egui::Rect, style: &workspace::Appearance, float: egui::Rect, scale: f32) {
         use nterm_session::arrange::Rect;
-        let workspace = self.workspace();
-        let shown = workspace.focused.into_iter().chain(workspace.panes.iter().copied());
-        let cells = shown.filter_map(|id| self.tiled_ref(id)).find_map(|pane| pane.cells(scale, style.padding));
-        let Some(cells) = cells else { return };
+        let Some(cells) = self.tiled.iter().find_map(|(_, pane)| pane.cells(scale, style.padding)) else { return };
         let rect = |of: egui::Rect| Rect { left: of.left(), top: of.top(), right: of.right(), bottom: of.bottom() };
         let space = nterm_session::layout::Space {
             cells,
@@ -1017,12 +1014,13 @@ impl TerminalView {
         self.space = Some(space);
         let workspace = self.workspace();
         let Some(session) = workspace.session.as_ref().filter(|session| session.made) else { return };
-        if self.spaces.get(&session.id) == Some(&space) {
+        let (place, id) = (workspace.place.clone(), session.id.clone());
+        let told = self.spaces.get(&id).copied();
+        if told.is_some_and(|(daemon, told)| told == space && crate::session::daemon_number(&place) == Some(daemon)) {
             return;
         }
-        let (place, id) = (workspace.place.clone(), session.id.clone());
-        if crate::session::show_space(&place, id.clone(), space) {
-            self.spaces.insert(id, space);
+        if let Some(daemon) = crate::session::show_space(&place, id.clone(), space) {
+            self.spaces.insert(id, (daemon, space));
         }
     }
     /// How the panes of a float are laid out inside it. The float's frame is

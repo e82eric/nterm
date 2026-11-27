@@ -106,11 +106,7 @@ impl Cells {
             && (0.0..=1024.0).contains(&self.padding)
     }
 
-    /// What a terminal keeps clear at two facing edges together when it is
-    /// told nothing else: two points at each, in whole pixels.
-    pub fn usual_edge(scale: f32) -> u32 {
-        2 * (2.0 * 96.0 * scale / 72.0).floor() as u32
-    }
+
 }
 
 /// Where a group is laid out: the space it has, and the gaps around its
@@ -734,6 +730,18 @@ impl<P: Id> Group<P> {
         }
         arrange::<P>(self.layout).rectangles(self, &area)
     }
+    /// Where pane `pane` goes: where it is, or for one the layout keeps
+    /// behind another, where it is once it has focus. None for a pane the
+    /// group has not.
+    pub fn rect_of(&self, pane: P, within: &Within) -> Option<Rect> {
+        let of = |group: &Self| group.rects(within).into_iter().find(|(id, _)| *id == pane).map(|(_, rect)| rect);
+        of(self).or_else(|| {
+            let mut shown = self.clone();
+            shown.focused = Some(pane);
+            shown.reveal();
+            of(&shown)
+        })
+    }
     /// The dividers the mouse can move, in screen order.
     pub fn dividers_in(&self, within: &Within) -> Vec<DividerAt<P>> {
         let Some(splits) = self.splits() else {
@@ -959,9 +967,7 @@ mod tests {
         let small = Rect { left: 0.0, top: 0.0, right: 5.0, bottom: 5.0 };
         assert_eq!(framed.pixels(small), (1, 1));
         // On a screen with more pixels to a point both are scaled.
-        let dense = Cells { scale: 1.5, cell_width: 14, cell_height: 27, edge_x: Cells::usual_edge(1.5), ..cells };
-        assert_eq!(Cells::usual_edge(1.0), 4);
-        assert_eq!(dense.edge_x, 8);
+        let dense = Cells { scale: 1.5, cell_width: 14, cell_height: 27, edge_x: 8, ..cells };
         assert_eq!(dense.pixels(rect), (547, 300));
         assert_eq!(dense.fit(rect), (38, 10));
     }

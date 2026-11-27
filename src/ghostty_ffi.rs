@@ -137,6 +137,17 @@ pub(crate) struct SurfaceSize {
     pub(crate) cell_height_px: u32,
 }
 
+/// The pixels a surface keeps clear of cells at each edge: see
+/// `ghostty_surface_host_edges`.
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct Edges {
+    pub(crate) left: u32,
+    pub(crate) right: u32,
+    pub(crate) top: u32,
+    pub(crate) bottom: u32,
+}
+
 /// A finished terminal frame. `texture` is an exported frame of our own
 /// dispatch table (gpu::bridge), which we release there.
 #[repr(C)]
@@ -429,6 +440,7 @@ unsafe extern "C" {
     pub(crate) fn nterm_host_read_font(host: *mut Host, bold: bool, result: *mut FontData) -> bool;
     pub(crate) fn ghostty_font_data_free(result: *mut FontData);
     pub(crate) fn nterm_host_surface_size(host: *mut Host) -> SurfaceSize;
+    pub(crate) fn nterm_host_edges(host: *mut Host, result: *mut Edges) -> bool;
     pub(crate) fn nterm_host_create(
         app: *mut App,
         options: *const HostOptions,

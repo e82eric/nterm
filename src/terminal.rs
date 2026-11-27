@@ -48,9 +48,9 @@ pub(crate) struct TerminalView {
     /// another, each shown here when the daemon says it is there: its
     /// session and the index it is to have.
     making: Vec<(String, usize)>,
-    /// Where each session was last said to be shown, to its daemon: see
-    /// `say_space`. And where the workspace last drawn is.
-    spaces: std::collections::HashMap<String, nterm_session::layout::Space>,
+    /// Where each session was last said to be shown, and the daemon it was
+    /// said to: see `say_space`. And where the workspace last drawn is.
+    spaces: std::collections::HashMap<String, (u64, nterm_session::layout::Space)>,
     space: Option<nterm_session::layout::Space>,
     /// The panes a daemon has been asked to close, by what `change_layout`
     /// gave: each is asked for once, and goes when the daemon says.

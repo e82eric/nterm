@@ -419,11 +419,18 @@ pub(crate) fn change_layout(place: &Place, session: String, change: nterm_sessio
 
 /// Tell a place's daemon where one of its sessions is shown here: see
 /// `Control::Space`. It starts a pane it adds to the session at the size
-/// the pane has there. False when the daemon is not there to be told.
-pub(crate) fn show_space(place: &Place, session: String, space: nterm_session::layout::Space) -> bool {
-    let Some(daemon) = daemon(place) else { return false };
+/// the pane has there. Gives the daemon told, by its number here: another
+/// that takes its place knows nothing of it. None when no daemon is there
+/// to be told.
+pub(crate) fn show_space(place: &Place, session: String, space: nterm_session::layout::Space) -> Option<u64> {
+    let daemon = daemon(place)?;
     daemon.control(Control::Space { session, space });
-    true
+    Some(daemon.number)
+}
+
+/// The number here of the daemon a place has now, if it has one.
+pub(crate) fn daemon_number(place: &Place) -> Option<u64> {
+    daemon(place).map(|daemon| daemon.number)
 }
 
 /// The requests a place's daemon has refused since this was last asked,

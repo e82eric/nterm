@@ -397,6 +397,9 @@ bool nterm_host_read_font(NtermHost *host, bool bold, ghostty_font_data_s *resul
 ghostty_surface_size_s nterm_host_surface_size(NtermHost *host) {
     return ghostty_surface_size(host->surface);
 }
+bool nterm_host_edges(NtermHost *host, ghostty_host_edges_s *result) {
+    return ghostty_surface_host_edges(host->surface, result);
+}
 void nterm_host_resize(NtermHost *host, uint32_t width, uint32_t height, double scale) {
     ghostty_clear_error();
     ghostty_surface_set_content_scale(host->surface, scale, scale);

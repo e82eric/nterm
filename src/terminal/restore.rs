@@ -587,6 +587,10 @@ impl TerminalView {
                     }
                     continue;
                 };
+                // Its daemon is told where the window shows a workspace,
+                // and so starts the pane as it makes the workspace: that
+                // is known once a frame has been drawn.
+                let Some(space) = self.space else { continue };
                 let appearance = workspace.appearance.as_ref().and_then(|appearance| serde_json::to_value(appearance).ok());
                 let change = Change::Make {
                     command,
@@ -597,14 +601,10 @@ impl TerminalView {
                     appearance,
                 };
                 let session = workspace.session.as_mut().expect("the session that waits");
-                // Where the window shows a workspace, so that its daemon
-                // starts the first pane as it makes the workspace.
-                if let Some(space) = self.space {
-                    if crate::session::show_space(&workspace.place, session.id.clone(), space) {
-                        self.spaces.insert(session.id.clone(), space);
-                    }
-                }
                 // Not connected yet: asked again when it is.
+                if let Some(daemon) = crate::session::show_space(&workspace.place, session.id.clone(), space) {
+                    self.spaces.insert(session.id.clone(), (daemon, space));
+                }
                 if let Some(request) = crate::session::change_layout(&workspace.place, session.id.clone(), change) {
                     session.made = true;
                     self.placing.insert(request, pane);

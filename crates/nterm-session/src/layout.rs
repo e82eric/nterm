@@ -551,8 +551,9 @@ impl Workspace {
     }
 
     /// The columns and rows of the shell of pane `pane`, as the UI that
-    /// shows the workspace in `space` would draw it. None for a pane the
-    /// workspace has not, or one its arrangement does not show.
+    /// shows the workspace in `space` would draw it; for a pane its
+    /// arrangement keeps behind another, as it is drawn once it has focus.
+    /// None for a pane the workspace has not.
     pub fn grid_of(&self, pane: PaneId, space: &Space) -> Option<(u16, u16)> {
         use crate::arrange::{Group, Rect, Within};
         let within = |rect: Rect, outer_gap: f32, inner_gap: f32| Within {
@@ -590,8 +591,7 @@ impl Workspace {
             }
             (group, within(space.float, space.inner_gap, space.inner_gap))
         };
-        let (_, rect) = group.rects(&within).into_iter().find(|(id, _)| *id == pane)?;
-        Some(space.cells.fit(rect))
+        Some(space.cells.fit(group.rect_of(pane, &within)?))
     }
 
     /// Keep `group` as that group of the workspace: see `group`.
@@ -652,6 +652,35 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_has_the_size_it_is_drawn_at_and_one_kept_behind_the_size_it_will_be() {
+        use crate::arrange::{Cells, Rect};
+        // Cells of 10 by 20 pixels and nothing kept clear: 100 by 30 of
+        // them in the tiled space, 40 by 15 in a float's.
+        let space = Space {
+            cells: Cells { scale: 1.0, cell_width: 10, cell_height: 20, edge_x: 0, edge_y: 0, padding: 0.0 },
+            bounds: Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 600.0 },
+            outer_gap: 0.0,
+            inner_gap: 0.0,
+            float: Rect { left: 0.0, top: 0.0, right: 400.0, bottom: 300.0 },
+        };
+        let float = Float { pane: 4, panes: vec![4], ..Float::default() };
+        let mut workspace =
+            Workspace { panes: vec![1, 2, 3], focused: Some(1), layout: Mode::Monocle, floats: vec![float], ..Default::default() };
+        // One pane fills the space, and each of the others will.
+        for pane in [1, 2, 3] {
+            assert_eq!(workspace.grid_of(pane, &space), Some((100, 30)));
+        }
+        // A deck shows two side by side: the third takes the second's place.
+        workspace.layout = Mode::Deck;
+        assert_eq!(workspace.grid_of(1, &space), Some((50, 30)));
+        assert_eq!(workspace.grid_of(2, &space), workspace.grid_of(3, &space));
+        assert_eq!(workspace.grid_of(3, &space), Some((50, 30)));
+        // A float has the space of a float, shown or not.
+        assert_eq!((workspace.visible_float, workspace.grid_of(4, &space)), (None, Some((40, 15))));
+        assert_eq!(workspace.grid_of(9, &space), None);
+    }
 
     #[test]
     fn a_layout_is_read_as_it_was_written_and_one_from_before_fills_in() {

@@ -587,25 +587,27 @@ impl TerminalPane {
 
     /// How this pane's terminal fits cells into its space, at `scale`
     /// pixels to a point and with `padding` points of frame around it: for
-    /// the daemon to go by. None unless it says what this terminal has
-    /// for the pixels it was given, so that nothing wrong is gone by.
+    /// the daemon to go by. Every terminal of a window fits them alike,
+    /// one that has not been laid out yet too: it was made at the window's
+    /// scale. None for one last laid out at another scale.
     pub(super) fn cells(&self, scale: f32, padding: f32) -> Option<nterm_session::arrange::Cells> {
-        use nterm_session::arrange::Cells;
-        if self.scale != scale {
+        if self.scale != scale && self.scale != 0.0 {
             return None;
         }
         let has = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
-        let edge = Cells::usual_edge(scale);
-        let cells = Cells {
+        let mut edges = ghostty_ffi::Edges::default();
+        if !unsafe { ghostty_ffi::nterm_host_edges(self.host, &mut edges) } {
+            return None;
+        }
+        let cells = nterm_session::arrange::Cells {
             scale,
             cell_width: has.cell_width_px,
             cell_height: has.cell_height_px,
-            edge_x: edge,
-            edge_y: edge,
+            edge_x: edges.left + edges.right,
+            edge_y: edges.top + edges.bottom,
             padding,
         };
-        let same = cells.sound() && cells.grid(self.size[0], self.size[1]) == (has.columns, has.rows);
-        same.then_some(cells)
+        cells.sound().then_some(cells)
     }
 
     /// The window is closing around this pane: leave its shell running in
