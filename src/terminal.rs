@@ -43,7 +43,7 @@ pub(crate) struct TerminalView {
     /// The panes made here that a daemon has been asked to put in a
     /// workspace, by what `change_layout` gave: they are in no group until
     /// it says.
-    placing: std::collections::HashMap<u32, u64>,
+    placing: std::collections::HashMap<crate::session::Ticket, u64>,
     /// The workspaces a daemon was asked to make for a pane moved out of
     /// another, each shown here when the daemon says it is there: its
     /// session and the index it is to have.
@@ -54,10 +54,10 @@ pub(crate) struct TerminalView {
     space: Option<nterm_session::layout::Space>,
     /// The panes a daemon has been asked to close, by what `change_layout`
     /// gave: each is asked for once, and goes when the daemon says.
-    closing: std::collections::HashMap<u32, u64>,
+    closing: std::collections::HashMap<crate::session::Ticket, u64>,
     /// The workspaces a daemon has been asked to make around a pane made
     /// here, by what `change_layout` gave.
-    starts: std::collections::HashMap<u32, u64>,
+    starts: std::collections::HashMap<crate::session::Ticket, u64>,
     /// The panes a daemon would not close, which the window closes: their
     /// workspace is one the daemon keeps no more.
     unclosed: std::collections::HashSet<u64>,

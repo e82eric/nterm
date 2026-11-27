@@ -417,11 +417,33 @@ pub(crate) fn waiting(pane: &PaneInfo) -> bool {
 /// Ask a place's daemon to change the layout of one of its sessions. It
 /// says how the session is laid out then: see `layout_changes`. One it
 /// refuses is reported.
-pub(crate) fn change_layout(place: &Place, session: String, change: nterm_session::layout::Change) -> Option<u32> {
+pub(crate) fn change_layout(place: &Place, session: String, change: nterm_session::layout::Change) -> Option<Ticket> {
     let daemon = daemon(place)?;
     let request = daemon.next_request.fetch_add(1, Ordering::Relaxed);
     daemon.control(Control::LayoutChange { request, session, change });
-    Some(request)
+    Some(Ticket { connection: daemon.number, request })
+}
+
+/// What `change_layout` gives for a change it asked for: the request, and
+/// the connection it was asked over. Each connection numbers its requests
+/// from one, so a request's number alone is another's too: that of another
+/// place, or of the connection that comes after a lost one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Ticket {
+    connection: u64,
+    request: u32,
+}
+
+impl Ticket {
+    /// Whether what was asked can still be answered: its connection is the
+    /// one its place has. What was asked over a connection that is lost is
+    /// never answered, which is as good as refused.
+    pub(crate) fn awaited(&self) -> bool {
+        let clients = CLIENTS.lock().unwrap().clone();
+        clients.iter().any(|client| {
+            matches!(&*client.state.lock().unwrap(), Conn::Connected(daemon) if daemon.number == self.connection)
+        })
+    }
 }
 
 /// Tell a place's daemon where one of its sessions is shown here: see
@@ -443,15 +465,17 @@ pub(crate) fn daemon_number(place: &Place) -> Option<u64> {
 /// The requests a place's daemon has refused since this was last asked,
 /// that nothing else waited on: the layout changes among them were not
 /// made.
-pub(crate) fn refusals(place: &Place, mine: impl Fn(u32) -> bool) -> Vec<u32> {
+pub(crate) fn refusals(place: &Place, mine: impl Fn(Ticket) -> bool) -> Vec<Ticket> {
     let Some(daemon) = daemon(place) else { return Vec::new() };
+    let ticket = |request: u32| Ticket { connection: daemon.number, request };
     let mut refused = daemon.refused.lock().unwrap();
-    let (taken, mut left): (Vec<u32>, Vec<u32>) = std::mem::take(&mut *refused).into_iter().partition(|request| mine(*request));
+    let (taken, mut left): (Vec<u32>, Vec<u32>) =
+        std::mem::take(&mut *refused).into_iter().partition(|request| mine(ticket(*request)));
     // What no window waits on is not kept for ever.
     let over = left.len().saturating_sub(UNCLAIMED);
     left.drain(..over);
     *refused = left;
-    taken
+    taken.into_iter().map(ticket).collect()
 }
 
 /// How much news that no window has taken is kept for one that may.
@@ -462,7 +486,7 @@ pub(crate) struct LayoutNews {
     pub(crate) session: String,
     pub(crate) layout: nterm_session::layout::Workspace,
     /// What `change_layout` gave for the change that was asked for.
-    pub(crate) request: Option<u32>,
+    pub(crate) request: Option<Ticket>,
     /// The pane the change added, whose shell the daemon has started.
     pub(crate) added: Option<PaneInfo>,
 }
@@ -1538,6 +1562,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 }
             }
             Frame::Control(Control::LayoutChanged { session, layout, request, added, .. }) => {
+                let request = request.map(|request| Ticket { connection: daemon.number, request });
                 let news = LayoutNews { session, layout, request, added };
                 daemon.layouts.lock().unwrap().push(news);
                 wake_ui();
@@ -2667,7 +2692,8 @@ mod tests {
             name: None,
             appearance: None,
         };
-        change_layout(here, "made".into(), make);
+        let asked = change_layout(here, "made".into(), make).unwrap();
+        assert!(asked.awaited());
         let listed = until("the shell", || sessions().filter(|held| !held.sessions.is_empty()));
         let pane = listed.sessions[0].panes[0].pane;
         assert_eq!(listed.sessions[0].id, "made");
@@ -2701,6 +2727,8 @@ mod tests {
         until("the loss", || (status(here) == Status::Lost).then_some(()));
         assert!(daemon().is_none());
         assert!(sessions().is_none());
+        // And what was asked of it will not be answered.
+        assert!(!asked.awaited());
 
         // Connecting again starts a new daemon, which holds nothing.
         connect(here);
@@ -2708,6 +2736,12 @@ mod tests {
         assert_ne!(daemon().unwrap().number, first);
         let held = sessions().unwrap();
         assert!(held.sessions.is_empty());
+        // Its requests are numbered from one again, and are not the lost
+        // connection's for that.
+        let again = change_layout(here, "none".into(), nterm_session::layout::Change::SetName { name: None }).unwrap();
+        assert_eq!(again.request, asked.request);
+        assert_ne!(again, asked);
+        assert!(again.awaited() && !asked.awaited());
 
         // Leaving waits for the queue to be written.
         daemon().unwrap().control(Control::Shutdown);

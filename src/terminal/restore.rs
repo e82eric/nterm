@@ -329,6 +329,19 @@ impl TerminalView {
     /// it here, whose shell starts once that pane has a size. Called every
     /// frame, before the daemon is told how the workspaces are laid out.
     pub(super) fn apply_layout_changes(&mut self, gl: &glow::Context) {
+        // What was asked over a connection that has been lost is never
+        // answered: it is as if its daemon had refused it.
+        let lost = |asked: &crate::session::Ticket| !asked.awaited();
+        let unanswered: Vec<_> = self.placing.keys().chain(self.starts.keys()).copied().filter(lost).collect();
+        for asked in unanswered {
+            self.not_placed(asked);
+        }
+        let unanswered: Vec<_> = self.closing.keys().copied().filter(lost).collect();
+        for asked in unanswered {
+            if let Some(pane) = self.closing.remove(&asked) {
+                self.close_refused(pane);
+            }
+        }
         let mut places: Vec<crate::session::Place> = Vec::new();
         for workspace in &self.workspaces {
             if !places.contains(&workspace.place) {
@@ -337,22 +350,12 @@ impl TerminalView {
         }
         for place in places {
             // A pane made here for a change its daemon refused goes.
-            let placing: Vec<u32> = self.placing.keys().copied().collect();
+            let placing: Vec<_> = self.placing.keys().copied().collect();
             for refused in crate::session::refusals(&place, |request| placing.contains(&request)) {
-                if let Some(pane) = self.placing.remove(&refused).and_then(|id| self.take_terminal(id)) {
-                    self.closed_panes.push(pane);
-                }
-                // A workspace that was to be made around it goes too.
-                if let Some(id) = self.starts.remove(&refused) {
-                    if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) {
-                        workspace.session = None;
-                    }
-                    self.prune_workspaces();
-                    self.window_error("A workspace could not be made.".to_owned());
-                }
+                self.not_placed(refused);
             }
             // A pane its daemon would not close is closed here.
-            let closing: Vec<u32> = self.closing.keys().copied().collect();
+            let closing: Vec<_> = self.closing.keys().copied().collect();
             for refused in crate::session::refusals(&place, |request| closing.contains(&request)) {
                 if let Some(pane) = self.closing.remove(&refused) {
                     self.close_refused(pane);
@@ -401,6 +404,22 @@ impl TerminalView {
             if emptied {
                 self.prune_workspaces();
             }
+        }
+    }
+
+    /// The change `asked` for, which was to put a pane made here in a
+    /// workspace, is not made: the pane goes, and so does a workspace that
+    /// was to be made around it.
+    fn not_placed(&mut self, asked: crate::session::Ticket) {
+        if let Some(pane) = self.placing.remove(&asked).and_then(|id| self.take_terminal(id)) {
+            self.closed_panes.push(pane);
+        }
+        if let Some(id) = self.starts.remove(&asked) {
+            if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) {
+                workspace.session = None;
+            }
+            self.prune_workspaces();
+            self.window_error("A workspace could not be made.".to_owned());
         }
     }
 

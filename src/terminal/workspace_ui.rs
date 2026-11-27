@@ -1293,7 +1293,7 @@ impl TerminalView {
         &mut self,
         id: u64,
         change: impl FnOnce(u32) -> nterm_session::layout::Change,
-    ) -> Option<(u32, crate::session::Place)> {
+    ) -> Option<(crate::session::Ticket, crate::session::Place)> {
         // So that the daemon knows the workspace as it is here.
         self.save_sessions();
         let owner = self.workspaces.iter().find(|w| {
