@@ -313,11 +313,26 @@ impl Session {
             }
             (Some(saved), ..) => saved.layout.apply(&change).map(|()| saved),
         };
+        // A pane that has gone from the layout is none of the session's.
+        let closed = match (&made, &change) {
+            (Ok(_), Change::Close { pane }) => Some(*pane),
+            _ => None,
+        };
         match made {
             Ok(saved) => {
                 saved.panes.extend(added);
+                saved.panes.retain(|pane| Some(*pane) != closed);
                 saved.changes += 1;
-                Ok((saved.changes, saved.layout.clone(), added))
+                let answer = (saved.changes, saved.layout.clone(), added);
+                // A workspace with no pane left is not kept.
+                if saved.panes.is_empty() {
+                    sessions.remove(name);
+                }
+                drop(sessions);
+                if let Some(pane) = closed {
+                    self.close(client, pane);
+                }
+                Ok(answer)
             }
             Err(error) => {
                 // The pane made for a change that was not.
@@ -326,6 +341,26 @@ impl Session {
                 }
                 Err(error)
             }
+        }
+    }
+
+    /// End the shell of pane `pane_id` for client `client`.
+    fn close(&self, client: u64, pane_id: PaneId) {
+        // One that waits to be started has no shell to end.
+        if self.waiting.lock().unwrap().remove(&pane_id).is_some() {
+            return;
+        }
+        let Some(pane) = self.pane(pane_id) else { return };
+        // An exit that follows is this client's doing, and the log of a
+        // lost shell says so.
+        log(format_args!("pane {pane_id}: client {client} asks to close it"));
+        let mut state = pane.state.lock().unwrap();
+        if state.exited.is_some() {
+            drop(state);
+            self.panes.lock().unwrap().remove(&pane_id);
+        } else {
+            state.closing = true;
+            pane.process.terminate();
         }
     }
 
@@ -999,24 +1034,7 @@ fn converse(
                 let bytes = pane.state.lock().unwrap().terminal.snapshot();
                 let _ = outbox.send(Frame::Snapshot { request, bytes }.encode());
             }
-            Control::Close { pane: pane_id } => {
-                // One that waits to be started has no shell to end.
-                if session.waiting.lock().unwrap().remove(&pane_id).is_some() {
-                    continue;
-                }
-                let Some(pane) = session.pane(pane_id) else { continue };
-                // An exit that follows is this client's doing, and the log
-                // of a lost shell says so.
-                log(format_args!("pane {pane_id}: client {id} asks to close it"));
-                let mut state = pane.state.lock().unwrap();
-                if state.exited.is_some() {
-                    drop(state);
-                    session.panes.lock().unwrap().remove(&pane_id);
-                } else {
-                    state.closing = true;
-                    pane.process.terminate();
-                }
-            }
+            Control::Close { pane } => session.close(id, pane),
             Control::List { request } => {
                 let mut panes: Vec<_> =
                     session.panes.lock().unwrap().values().cloned().collect();

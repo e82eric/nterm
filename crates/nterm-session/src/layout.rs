@@ -160,6 +160,11 @@ pub enum Change {
         #[serde(default)]
         focus: bool,
     },
+    /// A pane goes from the workspace, and its shell is ended. Focus in
+    /// its group goes to the pane that takes its place. A float goes with
+    /// its last pane; a workspace left with floats and no tiled pane has
+    /// the panes of one as its tiled panes: see `Workspace::remove`.
+    Close { pane: PaneId },
     /// Focus goes to `pane`, which is in the workspace. One in a float is
     /// what its float is known by from then on, and that float shows.
     Focus { pane: PaneId },
@@ -261,6 +266,64 @@ impl Workspace {
         Ok(())
     }
 
+    /// Take `pane` out of the workspace. Focus in its group goes to the
+    /// pane that takes its place, or the last. A float goes with its last
+    /// pane, and then no float shows if it was the one that did. When that
+    /// leaves floats and no tiled pane, the panes of the float that shows,
+    /// or else of the first, are the tiled panes, arranged as they were.
+    /// False when the workspace has no such pane.
+    pub fn remove(&mut self, pane: PaneId) -> bool {
+        let next = |panes: &[PaneId], at: usize| panes.get(at.min(panes.len().saturating_sub(1))).copied();
+        if let Some(at) = self.panes.iter().position(|tiled| *tiled == pane) {
+            self.panes.remove(at);
+            for weights in self.weights.values_mut() {
+                weights.remove(&pane);
+            }
+            if self.focused == Some(pane) {
+                self.focused = next(&self.panes, at);
+            }
+        } else if let Some(index) = self.floats.iter().position(|float| float.all().contains(&pane)) {
+            let float = &mut self.floats[index];
+            float.panes = float.all();
+            let at = float.panes.iter().position(|inside| *inside == pane).unwrap_or(0);
+            float.panes.remove(at);
+            for weights in float.weights.values_mut() {
+                weights.remove(&pane);
+            }
+            let shown = self.visible_float == Some(float.pane);
+            match next(&float.panes, at) {
+                Some(next) if float.pane == pane => {
+                    float.pane = next;
+                    if shown {
+                        self.visible_float = Some(next);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    self.floats.remove(index);
+                    if shown {
+                        self.visible_float = None;
+                    }
+                }
+            }
+        } else {
+            return false;
+        }
+        if self.panes.is_empty() && !self.floats.is_empty() {
+            let shows = self.floats.iter().position(|float| self.visible_float == Some(float.pane));
+            let float = self.floats.remove(shows.unwrap_or(0));
+            if shows.is_some() {
+                self.visible_float = None;
+            }
+            self.panes = float.all();
+            self.focused = Some(float.pane);
+            self.layout = float.layout.unwrap_or(self.layout);
+            self.main_ratio = float.main_ratio.or(self.main_ratio);
+            self.weights = float.weights;
+        }
+        true
+    }
+
     /// Give `pane` focus. False when the workspace has no such pane.
     pub fn focus(&mut self, pane: PaneId) -> bool {
         if self.panes.contains(&pane) {
@@ -331,6 +394,11 @@ impl Workspace {
                     return Err("where floats are shown is four numbers".into());
                 }
                 self.float_size = *size;
+            }
+            Change::Close { pane } => {
+                if !self.remove(*pane) {
+                    return Err(format!("the workspace has no pane {pane}"));
+                }
             }
             Change::AddFloat { .. } | Change::AddPane { .. } => return Err("a pane is added with its shell".into()),
             Change::Unknown => return Err("this daemon does not know that change".into()),
@@ -443,6 +511,44 @@ mod tests {
         let change = Change::AddPane { command: "sh".into(), cwd: None, beside: Some(1), float: None, after: Some(1), focus: true };
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
+    }
+
+    #[test]
+    fn a_pane_that_goes_leaves_focus_beside_it_and_a_float_goes_with_its_last() {
+        let float = |pane: PaneId, panes: &[PaneId]| Float { pane, panes: panes.to_vec(), ..Float::default() };
+        let mut workspace = Workspace {
+            panes: vec![1, 2, 3],
+            focused: Some(2),
+            floats: vec![float(5, &[4, 5]), float(6, &[6])],
+            visible_float: Some(5),
+            ..Workspace::default()
+        };
+        workspace.weights.insert(Mode::Tile, [(2, 2.0), (3, 1.5)].into_iter().collect());
+        // Focus goes to the pane that takes its place, or the last.
+        assert!(workspace.remove(2));
+        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![1, 3], Some(3)));
+        assert_eq!(workspace.weights[&Mode::Tile].keys().copied().collect::<Vec<_>>(), [3]);
+        assert!(workspace.remove(3));
+        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![1], Some(1)));
+        // A float is known by the pane with focus, which may be the one.
+        assert!(workspace.remove(5));
+        assert_eq!((workspace.floats[0].all(), workspace.floats[0].pane, workspace.visible_float), (vec![4], 4, Some(4)));
+        // With its last pane the float goes, and none shows.
+        assert!(workspace.remove(4));
+        assert_eq!((workspace.floats.len(), workspace.visible_float), (1, None));
+        assert!(!workspace.remove(9));
+        // The last tiled pane: a float's panes are the tiled ones.
+        workspace.floats.push(Float { layout: Some(Mode::Grid), ..float(8, &[7, 8]) });
+        workspace.visible_float = Some(8);
+        assert!(workspace.remove(1));
+        assert_eq!((workspace.panes.clone(), workspace.focused, workspace.layout), (vec![7, 8], Some(8), Mode::Grid));
+        assert_eq!((workspace.floats.len(), workspace.floats[0].pane, workspace.visible_float), (1, 6, None));
+        // And the last of all leaves nothing.
+        for pane in [7, 8, 6] {
+            assert_eq!(workspace.apply(&Change::Close { pane }), Ok(()));
+        }
+        assert!(workspace.members().is_empty());
+        assert!(workspace.apply(&Change::Close { pane: 6 }).is_err());
     }
 
     #[test]

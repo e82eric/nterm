@@ -1219,6 +1219,28 @@ impl TerminalView {
         self.placing.insert(request, id);
         true
     }
+    /// Ask the daemon that keeps the workspace of pane `id` to close that
+    /// pane: it goes from the workspace there and its shell is ended, and
+    /// it goes from here when the daemon says. False when that is for the
+    /// window to do: the daemon does not keep the workspace yet, or has
+    /// given the pane no number.
+    fn ask_to_close(&mut self, id: u64) -> bool {
+        // So that the daemon knows the workspace as it is here.
+        self.save_sessions();
+        let owner = self.workspaces.iter().find(|w| {
+            let in_float = |float: &u64| {
+                self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id))
+            };
+            w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
+        });
+        let session = owner.and_then(|w| w.session.as_ref().filter(|session| !session.sent.is_empty()));
+        let pane = self.tiled_ref(id).and_then(|pane| pane.session_pane());
+        let (Some(owner), Some(session), Some(pane)) = (owner, session, pane) else {
+            return false;
+        };
+        let change = nterm_session::layout::Change::Close { pane };
+        crate::session::change_layout(&owner.place, session.id.clone(), change).is_some()
+    }
     /// Change which of the current workspace's floats shows, or where they
     /// are shown. `edit` is given the floats as they are and leaves them
     /// as they should be. As `change_group`: its daemon is asked when it
@@ -1334,6 +1356,27 @@ impl TerminalView {
     /// frame, after this frame's paint callbacks.
     pub(super) fn close_floats(&mut self, ids: impl IntoIterator<Item = u64>) {
         for id in ids {
+            // By the daemon that keeps the float's workspace, if it knows
+            // every pane of it. The float that shows next is the one that
+            // would here: the one that last did.
+            let panes = self.floating.get(id).map(|float| float.panes.clone()).unwrap_or_default();
+            let known = |pane: &u64| self.tiled_ref(*pane).is_some_and(|pane| pane.session_pane().is_some());
+            if !panes.is_empty() && panes.iter().all(known) {
+                let next = self.workspaces.iter().find(|w| w.floats.contains(id)).and_then(|w| {
+                    let mut floats = w.floats.clone();
+                    let shown = floats.visible() == Some(id);
+                    floats.remove(id);
+                    floats.visible().filter(|_| shown).map(|next| (w.id, next))
+                });
+                let asked: Vec<bool> = panes.iter().map(|pane| self.ask_to_close(*pane)).collect();
+                if asked.iter().all(|asked| *asked) {
+                    if let Some((workspace, next)) = next.filter(|(workspace, _)| *workspace == self.current) {
+                        let _ = workspace;
+                        self.change_floats(|floats| floats.show(next));
+                    }
+                    continue;
+                }
+            }
             for w in &mut self.workspaces {
                 w.floats.remove(id);
             }
@@ -1352,6 +1395,12 @@ impl TerminalView {
         if entry.panes.len() <= 1 {
             return self.close_floats([float]);
         }
+        if self.ask_to_close(pane) {
+            return;
+        }
+        let Some(entry) = self.floating.get_mut(float) else {
+            return;
+        };
         entry.value.remove(pane);
         if let Some(pane) = self.take_terminal(pane) {
             self.closed_panes.push(pane);
@@ -1548,6 +1597,9 @@ impl TerminalView {
     pub(super) fn close_tiled(&mut self, id: u64) -> Result<(), String> {
         if !self.workspaces.iter().any(|w| w.panes.contains(&id)) {
             return Err("pane does not exist".into());
+        }
+        if self.ask_to_close(id) {
+            return Ok(());
         }
         for w in &mut self.workspaces {
             w.remove(id);
