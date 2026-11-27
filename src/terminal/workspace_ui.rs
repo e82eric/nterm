@@ -988,14 +988,6 @@ impl TerminalView {
             None => &self.workspace().group,
         }
     }
-    pub(super) fn active_group_mut(&mut self) -> &mut workspace::Group {
-        match self.floats().visible() {
-            Some(id) if self.floating.get(id).is_some() => {
-                &mut self.floating.get_mut(id).expect("the float just found").value
-            }
-            _ => &mut self.workspace_mut().group,
-        }
-    }
     /// Whether a float is shown that is one pane. The move and resize keys
     /// then act on the float itself, as there is nothing in it to move.
     pub(super) fn float_is_whole(&self) -> bool {

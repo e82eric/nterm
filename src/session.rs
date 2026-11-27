@@ -444,9 +444,7 @@ pub(crate) struct LayoutNews {
     pub(crate) session: String,
     pub(crate) changes: u64,
     pub(crate) layout: nterm_session::layout::Workspace,
-    /// The change that was asked for, when one was, and what `change_layout`
-    /// gave for it.
-    pub(crate) change: Option<nterm_session::layout::Change>,
+    /// What `change_layout` gave for the change that was asked for.
     pub(crate) request: Option<u32>,
     /// The pane the change added.
     pub(crate) added: Option<PaneId>,
@@ -1521,8 +1519,8 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     wake_ui();
                 }
             }
-            Frame::Control(Control::LayoutChanged { session, changes, layout, change, request, added }) => {
-                let news = LayoutNews { session, changes, layout, change, request, added };
+            Frame::Control(Control::LayoutChanged { session, changes, layout, request, added, .. }) => {
+                let news = LayoutNews { session, changes, layout, request, added };
                 daemon.layouts.lock().unwrap().push(news);
                 wake_ui();
             }

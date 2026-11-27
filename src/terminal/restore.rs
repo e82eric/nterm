@@ -481,145 +481,148 @@ impl TerminalView {
                     // once this is taken up, whatever it was told last.
                     session.sent.clear();
                 }
-                use nterm_session::layout::Change;
+                // The pane made here for the one the change added shows it.
                 let mine = news.request.and_then(|request| self.placing.remove(&request));
-                match (&news.change, news.added) {
-                    (Some(change @ (Change::AddPane { .. } | Change::AddFloat { .. })), Some(added)) => {
-                        // The pane made here for it, or one made now.
-                        let id = match mine {
-                            Some(id) if self.tiled_ref(id).is_some_and(|pane| pane.placed(added)) => Some(id),
-                            Some(_) => {
-                                // It went before the daemon answered.
-                                crate::session::close_pane(&place, added);
-                                None
-                            }
-                            None => {
-                                let options = super::pane::SpawnOptions {
-                                    start: crate::session::Start::Added(added),
-                                    place: Some(place.clone()),
-                                    ..Default::default()
-                                };
-                                match self.create_pane(gl, &options) {
-                                    Ok(pane) => Some(self.add_terminal(pane)),
-                                    Err(error) => {
-                                        crate::session::close_pane(&place, added);
-                                        self.window_error(format!("A new pane could not be shown: {error}"));
-                                        None
-                                    }
-                                }
-                            }
-                        };
-                        if let Some(id) = id {
-                            self.put_as_told(at, id, change);
-                        }
+                if let (Some(id), Some(added)) = (mine, news.added) {
+                    if let Some(pane) = self.tiled_ref(id) {
+                        pane.placed(added);
                     }
-                    (Some(change), _) => self.arrange_as_told(at, change),
-                    (None, _) => {}
                 }
+                self.follow(at, &news.layout, news.added, gl);
                 self.context.request_repaint();
             }
         }
     }
 
-    /// Put pane `id`, which is in no group, where its daemon has put it in
-    /// the workspace at `at`.
-    fn put_as_told(&mut self, at: usize, id: u64, change: &nterm_session::layout::Change) {
-        use nterm_session::layout::Change;
-        let shown: HashMap<u32, u64> =
-            self.tiled.iter().filter_map(|(id, pane)| Some((pane.session_pane()?, *id))).collect();
-        match change {
-            Change::AddFloat { .. } => {
-                let float = self.float_around(id);
-                self.workspaces[at].floats.add(float);
+    /// Make the workspace at `at` what its daemon says it is: `layout`,
+    /// in which `added` is a pane that waits to be started. A pane the
+    /// layout has and this window does not is made here if it is that one,
+    /// and a pane of the workspace that the layout does not have is closed
+    /// here. A pane here that its daemon has given no number yet is left
+    /// where it is: the daemon has not heard of it.
+    fn follow(&mut self, at: usize, layout: &Saved, added: Option<u32>, gl: &glow::Context) {
+        let place = self.workspaces[at].place.clone();
+        let mut shown: HashMap<u32, u64> = HashMap::new();
+        for (id, pane) in &self.tiled {
+            if let Some(number) = pane.session_pane().filter(|_| pane.place() == place) {
+                shown.insert(number, *id);
             }
-            Change::AddPane { float, after, focus, .. } => {
-                let inside = float.and_then(|pane| shown.get(&pane)).copied();
-                let floats = self.workspaces[at].floats.ids().to_vec();
-                let holds = |float: &u64| {
-                    inside.is_some_and(|id| self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id)))
-                };
-                let group = match floats.into_iter().find(holds) {
-                    Some(float) => &mut self.floating.get_mut(float).expect("the float just found").value,
-                    None => &mut self.workspaces[at].group,
-                };
-                let after = after.and_then(|pane| shown.get(&pane)).copied();
-                super::workspace_ui::put(group, id, after, *focus);
-            }
-            _ => {}
         }
-    }
+        // The pane a change added, when nothing here was made for it.
+        if let Some(added) = added.filter(|added| !shown.contains_key(added) && layout.members().contains(added)) {
+            let options = super::pane::SpawnOptions {
+                start: crate::session::Start::Added(added),
+                place: Some(place.clone()),
+                ..Default::default()
+            };
+            match self.create_pane(gl, &options) {
+                Ok(pane) => {
+                    shown.insert(added, self.add_terminal(pane));
+                }
+                Err(error) => {
+                    crate::session::close_pane(&place, added);
+                    self.window_error(format!("A new pane could not be shown: {error}"));
+                }
+            }
+        }
+        let numbered: Vec<u64> = shown.values().copied().collect();
+        let here = |numbers: &[u32]| -> Vec<u64> { numbers.iter().filter_map(|number| shown.get(number).copied()).collect() };
+        let sizes = |weights: &nterm_session::layout::Weights| -> BTreeMap<Layout, BTreeMap<u64, f32>> {
+            let of = |panes: &BTreeMap<u32, f32>| {
+                panes.iter().filter_map(|(pane, weight)| Some((*shown.get(pane)?, *weight))).collect()
+            };
+            weights.iter().map(|(mode, panes)| (*mode, of(panes))).collect()
+        };
+        // What a group keeps that the daemon has not heard of.
+        let unheard = |group: &workspace::Group| -> Vec<u64> {
+            group.panes.iter().copied().filter(|id| !numbered.contains(id)).collect()
+        };
+        let before: Vec<u64> = {
+            let workspace = &self.workspaces[at];
+            let floats = workspace.floats.ids().iter().filter_map(|float| self.floating.get(*float));
+            workspace.panes.iter().copied().chain(floats.flat_map(|float| float.panes.clone())).collect()
+        };
 
-    /// Arrange a group of the workspace at `at` as its daemon says it has
-    /// been changed.
-    fn arrange_as_told(&mut self, at: usize, change: &nterm_session::layout::Change) {
-        use nterm_session::layout::Change;
-        let shown: HashMap<u32, u64> =
-            self.tiled.iter().filter_map(|(id, pane)| Some((pane.session_pane()?, *id))).collect();
-        let (float, pane) = match change {
-            Change::Focus { pane } => (None, Some(*pane)),
-            Change::SetMode { float, .. }
-            | Change::SetMainRatio { float, .. }
-            | Change::SetOrder { float, .. }
-            | Change::SetWeights { float, .. } => (*float, None),
-            Change::AddPane { .. } => return,
-            Change::ShowFloat { float } => {
-                // The float a pane of it is in.
-                let id = float.and_then(|pane| shown.get(&pane)).copied();
-                let floats = self.workspaces[at].floats.ids().to_vec();
-                let holds = |float: &u64| {
-                    id.is_some_and(|id| self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id)))
-                };
-                match (float, floats.into_iter().find(holds)) {
-                    (None, _) => self.workspaces[at].floats.hide(),
-                    (Some(_), Some(float)) => self.workspaces[at].floats.show(float),
-                    (Some(_), None) => {}
+        // The floats: each is the one here that has a pane of it, or new.
+        let mut kept: Vec<(u32, u64)> = Vec::new();
+        for float in &layout.floats {
+            let panes = here(&float.all());
+            let Some(first) = panes.first().copied() else { continue };
+            let mine = self.workspaces[at].floats.ids().to_vec();
+            let holds = |id: &u64| {
+                !kept.iter().any(|(_, kept)| kept == id)
+                    && self.floating.get(*id).is_some_and(|entry| entry.panes.iter().any(|pane| panes.contains(pane)))
+            };
+            let id = match mine.into_iter().find(holds) {
+                Some(id) => id,
+                None => {
+                    let id = self.float_around(first);
+                    self.workspaces[at].floats.add(id);
+                    id
                 }
-                return;
+            };
+            let group = &mut self.floating.get_mut(id).expect("the float just found").value;
+            let rest = unheard(group);
+            group.panes = panes;
+            group.panes.extend(rest);
+            if let Some(mode) = float.layout {
+                group.layout = mode;
             }
-            Change::SetFloatSize { size } => {
-                let size = size.map(|[top, bottom, left, right]| crate::config::FloatingPadding { top, bottom, left, right });
-                self.workspaces[at].floats.set_size(size);
-                return;
+            if let Some(ratio) = float.main_ratio.filter(|ratio| ratio.is_finite()) {
+                group.main_ratio = ratio.clamp(0.1, 0.9);
             }
-            Change::AddFloat { .. } | Change::Unknown => return,
-        };
-        // The group: the float a pane of it is in, or the tiled panes.
-        let inside = float.or(pane).and_then(|pane| shown.get(&pane)).copied();
-        let floats = self.workspaces[at].floats.ids().to_vec();
-        let holds = |float: &u64| {
-            inside.is_some_and(|id| self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id)))
-        };
-        let group = match floats.into_iter().find(holds) {
-            Some(float) => &mut self.floating.get_mut(float).expect("the float just found").value,
-            None if float.is_some() => return,
-            None => &mut self.workspaces[at].group,
-        };
-        match change {
-            Change::Focus { .. } => {
-                if let Some(id) = inside.filter(|id| group.panes.contains(id)) {
-                    group.focused = Some(id);
+            group.pane_weights = sizes(&float.weights);
+            group.focused = shown.get(&float.pane).copied().or(Some(first));
+            kept.push((float.pane, id));
+        }
+        // A float here that the layout has none of goes, unless the daemon
+        // has not heard of a pane of it.
+        for id in self.workspaces[at].floats.ids().to_vec() {
+            let unheard_of = self.floating.get(id).is_some_and(|entry| !unheard(&entry.value).is_empty());
+            if kept.iter().any(|(_, kept)| *kept == id) || unheard_of {
+                continue;
+            }
+            self.workspaces[at].floats.remove(id);
+            self.floating.remove(id);
+        }
+
+        // The tiled panes.
+        let group = &mut self.workspaces[at].group;
+        let rest = unheard(group);
+        group.panes = here(&layout.panes);
+        group.panes.extend(rest);
+        group.layout = layout.layout;
+        if let Some(ratio) = layout.main_ratio.filter(|ratio| ratio.is_finite()) {
+            group.main_ratio = ratio.clamp(0.1, 0.9);
+        }
+        group.pane_weights = sizes(&layout.weights);
+        let focused = layout.focused.and_then(|pane| shown.get(&pane)).copied();
+        group.focused = focused.filter(|id| group.panes.contains(id)).or(group.panes.first().copied());
+
+        // Which float shows, and where floats are shown.
+        let floats = &mut self.workspaces[at].floats;
+        let visible = layout.visible_float.and_then(|pane| kept.iter().find(|(known, _)| *known == pane));
+        match visible {
+            Some((_, id)) if floats.visible() != Some(*id) => floats.show(*id),
+            Some(_) => {}
+            None => floats.hide(),
+        }
+        floats.set_size(float_size(layout));
+
+        // The panes the workspace had and has no more are closed, unless
+        // they are another workspace's now.
+        let workspace = &self.workspaces[at];
+        let floats = workspace.floats.ids().iter().filter_map(|float| self.floating.get(*float));
+        let after: Vec<u64> =
+            workspace.panes.iter().copied().chain(floats.flat_map(|float| float.panes.clone())).collect();
+        for id in before.into_iter().filter(|id| !after.contains(id)) {
+            let elsewhere = self.workspaces.iter().any(|w| w.panes.contains(&id))
+                || self.floating.entries.iter().any(|float| float.panes.contains(&id));
+            if !elsewhere {
+                if let Some(pane) = self.take_terminal(id) {
+                    self.closed_panes.push(pane);
                 }
             }
-            Change::SetMode { mode, .. } => group.layout = *mode,
-            Change::SetMainRatio { ratio, .. } => group.main_ratio = ratio.clamp(0.1, 0.9),
-            Change::SetOrder { panes, .. } => {
-                // What is here and the daemon did not say stays, at the end.
-                let mut order: Vec<u64> = panes.iter().filter_map(|pane| shown.get(pane).copied()).collect();
-                order.retain(|id| group.panes.contains(id));
-                let rest: Vec<u64> = group.panes.iter().copied().filter(|id| !order.contains(id)).collect();
-                order.extend(rest);
-                group.panes = order;
-            }
-            Change::SetWeights { mode, weights, .. } => {
-                let weights: BTreeMap<u64, f32> =
-                    weights.iter().filter_map(|(pane, weight)| Some((*shown.get(pane)?, *weight))).collect();
-                if weights.is_empty() {
-                    group.pane_weights.remove(mode);
-                } else {
-                    group.pane_weights.insert(*mode, weights);
-                }
-            }
-            _ => {}
         }
     }
 
