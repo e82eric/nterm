@@ -1071,7 +1071,7 @@ impl TerminalView {
             };
             w.panes.contains(&from) || w.floats.ids().iter().any(in_float)
         });
-        let session = owner.and_then(|w| w.session.as_ref().filter(|session| !session.sent.is_empty()));
+        let session = owner.and_then(|w| w.session.as_ref().filter(|session| session.made));
         let beside = self.tiled_ref(from).and_then(|pane| pane.session_pane());
         let (Some(owner), Some(session), Some(beside)) = (owner, session, beside) else {
             return false;
@@ -1130,7 +1130,7 @@ impl TerminalView {
         // So that the daemon knows the workspace as it is here.
         self.save_sessions();
         let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
-        let Some(session) = owner.session.as_ref().filter(|session| !session.sent.is_empty()) else {
+        let Some(session) = owner.session.as_ref().filter(|session| session.made) else {
             return false;
         };
         let number = |id: &u64| self.tiled_ref(*id).and_then(|pane| pane.session_pane());
@@ -1193,11 +1193,27 @@ impl TerminalView {
         };
         put(group, id, after, focus);
     }
+    /// Ask the daemon that keeps the current workspace for a float of pane
+    /// `id`, which this window has just made and keeps in no group, with
+    /// the shell the pane is to start. The float is here once the daemon
+    /// says. False when the daemon does not keep the workspace yet.
+    pub(super) fn ask_for_new_float(&mut self, id: u64) -> bool {
+        self.save_sessions();
+        let owner = self.workspace();
+        let Some(session) = owner.session.as_ref().filter(|session| session.made) else { return false };
+        let Some((command, cwd, beside)) = self.tiled_ref(id).and_then(|pane| pane.asks()) else { return false };
+        let change = nterm_session::layout::Change::AddFloat { command: Some(command), cwd, beside };
+        let Some(request) = crate::session::change_layout(&owner.place, session.id.clone(), change) else {
+            return false;
+        };
+        self.placing.insert(request, id);
+        true
+    }
     fn ask_for_pane(&mut self, id: u64, workspace: u64, float: Option<u64>, after: Option<u64>, focus: bool) -> bool {
         // So that the daemon knows the workspace as it is here.
         self.save_sessions();
         let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
-        let Some(session) = owner.session.as_ref().filter(|session| !session.sent.is_empty()) else {
+        let Some(session) = owner.session.as_ref().filter(|session| session.made) else {
             return false;
         };
         let number = |id: u64| self.tiled_ref(id).and_then(|pane| pane.session_pane());
@@ -1231,7 +1247,7 @@ impl TerminalView {
     fn told_session(&mut self, id: u64) -> Option<String> {
         self.save_sessions();
         let session = self.workspaces.iter().find(|w| w.id == id)?.session.as_ref()?;
-        (!session.sent.is_empty()).then(|| session.id.clone())
+        session.made.then(|| session.id.clone())
     }
     /// The float that shows when `float` goes, if `float` is the one that
     /// shows in the current workspace: the one that last did.
@@ -1261,7 +1277,7 @@ impl TerminalView {
             };
             w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
         });
-        let session = owner.and_then(|w| w.session.as_ref().filter(|session| !session.sent.is_empty()));
+        let session = owner.and_then(|w| w.session.as_ref().filter(|session| session.made));
         let pane = self.tiled_ref(id).and_then(|pane| pane.session_pane());
         let (Some(owner), Some(session), Some(pane)) = (owner, session, pane) else {
             return None;
@@ -1286,7 +1302,7 @@ impl TerminalView {
             self.tiled_ref(pane)?.session_pane()
         };
         let owner = self.workspace();
-        let session = owner.session.as_ref().filter(|session| !session.sent.is_empty());
+        let session = owner.session.as_ref().filter(|session| session.made);
         let shows = after.visible().map(known);
         let asked = match (session, shows) {
             // Floats that come and go are not only shown or put away, and
@@ -1374,11 +1390,6 @@ impl TerminalView {
         group.panes.push(pane);
         group.focused = Some(pane);
         self.floating.insert(group)
-    }
-    /// A new float around a new terminal.
-    pub(super) fn add_float(&mut self, pane: super::TerminalPane) -> u64 {
-        let pane = self.add_terminal(pane);
-        self.float_around(pane)
     }
     /// Closes floats in any workspace. Their terminals are released next
     /// frame, after this frame's paint callbacks.

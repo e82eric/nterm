@@ -232,7 +232,7 @@ impl TerminalView {
         let mut view = self.sibling(Some(pane.0), window);
         // The session its daemon has made for the pane is the one shown.
         if let (Some(id), Some(workspace)) = (pane.1, view.workspaces.first_mut()) {
-            workspace.session = Some(workspace::Session { id, sent: String::new(), seen: 0 });
+            workspace.session = Some(workspace::Session::kept(id, Vec::new()));
         }
         view
     }
@@ -500,9 +500,16 @@ impl TerminalView {
             Request::Create(options) => {
                 self.floating.validate_create(&options)?;
                 let pane = self.create_pane(gl, &self.beside_active(options.spawn()))?;
-                let id = self.add_float(pane);
-                self.floats_mut().add(id);
-                serde_json::to_value(describe(self, self.current, Some(id))).unwrap()
+                let pane = self.add_terminal(pane);
+                // By the daemon that keeps the workspace: the float is
+                // here when it says so, and until then is not to describe.
+                if self.ask_for_new_float(pane) {
+                    serde_json::Value::Null
+                } else {
+                    let id = self.float_around(pane);
+                    self.floats_mut().add(id);
+                    serde_json::to_value(describe(self, self.current, Some(id))).unwrap()
+                }
             }
             Request::Toggle => {
                 if self.floats().visible().is_some() {

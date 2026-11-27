@@ -175,14 +175,26 @@ impl Appearance {
 }
 /// A workspace as the session daemon knows it: its shells are kept there
 /// under this name, with how they are laid out, to be shown again.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Session {
     pub id: String,
-    /// The layout the daemon was last told, to tell it only of changes.
-    pub sent: String,
-    /// How many of the daemon's own changes to the layout are in the
-    /// workspace here: see `Control::LayoutChanged`.
-    pub seen: u64,
+    /// Whether the daemon has it: it was asked to make it, or it was found
+    /// there. Until then the workspace is this window's alone.
+    pub made: bool,
+    /// The panes the daemon last said are in it.
+    pub members: Vec<u32>,
+    /// The panes the daemon was asked to take into it, and has not said
+    /// are in it.
+    pub asked: Vec<u32>,
+    /// The name and the appearance the daemon was last told.
+    pub name: Option<String>,
+    pub appearance: String,
+}
+impl Session {
+    /// One the daemon has, which holds `members`.
+    pub fn kept(id: String, members: Vec<u32>) -> Self {
+        Self { id, made: true, members, ..Self::default() }
+    }
 }
 /// Panes arranged by a layout: which they are and in what order, the one
 /// with focus, the layout and the sizes it gives them. A workspace has one

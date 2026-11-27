@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 24;
+pub const PROTOCOL_VERSION: u32 = 25;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -276,23 +276,12 @@ pub enum Control {
     /// End the shell if it is running and forget the pane.
     Close { pane: PaneId },
     List { request: u32 },
-    /// One workspace of a UI, so that it can be shown again when nothing
-    /// shows it: the panes it holds, and how they are laid out. Sent
-    /// whenever either changes. A pane is in one session, the one that named
-    /// it last, and a session is forgotten when none of its panes is running
-    /// or another has taken them all: there is nothing to say to end one.
-    /// `seen` is how many of the daemon's own changes to the layout the UI
-    /// had heard of (see `LayoutChanged`): one that had not heard of the
-    /// last is describing a layout from before it, and is not listened to.
-    SessionSet {
-        id: String,
-        panes: Vec<PaneId>,
-        layout: crate::layout::Workspace,
-        #[serde(default)]
-        seen: u64,
-    },
-    /// Ask the daemon to change the layout of session `session`. It makes
-    /// the change and answers with `LayoutChanged`, or with `Error`.
+    /// Ask the daemon to change the layout of session `session`: one
+    /// workspace of a UI, which the daemon keeps so that it can be shown
+    /// again when nothing shows it. It makes the change and answers with
+    /// `LayoutChanged`, or with `Error`. A session is made by the change
+    /// `New`, and is forgotten when none of its panes is running or other
+    /// sessions have taken them all: there is nothing to say to end one.
     LayoutChange { request: u32, session: String, change: crate::layout::Change },
     /// The first message of a program running in pane `pane`'s shell, in
     /// place of `Hello`. What it sends from then on, in `Frame::Shell`, is
@@ -764,8 +753,8 @@ mod tests {
         let change = crate::layout::Change::AddFloat { command: None, cwd: None, beside: Some(1) };
         let mut floated = layout.clone();
         floated.floats.push(crate::layout::Float { pane: 2, weights: layout.weights.clone(), ..Default::default() });
-        round_trip(Control::SessionSet { id: "b".into(), panes: vec![1, 2], layout: floated, seen: 0 }.into());
-        round_trip(Control::SessionSet { id: "a".into(), panes: vec![1], layout: layout.clone(), seen: 2 }.into());
+        let new = crate::layout::Change::New { layout: floated };
+        round_trip(Control::LayoutChange { request: 2, session: "b".into(), change: new }.into());
         round_trip(Control::LayoutChange { request: 3, session: "a".into(), change: change.clone() }.into());
         let changed = Control::LayoutChanged {
             session: "a".into(),

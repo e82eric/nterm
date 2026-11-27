@@ -172,6 +172,24 @@ pub enum Change {
     /// its last pane; a workspace left with floats and no tiled pane has
     /// the panes of one as its tiled panes: see `Workspace::remove`.
     Close { pane: PaneId },
+    /// The workspace is made, laid out as `layout`: there was none of its
+    /// name. The panes it holds are the daemon's, and are taken from the
+    /// workspaces they were in. From then on only changes change it.
+    New { layout: Workspace },
+    /// `pane`, a pane of the daemon that is in another workspace or in
+    /// none, is this workspace's last tiled pane and has focus. Nothing
+    /// changes when the workspace has it.
+    Take { pane: PaneId },
+    /// What the user calls the workspace.
+    SetName {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// How a UI draws the workspace, which only UIs read.
+    SetAppearance {
+        #[serde(default)]
+        appearance: Option<serde_json::Value>,
+    },
     /// Tiled `pane` is a float of its own, which shows. Refused for the
     /// only tiled pane: a workspace needs one.
     Float { pane: PaneId },
@@ -501,7 +519,12 @@ impl Workspace {
             }
             Change::Float { pane } => self.float(*pane)?,
             Change::Tile { pane } => self.tile(*pane)?,
-            Change::Move { .. } => return Err("a pane is moved by the daemon that keeps both workspaces".into()),
+            Change::SetName { name } => self.name = name.clone(),
+            Change::SetAppearance { appearance } => self.appearance = appearance.clone(),
+            Change::New { .. } => return Err("a workspace is made by the daemon that keeps it".into()),
+            Change::Move { .. } | Change::Take { .. } => {
+                return Err("a pane is moved by the daemon that keeps both workspaces".into());
+            }
             Change::AddFloat { .. } | Change::AddPane { .. } => return Err("a pane is added with its shell".into()),
             Change::Unknown => return Err("this daemon does not know that change".into()),
         }
@@ -577,6 +600,17 @@ mod tests {
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         assert_eq!(serde_json::from_str::<Change>(r#"{"change":"swap","a":1}"#).unwrap(), Change::Unknown);
+        // A whole layout, with the sizes it keeps by pane number.
+        let mut layout = Workspace { panes: vec![1, 2], name: Some("n".into()), ..Workspace::default() };
+        layout.weights.insert(Mode::Tile, [(2, 1.5)].into_iter().collect());
+        let change = Change::New { layout };
+        let text = serde_json::to_string(&change).unwrap();
+        assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
+        let mut workspace = Workspace::default();
+        assert_eq!(workspace.apply(&Change::SetName { name: Some("called".into()) }), Ok(()));
+        assert_eq!(workspace.name.as_deref(), Some("called"));
+        assert!(workspace.apply(&change).is_err());
+        assert!(workspace.apply(&Change::Take { pane: 1 }).is_err());
     }
 
     #[test]

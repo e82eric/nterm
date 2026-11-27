@@ -277,8 +277,65 @@ impl Session {
     ) -> Result<Vec<(String, u64, nterm_session::layout::Workspace, Option<PaneId>)>, String> {
         use nterm_session::layout::{Change, Moved};
         let unknown = || format!("there is no workspace {name:?} here");
+        // Take `panes` from the sessions they are in, other than `name`.
+        // Gives each session that lost one, as it is after.
+        let take = |sessions: &mut BTreeMap<String, Saved>, panes: &[PaneId]| {
+            let mut left = Vec::new();
+            for (other, saved) in sessions.iter_mut().filter(|(other, _)| other.as_str() != name) {
+                let before = saved.panes.len();
+                for pane in panes {
+                    if saved.panes.contains(pane) {
+                        saved.layout.take_out(*pane, false);
+                        saved.panes.retain(|held| held != pane);
+                    }
+                }
+                if saved.panes.len() != before {
+                    saved.changes += 1;
+                    left.push((other.clone(), saved.changes, saved.layout.clone(), None));
+                }
+            }
+            sessions.retain(|_, saved| !saved.panes.is_empty());
+            left
+        };
+        // A workspace is made as a UI says it is, once.
+        if let Change::New { layout } = change {
+            if name.is_empty() {
+                return Err("a workspace needs a name".into());
+            }
+            let mut sessions = self.sessions.lock().unwrap();
+            if sessions.contains_key(name) {
+                return Err(format!("there is a workspace {name:?} here already"));
+            }
+            let panes = layout.members();
+            let mut changed = take(&mut *sessions, &panes);
+            sessions.insert(name.to_string(), Saved { panes, layout: layout.clone(), changes: 0 });
+            drop(sessions);
+            self.sessions_changed();
+            changed.push((name.to_string(), 0, layout, None));
+            return Ok(changed);
+        }
         if !self.sessions.lock().unwrap().contains_key(name) {
             return Err(unknown());
+        }
+        // A pane from another workspace, or from none.
+        if let Change::Take { pane } = change {
+            let known = self.pane(pane).is_some() || self.waiting.lock().unwrap().contains_key(&pane);
+            let mut sessions = self.sessions.lock().unwrap();
+            let held = sessions.get(name).ok_or_else(unknown)?.panes.contains(&pane);
+            if !known && !held {
+                return Err(format!("there is no pane {pane} here"));
+            }
+            let mut changed = if held { Vec::new() } else { take(&mut *sessions, &[pane]) };
+            let saved = sessions.get_mut(name).ok_or_else(unknown)?;
+            if !held {
+                saved.layout.take_in(Moved::Pane(pane));
+                saved.panes.push(pane);
+                saved.changes += 1;
+            }
+            changed.push((name.to_string(), saved.changes, saved.layout.clone(), None));
+            drop(sessions);
+            self.sessions_changed();
+            return Ok(changed);
         }
         // From one workspace to another, which may be new.
         if let Change::Move { pane, to, float } = &change {
@@ -319,8 +376,10 @@ impl Session {
         let (added, change) = match change {
             Change::AddFloat { command, cwd, beside } => {
                 let like = beside.and_then(|pane| self.pane(pane));
-                let command = command.clone().or_else(|| like.map(|pane| pane.command.clone()));
-                let command = command.filter(|command| !command.is_empty());
+                // What is said, which may be the machine's own shell, or
+                // else what the pane beside it runs.
+                let like = like.map(|pane| pane.command.clone()).filter(|command| !command.is_empty());
+                let command = command.clone().or(like);
                 let command = command.ok_or("a float needs a command, or a pane whose command it runs")?;
                 let added = self.add(client, command, folder(cwd.clone(), beside));
                 (Some(added), Change::AddFloat { command: None, cwd, beside })
@@ -1020,29 +1079,6 @@ fn converse(
                     }
                     Err(message) => fail(Some(request), message),
                 }
-            }
-            Control::SessionSet { id: name, panes, layout, seen } => {
-                if name.is_empty() {
-                    continue;
-                }
-                let mut sessions = session.sessions.lock().unwrap();
-                // A UI that has not heard of the daemon's last change is
-                // describing the layout from before it.
-                let changes = sessions.get(&name).map_or(0, |saved| saved.changes);
-                if seen < changes {
-                    continue;
-                }
-                // A pane is in the session that named it last: the UI that
-                // shows it knows where it is.
-                for (other, saved) in sessions.iter_mut() {
-                    if *other != name {
-                        saved.panes.retain(|pane| !panes.contains(pane));
-                    }
-                }
-                sessions.retain(|_, saved| !saved.panes.is_empty());
-                sessions.insert(name, Saved { panes, layout, changes });
-                drop(sessions);
-                session.sessions_changed();
             }
             Control::Resize { pane: pane_id, size } => {
                 let Some(pane) = session.pane(pane_id) else {

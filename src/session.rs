@@ -407,20 +407,6 @@ pub(crate) fn waiting(pane: &PaneInfo) -> bool {
 }
 
 
-/// Tell the daemon of a workspace: the panes in it, and how they are laid
-/// out, for whichever UI shows it next. Does nothing without a connection.
-pub(crate) fn set_session(
-    place: &Place,
-    id: String,
-    panes: Vec<PaneId>,
-    layout: nterm_session::layout::Workspace,
-    seen: u64,
-) {
-    if let Some(daemon) = daemon(place) {
-        daemon.control(Control::SessionSet { id, panes, layout, seen });
-    }
-}
-
 /// Ask a place's daemon to change the layout of one of its sessions. It
 /// says how the session is laid out then: see `layout_changes`. One it
 /// refuses is reported.
@@ -448,11 +434,9 @@ pub(crate) fn refusals(place: &Place, mine: impl Fn(u32) -> bool) -> Vec<u32> {
 /// How much news that no window has taken is kept for one that may.
 const UNCLAIMED: usize = 256;
 
-/// A session's layout after its daemon changed it, and how many changes
-/// of its own the daemon has made to it.
+/// A session's layout after its daemon changed it.
 pub(crate) struct LayoutNews {
     pub(crate) session: String,
-    pub(crate) changes: u64,
     pub(crate) layout: nterm_session::layout::Workspace,
     /// What `change_layout` gave for the change that was asked for.
     pub(crate) request: Option<u32>,
@@ -1537,8 +1521,8 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     wake_ui();
                 }
             }
-            Frame::Control(Control::LayoutChanged { session, changes, layout, request, added, .. }) => {
-                let news = LayoutNews { session, changes, layout, request, added };
+            Frame::Control(Control::LayoutChanged { session, layout, request, added, .. }) => {
+                let news = LayoutNews { session, layout, request, added };
                 daemon.layouts.lock().unwrap().push(news);
                 wake_ui();
             }
@@ -2739,13 +2723,14 @@ mod tests {
             panes: vec![pane],
             ..Default::default()
         };
-        set_session(here, "one".into(), vec![pane], called("a layout"), 0);
+        let new = |layout| nterm_session::layout::Change::New { layout };
+        change_layout(here, "one".into(), new(called("a layout")));
         let listed = until("the session", || {
             sessions().filter(|held| held.sessions.iter().any(|session| session.id == "one"))
         });
         assert_eq!(listed.sessions[0].layout, Some(called("a layout")));
         // The shell is in the session that named it last; the other is gone.
-        set_session(here, "two".into(), vec![pane], called("another"), 0);
+        change_layout(here, "two".into(), new(called("another")));
         let listed = until("the other session", || {
             sessions().filter(|held| held.sessions.iter().any(|session| session.id == "two"))
         });
