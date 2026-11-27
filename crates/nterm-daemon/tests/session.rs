@@ -787,6 +787,21 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     // A pane the workspace does not hold.
     let refused = focus(&mut ui, 32, 99);
     assert!(matches!(refused, Control::Error { request: Some(32), .. }), "{refused:?}");
+
+    // How a group is arranged: the tiled panes, or a float's. What cannot
+    // be is refused, and counts as no change.
+    let mut ask = |ui: &mut Ui, request: u32, change: Change| {
+        ui.send(Control::LayoutChange { request, session: "w".into(), change });
+        ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }))
+    };
+    let order = Change::SetOrder { float: None, panes: vec![b, a] };
+    let Control::LayoutChanged { changes, layout, .. } = ask(&mut ui, 33, order) else { panic!() };
+    assert_eq!((changes, layout.panes.clone()), (3, vec![b, a]));
+    let refused = ask(&mut ui, 34, Change::SetOrder { float: None, panes: vec![b] });
+    assert!(matches!(refused, Control::Error { request: Some(34), .. }), "{refused:?}");
+    let mode = Change::SetMode { float: Some(c), mode: nterm_session::layout::Mode::Grid };
+    let Control::LayoutChanged { changes, layout, .. } = ask(&mut ui, 35, mode) else { panic!() };
+    assert_eq!((changes, layout.floats[0].layout), (4, Some(nterm_session::layout::Mode::Grid)));
     ui.shutdown();
 }
 

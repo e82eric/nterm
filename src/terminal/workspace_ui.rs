@@ -1100,33 +1100,100 @@ impl TerminalView {
         crate::session::change_layout(&owner.place, session.id.clone(), change);
         true
     }
-    /// Ask the daemon that keeps the workspace of pane `id` to give that
-    /// pane focus. It has it here when the daemon says so: see
-    /// `apply_layout_changes`. False when the daemon keeps no such
-    /// workspace yet, and focus is for the window to give.
-    pub(super) fn ask_for_focus(&mut self, id: u64) -> bool {
+    /// Change how a group of panes is arranged: the tiled panes of
+    /// workspace `workspace`, or those of its float `float`. `edit` is
+    /// given the group as it is and leaves it as it should be. When a
+    /// daemon keeps the workspace, the daemon is asked for each thing that
+    /// differs, and the group is so here once it says: see
+    /// `apply_layout_changes`. Otherwise the group is changed here.
+    /// Nothing when there is no such group.
+    pub(super) fn change_group_of<R>(
+        &mut self,
+        workspace: u64,
+        float: Option<u64>,
+        edit: impl FnOnce(&mut workspace::Group) -> R,
+    ) -> Option<R> {
+        let before = match float {
+            Some(float) => self.floating.get(float)?.value.clone(),
+            None => self.workspaces.iter().find(|w| w.id == workspace)?.group.clone(),
+        };
+        let mut after = before.clone();
+        let result = edit(&mut after);
+        if !self.ask_for_group(workspace, &before, &after) {
+            match float {
+                Some(float) => self.floating.get_mut(float)?.value = after,
+                None => self.workspaces.iter_mut().find(|w| w.id == workspace)?.group = after,
+            }
+        }
+        Some(result)
+    }
+    /// The same, of the group the keys act in.
+    pub(super) fn change_group<R>(&mut self, edit: impl FnOnce(&mut workspace::Group) -> R) -> R {
+        let float = self.floats().visible().filter(|float| self.floating.get(*float).is_some());
+        let mut edit = Some(edit);
+        match self.change_group_of(self.current, float, |group| (edit.take().expect("asked once"))(group)) {
+            Some(result) => result,
+            // No float after all: the tiled panes, which there always are.
+            None => (edit.take().expect("not asked"))(&mut self.workspace_mut().group),
+        }
+    }
+    /// Ask the daemon that keeps workspace `workspace` for what differs
+    /// between a group of it as it is, `before`, and as it should be,
+    /// `after`. False when that is for the window to do: the daemon does
+    /// not keep the workspace yet, or does not know one of the panes.
+    fn ask_for_group(&mut self, workspace: u64, before: &workspace::Group, after: &workspace::Group) -> bool {
+        use nterm_session::layout::Change;
         // So that the daemon knows the workspace as it is here.
         self.save_sessions();
-        let owner = self.workspaces.iter().find(|w| {
-            let in_float = |float: &u64| {
-                self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id))
-            };
-            w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
-        });
-        let session = owner.and_then(|w| w.session.as_ref().filter(|session| !session.sent.is_empty()));
-        let pane = self.tiled_ref(id).and_then(|pane| pane.session_pane());
-        let (Some(owner), Some(session), Some(pane)) = (owner, session, pane) else {
+        let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
+        let Some(session) = owner.session.as_ref().filter(|session| !session.sent.is_empty()) else {
             return false;
         };
-        let change = nterm_session::layout::Change::Focus { pane };
-        crate::session::change_layout(&owner.place, session.id.clone(), change);
+        let number = |id: &u64| self.tiled_ref(*id).and_then(|pane| pane.session_pane());
+        let Some(order) = after.panes.iter().map(number).collect::<Option<Vec<u32>>>() else { return false };
+        // Only an arrangement of the panes the group has is asked for.
+        let (mut had, mut has) = (before.panes.clone(), after.panes.clone());
+        had.sort_unstable();
+        has.sort_unstable();
+        if had != has || order.is_empty() {
+            return false;
+        }
+        // A float is known to the daemon by any pane of it.
+        let float = (!owner.panes.contains(&after.panes[0])).then_some(order[0]);
+        let mut changes = Vec::new();
+        if after.layout != before.layout {
+            changes.push(Change::SetMode { float, mode: after.layout });
+        }
+        if after.main_ratio != before.main_ratio {
+            changes.push(Change::SetMainRatio { float, ratio: after.main_ratio.clamp(0.1, 0.9) });
+        }
+        if after.panes != before.panes {
+            changes.push(Change::SetOrder { float, panes: order });
+        }
+        let modes: std::collections::BTreeSet<_> =
+            before.pane_weights.keys().chain(after.pane_weights.keys()).copied().collect();
+        for mode in modes {
+            if before.pane_weights.get(&mode) == after.pane_weights.get(&mode) {
+                continue;
+            }
+            let weights = after.pane_weights.get(&mode).into_iter().flatten();
+            let weights = weights.filter(|(_, weight)| weight.is_finite() && **weight > 0.0);
+            let weights = weights.filter_map(|(id, weight)| Some((number(id)?, *weight))).collect();
+            changes.push(Change::SetWeights { float, mode, weights });
+        }
+        // Last: a float is known by the pane with focus from then on.
+        if let Some(pane) = after.focused.filter(|_| after.focused != before.focused).and_then(|id| number(&id)) {
+            changes.push(Change::Focus { pane });
+        }
+        for change in changes {
+            crate::session::change_layout(&owner.place, session.id.clone(), change);
+        }
         true
     }
-    /// Give pane `id` focus in the group the keys act in: by its daemon
-    /// when that keeps the workspace, and here otherwise.
+    /// Give pane `id` focus in the group the keys act in.
     fn give_focus(&mut self, id: u64) {
-        if self.active_group().focused != Some(id) && !self.ask_for_focus(id) {
-            self.active_group_mut().focus(id);
+        if self.active_group().focused != Some(id) {
+            self.change_group(|group| group.focus(id));
         }
     }
     /// Answers those who asked for a pane over the pipe, once it is known
@@ -1516,11 +1583,8 @@ impl TerminalView {
                 Ok(Value::Null)
             }
             Request::SetLayout(id, layout) => {
-                self.workspaces
-                    .iter_mut()
-                    .find(|w| w.id == id)
-                    .ok_or("workspace does not exist")?
-                    .set_layout(layout);
+                self.change_group_of(id, None, |group| group.set_layout(layout))
+                    .ok_or("workspace does not exist")?;
                 Ok(Value::Null)
             }
             Request::CreatePane(options) => {
@@ -1599,8 +1663,8 @@ impl TerminalView {
                     .ok_or("pane does not exist")?
                     .id;
                 self.select_workspace(target)?;
-                if self.workspace().focused != Some(id) && !self.ask_for_focus(id) {
-                    self.workspace_mut().focus(id);
+                if self.workspace().focused != Some(id) {
+                    self.change_group_of(target, None, |group| group.focus(id));
                 }
                 Ok(Value::Null)
             }
@@ -1648,11 +1712,8 @@ impl TerminalView {
                 if !ratio.is_finite() || !(0.1..=0.9).contains(&ratio) {
                     return Err("main ratio must be 0.1..0.9".into());
                 }
-                self.workspaces
-                    .iter_mut()
-                    .find(|w| w.id == id)
-                    .ok_or("workspace does not exist")?
-                    .main_ratio = ratio;
+                self.change_group_of(id, None, |group| group.main_ratio = ratio)
+                    .ok_or("workspace does not exist")?;
                 Ok(Value::Null)
             }
         }
@@ -1749,17 +1810,17 @@ impl TerminalView {
                         self.float_tiled(id)?;
                     }
                 }
-                MoveToMain => {
-                    let w = self.active_group_mut();
+                MoveToMain => self.change_group(|w| {
                     if let Some(i) = w.panes.iter().position(|p| Some(*p) == w.focused) {
                         let id = w.panes.remove(i);
                         w.panes.insert(0, id);
                     }
-                }
+                }),
                 ResetLayout => {
-                    let group = self.active_group_mut();
-                    group.main_ratio = 0.5;
-                    group.weights_mut().clear();
+                    self.change_group(|group| {
+                        group.main_ratio = 0.5;
+                        group.weights_mut().clear();
+                    });
                     self.floats_mut().set_size(None);
                 }
                 ResizeLeft | ResizeRight | ResizeUp | ResizeDown | ResizeFarLeft
@@ -1781,16 +1842,15 @@ impl TerminalView {
                     let nudge = std::mem::take(&mut self.nudge_step);
                     let whole = self.float_is_whole();
                     if !(whole && self.resize_float_with_keys(horizontal, far, forward, nudge)) {
-                        self.active_group_mut()
-                            .resize_by(horizontal, far, forward, nudge);
+                        self.change_group(|group| group.resize_by(horizontal, far, forward, nudge));
                     }
                 }
-                SetTile => self.active_group_mut().set_layout(Layout::Tile),
-                SetTileReversed => self.active_group_mut().set_layout(Layout::TileReversed),
-                SetMonocle => self.active_group_mut().set_layout(Layout::Monocle),
-                SetDeck => self.active_group_mut().set_layout(Layout::Deck),
-                SetGrid => self.active_group_mut().set_layout(Layout::Grid),
-                SetHorizontalGrid => self.active_group_mut().set_layout(Layout::HorizontalGrid),
+                SetTile => self.change_group(|group| group.set_layout(Layout::Tile)),
+                SetTileReversed => self.change_group(|group| group.set_layout(Layout::TileReversed)),
+                SetMonocle => self.change_group(|group| group.set_layout(Layout::Monocle)),
+                SetDeck => self.change_group(|group| group.set_layout(Layout::Deck)),
+                SetGrid => self.change_group(|group| group.set_layout(Layout::Grid)),
+                SetHorizontalGrid => self.change_group(|group| group.set_layout(Layout::HorizontalGrid)),
                 CenterFloat => self.center_float(),
                 FocusLeft | FocusRight | FocusUp | FocusDown | MoveLeft | MoveRight | MoveUp
                 | MoveDown | MoveFarLeft | MoveFarRight | MoveFarUp | MoveFarDown => {
@@ -1836,15 +1896,11 @@ impl TerminalView {
             let rect = self.floating_rect_for(bounds);
             if moving && far {
                 let style = Self::float_group_style(&style);
-                self.active_group_mut().move_far(motion, rect, &style);
+                self.change_group(|group| group.move_far(motion, rect, &style));
                 return;
             }
             let rects = self.float_rects(rect, &style);
-            let changed = if moving {
-                self.active_group_mut().navigate(motion, moving, &rects)
-            } else {
-                self.navigate_focus(motion, &rects)
-            };
+            let changed = self.change_group(|group| group.navigate(motion, moving, &rects));
             if !changed && !moving {
                 let next = matches!(motion, Motion::Down | Motion::Right);
                 self.floats_mut().cycle(next);
@@ -1852,28 +1908,11 @@ impl TerminalView {
             return;
         }
         if far {
-            self.workspace_mut().move_far(motion, bounds, &style);
+            self.change_group(|group| group.move_far(motion, bounds, &style));
             return;
         }
         let rects = self.workspace().rectangles(bounds, &style);
-        if moving {
-            self.workspace_mut().navigate(motion, moving, &rects);
-        } else {
-            self.navigate_focus(motion, &rects);
-        }
-    }
-    /// Move focus in the group the keys act in. Where it goes is worked
-    /// out here, from where the panes are. Returns whether it has anywhere
-    /// to go.
-    fn navigate_focus(&mut self, motion: super::layout::Motion, rects: &[(u64, egui::Rect)]) -> bool {
-        let mut tried = self.active_group().clone();
-        if !tried.navigate(motion, false, rects) {
-            return false;
-        }
-        if let Some(id) = tried.focused {
-            self.give_focus(id);
-        }
-        true
+        self.change_group(|group| group.navigate(motion, moving, &rects));
     }
     fn workspace_bar_detail(&self, font: &egui::FontId) -> egui::text::LayoutJob {
         let palette = crate::colors::palette();

@@ -289,16 +289,14 @@ impl Session {
                 let cwd = cwd.or_else(|| beside.and_then(|pane| self.folder_of(pane)));
                 self.add(client, command, cwd)
             }
-            Change::Focus { pane } => {
+            // The rest need nothing but the layout.
+            change => {
                 let mut sessions = self.sessions.lock().unwrap();
                 let saved = sessions.get_mut(name).ok_or_else(unknown)?;
-                if !saved.layout.focus(pane) {
-                    return Err(format!("workspace {name:?} has no pane {pane}"));
-                }
+                saved.layout.apply(&change)?;
                 saved.changes += 1;
                 return Ok((saved.changes, saved.layout.clone()));
             }
-            Change::Unknown => return Err("this daemon does not know that change".into()),
         };
         let mut sessions = self.sessions.lock().unwrap();
         let Some(saved) = sessions.get_mut(name) else {

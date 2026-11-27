@@ -475,8 +475,8 @@ impl TerminalView {
                     // once this is taken up, whatever it was told last.
                     session.sent.clear();
                 }
-                if let Some(nterm_session::layout::Change::Focus { pane }) = news.change {
-                    self.focus_as_told(at, pane);
+                if let Some(change) = &news.change {
+                    self.arrange_as_told(at, change);
                 }
                 let here: Vec<u32> =
                     self.tiled.iter().filter_map(|(_, pane)| pane.session_pane()).collect();
@@ -506,19 +506,57 @@ impl TerminalView {
         }
     }
 
-    /// Focus goes to the daemon's pane `pane`, in the workspace at `at`:
-    /// its daemon has said so.
-    fn focus_as_told(&mut self, at: usize, pane: u32) {
-        let found = self.tiled.iter().find(|(_, shown)| shown.session_pane() == Some(pane));
-        let Some(id) = found.map(|(id, _)| *id) else { return };
-        if self.workspaces[at].panes.contains(&id) {
-            self.workspaces[at].focus(id);
-            return;
-        }
-        for float in self.workspaces[at].floats.ids() {
-            if let Some(entry) = self.floating.get_mut(*float).filter(|entry| entry.panes.contains(&id)) {
-                entry.value.focus(id);
+    /// Arrange a group of the workspace at `at` as its daemon says it has
+    /// been changed.
+    fn arrange_as_told(&mut self, at: usize, change: &nterm_session::layout::Change) {
+        use nterm_session::layout::Change;
+        let shown: HashMap<u32, u64> =
+            self.tiled.iter().filter_map(|(id, pane)| Some((pane.session_pane()?, *id))).collect();
+        let (float, pane) = match change {
+            Change::Focus { pane } => (None, Some(*pane)),
+            Change::SetMode { float, .. }
+            | Change::SetMainRatio { float, .. }
+            | Change::SetOrder { float, .. }
+            | Change::SetWeights { float, .. } => (*float, None),
+            Change::AddFloat { .. } | Change::Unknown => return,
+        };
+        // The group: the float a pane of it is in, or the tiled panes.
+        let inside = float.or(pane).and_then(|pane| shown.get(&pane)).copied();
+        let floats = self.workspaces[at].floats.ids().to_vec();
+        let holds = |float: &u64| {
+            inside.is_some_and(|id| self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id)))
+        };
+        let group = match floats.into_iter().find(holds) {
+            Some(float) => &mut self.floating.get_mut(float).expect("the float just found").value,
+            None if float.is_some() => return,
+            None => &mut self.workspaces[at].group,
+        };
+        match change {
+            Change::Focus { .. } => {
+                if let Some(id) = inside.filter(|id| group.panes.contains(id)) {
+                    group.focused = Some(id);
+                }
             }
+            Change::SetMode { mode, .. } => group.layout = *mode,
+            Change::SetMainRatio { ratio, .. } => group.main_ratio = ratio.clamp(0.1, 0.9),
+            Change::SetOrder { panes, .. } => {
+                // What is here and the daemon did not say stays, at the end.
+                let mut order: Vec<u64> = panes.iter().filter_map(|pane| shown.get(pane).copied()).collect();
+                order.retain(|id| group.panes.contains(id));
+                let rest: Vec<u64> = group.panes.iter().copied().filter(|id| !order.contains(id)).collect();
+                order.extend(rest);
+                group.panes = order;
+            }
+            Change::SetWeights { mode, weights, .. } => {
+                let weights: BTreeMap<u64, f32> =
+                    weights.iter().filter_map(|(pane, weight)| Some((*shown.get(pane)?, *weight))).collect();
+                if weights.is_empty() {
+                    group.pane_weights.remove(mode);
+                } else {
+                    group.pane_weights.insert(*mode, weights);
+                }
+            }
+            Change::AddFloat { .. } | Change::Unknown => {}
         }
     }
 

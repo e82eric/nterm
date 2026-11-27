@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 19;
+pub const PROTOCOL_VERSION: u32 = 20;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -755,8 +755,13 @@ mod tests {
                 .into(),
         );
         round_trip(Control::Added { request: 1, pane: 7 }.into());
-        let layout = crate::layout::Workspace { panes: vec![1], ..Default::default() };
+        let mut layout = crate::layout::Workspace { panes: vec![1], ..Default::default() };
+        // Sizes are kept by pane number, which a message has as text.
+        layout.weights.insert(crate::layout::Mode::Grid, [(1, 2.0)].into_iter().collect());
         let change = crate::layout::Change::AddFloat { command: None, cwd: None, beside: Some(1) };
+        let mut floated = layout.clone();
+        floated.floats.push(crate::layout::Float { pane: 2, weights: layout.weights.clone(), ..Default::default() });
+        round_trip(Control::SessionSet { id: "b".into(), panes: vec![1, 2], layout: floated, seen: 0 }.into());
         round_trip(Control::SessionSet { id: "a".into(), panes: vec![1], layout: layout.clone(), seen: 2 }.into());
         round_trip(Control::LayoutChange { request: 3, session: "a".into(), change: change.clone() }.into());
         let changed = Control::LayoutChanged { session: "a".into(), changes: 3, layout, request: Some(3), change: Some(change) };

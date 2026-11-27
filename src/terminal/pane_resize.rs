@@ -388,10 +388,10 @@ impl TerminalView {
             // Looked up fresh each frame, so the drag survives window
             // resizes and pane changes that keep the divider.
             (Grip::Divider { id, offset }, Resizable::Panes) => {
-                let w = self.workspace_mut();
-                let d = w.dividers(bounds, style).into_iter().find(|d| d.id == id)?;
+                let d = self.workspace().dividers(bounds, style).into_iter().find(|d| d.id == id)?;
                 if let Some(pos) = pos {
-                    w.move_divider(bounds, style, id, coordinate(d.axis, pos) - offset);
+                    let to = coordinate(d.axis, pos) - offset;
+                    self.change_group_of(self.current, None, |w| w.move_divider(bounds, style, id, to));
                 }
                 Some(axis_cursor(d.axis))
             }
@@ -407,10 +407,10 @@ impl TerminalView {
             // panes' is not found here, a float having been shown mid-drag.
             (Grip::Divider { id, offset }, Resizable::Float { rect, .. }) => {
                 let style = Self::float_group_style(style);
-                let group = self.active_group_mut();
-                let d = group.dividers(rect, &style).into_iter().find(|d| d.id == id)?;
+                let d = self.active_group().dividers(rect, &style).into_iter().find(|d| d.id == id)?;
                 if let Some(pos) = pos {
-                    group.move_divider(rect, &style, id, coordinate(d.axis, pos) - offset);
+                    let to = coordinate(d.axis, pos) - offset;
+                    self.change_group(|group| group.move_divider(rect, &style, id, to));
                 }
                 Some(axis_cursor(d.axis))
             }

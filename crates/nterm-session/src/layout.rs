@@ -42,6 +42,50 @@ impl Mode {
 /// 1.0. Kept per mode because modes group panes differently.
 pub type Weights = BTreeMap<Mode, BTreeMap<PaneId, f32>>;
 
+/// Reads `Weights`. A message has a pane's number as text, being the name
+/// of a field, and inside a message that says its own kind serde hands
+/// that text over as it is: so a number is read from either.
+fn weights<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Weights, D::Error> {
+    struct Pane(PaneId);
+    impl<'de> Deserialize<'de> for Pane {
+        fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+            struct Number;
+            impl serde::de::Visitor<'_> for Number {
+                type Value = Pane;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("a pane's number")
+                }
+                fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Pane, E> {
+                    PaneId::try_from(number).map(Pane).map_err(E::custom)
+                }
+                fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Pane, E> {
+                    text.parse().map(Pane).map_err(E::custom)
+                }
+            }
+            from.deserialize_any(Number)
+        }
+    }
+    impl PartialEq for Pane {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+    impl Eq for Pane {}
+    impl PartialOrd for Pane {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Pane {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.0.cmp(&other.0)
+        }
+    }
+    let read: BTreeMap<Mode, BTreeMap<Pane, f32>> = Deserialize::deserialize(from)?;
+    let numbered = |panes: BTreeMap<Pane, f32>| panes.into_iter().map(|(pane, weight)| (pane.0, weight)).collect();
+    Ok(read.into_iter().map(|(mode, panes)| (mode, numbered(panes))).collect())
+}
+
 /// One workspace.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -52,6 +96,7 @@ pub struct Workspace {
     /// The tiled panes, in order.
     pub panes: Vec<PaneId>,
     pub focused: Option<PaneId>,
+    #[serde(deserialize_with = "weights")]
     pub weights: Weights,
     /// How a UI draws the workspace's frames and gaps, which only UIs read.
     pub appearance: Option<serde_json::Value>,
@@ -77,6 +122,7 @@ pub struct Float {
     pub panes: Vec<PaneId>,
     pub layout: Option<Mode>,
     pub main_ratio: Option<f32>,
+    #[serde(deserialize_with = "weights")]
     pub weights: Weights,
 }
 
@@ -99,6 +145,34 @@ pub enum Change {
     /// Focus goes to `pane`, which is in the workspace. One in a float is
     /// what its float is known by from then on, and that float shows.
     Focus { pane: PaneId },
+    /// How a group of panes is arranged. In each of these `float` says
+    /// which group: a pane of the float it is, or nothing for the tiled
+    /// panes.
+    SetMode {
+        #[serde(default)]
+        float: Option<PaneId>,
+        mode: Mode,
+    },
+    /// How much of a group its main area takes: 0.1 to 0.9.
+    SetMainRatio {
+        #[serde(default)]
+        float: Option<PaneId>,
+        ratio: f32,
+    },
+    /// The order of a group's panes: the panes it has, each once.
+    SetOrder {
+        #[serde(default)]
+        float: Option<PaneId>,
+        panes: Vec<PaneId>,
+    },
+    /// The sizes of a group's panes in one mode: see `Weights`. None for
+    /// every pane the same.
+    SetWeights {
+        #[serde(default)]
+        float: Option<PaneId>,
+        mode: Mode,
+        weights: Vec<(PaneId, f32)>,
+    },
     /// A change from a newer version.
     #[serde(other)]
     Unknown,
@@ -135,6 +209,67 @@ impl Workspace {
         float.pane = pane;
         self.visible_float = Some(pane);
         true
+    }
+
+    /// Make a change that needs nothing but the layout. Says why not
+    /// otherwise, and the layout is as it was.
+    pub fn apply(&mut self, change: &Change) -> Result<(), String> {
+        fn reordered(has: &[PaneId], order: &[PaneId]) -> Result<(), String> {
+            let (mut has, mut wanted) = (has.to_vec(), order.to_vec());
+            has.sort_unstable();
+            wanted.sort_unstable();
+            if has == wanted { Ok(()) } else { Err("an order is of the panes the group has, each once".into()) }
+        }
+        match change {
+            Change::Focus { pane } => {
+                if !self.focus(*pane) {
+                    return Err(format!("the workspace has no pane {pane}"));
+                }
+            }
+            Change::SetMode { float: None, mode } => self.layout = *mode,
+            Change::SetMode { float: Some(pane), mode } => self.float_of(*pane)?.layout = Some(*mode),
+            Change::SetMainRatio { float, ratio } => {
+                if !ratio.is_finite() || !(0.1..=0.9).contains(ratio) {
+                    return Err("a main ratio is 0.1 to 0.9".into());
+                }
+                match float {
+                    None => self.main_ratio = Some(*ratio),
+                    Some(pane) => self.float_of(*pane)?.main_ratio = Some(*ratio),
+                }
+            }
+            Change::SetOrder { float: None, panes } => {
+                reordered(&self.panes, panes)?;
+                self.panes.clone_from(panes);
+            }
+            Change::SetOrder { float: Some(pane), panes } => {
+                let float = self.float_of(*pane)?;
+                reordered(&float.all(), panes)?;
+                float.panes.clone_from(panes);
+            }
+            Change::SetWeights { float, mode, weights } => {
+                if weights.iter().any(|(_, weight)| !weight.is_finite() || *weight <= 0.0) {
+                    return Err("a pane's weight is more than nothing".into());
+                }
+                let kept = match float {
+                    None => &mut self.weights,
+                    Some(pane) => &mut self.float_of(*pane)?.weights,
+                };
+                if weights.is_empty() {
+                    kept.remove(mode);
+                } else {
+                    kept.insert(*mode, weights.iter().copied().collect());
+                }
+            }
+            Change::AddFloat { .. } => return Err("a float is added with its pane".into()),
+            Change::Unknown => return Err("this daemon does not know that change".into()),
+        }
+        Ok(())
+    }
+
+    /// The float `pane` is in.
+    fn float_of(&mut self, pane: PaneId) -> Result<&mut Float, String> {
+        let float = self.floats.iter_mut().find(|float| float.all().contains(&pane));
+        float.ok_or_else(|| format!("the workspace has no float with pane {pane}"))
     }
 
     /// Cut down to the panes `keep` accepts. Floats belong to a workspace,
@@ -213,6 +348,52 @@ mod tests {
         assert!(!workspace.focus(9));
         let text = serde_json::to_string(&Change::Focus { pane: 4 }).unwrap();
         assert_eq!(text, r#"{"change":"focus","pane":4}"#);
+    }
+
+    #[test]
+    fn a_group_is_arranged_as_asked_and_what_cannot_be_is_refused() {
+        let float = Float { pane: 3, panes: vec![2, 3], ..Float::default() };
+        let mut workspace = Workspace { panes: vec![1, 4], floats: vec![float], ..Workspace::default() };
+        let weights = vec![(1, 2.0)];
+        for change in [
+            Change::SetMode { float: None, mode: Mode::Grid },
+            Change::SetMode { float: Some(2), mode: Mode::Deck },
+            Change::SetMainRatio { float: None, ratio: 0.7 },
+            Change::SetMainRatio { float: Some(3), ratio: 0.3 },
+            Change::SetOrder { float: None, panes: vec![4, 1] },
+            Change::SetOrder { float: Some(3), panes: vec![3, 2] },
+            Change::SetWeights { float: None, mode: Mode::Grid, weights: weights.clone() },
+            Change::SetWeights { float: Some(2), mode: Mode::Tile, weights: vec![(2, 0.5)] },
+        ] {
+            assert_eq!(workspace.apply(&change), Ok(()), "{change:?}");
+            let text = serde_json::to_string(&change).unwrap();
+            assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
+        }
+        assert_eq!((workspace.layout, workspace.main_ratio, workspace.panes.clone()), (Mode::Grid, Some(0.7), vec![4, 1]));
+        assert_eq!(workspace.weights[&Mode::Grid][&1], 2.0);
+        let float = &workspace.floats[0];
+        assert_eq!((float.layout, float.main_ratio, float.panes.clone()), (Some(Mode::Deck), Some(0.3), vec![3, 2]));
+        assert_eq!(float.weights[&Mode::Tile][&2], 0.5);
+        // No weights is every pane the same.
+        let even = Change::SetWeights { float: None, mode: Mode::Grid, weights: Vec::new() };
+        assert_eq!(workspace.apply(&even), Ok(()));
+        assert!(workspace.weights.is_empty());
+
+        let before = workspace.clone();
+        for refused in [
+            Change::SetMode { float: Some(9), mode: Mode::Grid },
+            Change::SetMainRatio { float: None, ratio: 0.95 },
+            Change::SetMainRatio { float: None, ratio: f32::NAN },
+            Change::SetOrder { float: None, panes: vec![4] },
+            Change::SetOrder { float: None, panes: vec![4, 4] },
+            Change::SetOrder { float: Some(2), panes: vec![2, 1] },
+            Change::SetWeights { float: None, mode: Mode::Tile, weights: vec![(1, 0.0)] },
+            Change::Focus { pane: 9 },
+            Change::Unknown,
+        ] {
+            assert!(workspace.apply(&refused).is_err(), "{refused:?}");
+            assert_eq!(workspace, before);
+        }
     }
 
     #[test]
