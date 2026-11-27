@@ -2634,7 +2634,7 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
         let Control::PickerOpen { picker, .. } = opened else { panic!("{name}: {opened:?}") };
         picker
     };
-    use nterm_session::protocol::PickerStep;
+    use nterm_session::protocol::PaneStep;
 
     // The row a UI chose is acted on where the file is: the UI is told what
     // to do to the pane, and that the picker is over. It is not told what
@@ -2650,8 +2650,8 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
     assert_eq!(
         steps,
         [
-            PickerStep::SendText { text: "echo types given".into() },
-            PickerStep::Toast { title: Some("Done".into()), message: "Types".into(), duration_ms: None },
+            PaneStep::SendText { text: "echo types given".into() },
+            PaneStep::Toast { title: Some("Done".into()), message: "Types".into(), duration_ms: None },
         ]
     );
     let closed = ui.control(|c| matches!(c, Control::PickerChosen { .. } | Control::PickerClosed { .. }));
@@ -2719,7 +2719,7 @@ fn a_key_of_the_machines_file_acts_on_a_row_and_leaves_the_picker_open() {
     }
     let mut ui = Ui::connect(&session);
     let pane = ui.shell();
-    use nterm_session::protocol::{PickerBinding, PickerStep};
+    use nterm_session::protocol::{PickerBinding, PaneStep};
     let given: std::collections::BTreeMap<String, String> =
         [("cwd".to_owned(), cwd.clone()), ("word".to_owned(), "given".to_owned())].into_iter().collect();
 
@@ -2747,7 +2747,7 @@ fn a_key_of_the_machines_file_acts_on_a_row_and_leaves_the_picker_open() {
     let (alpha, beta) = (found.rows[0].0, found.rows[1].0);
     ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: alpha, key: 0 } });
     let noted = |value: &str| {
-        [PickerStep::Toast { title: Some("Noted".into()), message: format!("{value} in given"), duration_ms: None }]
+        [PaneStep::Toast { title: Some("Noted".into()), message: format!("{value} in given"), duration_ms: None }]
     };
     assert_eq!(acted(&mut ui), noted("a"));
     ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: beta, key: 0 } });
@@ -2757,12 +2757,12 @@ fn a_key_of_the_machines_file_acts_on_a_row_and_leaves_the_picker_open() {
     ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: alpha, key: 9 } });
     ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: alpha, key: 2 } });
     let failed = acted(&mut ui);
-    assert!(matches!(&failed[..], [PickerStep::Toast { message, .. }] if message.contains("not this one")));
+    assert!(matches!(&failed[..], [PaneStep::Toast { message, .. }] if message.contains("not this one")));
     assert_eq!(ui.query(picker, 1, "bet").texts(), ["Beta"]);
     // One that closes the picker: what it asked for, then that it is over.
     let found = ui.query(picker, 2, "bet");
     ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: found.rows[0].0, key: 1 } });
-    assert_eq!(acted(&mut ui), [PickerStep::Paste { text: "b".into() }]);
+    assert_eq!(acted(&mut ui), [PaneStep::Paste { text: "b".into() }]);
     let closed = ui.control(|c| matches!(c, Control::PickerActed { .. } | Control::PickerClosed { .. }));
     assert_eq!(closed, Control::PickerClosed { picker, message: None });
 
@@ -2833,7 +2833,7 @@ fn a_picker_of_the_machines_file_that_is_a_function_is_told_what_is_at_the_curso
     ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
     let told = ui.control(|c| matches!(c, Control::PickerActed { .. } | Control::PickerClosed { .. }));
     let Control::PickerActed { steps, .. } = told else { panic!("{told:?}") };
-    let [nterm_session::protocol::PickerStep::SendText { text }] = &steps[..] else { panic!("{steps:?}") };
+    let [nterm_session::protocol::PaneStep::SendText { text }] = &steps[..] else { panic!("{steps:?}") };
     assert!(text.ends_with("rem marker-typed+line"), "{text}");
 
     // One that gives no table, and one that fails, are refused saying why.

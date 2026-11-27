@@ -1249,7 +1249,7 @@ struct Showing {
     /// Who waits for the last preview asked for.
     previewing: Option<(u64, mpsc::Sender<Result<Previewed, String>>)>,
     /// What the picker's own machine says is done to the pane, yet to be.
-    steps: Vec<nterm_session::protocol::PickerStep>,
+    steps: Vec<nterm_session::protocol::PaneStep>,
     /// A row was chosen, and the daemon has yet to say what it is.
     awaiting: bool,
     /// What it said: what the row shows, and its value.
@@ -1428,13 +1428,13 @@ impl Shown {
     }
 
     /// The daemon says what is done to the pane the picker is over.
-    pub(crate) fn acted(&self, steps: Vec<nterm_session::protocol::PickerStep>) {
+    pub(crate) fn acted(&self, steps: Vec<nterm_session::protocol::PaneStep>) {
         self.state.lock().unwrap().steps.extend(steps);
         (self.wake)();
     }
 
     /// What is to be done to the pane, once only.
-    pub(crate) fn steps(&self) -> Vec<nterm_session::protocol::PickerStep> {
+    pub(crate) fn steps(&self) -> Vec<nterm_session::protocol::PaneStep> {
         std::mem::take(&mut self.state.lock().unwrap().steps)
     }
 

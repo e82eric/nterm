@@ -123,10 +123,13 @@ pub struct PickerBinding {
     pub description: String,
 }
 
-/// One thing a UI does to a pane for a picker: see `Control::PickerActed`.
+/// One thing done for a pane, which a function of a machine's file asked
+/// for. Most are a UI's to do, and are sent to it: see
+/// `Control::PickerActed`. One that changes what the daemon keeps is the
+/// daemon's to do, when it can.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
-pub enum PickerStep {
+pub enum PaneStep {
     /// Text typed at the shell, a line end in it being Enter.
     SendText { text: String },
     /// Text pasted at the shell.
@@ -441,7 +444,7 @@ pub enum Control {
     /// the UI to do to the pane the picker is over, in order. It is all a
     /// UI does for a picker beyond drawing it: text for the pane's shell,
     /// which is the daemon's own, and a note to show.
-    PickerActed { picker: u32, steps: Vec<PickerStep> },
+    PickerActed { picker: u32, steps: Vec<PaneStep> },
     /// What was found for the query with this revision. There can be
     /// several for one revision while the picker's source is still being
     /// added to, each in place of the one before.

@@ -12,7 +12,7 @@
 
 use crate::configured::short;
 use mlua::{Lua, LuaSerdeExt};
-use nterm_session::protocol::PickerStep;
+use nterm_session::protocol::PaneStep;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ impl Asked {
 /// What a function of the file asked of `app`, for the picker's UI to do.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Acted {
-    pub(crate) steps: Vec<PickerStep>,
+    pub(crate) steps: Vec<PaneStep>,
     /// Whether it asked for the picker to close.
     pub(crate) close: bool,
 }
@@ -80,7 +80,7 @@ const MOST_TEXT: usize = 1024 * 1024;
 /// is done to the pane the picker is over. Each is kept as a step, and
 /// anything else a window's has says that the daemon has not got it.
 fn app(lua: &Lua) -> mlua::Result<mlua::Table<'_>> {
-    fn step(lua: &Lua, step: PickerStep) -> mlua::Result<()> {
+    fn step(lua: &Lua, step: PaneStep) -> mlua::Result<()> {
         let mut acted = lua
             .app_data_mut::<Acted>()
             .ok_or_else(|| mlua::Error::RuntimeError("app is for use in a picker's action".into()))?;
@@ -99,11 +99,11 @@ fn app(lua: &Lua) -> mlua::Result<mlua::Table<'_>> {
     let app = lua.create_table()?;
     app.set(
         "send_text",
-        lua.create_function(|lua, (_, given): (mlua::Value, String)| step(lua, PickerStep::SendText { text: text(given)? }))?,
+        lua.create_function(|lua, (_, given): (mlua::Value, String)| step(lua, PaneStep::SendText { text: text(given)? }))?,
     )?;
     app.set(
         "paste",
-        lua.create_function(|lua, (_, given): (mlua::Value, String)| step(lua, PickerStep::Paste { text: text(given)? }))?,
+        lua.create_function(|lua, (_, given): (mlua::Value, String)| step(lua, PaneStep::Paste { text: text(given)? }))?,
     )?;
     app.set(
         "replace_prompt",
@@ -111,7 +111,7 @@ fn app(lua: &Lua) -> mlua::Result<mlua::Table<'_>> {
             if before > 4096 || after > 4096 {
                 return Err(mlua::Error::RuntimeError("that is more of the prompt than is replaced".into()));
             }
-            step(lua, PickerStep::ReplacePrompt { text: text(given)?, before, after })
+            step(lua, PaneStep::ReplacePrompt { text: text(given)?, before, after })
         })?,
     )?;
     app.set(
@@ -144,7 +144,7 @@ fn app(lua: &Lua) -> mlua::Result<mlua::Table<'_>> {
             if duration_ms.is_some_and(|duration| !(1..=60_000).contains(&duration)) {
                 return Err(mlua::Error::RuntimeError("a toast shows for 1 to 60000 milliseconds".into()));
             }
-            step(lua, PickerStep::Toast { title, message: text(message)?, duration_ms })
+            step(lua, PaneStep::Toast { title, message: text(message)?, duration_ms })
         })?,
     )?;
     app.set(
@@ -177,7 +177,7 @@ fn app(lua: &Lua) -> mlua::Result<mlua::Table<'_>> {
             if [&command, &cwd].into_iter().flatten().any(|given| given.is_empty()) {
                 return Err(mlua::Error::RuntimeError("a pane's command and cwd are not empty".into()));
             }
-            step(lua, PickerStep::FloatingPane { command: command.map(text).transpose()?, cwd: cwd.map(text).transpose()? })
+            step(lua, PaneStep::FloatingPane { command: command.map(text).transpose()?, cwd: cwd.map(text).transpose()? })
         })?,
     )?;
     // Another picker of this machine, in place of this one. A window's
@@ -191,7 +191,7 @@ fn app(lua: &Lua) -> mlua::Result<mlua::Table<'_>> {
                 if name.is_empty() || name.len() > 256 || long {
                     return Err(mlua::Error::RuntimeError("that is not a picker's name and what it is opened with".into()));
                 }
-                step(lua, PickerStep::Picker { name, params })
+                step(lua, PaneStep::Picker { name, params })
             })?,
         )?;
     }
@@ -1004,27 +1004,27 @@ mod acting_tests {
         assert_eq!(
             acted.steps,
             [
-                PickerStep::SendText { text: format!("cd {cwd}\r") },
-                PickerStep::Paste { text: "the text".into() },
-                PickerStep::ReplacePrompt { text: "git switch all".into(), before: 3, after: 0 },
-                PickerStep::Toast { title: Some("Title".into()), message: "Message".into(), duration_ms: Some(500) },
-                PickerStep::Toast { title: None, message: "Only a message".into(), duration_ms: None },
+                PaneStep::SendText { text: format!("cd {cwd}\r") },
+                PaneStep::Paste { text: "the text".into() },
+                PaneStep::ReplacePrompt { text: "git switch all".into(), before: 3, after: 0 },
+                PaneStep::Toast { title: Some("Title".into()), message: "Message".into(), duration_ms: Some(500) },
+                PaneStep::Toast { title: None, message: "Only a message".into(), duration_ms: None },
             ]
         );
         assert!(acted.close);
         // It may run a program of this machine, as a preview may.
         let acted = previewer.act("t", "ran", None, None).unwrap();
-        assert!(matches!(&acted.steps[..], [PickerStep::SendText { text }] if text.contains("from a program")));
+        assert!(matches!(&acted.steps[..], [PaneStep::SendText { text }] if text.contains("from a program")));
         assert!(!acted.close);
         let acted = previewer.act("found", "next", None, None).unwrap();
         let with = [("pattern".to_owned(), "found".to_owned())].into_iter().collect();
-        assert_eq!(acted.steps, [PickerStep::Picker { name: "Other".into(), params: with }]);
+        assert_eq!(acted.steps, [PaneStep::Picker { name: "Other".into(), params: with }]);
         let acted = previewer.act("the folder", "float", None, None).unwrap();
         assert_eq!(
             acted.steps,
             [
-                PickerStep::FloatingPane { command: Some("yazi \"the folder\"".into()), cwd: Some(cwd.clone()) },
-                PickerStep::FloatingPane { command: None, cwd: None },
+                PaneStep::FloatingPane { command: Some("yazi \"the folder\"".into()), cwd: Some(cwd.clone()) },
+                PaneStep::FloatingPane { command: None, cwd: None },
             ]
         );
         assert!(previewer.act("t", "empty", None, None).unwrap_err().contains("are not empty"));

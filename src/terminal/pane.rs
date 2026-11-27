@@ -1757,20 +1757,20 @@ impl TerminalPane {
         // pane's shell, which is that daemon's, and notes to show.
         let steps = self.pages.top().and_then(crate::picker::Page::fed).map(|fed| fed.steps()).unwrap_or_default();
         for step in steps {
-            use nterm_session::protocol::PickerStep;
+            use nterm_session::protocol::PaneStep;
             match step {
-                PickerStep::SendText { text } => Self::send_picker_text(self.host, &text),
-                PickerStep::Paste { text } => unsafe {
+                PaneStep::SendText { text } => Self::send_picker_text(self.host, &text),
+                PaneStep::Paste { text } => unsafe {
                     ghostty_ffi::nterm_host_text(self.host, text.as_ptr().cast(), text.len());
                 },
-                PickerStep::ReplacePrompt { text, before, after } => {
+                PaneStep::ReplacePrompt { text, before, after } => {
                     Self::replace_picker_prompt(self.host, &text, before.min(4096), after.min(4096));
                 }
-                PickerStep::Toast { title, message, duration_ms } => {
+                PaneStep::Toast { title, message, duration_ms } => {
                     let shown = duration_ms.unwrap_or(2000).clamp(1, 60_000);
                     self.toasts.push(title.unwrap_or_default(), message, shown);
                 }
-                PickerStep::Picker { name, mut params } => {
+                PaneStep::Picker { name, mut params } => {
                     // The daemon is asked for it, as it is for one of the
                     // window's `type = "Daemon"`. It is placed when the
                     // daemon says it is open, the first being over by then.
@@ -1796,10 +1796,10 @@ impl TerminalPane {
                 }
                 // A float its daemon did not add, as the pane's workspace
                 // is not one the daemon keeps yet: the window sees to it.
-                PickerStep::FloatingPane { command, cwd } => {
+                PaneStep::FloatingPane { command, cwd } => {
                     self.picker_floats.push(super::floating::CreateOptions { command, cwd });
                 }
-                PickerStep::Unknown => {}
+                PaneStep::Unknown => {}
             }
             ctx.request_repaint();
         }

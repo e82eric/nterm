@@ -18,7 +18,7 @@ use nterm_session::{
     pipe::{Connection, Listener},
     shell::{DAEMON_VARIABLE, PANE_VARIABLE, PIPE_VARIABLE, PROGRAM_VARIABLE, SHARE_VARIABLE},
     protocol::{
-        Control, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, SessionInfo, Size, TerminalSettings,
+        Control, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, PaneStep, SessionInfo, Size, TerminalSettings,
     },
 };
 use std::{
@@ -467,6 +467,22 @@ impl Session {
         }
     }
 
+    /// Carry out `steps` for client `client` and pane `pane`: what a
+    /// function of the machine's file asked for, of a picker over that
+    /// pane. The steps that change what the daemon keeps are done here,
+    /// and the client hears of them as of any change; the rest are given
+    /// back, for the client to do. A step that could not be done here is
+    /// among them.
+    fn carry_out(&self, client: u64, pane: Option<PaneId>, steps: Vec<PaneStep>) -> Vec<PaneStep> {
+        let done = |step: &PaneStep| match (step, pane) {
+            (PaneStep::FloatingPane { command, cwd }, Some(pane)) => {
+                self.add_float_beside(client, pane, command.clone(), cwd.clone())
+            }
+            _ => false,
+        };
+        steps.into_iter().filter(|step| !done(step)).collect()
+    }
+
     /// Add a float to the workspace pane `beside` is in, for a picker over
     /// that pane which client `client` shows, and tell the client how the
     /// workspace is laid out then. False when no workspace has the pane,
@@ -782,9 +798,10 @@ pub fn run(options: Options) -> io::Result<()> {
         next_channel: AtomicU32::new(1),
         pickers: Pickers::new(options.pickers.clone()),
     });
-    let floats = Arc::downgrade(&session);
-    session.pickers.floats_by(Arc::new(move |ui, pane, command, cwd| {
-        floats.upgrade().is_some_and(|session| session.add_float_beside(ui, pane, command, cwd))
+    let carries = Arc::downgrade(&session);
+    session.pickers.carried_by(Arc::new(move |ui, pane, steps| match carries.upgrade() {
+        Some(session) => session.carry_out(ui, pane, steps),
+        None => steps,
     }));
     log(format_args!(
         "serving session {:?}, pid {}, snapshot format {}, ghostty {GHOSTTY_REVISION}, conpty {}",

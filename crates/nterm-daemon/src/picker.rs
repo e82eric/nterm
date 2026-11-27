@@ -42,7 +42,7 @@ use nfm_search_core::{
         ItemsSource, PublishingStreamingItemStoreWithPayload, SearchPlan, StreamingItemSnapshotWithPayload,
     },
 };
-use nterm_session::protocol::{Control, Frame, PaneId, PickerBinding, PickerPrompt, PickerRow, PickerSaid, PickerStep, PreviewKind};
+use nterm_session::protocol::{Control, Frame, PaneId, PickerBinding, PickerPrompt, PickerRow, PickerSaid, PaneStep, PreviewKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -857,9 +857,9 @@ struct Listing {
     ui_outbox: Outbox,
     /// The pickers under way, of which its own is one: its thread ends it.
     open: std::sync::Weak<Mutex<HashMap<u32, Arc<Picker>>>>,
-    /// Adds a float beside the pane the picker is over, when it is over
-    /// one: see `Floats`.
-    floats: Option<Arc<dyn Fn(Option<String>, Option<String>) -> bool + Send + Sync>>,
+    /// Does what a function of the picker's asked for that is the daemon's
+    /// to do, and gives back the steps left for the UI: see `Carries`.
+    carries: Arc<dyn Fn(Vec<PaneStep>) -> Vec<PaneStep> + Send + Sync>,
     source: Source,
     sort: SearchSortMode,
     /// The way to the thread that reads previews, once one was asked for.
@@ -965,15 +965,18 @@ fn text_of(picker: u32, request: u64, text: String, name: Option<String>) -> Con
 }
 
 /// The pickers under way.
-/// Adds a float beside a pane, for the UI that shows the pane: one that
-/// runs a command in a folder. False when the float is for the UI to make.
-pub(crate) type Floats = Arc<dyn Fn(u64, PaneId, Option<String>, Option<String>) -> bool + Send + Sync>;
+/// Carries out what a picker's function asked for: the steps, for the UI
+/// that shows the picker and the pane the picker is over, when it is over
+/// one. Those that are the daemon's to do are done, and the steps left for
+/// the UI are given back. What a step is, is not the pickers' to know.
+pub(crate) type Carries = Arc<dyn Fn(u64, Option<PaneId>, Vec<PaneStep>) -> Vec<PaneStep> + Send + Sync>;
 
 pub(crate) struct Pickers {
     next: AtomicU32,
     open: Arc<Mutex<HashMap<u32, Arc<Picker>>>>,
-    /// How the daemon adds a float a picker's function asks for.
-    floats: std::sync::OnceLock<Floats>,
+    /// How the daemon carries out what a picker's function asks for.
+    /// Without one every step is the UI's.
+    carries: std::sync::OnceLock<Carries>,
     /// The pickers of the file of the machine the daemon is on.
     configured: Configured,
 }
@@ -1002,14 +1005,14 @@ impl Pickers {
         Self {
             next: AtomicU32::default(),
             open: Arc::default(),
-            floats: std::sync::OnceLock::new(),
+            carries: std::sync::OnceLock::new(),
             configured: Configured::new(file),
         }
     }
 
-    /// The floats the pickers' functions ask for are added by `floats`.
-    pub(crate) fn floats_by(&self, floats: Floats) {
-        let _ = self.floats.set(floats);
+    /// What the pickers' functions ask for is carried out by `carries`.
+    pub(crate) fn carried_by(&self, carries: Carries) {
+        let _ = self.carries.set(carries);
     }
 
     /// The picker called `name`, opened with `params`: one of the daemon's
@@ -1267,10 +1270,13 @@ impl Pickers {
                 number,
                 ui_outbox: ui_outbox.clone(),
                 open: Arc::downgrade(&self.open),
-                floats: pane.zip(self.floats.get().cloned()).map(|(pane, floats)| {
-                    let beside = move |command, cwd| floats(ui, pane, command, cwd);
-                    Arc::new(beside) as Arc<dyn Fn(Option<String>, Option<String>) -> bool + Send + Sync>
-                }),
+                carries: {
+                    let carries = self.carries.get().cloned();
+                    Arc::new(move |steps| match &carries {
+                        Some(carries) => carries(ui, pane, steps),
+                        None => steps,
+                    })
+                },
                 source,
                 sort: definition.sort,
                 previews: Mutex::default(),
@@ -1713,19 +1719,9 @@ impl Listing {
             let (resolves, latest) = (self.resolves.clone(), self.wanted.clone());
             let files = matches!(self.source, Source::Walk { .. });
             let open = self.open.clone();
-            // A float the picker's function asks for is added here, in the
-            // workspace of the pane the picker is over, and the UI hears of
-            // it as of any change to a layout. One that cannot be is left
-            // among the steps for the UI.
-            let floats = self.floats.clone();
-            let add_floats = move |steps: Vec<PickerStep>| -> Vec<PickerStep> {
-                let Some(floats) = &floats else { return steps };
-                let added = |step: &PickerStep| match step {
-                    PickerStep::FloatingPane { command, cwd } => floats(command.clone(), cwd.clone()),
-                    _ => false,
-                };
-                steps.into_iter().filter(|step| !added(step)).collect()
-            };
+            // What the picker's function asks for is the daemon's to carry
+            // out first: the UI is sent the steps that are left.
+            let carries = self.carries.clone();
             let read = move || {
                 // The picker's Lua, made when a row is first rested on or
                 // acted on.
@@ -1772,7 +1768,7 @@ impl Listing {
                             // picker is over: a row was chosen.
                             let outcome = match acted {
                                 Ok(acted) => {
-                                    let steps = add_floats(acted.steps);
+                                    let steps = carries(acted.steps);
                                     let _ = ui.send(Frame::Control(Control::PickerActed { picker: number, steps }).encode());
                                     Outcome::Acted
                                 }
@@ -1792,15 +1788,15 @@ impl Listing {
                             // function closed it or asked for another.
                             let (steps, ends) = match acted {
                                 Ok(acted) => {
-                                    let another = acted.steps.iter().any(|step| matches!(step, PickerStep::Picker { .. }));
+                                    let another = acted.steps.iter().any(|step| matches!(step, PaneStep::Picker { .. }));
                                     (acted.steps, acted.close || another)
                                 }
                                 Err(message) => {
                                     let title = Some("The picker's key failed".to_owned());
-                                    (vec![PickerStep::Toast { title, message, duration_ms: Some(6000) }], false)
+                                    (vec![PaneStep::Toast { title, message, duration_ms: Some(6000) }], false)
                                 }
                             };
-                            let steps = add_floats(steps);
+                            let steps = carries(steps);
                             let _ = ui.send(Frame::Control(Control::PickerActed { picker: number, steps }).encode());
                             if ends {
                                 if let Some(open) = open.upgrade() {
