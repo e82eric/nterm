@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 
 /// A new session's name in the daemon. It only has to differ from the
 /// others there.
-fn new_id() -> String {
+pub(super) fn new_id() -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let time = std::time::SystemTime::now()
@@ -464,15 +464,28 @@ impl TerminalView {
         }
         for place in places {
             // A pane made here for a change its daemon refused goes.
-            for refused in crate::session::refusals(&place) {
+            let placing: Vec<u32> = self.placing.keys().copied().collect();
+            for refused in crate::session::refusals(&place, |request| placing.contains(&request)) {
                 if let Some(pane) = self.placing.remove(&refused).and_then(|id| self.take_terminal(id)) {
                     self.closed_panes.push(pane);
                 }
             }
-            for news in crate::session::layout_changes(&place) {
+            // What is shown here, or was asked to be made to show here.
+            let mut mine: Vec<String> = self.making.iter().map(|(session, _)| session.clone()).collect();
+            let here = self.workspaces.iter().filter(|w| w.place == place);
+            mine.extend(here.filter_map(|w| Some(w.session.as_ref()?.id.clone())));
+            let mut emptied = false;
+            for news in crate::session::layout_changes(&place, |session| mine.iter().any(|id| id == session)) {
                 let shown = |w: &workspace::Workspace| {
                     w.place == place && w.session.as_ref().is_some_and(|session| session.id == news.session)
                 };
+                // A workspace made for a pane moved out of another.
+                if let Some(made) = self.making.iter().position(|(session, _)| *session == news.session) {
+                    let (id, index) = self.making.remove(made);
+                    let workspace = self.push_workspace(index, None);
+                    workspace.place = place.clone();
+                    workspace.session = Some(workspace::Session { id, sent: String::new(), seen: 0 });
+                }
                 // A session that has gone from here is another window's now.
                 let Some(at) = self.workspaces.iter().position(shown) else { continue };
                 if let Some(session) = &mut self.workspaces[at].session {
@@ -489,7 +502,12 @@ impl TerminalView {
                     }
                 }
                 self.follow(at, &news.layout, news.added, gl);
+                emptied |= self.workspaces[at].panes.is_empty();
                 self.context.request_repaint();
+            }
+            // A workspace its daemon has left no pane in goes.
+            if emptied {
+                self.prune_workspaces();
             }
         }
     }

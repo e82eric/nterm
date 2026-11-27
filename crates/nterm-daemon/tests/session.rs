@@ -802,6 +802,36 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     let mode = Change::SetMode { float: Some(c), mode: nterm_session::layout::Mode::Grid };
     let Control::LayoutChanged { changes, layout, .. } = ask(&mut ui, 35, mode) else { panic!() };
     assert_eq!((changes, layout.floats[0].layout), (4, Some(nterm_session::layout::Mode::Grid)));
+
+    // A pane goes to another workspace, which is made for it: the daemon
+    // says how both are laid out, the one it went to first.
+    let to_new = Change::Move { pane: a, to: "v".into(), float: false };
+    let Control::LayoutChanged { session: of, changes, layout, request, .. } = ask(&mut ui, 36, to_new) else { panic!() };
+    assert_eq!((of.as_str(), changes, layout.panes.clone(), request), ("v", 1, vec![a], Some(36)));
+    let from = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    let Control::LayoutChanged { session: of, changes, layout, .. } = from else { unreachable!() };
+    assert_eq!((of.as_str(), changes, layout.panes.clone()), ("w", 5, vec![b]));
+    // A float goes whole. The workspace it leaves has its tiled pane.
+    let float = Change::Move { pane: c, to: "v".into(), float: true };
+    let Control::LayoutChanged { session: of, layout, .. } = ask(&mut ui, 37, float) else { panic!() };
+    assert_eq!((of.as_str(), layout.panes.clone(), layout.visible_float), ("v", vec![a], Some(c)));
+    let _ = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    // The last pane of a workspace: the workspace is not kept.
+    let last = Change::Move { pane: b, to: "v".into(), float: false };
+    let Control::LayoutChanged { layout, .. } = ask(&mut ui, 38, last) else { panic!() };
+    assert_eq!(layout.panes, vec![a, b]);
+    let _ = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    let refused = ask(&mut ui, 39, Change::Focus { pane: b });
+    assert!(matches!(refused, Control::Error { request: Some(39), .. }), "{refused:?}");
+    // Out of the float and into one, in the workspace that has them now.
+    let mut ask = |ui: &mut Ui, request: u32, change: Change| {
+        ui.send(Control::LayoutChange { request, session: "v".into(), change });
+        ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }))
+    };
+    let Control::LayoutChanged { layout, .. } = ask(&mut ui, 40, Change::Tile { pane: c }) else { panic!() };
+    assert_eq!((layout.panes.clone(), layout.focused, layout.floats.len()), (vec![a, b, c], Some(c), 0));
+    let Control::LayoutChanged { layout, .. } = ask(&mut ui, 41, Change::Float { pane: a }) else { panic!() };
+    assert_eq!((layout.panes.clone(), layout.visible_float), (vec![b, c], Some(a)));
     ui.shutdown();
 }
 

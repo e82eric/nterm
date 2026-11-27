@@ -434,9 +434,19 @@ pub(crate) fn change_layout(place: &Place, session: String, change: nterm_sessio
 /// The requests a place's daemon has refused since this was last asked,
 /// that nothing else waited on: the layout changes among them were not
 /// made.
-pub(crate) fn refusals(place: &Place) -> Vec<u32> {
-    daemon(place).map_or_else(Vec::new, |daemon| std::mem::take(&mut *daemon.refused.lock().unwrap()))
+pub(crate) fn refusals(place: &Place, mine: impl Fn(u32) -> bool) -> Vec<u32> {
+    let Some(daemon) = daemon(place) else { return Vec::new() };
+    let mut refused = daemon.refused.lock().unwrap();
+    let (taken, mut left): (Vec<u32>, Vec<u32>) = std::mem::take(&mut *refused).into_iter().partition(|request| mine(*request));
+    // What no window waits on is not kept for ever.
+    let over = left.len().saturating_sub(UNCLAIMED);
+    left.drain(..over);
+    *refused = left;
+    taken
 }
+
+/// How much news that no window has taken is kept for one that may.
+const UNCLAIMED: usize = 256;
 
 /// A session's layout after its daemon changed it, and how many changes
 /// of its own the daemon has made to it.
@@ -451,9 +461,17 @@ pub(crate) struct LayoutNews {
 }
 
 /// The layouts a place's daemon has changed since this was last asked, in
-/// the order it changed them.
-pub(crate) fn layout_changes(place: &Place) -> Vec<LayoutNews> {
-    daemon(place).map_or_else(Vec::new, |daemon| std::mem::take(&mut *daemon.layouts.lock().unwrap()))
+/// the order it changed them: those of the sessions that are `mine`. The
+/// others are left for the window that shows them.
+pub(crate) fn layout_changes(place: &Place, mine: impl Fn(&str) -> bool) -> Vec<LayoutNews> {
+    let Some(daemon) = daemon(place) else { return Vec::new() };
+    let mut layouts = daemon.layouts.lock().unwrap();
+    let (taken, mut left): (Vec<LayoutNews>, Vec<LayoutNews>) =
+        std::mem::take(&mut *layouts).into_iter().partition(|news| mine(&news.session));
+    let over = left.len().saturating_sub(UNCLAIMED);
+    left.drain(..over);
+    *layouts = left;
+    taken
 }
 
 /// End the shell of a daemon pane nothing here shows.

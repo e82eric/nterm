@@ -266,18 +266,50 @@ impl Session {
     }
 
     /// Change the layout of session `name` for client `client`, which
-    /// shows it. Returns how many changes the daemon has made to it, the
-    /// layout after this one, and the pane the change added.
+    /// shows it. Returns each session the change has changed: its name,
+    /// how many changes the daemon has made to it, its layout after this
+    /// one, and the pane the change added. The session asked of is last.
     fn change_layout(
         &self,
         client: u64,
         name: &str,
         change: nterm_session::layout::Change,
-    ) -> Result<(u64, nterm_session::layout::Workspace, Option<PaneId>), String> {
-        use nterm_session::layout::Change;
+    ) -> Result<Vec<(String, u64, nterm_session::layout::Workspace, Option<PaneId>)>, String> {
+        use nterm_session::layout::{Change, Moved};
         let unknown = || format!("there is no workspace {name:?} here");
         if !self.sessions.lock().unwrap().contains_key(name) {
             return Err(unknown());
+        }
+        // From one workspace to another, which may be new.
+        if let Change::Move { pane, to, float } = &change {
+            if to.is_empty() || to == name {
+                return Err("a pane is moved to another workspace".into());
+            }
+            let mut sessions = self.sessions.lock().unwrap();
+            let source = sessions.get_mut(name).ok_or_else(unknown)?;
+            let Some(moved) = source.layout.take_out(*pane, *float) else {
+                return Err(format!("the workspace has no pane {pane}"));
+            };
+            let gone = match &moved {
+                Moved::Pane(pane) => vec![*pane],
+                Moved::Float(float) => float.all(),
+            };
+            source.panes.retain(|pane| !gone.contains(pane));
+            source.changes += 1;
+            let from = (name.to_string(), source.changes, source.layout.clone(), None);
+            if source.panes.is_empty() {
+                sessions.remove(name);
+            }
+            let target = sessions
+                .entry(to.clone())
+                .or_insert_with(|| Saved { panes: Vec::new(), layout: Default::default(), changes: 0 });
+            target.layout.take_in(moved);
+            target.panes.extend(gone);
+            target.changes += 1;
+            let into = (to.clone(), target.changes, target.layout.clone(), None);
+            drop(sessions);
+            self.sessions_changed();
+            return Ok(vec![into, from]);
         }
         // A pane's folder, unless it is said: where `beside`'s shell is.
         let folder = |cwd: Option<String>, beside: Option<PaneId>| {
@@ -323,7 +355,7 @@ impl Session {
                 saved.panes.extend(added);
                 saved.panes.retain(|pane| Some(*pane) != closed);
                 saved.changes += 1;
-                let answer = (saved.changes, saved.layout.clone(), added);
+                let answer = vec![(name.to_string(), saved.changes, saved.layout.clone(), added)];
                 // A workspace with no pane left is not kept.
                 if saved.panes.is_empty() {
                     sessions.remove(name);
@@ -332,6 +364,7 @@ impl Session {
                 if let Some(pane) = closed {
                     self.close(client, pane);
                 }
+                self.sessions_changed();
                 Ok(answer)
             }
             Err(error) => {
@@ -973,14 +1006,18 @@ fn converse(
             Control::LayoutChange { request, session: name, change } => {
                 log(format_args!("workspace {name}: client {id} asks for {change:?}"));
                 match session.change_layout(id, &name, change.clone()) {
-                    Ok((changes, layout, added)) => send(Control::LayoutChanged {
-                        session: name,
-                        changes,
-                        layout,
-                        request: Some(request),
-                        change: Some(change),
-                        added,
-                    }),
+                    Ok(changed) => {
+                        for (session, changes, layout, added) in changed {
+                            send(Control::LayoutChanged {
+                                session,
+                                changes,
+                                layout,
+                                request: Some(request),
+                                change: Some(change.clone()),
+                                added,
+                            });
+                        }
+                    }
                     Err(message) => fail(Some(request), message),
                 }
             }

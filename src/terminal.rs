@@ -44,6 +44,10 @@ pub(crate) struct TerminalView {
     /// workspace, by what `change_layout` gave: they are in no group until
     /// it says.
     placing: std::collections::HashMap<u32, u64>,
+    /// The workspaces a daemon was asked to make for a pane moved out of
+    /// another, each shown here when the daemon says it is there: its
+    /// session and the index it is to have.
+    making: Vec<(String, usize)>,
     current: u64,
     previous: u64,
     next_workspace: u64,
@@ -105,7 +109,7 @@ pub(crate) struct TerminalView {
 }
 
 /// A terminal taken out of one window on its way to a new window.
-pub(crate) struct MovedPane(TerminalPane);
+pub(crate) struct MovedPane(TerminalPane, Option<String>);
 
 /// Something a window's frame asks of the app. A frame cannot do these
 /// itself: they need the event loop or other windows, which the app holds.
@@ -225,7 +229,12 @@ impl TerminalView {
         window: crate::graphics::PaneWindow,
     ) -> Self {
         pane.0.move_to_window(window.id);
-        self.sibling(Some(pane.0), window)
+        let mut view = self.sibling(Some(pane.0), window);
+        // The session its daemon has made for the pane is the one shown.
+        if let (Some(id), Some(workspace)) = (pane.1, view.workspaces.first_mut()) {
+            workspace.session = Some(workspace::Session { id, sent: String::new(), seen: 0 });
+        }
+        view
     }
 
     /// A view for another window around `pane`, sharing this window's settings.
@@ -271,6 +280,7 @@ impl TerminalView {
             #[cfg(any(windows, unix))]
             pipe_panes_starting: Vec::new(),
             placing: Default::default(),
+            making: Vec::new(),
             workspaces: vec![{
                 let mut w = workspace::Workspace::new(1, 1);
                 w.layout = picker_bindings.default_layout;
@@ -544,8 +554,9 @@ impl TerminalView {
                 serde_json::Value::Null
             }
             Request::Float(pane) => {
+                // The float is not here until the daemon says it is.
                 let (workspace, id) = self.float_tiled(pane)?;
-                serde_json::to_value(describe(self, workspace, Some(id))).unwrap()
+                serde_json::to_value(describe(self, workspace, id)).unwrap()
             }
             Request::Tile(target) => {
                 let id = target_id(self, target)?.ok_or("floating pane does not exist")?;
