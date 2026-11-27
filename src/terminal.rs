@@ -48,6 +48,12 @@ pub(crate) struct TerminalView {
     /// another, each shown here when the daemon says it is there: its
     /// session and the index it is to have.
     making: Vec<(String, usize)>,
+    /// The panes a daemon has been asked to close, by what `change_layout`
+    /// gave: each is asked for once, and goes when the daemon says.
+    closing: std::collections::HashMap<u32, u64>,
+    /// The panes a daemon would not close, which the window closes: their
+    /// workspace is one the daemon keeps no more.
+    unclosed: std::collections::HashSet<u64>,
     current: u64,
     previous: u64,
     next_workspace: u64,
@@ -281,6 +287,8 @@ impl TerminalView {
             pipe_panes_starting: Vec::new(),
             placing: Default::default(),
             making: Vec::new(),
+            closing: Default::default(),
+            unclosed: Default::default(),
             workspaces: vec![{
                 let mut w = workspace::Workspace::new(1, 1);
                 w.layout = picker_bindings.default_layout;

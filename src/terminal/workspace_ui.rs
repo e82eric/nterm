@@ -1214,9 +1214,36 @@ impl TerminalView {
     /// pane: it goes from the workspace there and its shell is ended, and
     /// it goes from here when the daemon says. False when that is for the
     /// window to do: the daemon does not keep the workspace yet, or has
-    /// given the pane no number.
+    /// given the pane no number, or was asked and would not. It is asked
+    /// once: a pane whose shell has ended is closed again every frame
+    /// until it has gone.
     fn ask_to_close(&mut self, id: u64) -> bool {
-        self.ask_about(id, |pane| nterm_session::layout::Change::Close { pane }).is_some()
+        if self.unclosed.contains(&id) {
+            return false;
+        }
+        if self.closing.values().any(|asked| *asked == id) {
+            return true;
+        }
+        match self.ask_about(id, |pane| nterm_session::layout::Change::Close { pane }) {
+            Some((request, _)) => {
+                self.closing.insert(request, id);
+                true
+            }
+            None => false,
+        }
+    }
+    /// Close pane `id` here, its daemon having refused to: it keeps the
+    /// pane's workspace no more, as when the last shell of it has ended.
+    pub(super) fn close_refused(&mut self, id: u64) {
+        self.unclosed.insert(id);
+        let float = self.floating.entries.iter().find(|float| float.panes.contains(&id)).map(|float| float.id);
+        match float {
+            Some(float) => self.close_float_pane(float, id),
+            None => {
+                let _ = self.close_tiled(id);
+            }
+        }
+        self.unclosed.remove(&id);
     }
     /// The session of workspace `id`, when its daemon has been told of it.
     fn told_session(&mut self, id: u64) -> Option<String> {

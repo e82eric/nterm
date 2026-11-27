@@ -472,6 +472,13 @@ impl TerminalView {
                     self.closed_panes.push(pane);
                 }
             }
+            // A pane its daemon would not close is closed here.
+            let closing: Vec<u32> = self.closing.keys().copied().collect();
+            for refused in crate::session::refusals(&place, |request| closing.contains(&request)) {
+                if let Some(pane) = self.closing.remove(&refused) {
+                    self.close_refused(pane);
+                }
+            }
             // What is shown here, or was asked to be made to show here.
             let mut mine: Vec<String> = self.making.iter().map(|(session, _)| session.clone()).collect();
             let here = self.workspaces.iter().filter(|w| w.place == place);
@@ -492,6 +499,9 @@ impl TerminalView {
                 let Some(at) = self.workspaces.iter().position(shown) else { continue };
 
                 // The pane made here for the one the change added shows it.
+                if let Some(request) = news.request {
+                    self.closing.remove(&request);
+                }
                 let mine = news.request.and_then(|request| self.placing.remove(&request));
                 if let (Some(id), Some(added)) = (mine, news.added) {
                     if let Some(pane) = self.tiled_ref(id) {

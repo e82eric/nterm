@@ -1106,7 +1106,10 @@ fn converse(
                             });
                         }
                     }
-                    Err(message) => fail(Some(request), message),
+                    Err(message) => {
+                        log(format_args!("workspace {name}: that was not done: {message}"));
+                        fail(Some(request), message)
+                    }
                 }
             }
             Control::Resize { pane: pane_id, size } => {
