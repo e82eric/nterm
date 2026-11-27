@@ -889,12 +889,6 @@ impl TerminalView {
             .find(|w| w.id == self.current)
             .expect("current workspace")
     }
-    pub(super) fn workspace_mut(&mut self) -> &mut Workspace {
-        self.workspaces
-            .iter_mut()
-            .find(|w| w.id == self.current)
-            .expect("current workspace")
-    }
     pub(super) fn focused_id(&self) -> Option<u64> {
         self.workspace().focused
     }
@@ -921,9 +915,6 @@ impl TerminalView {
     /// The current workspace's floats.
     pub(super) fn floats(&self) -> &floating::Floats {
         &self.workspace().floats
-    }
-    pub(super) fn floats_mut(&mut self) -> &mut floating::Floats {
-        &mut self.workspace_mut().floats
     }
     /// The current workspace's floats and every workspace, for a command
     /// palette about to open. Labels capture float titles at this moment.
@@ -1087,11 +1078,10 @@ impl TerminalView {
         true
     }
     /// Do `act` to a group of panes: the tiled panes of workspace
-    /// `workspace`, or those of its float `float`. When a daemon keeps the
-    /// workspace, the daemon is asked to, and the group is so here once it
-    /// says: see `apply_layout_changes`. Otherwise it is done here. Says
-    /// whether it changes anything, and nothing when there is no such
-    /// group.
+    /// `workspace`, or those of its float `float`. The daemon that keeps
+    /// the workspace is asked to, and the group is so here once it says:
+    /// see `apply_layout_changes`. Says whether it would change anything,
+    /// and nothing when there is no such group.
     pub(super) fn change_group_of(&mut self, workspace: u64, float: Option<u64>, act: Act<u64>) -> Option<bool> {
         let mut after = match float {
             Some(float) => self.floating.get(float)?.value.clone(),
@@ -1099,11 +1089,8 @@ impl TerminalView {
         };
         // What changes nothing is not asked for.
         let changed = after.act(&act);
-        if changed && !self.ask_for_act(workspace, float, &act) {
-            match float {
-                Some(float) => self.floating.get_mut(float)?.value = after,
-                None => self.workspaces.iter_mut().find(|w| w.id == workspace)?.group = after,
-            }
+        if changed {
+            self.ask_for_act(workspace, float, &act);
         }
         Some(changed)
     }
@@ -1113,7 +1100,7 @@ impl TerminalView {
         match self.change_group_of(self.current, float, act.clone()) {
             Some(changed) => changed,
             // No float after all: the tiled panes, which there always are.
-            None => self.workspace_mut().group.act(&act),
+            None => self.change_group_of(self.current, None, act).unwrap_or(false),
         }
     }
     /// Ask the daemon that keeps workspace `workspace` to do `act` to a
@@ -1169,14 +1156,11 @@ impl TerminalView {
                 return;
             }
         }
-        let group = match float.and_then(|float| self.floating.get_mut(float)) {
-            Some(float) => &mut float.value,
-            None => match self.workspaces.iter_mut().find(|w| w.id == workspace) {
-                Some(workspace) => &mut workspace.group,
-                None => return,
-            },
-        };
-        put(group, id, after, focus);
+        // Its daemon cannot be asked: there is nowhere for it to be.
+        if let Some(pane) = self.take_terminal(id) {
+            self.closed_panes.push(pane);
+        }
+        self.window_error(format!("A pane could not be added. {NOT_ASKED}"));
     }
     /// Ask the daemon that keeps the current workspace for a float of pane
     /// `id`, which this window has just made and keeps in no group, with
@@ -1351,9 +1335,7 @@ impl TerminalView {
                 true
             }
         };
-        if !asked {
-            *self.floats_mut() = after;
-        }
+        let _ = asked;
     }
     /// Give pane `id` focus in the group the keys act in.
     fn give_focus(&mut self, id: u64) {
@@ -1509,15 +1491,7 @@ impl TerminalView {
         if self.ask_about(id, |pane| nterm_session::layout::Change::Float { pane }).is_some() {
             return Ok((workspace, None));
         }
-        let float = self.float_around(id);
-        let w = self
-            .workspaces
-            .iter_mut()
-            .find(|w| w.id == workspace)
-            .unwrap();
-        w.remove(id);
-        w.floats.add(float);
-        Ok((workspace, Some(float)))
+        Err(NOT_ASKED.into())
     }
     /// Takes the pane a float has focus on out of the float, which goes when
     /// that was its last. The pane stays in the window, in no group.
@@ -1542,28 +1516,13 @@ impl TerminalView {
             .find(|w| w.floats.contains(id))
             .ok_or("floating pane does not exist")?
             .id;
+        let _ = workspace;
         if let Some(pane) = self.float_pane_id(id) {
             if self.ask_about(pane, |pane| nterm_session::layout::Change::Tile { pane }).is_some() {
                 return Ok(pane);
             }
         }
-        let pane_id = self
-            .take_from_float(id)
-            .ok_or("floating pane does not exist")?;
-        let w = self
-            .workspaces
-            .iter_mut()
-            .find(|w| w.id == workspace)
-            .unwrap();
-        w.floats.hide();
-        let at = w
-            .panes
-            .iter()
-            .position(|p| Some(*p) == w.focused)
-            .map_or(w.panes.len(), |i| i + 1);
-        w.panes.insert(at, pane_id);
-        w.focus(pane_id);
-        Ok(pane_id)
+        Err(NOT_ASKED.into())
     }
     /// The lowest workspace index not in use.
     pub(super) fn free_index(&self) -> usize {
@@ -1642,12 +1601,8 @@ impl TerminalView {
                 return Ok(());
             }
         }
-        let workspace = self.push_workspace(index, None).id;
-        self.move_pane_to_workspace(pane, workspace, gl)?;
-        if let PaneRef::Floating(id) = pane {
-            self.tile_float(id)?;
-        }
-        Ok(())
+        let _ = gl;
+        Err(NOT_ASKED.into())
     }
     /// Takes a pane out of this window; the app opens a new window around it
     /// after this frame. Its process, copy mode, search, quick select, and
@@ -1665,6 +1620,10 @@ impl TerminalView {
             let change = |pane| nterm_session::layout::Change::Move { pane, to: to.clone(), float: false };
             self.ask_about(moved, change).map(|_| to)
         });
+        // Its daemon cannot be asked: it stays where it is.
+        if session.is_none() {
+            return Err(NOT_ASKED.into());
+        }
         let pane = match pane {
             PaneRef::Tiled(id) => {
                 let at = self
@@ -1688,20 +1647,26 @@ impl TerminalView {
         self.context.request_repaint();
         Ok(())
     }
-    /// Takes back a pane whose new window could not open, as a tiled pane
-    /// after the focused one in the current workspace.
-    pub(crate) fn return_moved_pane(&mut self, pane: super::MovedPane) {
-        let id = self.next_pane;
-        self.next_pane += 1;
-        self.tiled.push((id, pane.0));
-        let w = self.workspace_mut();
-        let at = w
-            .panes
-            .iter()
-            .position(|p| Some(*p) == w.focused)
-            .map_or(w.panes.len(), |i| i + 1);
-        w.panes.insert(at, id);
-        w.focus(id);
+    /// Takes back a pane whose new window could not open: its daemon is
+    /// asked to move it from the workspace made for that window to the
+    /// current one, where it is when the daemon says.
+    pub(crate) fn return_moved_pane(&mut self, mut pane: super::MovedPane) {
+        use nterm_session::layout::Change;
+        let to = self.told_session(self.current);
+        let (number, place) = (pane.0.session_pane(), pane.0.place());
+        match (number, pane.1.take(), to) {
+            (Some(number), Some(from), Some(to)) if place == self.current_place() => {
+                self.add_terminal(pane.0);
+                crate::session::change_layout(&place, from, Change::Move { pane: number, to, float: false });
+            }
+            // Nowhere here for it: its shell is left running in the
+            // session its daemon made for it.
+            _ => {
+                pane.0.keep_shell();
+                self.closed_panes.push(pane.0);
+            }
+        }
+        self.context.request_repaint();
     }
     pub(super) fn close_tiled(&mut self, id: u64) -> Result<(), String> {
         if !self.workspaces.iter().any(|w| w.panes.contains(&id)) {
@@ -1853,14 +1818,7 @@ impl TerminalView {
                         return Ok(Value::Null);
                     }
                 }
-                for w in &mut self.workspaces {
-                    w.remove(id);
-                }
-                let w = self.workspaces.iter_mut().find(|w| w.id == target).unwrap();
-                w.panes.push(id);
-                w.focus(id);
-                self.prune_workspaces();
-                Ok(Value::Null)
+                Err(NOT_ASKED.into())
             }
             Request::MoveFloat(id, target) => {
                 if !self.workspaces.iter().any(|w| w.id == target) {
@@ -1886,13 +1844,7 @@ impl TerminalView {
                         return Ok(Value::Null);
                     }
                 }
-                let source = self.workspaces.iter_mut().find(|w| w.id == source).unwrap();
-                // The source shows its next float, if any; the destination
-                // shows the moved float when it is next selected.
-                source.floats.remove(id);
-                let w = self.workspaces.iter_mut().find(|w| w.id == target).unwrap();
-                w.floats.add(id);
-                Ok(Value::Null)
+                Err(NOT_ASKED.into())
             }
             Request::ClosePane(id) => {
                 self.close_tiled(id)?;
@@ -2643,15 +2595,10 @@ impl TerminalView {
             }
             for (from, float) in floats {
                 // A float a daemon's picker asked for and the daemon did
-                // not add itself. If the daemon keeps the pane's workspace
-                // by now it is asked to: see `apply_layout_changes`.
-                if self.ask_for_float(from, &float) {
-                    continue;
-                }
-                // A workspace the daemon has not been told of: as one a
-                // function of the window's file asks for.
-                if let Err(error) = self.floating_request(super::floating::Request::Create(float), gl) {
-                    self.show_error("Floating pane action failed", error);
+                // not add itself: it is asked to, and the float is here
+                // when it says. See `apply_layout_changes`.
+                if !self.ask_for_float(from, &float) {
+                    self.show_error("Floating pane action failed", NOT_ASKED.into());
                 }
             }
             for (from, (spawn, focus, session)) in asked {
@@ -2827,10 +2774,7 @@ mod tests {
 
 /// Put pane `id` in `group`: after pane `after`, or last, with focus if
 /// `focus` or nothing in the group has it.
-pub(super) fn put(group: &mut workspace::Group, id: u64, after: Option<u64>, focus: bool) {
-    let at = after.and_then(|after| group.panes.iter().position(|pane| *pane == after));
-    group.panes.insert(at.map_or(group.panes.len(), |at| at + 1), id);
-    if focus || group.focused.is_none() {
-        group.focus(id);
-    }
-}
+/// Why nothing was done: what a workspace holds and how it is laid out is
+/// its session daemon's to change, and that daemon could not be asked.
+pub(super) const NOT_ASKED: &str = "The workspace's session daemon cannot be asked just now.";
+

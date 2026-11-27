@@ -521,8 +521,6 @@ impl TerminalView {
                 if let Some(session) = &mut self.workspaces[at].session {
                     session.starting = None;
                     session.members = news.layout.members();
-                    let members = &session.members;
-                    session.asked.retain(|pane| !members.contains(pane));
                 }
                 emptied |= self.workspaces[at].panes.is_empty();
                 self.context.request_repaint();
@@ -685,12 +683,10 @@ impl TerminalView {
                 let asks = self.tiled_ref(pane).map(|pane| pane.asks());
                 let workspace = &mut self.workspaces[at];
                 let Some(Some((command, cwd, beside))) = asks else {
-                    // The pane has gone, or has started by itself: the
-                    // workspace is as the window has it.
-                    workspace.session = None;
-                    if asks.is_some() {
-                        workspace.panes.push(pane);
-                        workspace.focus(pane);
+                    // The pane has gone: so has the workspace. One that
+                    // has yet to say what it runs is waited for.
+                    if asks.is_none() {
+                        workspace.session = None;
                     }
                     continue;
                 };
@@ -714,32 +710,14 @@ impl TerminalView {
                 }
                 continue;
             }
+            // A workspace its daemon has is told what it is called and
+            // how it is drawn, when that changes here.
             // `None` while the daemon has numbered none of its panes.
             let Some(saved) = self.describe(&self.workspaces[at]) else { continue };
             let place = self.workspaces[at].place.clone();
             let appearance = saved.appearance.as_ref().map(ToString::to_string).unwrap_or_default();
-            let session = self.workspaces[at]
-                .session
-                .get_or_insert_with(|| workspace::Session { id: new_id(), ..Default::default() });
+            let Some(session) = self.workspaces[at].session.as_mut().filter(|session| session.made) else { continue };
             let id = session.id.clone();
-            // The daemon is told once how the workspace is made. From then
-            // on it is asked for each change, and says how it is laid out.
-            if !session.made {
-                session.made = true;
-                session.name = saved.name.clone();
-                session.appearance = appearance;
-                session.asked = saved.members();
-                crate::session::change_layout(&place, id, Change::New { layout: saved });
-                continue;
-            }
-            // A pane here that the daemon has not said is the workspace's:
-            // one that started outside it.
-            for pane in saved.members() {
-                if !session.members.contains(&pane) && !session.asked.contains(&pane) {
-                    session.asked.push(pane);
-                    crate::session::change_layout(&place, id.clone(), Change::Take { pane });
-                }
-            }
             if session.name != saved.name {
                 session.name = saved.name.clone();
                 crate::session::change_layout(&place, id.clone(), Change::SetName { name: saved.name.clone() });

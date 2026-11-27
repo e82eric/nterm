@@ -176,13 +176,10 @@ impl Appearance {
 pub(crate) struct Session {
     pub id: String,
     /// Whether the daemon has it: it was asked to make it, or it was found
-    /// there. Until then the workspace is this window's alone.
+    /// there.
     pub made: bool,
     /// The panes the daemon last said are in it.
     pub members: Vec<u32>,
-    /// The panes the daemon was asked to take into it, and has not said
-    /// are in it.
-    pub asked: Vec<u32>,
     /// The name and the appearance the daemon was last told.
     pub name: Option<String>,
     pub appearance: String,

@@ -521,13 +521,13 @@ impl TerminalView {
                 let pane = self.add_terminal(pane);
                 // By the daemon that keeps the workspace: the float is
                 // here when it says so, and until then is not to describe.
-                if self.ask_for_new_float(pane) {
-                    serde_json::Value::Null
-                } else {
-                    let id = self.float_around(pane);
-                    self.floats_mut().add(id);
-                    serde_json::to_value(describe(self, self.current, Some(id))).unwrap()
+                if !self.ask_for_new_float(pane) {
+                    if let Some(pane) = self.take_terminal(pane) {
+                        self.closed_panes.push(pane);
+                    }
+                    return Err(workspace_ui::NOT_ASKED.into());
                 }
+                serde_json::Value::Null
             }
             Request::Toggle => {
                 if self.floats().visible().is_some() {
