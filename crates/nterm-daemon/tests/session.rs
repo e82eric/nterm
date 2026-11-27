@@ -817,6 +817,85 @@ fn a_workspace_is_made_around_a_new_pane_and_one_with_no_shell_goes_with_it() {
 }
 
 #[test]
+fn a_pane_is_started_as_it_is_added_where_the_daemon_knows_its_size() {
+    use nterm_session::arrange::{Cells, Rect};
+    use nterm_session::layout::{Change, Mode, Space};
+    let session = session("space");
+    let mut ui = Ui::connect(&session);
+    let make = |command: &str| Change::Make {
+        command: command.into(),
+        cwd: None,
+        beside: None,
+        mode: Mode::Grid,
+        name: None,
+        appearance: None,
+    };
+    let changed = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. });
+    // Cells of 10 by 20 pixels, 4 pixels kept clear across and down: the
+    // tiled panes in 1004 by 604, a float in 404 by 304.
+    let space = Space {
+        cells: Cells { scale: 1.0, cell_width: 10, cell_height: 20, edge_x: 4, edge_y: 4, padding: 0.0 },
+        bounds: Rect { left: 0.0, top: 0.0, right: 1004.0, bottom: 604.0 },
+        outer_gap: 0.0,
+        inner_gap: 0.0,
+        float: Rect { left: 100.0, top: 100.0, right: 504.0, bottom: 404.0 },
+    };
+    ui.send(Control::Space { session: "w".into(), space });
+
+    // The workspace's first pane has the whole space, and runs when the
+    // UI hears of it: nothing is left to start.
+    ui.send(Control::LayoutChange { request: 1, session: "w".into(), change: make(SHELL) });
+    let Control::LayoutChanged { added, started, .. } = ui.control(changed) else { panic!() };
+    let (first, info) = (added.expect("the pane"), started.expect("the pane as it runs"));
+    assert_eq!((info.pane, info.size.cols, info.size.rows), (first, 100, 30));
+    assert_eq!((info.size.cell_width, info.size.cell_height), (10, 20));
+    ui.send(Control::Start { request: 2, pane: first, size: size(80, 24) });
+    let refused = ui.control(|c| matches!(c, Control::Spawned { .. } | Control::Error { .. }));
+    assert!(matches!(refused, Control::Error { request: Some(2), .. }), "{refused:?}");
+    // It is the UI's to take, as any shell that runs is.
+    ui.send(Control::Attach { request: 3, pane: first, size: info.size });
+    let taken = ui.control(|c| matches!(c, Control::Attached { .. } | Control::Error { .. }));
+    assert!(matches!(taken, Control::Attached { request: 3, .. }), "{taken:?}");
+
+    // A second shares the space with it, and is the size it has there.
+    let add = Change::AddPane { command: SHELL.into(), cwd: None, beside: Some(first), float: None, after: None, focus: true };
+    ui.send(Control::LayoutChange { request: 4, session: "w".into(), change: add });
+    let Control::LayoutChanged { layout, added, started, .. } = ui.control(changed) else { panic!() };
+    let (second, info) = (added.expect("the pane"), started.expect("the pane as it runs"));
+    assert_eq!(Some((info.size.cols, info.size.rows)), layout.grid_of(second, &space));
+    assert_ne!((info.size.cols, info.size.rows), (100, 30));
+    // And a float is the size of the space a float has.
+    let float = Change::AddFloat { command: None, cwd: None, beside: Some(first) };
+    ui.send(Control::LayoutChange { request: 5, session: "w".into(), change: float });
+    let Control::LayoutChanged { started, .. } = ui.control(changed) else { panic!() };
+    let info = started.expect("the float's pane as it runs");
+    assert_eq!((info.size.cols, info.size.rows), (40, 15));
+
+    // Where the UI has not said where a workspace is shown, or has said
+    // what no terminal could be, the pane waits to be started.
+    ui.send(Control::LayoutChange { request: 6, session: "unsaid".into(), change: make(SHELL) });
+    let Control::LayoutChanged { added, started, .. } = ui.control(changed) else { panic!() };
+    assert!(added.is_some() && started.is_none(), "{started:?}");
+    let wrong = Space { cells: Cells { cell_width: 0, ..space.cells }, ..space };
+    ui.send(Control::Space { session: "wrong".into(), space: wrong });
+    ui.send(Control::LayoutChange { request: 7, session: "wrong".into(), change: make(SHELL) });
+    let Control::LayoutChanged { added, started, .. } = ui.control(changed) else { panic!() };
+    assert!(added.is_some() && started.is_none(), "{started:?}");
+
+    // A shell that cannot be started: the UI is told so of what it asked,
+    // and that the pane has gone, and with it the workspace.
+    ui.send(Control::Space { session: "never".into(), space });
+    ui.send(Control::LayoutChange { request: 8, session: "never".into(), change: make("no-such-program-here") });
+    let told = [ui.control(changed), ui.control(changed)];
+    assert!(told.iter().any(|c| matches!(c, Control::Error { request: Some(8), .. })), "{told:?}");
+    let gone = |c: &Control| {
+        matches!(c, Control::LayoutChanged { session, layout, request: None, .. } if session == "never" && layout.panes.is_empty())
+    };
+    assert!(told.iter().any(gone), "{told:?}");
+    ui.shutdown();
+}
+
+#[test]
 fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     use nterm_session::layout::{Change, Float, Workspace};
     let session = session("focus");

@@ -19,7 +19,7 @@ pub trait Id: Copy + Ord + std::fmt::Debug + 'static {}
 impl<T: Copy + Ord + std::fmt::Debug + 'static> Id for T {}
 
 /// A rectangle on the screen, in points.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
     pub left: f32,
     pub top: f32,
@@ -93,6 +93,17 @@ impl Cells {
     pub fn fit(&self, rect: Rect) -> (u16, u16) {
         let (width, height) = self.pixels(rect);
         self.grid(width, height)
+    }
+
+    /// Whether these are sizes a terminal could have: a daemon is not to
+    /// start a shell by numbers that are not.
+    pub fn sound(&self) -> bool {
+        (0.25..=8.0).contains(&self.scale)
+            && (1..=512).contains(&self.cell_width)
+            && (1..=512).contains(&self.cell_height)
+            && self.edge_x <= 4096
+            && self.edge_y <= 4096
+            && (0.0..=1024.0).contains(&self.padding)
     }
 
     /// What a terminal keeps clear at two facing edges together when it is

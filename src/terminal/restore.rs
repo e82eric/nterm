@@ -401,6 +401,15 @@ impl TerminalView {
                     }
                 }
                 self.follow(at, &news.layout, news.added, gl);
+                // Its daemon started the pane as it added it: the pane
+                // here takes the shell, and asks for none to be started.
+                if let Some(info) = news.started {
+                    let (place, number) = (self.workspaces[at].place.clone(), info.pane);
+                    let made = self.tiled.iter().map(|(_, pane)| pane);
+                    if let Some(pane) = made.into_iter().find(|pane| pane.session_pane() == Some(number) && pane.place() == place) {
+                        pane.running(info);
+                    }
+                }
                 if let Some(session) = &mut self.workspaces[at].session {
                     session.starting = None;
                     session.members = news.layout.members();
@@ -588,6 +597,13 @@ impl TerminalView {
                     appearance,
                 };
                 let session = workspace.session.as_mut().expect("the session that waits");
+                // Where the window shows a workspace, so that its daemon
+                // starts the first pane as it makes the workspace.
+                if let Some(space) = self.space {
+                    if crate::session::show_space(&workspace.place, session.id.clone(), space) {
+                        self.spaces.insert(session.id.clone(), space);
+                    }
+                }
                 // Not connected yet: asked again when it is.
                 if let Some(request) = crate::session::change_layout(&workspace.place, session.id.clone(), change) {
                     session.made = true;

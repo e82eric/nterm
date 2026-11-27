@@ -55,6 +55,9 @@ struct Session {
     /// for the UI to say what size it is. They are kept apart from `panes`,
     /// every one of which has a shell.
     waiting: Mutex<HashMap<PaneId, Waiting>>,
+    /// Where the UI that shows a session shows it, by the session's name,
+    /// as the UI last said: see `Control::Space`.
+    spaces: Mutex<HashMap<String, nterm_session::layout::Space>>,
     next_pane: AtomicU32,
     next_client: AtomicU64,
     /// What the UI last sent; new panes start from it.
@@ -474,7 +477,7 @@ impl Session {
     /// prints, and of another picker as of any that opens; a note is
     /// sent to it to show. It is sent a note, too, of a step that could
     /// not be done.
-    fn carry_out(&self, client: u64, pane: Option<PaneId>, steps: Vec<crate::previewing::PaneStep>) {
+    fn carry_out(self: &Arc<Self>, client: u64, pane: Option<PaneId>, steps: Vec<crate::previewing::PaneStep>) {
         use crate::{previewing::PaneStep, vt::Key};
         let tell = |told: Control| {
             if let Some(outbox) = self.clients.lock().unwrap().get(&client) {
@@ -553,7 +556,7 @@ impl Session {
     /// that pane which client `client` shows, and tell the client how the
     /// workspace is laid out then. False when no workspace has the pane,
     /// or the float could not be added: it is the client's to make.
-    fn add_float_beside(&self, client: u64, beside: PaneId, command: Option<String>, cwd: Option<String>) -> bool {
+    fn add_float_beside(self: &Arc<Self>, client: u64, beside: PaneId, command: Option<String>, cwd: Option<String>) -> bool {
         let held = |(_, saved): &(&String, &Saved)| saved.panes.contains(&beside);
         let name = self.sessions.lock().unwrap().iter().find(held).map(|(name, _)| name.clone());
         let Some(name) = name else { return false };
@@ -568,10 +571,61 @@ impl Session {
         };
         let Some(outbox) = self.clients.lock().unwrap().get(&client).cloned() else { return true };
         for (session, changes, layout, added) in changed {
-            let told = Control::LayoutChanged { session, changes, layout, request: None, change: Some(change.clone()), added };
+            // As when a UI asks: see `start_placed`. One that could not be
+            // started has gone, and every UI has been told.
+            let started = match added.map(|pane| self.start_placed(client, &session, &layout, pane)) {
+                Some(Err(message)) => {
+                    log(format_args!("workspace {session}: the float's shell was not started: {message}"));
+                    continue;
+                }
+                Some(Ok(started)) => started,
+                None => None,
+            };
+            let told = Control::LayoutChanged {
+                session,
+                changes,
+                layout,
+                request: None,
+                change: Some(change.clone()),
+                added,
+                started,
+            };
             let _ = outbox.send(Frame::Control(told).encode());
         }
         true
+    }
+
+    /// Start the shell of pane `pane`, which a change just added to session
+    /// `name` for client `client`, at the size it has where the client
+    /// shows the session laid out as `layout`. Nothing, and the pane goes
+    /// on waiting for `Start`, when the client has not said where that is,
+    /// or the pane is not shown there. Why not, when the shell could not
+    /// be started: the pane has gone from the session then.
+    fn start_placed(
+        self: &Arc<Self>,
+        client: u64,
+        name: &str,
+        layout: &nterm_session::layout::Workspace,
+        pane: PaneId,
+    ) -> Result<Option<PaneInfo>, String> {
+        let Some(space) = self.spaces.lock().unwrap().get(name).copied() else { return Ok(None) };
+        let Some((cols, rows)) = layout.grid_of(pane, &space) else { return Ok(None) };
+        let size = Size { cols, rows, cell_width: space.cells.cell_width, cell_height: space.cells.cell_height };
+        // It waits until its shell runs, or it has gone from the session:
+        // a session none of whose panes runs or waits is not kept.
+        let waits = {
+            let waiting = self.waiting.lock().unwrap();
+            waiting.get(&pane).filter(|waits| waits.client == client).map(|waits| (waits.command.clone(), waits.cwd.clone()))
+        };
+        let Some((command, cwd)) = waits else { return Ok(None) };
+        let started = self.start(pane, command, cwd, size);
+        if started.is_err() {
+            self.left(pane);
+        }
+        self.waiting.lock().unwrap().remove(&pane);
+        let started = started?;
+        log(format_args!("workspace {name}: pane {pane} is started as it is added, at {cols}x{rows}"));
+        Ok(Some(started.info()))
     }
 
     /// Pane `pane` has no shell any more, and nobody asked for it to be
@@ -593,6 +647,7 @@ impl Session {
             request: None,
             change: Some(nterm_session::layout::Change::Close { pane }),
             added: None,
+            started: None,
         };
         // A workspace with no pane left is not kept.
         if saved.panes.is_empty() {
@@ -856,6 +911,7 @@ pub fn run(options: Options) -> io::Result<()> {
         name: options.session,
         panes: Mutex::default(),
         waiting: Mutex::default(),
+        spaces: Mutex::default(),
         next_pane: AtomicU32::new(1),
         next_client: AtomicU64::new(1),
         settings: Mutex::default(),
@@ -1250,14 +1306,26 @@ fn converse(
                 log(format_args!("workspace {name}: client {id} asks for {change:?}"));
                 match session.change_layout(id, &name, change.clone()) {
                     Ok(changed) => {
-                        for (session, changes, layout, added) in changed {
+                        for (name, changes, layout, added) in changed {
+                            // The pane added is started here and now where
+                            // the daemon knows its size: see `start_placed`.
+                            let started = match added.map(|pane| session.start_placed(id, &name, &layout, pane)) {
+                                Some(Err(message)) => {
+                                    log(format_args!("workspace {name}: the pane added was not started: {message}"));
+                                    fail(Some(request), message);
+                                    continue;
+                                }
+                                Some(Ok(started)) => started,
+                                None => None,
+                            };
                             send(Control::LayoutChanged {
-                                session,
+                                session: name,
                                 changes,
                                 layout,
                                 request: Some(request),
                                 change: Some(change.clone()),
                                 added,
+                                started,
                             });
                         }
                     }
@@ -1265,6 +1333,16 @@ fn converse(
                         log(format_args!("workspace {name}: that was not done: {message}"));
                         fail(Some(request), message)
                     }
+                }
+            }
+            Control::Space { session: name, space } => {
+                // Numbers no terminal could have are not gone by.
+                let mut spaces = session.spaces.lock().unwrap();
+                if space.sound() {
+                    spaces.insert(name, space);
+                } else {
+                    log(format_args!("workspace {name}: client {id} says it is shown in {space:?}, which is not gone by"));
+                    spaces.remove(&name);
                 }
             }
             Control::Resize { pane: pane_id, size } => {

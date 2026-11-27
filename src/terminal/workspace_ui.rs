@@ -994,6 +994,37 @@ impl TerminalView {
     pub(super) fn float_is_whole(&self) -> bool {
         self.visible_float().is_some_and(|float| float.panes.len() <= 1)
     }
+    /// Tell the daemon that keeps the current workspace where it is shown:
+    /// its tiled panes in `content` with the gaps of `style`, a float in
+    /// `float`, at `scale` pixels to a point. The daemon then starts a
+    /// pane it adds at the size the pane has here, with nothing more asked
+    /// of it. Said when it changes, and not while no pane's terminal bears
+    /// it out: the daemon is asked to start each pane then, as before.
+    fn say_space(&mut self, content: egui::Rect, style: &workspace::Appearance, float: egui::Rect, scale: f32) {
+        use nterm_session::arrange::Rect;
+        let workspace = self.workspace();
+        let shown = workspace.focused.into_iter().chain(workspace.panes.iter().copied());
+        let cells = shown.filter_map(|id| self.tiled_ref(id)).find_map(|pane| pane.cells(scale, style.padding));
+        let Some(cells) = cells else { return };
+        let rect = |of: egui::Rect| Rect { left: of.left(), top: of.top(), right: of.right(), bottom: of.bottom() };
+        let space = nterm_session::layout::Space {
+            cells,
+            bounds: rect(content),
+            outer_gap: style.outer_gap,
+            inner_gap: style.inner_gap,
+            float: rect(float),
+        };
+        self.space = Some(space);
+        let workspace = self.workspace();
+        let Some(session) = workspace.session.as_ref().filter(|session| session.made) else { return };
+        if self.spaces.get(&session.id) == Some(&space) {
+            return;
+        }
+        let (place, id) = (workspace.place.clone(), session.id.clone());
+        if crate::session::show_space(&place, id.clone(), space) {
+            self.spaces.insert(id, space);
+        }
+    }
     /// How the panes of a float are laid out inside it. The float's frame is
     /// around them all, so they keep a gap from it and cast no shadows.
     pub(super) fn float_group_style(style: &workspace::Appearance) -> workspace::Appearance {
@@ -2395,6 +2426,7 @@ impl TerminalView {
         let resizing = self.resize_with_mouse(ui, content, &style, resizable, !picker_active);
         let rects = self.workspace().rectangles(content, &style);
         let floating_rect = self.floating_rect_for(content);
+        self.say_space(content, &floating_style, floating_rect, scale);
         // The shown float's panes, which are what a press can reach then.
         let float_rects = self.float_rects(floating_rect, &floating_style);
         if !picker_active && !resizing {

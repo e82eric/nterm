@@ -417,6 +417,15 @@ pub(crate) fn change_layout(place: &Place, session: String, change: nterm_sessio
     Some(request)
 }
 
+/// Tell a place's daemon where one of its sessions is shown here: see
+/// `Control::Space`. It starts a pane it adds to the session at the size
+/// the pane has there. False when the daemon is not there to be told.
+pub(crate) fn show_space(place: &Place, session: String, space: nterm_session::layout::Space) -> bool {
+    let Some(daemon) = daemon(place) else { return false };
+    daemon.control(Control::Space { session, space });
+    true
+}
+
 /// The requests a place's daemon has refused since this was last asked,
 /// that nothing else waited on: the layout changes among them were not
 /// made.
@@ -442,6 +451,8 @@ pub(crate) struct LayoutNews {
     pub(crate) request: Option<u32>,
     /// The pane the change added.
     pub(crate) added: Option<PaneId>,
+    /// That pane as it runs, when the daemon started it as it added it.
+    pub(crate) started: Option<PaneInfo>,
 }
 
 /// The layouts a place's daemon has changed since this was last asked, in
@@ -1514,8 +1525,8 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     wake_ui();
                 }
             }
-            Frame::Control(Control::LayoutChanged { session, layout, request, added, .. }) => {
-                let news = LayoutNews { session, layout, request, added };
+            Frame::Control(Control::LayoutChanged { session, layout, request, added, started, .. }) => {
+                let news = LayoutNews { session, layout, request, added, started };
                 daemon.layouts.lock().unwrap().push(news);
                 wake_ui();
             }
@@ -2034,6 +2045,22 @@ impl Link {
         match &mut self.state.lock().unwrap().phase {
             Phase::Sizing { want, .. } if matches!(want, Want::Spawn(_)) => {
                 *want = Want::Start(pane);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The daemon started the pane it made for this link as it made it,
+    /// and `info` is that pane: there is nothing to start, and the link
+    /// takes the shell as it takes any that runs. False when the link had
+    /// gone on without it.
+    pub(crate) fn running(&self, info: PaneInfo) -> bool {
+        match &mut self.state.lock().unwrap().phase {
+            Phase::Sizing { want, .. }
+                if matches!(&*want, Want::Spawn(_)) || matches!(&*want, Want::Start(pane) if *pane == info.pane) =>
+            {
+                *want = Want::Adopt(info);
                 true
             }
             _ => false,

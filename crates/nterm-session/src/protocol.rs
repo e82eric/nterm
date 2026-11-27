@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 28;
+pub const PROTOCOL_VERSION: u32 = 29;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -347,7 +347,17 @@ pub enum Control {
         /// The pane the change added, which waits to be started.
         #[serde(default)]
         added: Option<PaneId>,
+        /// The pane the change added runs already: the daemon knew where
+        /// the UI shows the session (see `Space`), and started its shell
+        /// at the size it has there. The UI takes it as it takes any
+        /// shell that runs, with `Attach`.
+        #[serde(default)]
+        started: Option<PaneInfo>,
     },
+    /// From a UI: where it shows session `session`, and how its terminals
+    /// fit cells. Said when it changes. A pane the daemon adds to the
+    /// session is started at the size it has there, with no `Start`.
+    Space { session: String, space: crate::layout::Space },
     Error {
         #[serde(default)]
         request: Option<u32>,
@@ -739,6 +749,7 @@ mod tests {
             request: Some(3),
             change: Some(change),
             added: Some(4),
+            started: None,
         };
         round_trip(changed.into());
         round_trip(

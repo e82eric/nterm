@@ -579,6 +579,35 @@ impl TerminalPane {
         self.session.placed(pane)
     }
 
+    /// The daemon has started the pane it made for this one: see
+    /// `Link::running`.
+    pub(super) fn running(&self, info: nterm_session::protocol::PaneInfo) -> bool {
+        self.session.running(info)
+    }
+
+    /// How this pane's terminal fits cells into its space, at `scale`
+    /// pixels to a point and with `padding` points of frame around it: for
+    /// the daemon to go by. None unless it says what this terminal has
+    /// for the pixels it was given, so that nothing wrong is gone by.
+    pub(super) fn cells(&self, scale: f32, padding: f32) -> Option<nterm_session::arrange::Cells> {
+        use nterm_session::arrange::Cells;
+        if self.scale != scale {
+            return None;
+        }
+        let has = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
+        let edge = Cells::usual_edge(scale);
+        let cells = Cells {
+            scale,
+            cell_width: has.cell_width_px,
+            cell_height: has.cell_height_px,
+            edge_x: edge,
+            edge_y: edge,
+            padding,
+        };
+        let same = cells.sound() && cells.grid(self.size[0], self.size[1]) == (has.columns, has.rows);
+        same.then_some(cells)
+    }
+
     /// The window is closing around this pane: leave its shell running in
     /// the session daemon, for the next nterm to show.
     pub(super) fn keep_shell(&mut self) {

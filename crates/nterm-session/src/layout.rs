@@ -86,6 +86,31 @@ fn weights<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Weights, D::Erro
     Ok(read.into_iter().map(|(mode, panes)| (mode, numbered(panes))).collect())
 }
 
+/// Where a UI shows a workspace, and how its terminals fit cells into a
+/// pane: with it the daemon that keeps the workspace knows the size of each
+/// pane's shell, and starts one it adds at the size it will be drawn at.
+/// Rectangles and gaps are in points.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Space {
+    pub cells: crate::arrange::Cells,
+    /// The space the tiled panes are laid out in, and the gaps around them
+    /// and between them when there are several.
+    pub bounds: crate::arrange::Rect,
+    pub outer_gap: f32,
+    pub inner_gap: f32,
+    /// The space a float is shown in.
+    pub float: crate::arrange::Rect,
+}
+impl Space {
+    /// Whether a shell can be started by it: see `Cells::sound`.
+    pub fn sound(&self) -> bool {
+        let fits = |rect: crate::arrange::Rect| {
+            [rect.left, rect.top, rect.right, rect.bottom].iter().all(|side| side.is_finite() && side.abs() <= 65536.0)
+        };
+        self.cells.sound() && fits(self.bounds) && fits(self.float) && (0.0..=1024.0).contains(&self.outer_gap) && (0.0..=1024.0).contains(&self.inner_gap)
+    }
+}
+
 /// One workspace.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -523,6 +548,50 @@ impl Workspace {
                 }
             }
         })
+    }
+
+    /// The columns and rows of the shell of pane `pane`, as the UI that
+    /// shows the workspace in `space` would draw it. None for a pane the
+    /// workspace has not, or one its arrangement does not show.
+    pub fn grid_of(&self, pane: PaneId, space: &Space) -> Option<(u16, u16)> {
+        use crate::arrange::{Group, Rect, Within};
+        let within = |rect: Rect, outer_gap: f32, inner_gap: f32| Within {
+            left: rect.left,
+            top: rect.top,
+            width: rect.right - rect.left,
+            height: rect.bottom - rect.top,
+            outer_gap,
+            inner_gap,
+        };
+        let (group, within) = if self.panes.contains(&pane) {
+            let group = Group {
+                panes: self.panes.clone(),
+                focused: self.focused,
+                layout: self.layout,
+                main_ratio: self.main_ratio.unwrap_or(0.5),
+                pane_weights: self.weights.clone(),
+            };
+            // One tiled pane has the whole space.
+            let (outer, inner) = if self.panes.len() == 1 { (0.0, 0.0) } else { (space.outer_gap, space.inner_gap) };
+            (group, within(space.bounds, outer, inner))
+        } else {
+            let float = self.floats.iter().find(|float| float.all().contains(&pane))?;
+            let group = Group {
+                panes: float.all(),
+                focused: Some(float.pane),
+                layout: float.layout.unwrap_or_default(),
+                main_ratio: float.main_ratio.unwrap_or(0.5),
+                pane_weights: float.weights.clone(),
+            };
+            // One pane is the whole float; several keep a gap from its
+            // frame, which is around them all.
+            if group.panes.len() == 1 {
+                return Some(space.cells.fit(space.float));
+            }
+            (group, within(space.float, space.inner_gap, space.inner_gap))
+        };
+        let (_, rect) = group.rects(&within).into_iter().find(|(id, _)| *id == pane)?;
+        Some(space.cells.fit(rect))
     }
 
     /// Keep `group` as that group of the workspace: see `group`.
