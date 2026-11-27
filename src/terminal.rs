@@ -491,9 +491,9 @@ impl TerminalView {
             }
             Request::Toggle => {
                 if self.floats().visible().is_some() {
-                    self.floats_mut().hide();
+                    self.change_floats(|floats| floats.hide());
                 } else if let Some(id) = self.floats().last() {
-                    self.floats_mut().show(id);
+                    self.change_floats(|floats| floats.show(id));
                 } else {
                     return self.floating_request(Request::Create(CreateOptions::default()), gl);
                 }
@@ -501,7 +501,7 @@ impl TerminalView {
             }
             Request::Restore(target) => {
                 let id = target_id(self, Some(target))?.unwrap();
-                self.floats_mut().show(id);
+                self.change_floats(|floats| floats.show(id));
                 serde_json::to_value(describe(self, self.current, Some(id))).unwrap()
             }
             Request::Get { target, workspace } => {
@@ -647,7 +647,7 @@ impl TerminalView {
             }
             AppAction::RestoreFloatingPane(id) => {
                 if self.floats().contains(id) {
-                    self.floats_mut().show(id);
+                    self.change_floats(|floats| floats.show(id));
                 } else {
                     self.show_notice(
                         "Floating pane closed",

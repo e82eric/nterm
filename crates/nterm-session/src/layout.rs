@@ -173,6 +173,17 @@ pub enum Change {
         mode: Mode,
         weights: Vec<(PaneId, f32)>,
     },
+    /// The float that shows: the one `float` is a pane of, or none.
+    ShowFloat {
+        #[serde(default)]
+        float: Option<PaneId>,
+    },
+    /// Where floats are shown: see `Workspace::float_size`. Nothing for
+    /// where they are shown unless moved.
+    SetFloatSize {
+        #[serde(default)]
+        size: Option<[f32; 4]>,
+    },
     /// A change from a newer version.
     #[serde(other)]
     Unknown,
@@ -259,6 +270,14 @@ impl Workspace {
                 } else {
                     kept.insert(*mode, weights.iter().copied().collect());
                 }
+            }
+            Change::ShowFloat { float: None } => self.visible_float = None,
+            Change::ShowFloat { float: Some(pane) } => self.visible_float = Some(self.float_of(*pane)?.pane),
+            Change::SetFloatSize { size } => {
+                if size.is_some_and(|size| size.iter().any(|side| !side.is_finite())) {
+                    return Err("where floats are shown is four numbers".into());
+                }
+                self.float_size = *size;
             }
             Change::AddFloat { .. } => return Err("a float is added with its pane".into()),
             Change::Unknown => return Err("this daemon does not know that change".into()),
@@ -374,6 +393,20 @@ mod tests {
         let float = &workspace.floats[0];
         assert_eq!((float.layout, float.main_ratio, float.panes.clone()), (Some(Mode::Deck), Some(0.3), vec![3, 2]));
         assert_eq!(float.weights[&Mode::Tile][&2], 0.5);
+        // Which float shows, and where floats are shown.
+        for (change, shows) in [
+            (Change::ShowFloat { float: Some(2) }, Some(3)),
+            (Change::ShowFloat { float: None }, None),
+        ] {
+            assert_eq!(workspace.apply(&change), Ok(()));
+            assert_eq!(workspace.visible_float, shows);
+        }
+        let size = Change::SetFloatSize { size: Some([0.1, 0.2, 0.3, 0.4]) };
+        assert_eq!(serde_json::from_str::<Change>(&serde_json::to_string(&size).unwrap()).unwrap(), size);
+        assert_eq!(workspace.apply(&size), Ok(()));
+        assert_eq!(workspace.float_size, Some([0.1, 0.2, 0.3, 0.4]));
+        assert_eq!(workspace.apply(&Change::SetFloatSize { size: None }), Ok(()));
+        assert_eq!(workspace.float_size, None);
         // No weights is every pane the same.
         let even = Change::SetWeights { float: None, mode: Mode::Grid, weights: Vec::new() };
         assert_eq!(workspace.apply(&even), Ok(()));
@@ -389,6 +422,8 @@ mod tests {
             Change::SetOrder { float: Some(2), panes: vec![2, 1] },
             Change::SetWeights { float: None, mode: Mode::Tile, weights: vec![(1, 0.0)] },
             Change::Focus { pane: 9 },
+            Change::ShowFloat { float: Some(1) },
+            Change::SetFloatSize { size: Some([0.1, f32::NAN, 0.3, 0.4]) },
             Change::Unknown,
         ] {
             assert!(workspace.apply(&refused).is_err(), "{refused:?}");

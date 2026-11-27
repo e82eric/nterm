@@ -333,9 +333,7 @@ impl TerminalView {
             return;
         };
         let rect = place(self.floating_rect_for(bounds), bounds);
-        self.workspace_mut()
-            .floats
-            .set_size(Some(padding_for(rect, bounds)));
+        self.change_floats(|floats| floats.set_size(Some(padding_for(rect, bounds))));
     }
 
     /// What the pointer would grab at `pos`, and the cursor that shows it.
@@ -399,7 +397,7 @@ impl TerminalView {
                 if let Some(pos) = pos {
                     let resized = resize_float(rect, bounds, edges, pos - offset);
                     let size = padding_for(resized, bounds);
-                    self.workspace_mut().floats.set_size(Some(size));
+                    self.change_floats(|floats| floats.set_size(Some(size)));
                 }
                 Some(edges.cursor())
             }

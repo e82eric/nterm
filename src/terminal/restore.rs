@@ -518,6 +518,25 @@ impl TerminalView {
             | Change::SetMainRatio { float, .. }
             | Change::SetOrder { float, .. }
             | Change::SetWeights { float, .. } => (*float, None),
+            Change::ShowFloat { float } => {
+                // The float a pane of it is in.
+                let id = float.and_then(|pane| shown.get(&pane)).copied();
+                let floats = self.workspaces[at].floats.ids().to_vec();
+                let holds = |float: &u64| {
+                    id.is_some_and(|id| self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id)))
+                };
+                match (float, floats.into_iter().find(holds)) {
+                    (None, _) => self.workspaces[at].floats.hide(),
+                    (Some(_), Some(float)) => self.workspaces[at].floats.show(float),
+                    (Some(_), None) => {}
+                }
+                return;
+            }
+            Change::SetFloatSize { size } => {
+                let size = size.map(|[top, bottom, left, right]| crate::config::FloatingPadding { top, bottom, left, right });
+                self.workspaces[at].floats.set_size(size);
+                return;
+            }
             Change::AddFloat { .. } | Change::Unknown => return,
         };
         // The group: the float a pane of it is in, or the tiled panes.
@@ -556,7 +575,7 @@ impl TerminalView {
                     group.pane_weights.insert(*mode, weights);
                 }
             }
-            Change::AddFloat { .. } | Change::Unknown => {}
+            _ => {}
         }
     }
 

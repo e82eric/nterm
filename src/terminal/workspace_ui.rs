@@ -1190,6 +1190,49 @@ impl TerminalView {
         }
         true
     }
+    /// Change which of the current workspace's floats shows, or where they
+    /// are shown. `edit` is given the floats as they are and leaves them
+    /// as they should be. As `change_group`: its daemon is asked when it
+    /// keeps the workspace, and the floats are so here once it says.
+    pub(super) fn change_floats(&mut self, edit: impl FnOnce(&mut floating::Floats)) {
+        use nterm_session::layout::Change;
+        let before = self.floats().clone();
+        let mut after = before.clone();
+        edit(&mut after);
+        // So that the daemon knows the workspace as it is here.
+        self.save_sessions();
+        // A float is known to the daemon by any pane of it.
+        let known = |float: u64| {
+            let pane = self.floating.get(float)?.panes.first().copied()?;
+            self.tiled_ref(pane)?.session_pane()
+        };
+        let owner = self.workspace();
+        let session = owner.session.as_ref().filter(|session| !session.sent.is_empty());
+        let shows = after.visible().map(known);
+        let asked = match (session, shows) {
+            // Floats that come and go are not only shown or put away, and
+            // a float the daemon does not know is not its to show.
+            _ if before.ids() != after.ids() => false,
+            (None, _) | (_, Some(None)) => false,
+            (Some(session), shows) => {
+                let mut changes = Vec::new();
+                if after.visible() != before.visible() {
+                    changes.push(Change::ShowFloat { float: shows.flatten() });
+                }
+                if after.size() != before.size() {
+                    let size = after.size().map(|size| [size.top, size.bottom, size.left, size.right]);
+                    changes.push(Change::SetFloatSize { size });
+                }
+                for change in changes {
+                    crate::session::change_layout(&owner.place, session.id.clone(), change);
+                }
+                true
+            }
+        };
+        if !asked {
+            *self.floats_mut() = after;
+        }
+    }
     /// Give pane `id` focus in the group the keys act in.
     fn give_focus(&mut self, id: u64) {
         if self.active_group().focused != Some(id) {
@@ -1821,7 +1864,7 @@ impl TerminalView {
                         group.main_ratio = 0.5;
                         group.weights_mut().clear();
                     });
-                    self.floats_mut().set_size(None);
+                    self.change_floats(|floats| floats.set_size(None));
                 }
                 ResizeLeft | ResizeRight | ResizeUp | ResizeDown | ResizeFarLeft
                 | ResizeFarRight | ResizeFarUp | ResizeFarDown => {
@@ -1903,7 +1946,7 @@ impl TerminalView {
             let changed = self.change_group(|group| group.navigate(motion, moving, &rects));
             if !changed && !moving {
                 let next = matches!(motion, Motion::Down | Motion::Right);
-                self.floats_mut().cycle(next);
+                self.change_floats(|floats| floats.cycle(next));
             }
             return;
         }
