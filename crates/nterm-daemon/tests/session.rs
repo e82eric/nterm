@@ -716,6 +716,7 @@ fn a_pane_goes_from_one_ui_to_another() {
     // Closing a running pane ends its shell.
     first.send(Control::Close { pane: pane.pane });
     first.control(|c| matches!(c, Control::Exited { .. }));
+    first.until_gone(pane.pane);
     assert!(first.panes().is_empty());
     first.shutdown();
 }
