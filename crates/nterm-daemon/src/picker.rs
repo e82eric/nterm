@@ -840,8 +840,8 @@ struct Picker {
     ui_outbox: Outbox,
     /// Who asked for it, and is told how it ended.
     asker: Asker,
-    /// Does what is done with a row of it: see `Carries`.
-    carries: Carried,
+    /// Does what is done with a row of it: see `carry_out`.
+    carries: Option<Carries>,
     body: Body,
 }
 /// What a picker is of.
@@ -855,13 +855,16 @@ enum Body {
 /// The rows of a picker that has them: what lists them, how they are
 /// searched, and what shows for one.
 struct Listing {
-    /// The picker's number, and the way to the UI that shows it.
+    /// The picker's number, the UI that shows it and the way to it, and
+    /// the pane it is over, if any.
     number: u32,
+    ui: u64,
+    pane: Option<PaneId>,
     ui_outbox: Outbox,
     /// The pickers under way, of which its own is one: its thread ends it.
     open: std::sync::Weak<Mutex<HashMap<u32, Arc<Picker>>>>,
-    /// Does what a function of the picker's asked for: see `Carries`.
-    carries: Carried,
+    /// Does what a function of the picker's asked for: see `carry_out`.
+    carries: Option<Carries>,
     source: Source,
     sort: SearchSortMode,
     /// The way to the thread that reads previews, once one was asked for.
@@ -976,8 +979,15 @@ fn text_of(picker: u32, request: u64, text: String, name: Option<String>) -> Con
 /// that shows the picker and the pane the picker is over, when it is over
 /// one. What a step is, and how it is done, is not the pickers' to know.
 pub(crate) type Carries = Arc<dyn Fn(u64, Option<PaneId>, Vec<PaneStep>) + Send + Sync>;
-/// `Carries` for one picker: its UI and its pane are known.
-type Carried = Arc<dyn Fn(Vec<PaneStep>) + Send + Sync>;
+
+/// Have the daemon do `steps`, which a function of a picker asked for: the
+/// picker is one UI `ui` shows, over pane `pane` if over any. Nothing is
+/// done where no daemon carries them out.
+fn carry_out(carries: &Option<Carries>, ui: u64, pane: Option<PaneId>, steps: Vec<PaneStep>) {
+    if let Some(carries) = carries {
+        carries(ui, pane, steps);
+    }
+}
 
 pub(crate) struct Pickers {
     next: AtomicU32,
@@ -1273,18 +1283,13 @@ impl Pickers {
             })
         };
         let keys = definition.resolves.as_ref().map(|resolves| resolves.keys.clone()).unwrap_or_default();
-        let carries: Carried = {
-            let carries = self.carries.get().cloned();
-            Arc::new(move |steps| {
-                if let Some(carries) = &carries {
-                    carries(ui, pane, steps);
-                }
-            })
-        };
+        let carries = self.carries.get().cloned();
         let follows = matches!(asker, Asker::Following);
         let body = match source {
             Some(source) => Body::Rows(Arc::new(Listing {
                 number,
+                ui,
+                pane,
                 ui_outbox: ui_outbox.clone(),
                 open: Arc::downgrade(&self.open),
                 carries: carries.clone(),
@@ -1563,7 +1568,7 @@ fn end(open: &Mutex<HashMap<u32, Arc<Picker>>>, number: u32, outcome: Outcome, t
                 Value::String(value) => value,
                 other => other.to_string(),
             };
-            (picker.carries)(vec![PaneStep::Paste { text }]);
+            carry_out(&picker.carries, picker.ui, picker.pane, vec![PaneStep::Paste { text }]);
         }
         (Asker::Following, _) => {}
         // A program is given the row, and does with it what it will.
@@ -1767,7 +1772,7 @@ impl Listing {
             // What the picker's function asks for is the daemon's to carry
             // out, once the picker is over when it is to be: another picker
             // it asked for is opened in its place.
-            let carries = self.carries.clone();
+            let (carries, shown_by, over) = (self.carries.clone(), self.ui, self.pane);
             let read = move || {
                 // The picker's Lua, made when a row is first rested on or
                 // acted on.
@@ -1819,7 +1824,7 @@ impl Listing {
                             if let Some(open) = open.upgrade() {
                                 end(&open, number, outcome, true);
                             }
-                            carries(steps);
+                            carry_out(&carries, shown_by, over, steps);
                             break;
                         }
                         (Wanted::Key { key, text, value, description }, _) => {
@@ -1843,10 +1848,10 @@ impl Listing {
                                 if let Some(open) = open.upgrade() {
                                     end(&open, number, Outcome::Cancelled("closed_by_key"), true);
                                 }
-                                carries(steps);
+                                carry_out(&carries, shown_by, over, steps);
                                 break;
                             }
-                            carries(steps);
+                            carry_out(&carries, shown_by, over, steps);
                             continue;
                         }
                         (Wanted::Row { text, value, description }, Some(_)) => {
