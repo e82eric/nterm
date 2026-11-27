@@ -785,6 +785,8 @@ fn a_workspace_is_made_around_a_new_pane_and_one_with_no_shell_goes_with_it() {
     assert_eq!((of.as_str(), changes, request), ("w", 0, Some(1)));
     assert_eq!((layout.panes.clone(), layout.focused, layout.layout), (vec![first], Some(first), Mode::Grid));
     assert_eq!(layout.name.as_deref(), Some("called"));
+    // As a UI reads one: it is of the version UIs know.
+    assert_eq!(layout.version, nterm_session::layout::VERSION);
     // There is one of a name.
     ui.send(Control::LayoutChange { request: 2, session: "w".into(), change: make(SHELL) });
     let refused = ui.control(changed);

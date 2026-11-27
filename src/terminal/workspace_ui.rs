@@ -877,11 +877,19 @@ impl TerminalView {
             pane.open_picker(ctx, PickerEntry::Prompt(options), None, &bindings, &palette);
         }
     }
+    /// Call workspace `id` `name`, or nothing. Its daemon is asked to, and
+    /// it is called so here when the daemon says: see `follow`. One its
+    /// daemon has yet to make is made with the name.
     pub(super) fn rename_workspace(&mut self, id: u64, name: &str) {
-        if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) {
-            workspace.name = workspace::named(name);
-            self.context.request_repaint();
+        let name = workspace::named(name);
+        let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) else { return };
+        if workspace.awaited() {
+            workspace.name = name;
+        } else if let Some(session) = workspace.session.as_ref().filter(|session| session.made) {
+            let change = nterm_session::layout::Change::SetName { name };
+            crate::session::change_layout(&workspace.place, session.id.clone(), change);
         }
+        self.context.request_repaint();
     }
     pub(super) fn workspace(&self) -> &Workspace {
         self.workspaces
@@ -1904,11 +1912,15 @@ impl TerminalView {
             }
             Request::SetAppearance(id, a) => {
                 a.validate()?;
-                self.workspaces
-                    .iter_mut()
-                    .find(|w| w.id == id)
-                    .ok_or("workspace does not exist")?
-                    .appearance = Some(a);
+                // As a name: see `rename_workspace`.
+                let workspace = self.workspaces.iter_mut().find(|w| w.id == id).ok_or("workspace does not exist")?;
+                if workspace.awaited() {
+                    workspace.appearance = Some(a);
+                    return Ok(Value::Null);
+                }
+                let session = workspace.session.as_ref().filter(|session| session.made).ok_or(NOT_ASKED)?;
+                let change = nterm_session::layout::Change::SetAppearance { appearance: serde_json::to_value(&a).ok() };
+                crate::session::change_layout(&workspace.place, session.id.clone(), change).ok_or(NOT_ASKED)?;
                 Ok(Value::Null)
             }
             Request::MainRatio(id, ratio) => {

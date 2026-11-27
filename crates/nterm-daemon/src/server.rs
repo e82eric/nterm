@@ -329,6 +329,7 @@ impl Session {
             let folder = beside.and_then(|pane| self.folder_of(pane)).or(cwd);
             let added = self.add(client, command, folder);
             let layout = nterm_session::layout::Workspace {
+                version: nterm_session::layout::VERSION,
                 panes: vec![added],
                 focused: Some(added),
                 layout: mode,
@@ -386,7 +387,10 @@ impl Session {
             }
             let target = sessions
                 .entry(to.clone())
-                .or_insert_with(|| Saved { panes: Vec::new(), layout: Default::default(), changes: 0 });
+                .or_insert_with(|| {
+                    let layout = nterm_session::layout::Workspace { version: nterm_session::layout::VERSION, ..Default::default() };
+                    Saved { panes: Vec::new(), layout, changes: 0 }
+                });
             target.layout.take_in(moved);
             target.panes.extend(gone);
             target.changes += 1;

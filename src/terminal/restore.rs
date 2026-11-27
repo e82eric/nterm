@@ -267,92 +267,39 @@ impl TerminalView {
         let workspace = self.push_workspace(index, Some(saved.layout));
         workspace.place = held.place.clone();
         let workspace_id = workspace.id;
-        // Daemon pane to this window's tiled and floating panes.
-        let mut tiled: HashMap<u32, u64> = HashMap::new();
-        let mut floating: HashMap<u32, u64> = HashMap::new();
-        for number in &saved.panes {
-            let Some(pane) = self.adopt(*number, &listing, gl) else { continue };
-            let id = self.next_pane;
-            self.next_pane += 1;
-            self.tiled.push((id, pane));
-            tiled.insert(*number, id);
-            self.workspace_by_id(workspace_id).panes.push(id);
+        // Shells in no workspace are one from now on: their daemon is
+        // asked to make it of them, laid out as they were found.
+        let session = match id {
+            "" => {
+                let made = new_id();
+                let change = nterm_session::layout::Change::New { layout: saved.clone() };
+                crate::session::change_layout(&held.place, made.clone(), change);
+                made
+            }
+            id => id.to_owned(),
+        };
+        workspace.session = Some(workspace::Session::kept(session, saved.members()));
+        // A pane here for each of its shells, in no group yet.
+        let mut taken = Vec::new();
+        for number in saved.members() {
+            if let Some(pane) = self.adopt(number, &listing, gl) {
+                taken.push(self.add_terminal(pane));
+            }
         }
-        if tiled.is_empty() {
+        // And the workspace is as its daemon says: see `follow`.
+        let at = self.workspaces.iter().position(|w| w.id == workspace_id).expect("the workspace just made");
+        self.follow(at, &saved, None, gl);
+        if self.workspaces[at].panes.is_empty() {
+            let floats = self.workspaces[at].floats.ids().to_vec();
             self.workspaces.retain(|workspace| workspace.id != workspace_id);
+            self.close_floats(floats);
+            for pane in taken {
+                if let Some(mut pane) = self.take_terminal(pane) {
+                    pane.keep_shell();
+                    self.closed_panes.push(pane);
+                }
+            }
             return Err("None of the session's shells could be shown.".into());
-        }
-        for float in &saved.floats {
-            // Daemon pane to this window's pane, for this float.
-            let mut inside: HashMap<u32, u64> = HashMap::new();
-            let mut order = Vec::new();
-            for number in float.all() {
-                let Some(pane) = self.adopt(number, &listing, gl) else { continue };
-                let pane = self.add_terminal(pane);
-                inside.insert(number, pane);
-                order.push(pane);
-            }
-            let Some(first) = order.first().copied() else { continue };
-            let id = self.float_around(first);
-            let group = &mut self.floating.get_mut(id).expect("the float just made").value;
-            group.panes = order;
-            if let Some(layout) = float.layout {
-                group.layout = layout;
-            }
-            if let Some(ratio) = float.main_ratio.filter(|ratio| ratio.is_finite()) {
-                group.main_ratio = ratio.clamp(0.1, 0.9);
-            }
-            group.pane_weights = float
-                .weights
-                .iter()
-                .map(|(layout, weights)| {
-                    let weights = weights
-                        .iter()
-                        .filter_map(|(pane, weight)| Some((*inside.get(pane)?, *weight)))
-                        .collect();
-                    (*layout, weights)
-                })
-                .collect();
-            group.focus(inside.get(&float.pane).copied().unwrap_or(first));
-            floating.insert(float.pane, id);
-            self.workspace_by_id(workspace_id).floats.add(id);
-        }
-        let visible = saved.visible_float.and_then(|pane| floating.get(&pane)).copied();
-        let focused = saved.focused.and_then(|pane| tiled.get(&pane)).copied();
-        let weights = saved
-            .weights
-            .iter()
-            .map(|(layout, weights)| {
-                let weights = weights
-                    .iter()
-                    .filter_map(|(pane, weight)| Some((*tiled.get(pane)?, *weight)))
-                    .collect();
-                (*layout, weights)
-            })
-            .collect();
-        let workspace = self.workspace_by_id(workspace_id);
-        workspace.layout = saved.layout;
-        if let Some(ratio) = saved.main_ratio.filter(|ratio| ratio.is_finite()) {
-            workspace.main_ratio = ratio.clamp(0.1, 0.9);
-        }
-        workspace.pane_weights = weights;
-        workspace.appearance = appearance(&saved);
-        if let Some(size) = float_size(&saved) {
-            workspace.floats.set_size(Some(size));
-        }
-        workspace.name = saved.name.as_deref().and_then(workspace::named);
-        match visible {
-            Some(id) => workspace.floats.show(id),
-            None => workspace.floats.hide(),
-        }
-        if let Some(id) = focused.or(workspace.panes.first().copied()) {
-            workspace.focus(id);
-        }
-        if !id.is_empty() {
-            let mut session = workspace::Session::kept(id.to_owned(), saved.members());
-            session.name = saved.name.clone();
-            session.appearance = saved.appearance.as_ref().map(ToString::to_string).unwrap_or_default();
-            workspace.session = Some(session);
         }
         self.select_workspace(workspace_id)?;
         // A window that had no terminal had a workspace with nothing in it.
@@ -387,70 +334,6 @@ impl TerminalView {
                 None
             }
         }
-    }
-
-    fn workspace_by_id(&mut self, id: u64) -> &mut workspace::Workspace {
-        self.workspaces
-            .iter_mut()
-            .find(|workspace| workspace.id == id)
-            .expect("the workspace was just made or found")
-    }
-
-    /// A workspace by the daemon's pane numbers. Panes with their own
-    /// shells, and ones the daemon has not numbered yet, are left out.
-    /// `None` when that leaves nothing.
-    fn describe(&self, workspace: &workspace::Workspace) -> Option<Saved> {
-        let number = |id: &u64| self.tiled_ref(*id).and_then(|pane| pane.session_pane());
-        let panes: Vec<u32> = workspace.panes.iter().filter_map(number).collect();
-        if panes.is_empty() {
-            return None;
-        }
-        let float = |id: &u64| {
-            let entry = self.floating.get(*id)?;
-            let panes: Vec<u32> = entry.panes.iter().filter_map(number).collect();
-            let focused = entry.focused.as_ref().and_then(number);
-            Some(Float {
-                pane: focused.or(panes.first().copied())?,
-                layout: Some(entry.layout),
-                main_ratio: Some(entry.main_ratio),
-                weights: entry
-                    .pane_weights
-                    .iter()
-                    .map(|(layout, weights)| {
-                        let weights = weights
-                            .iter()
-                            .filter_map(|(id, weight)| Some((number(id)?, *weight)))
-                            .collect();
-                        (*layout, weights)
-                    })
-                    .collect(),
-                panes,
-            })
-        };
-        let weights = workspace
-            .pane_weights
-            .iter()
-            .map(|(layout, weights)| {
-                let weights = weights
-                    .iter()
-                    .filter_map(|(id, weight)| Some((number(id)?, *weight)))
-                    .collect();
-                (*layout, weights)
-            })
-            .collect();
-        Some(Saved {
-            version: VERSION,
-            layout: workspace.layout,
-            main_ratio: Some(workspace.main_ratio),
-            focused: workspace.focused.as_ref().and_then(number),
-            weights,
-            appearance: workspace.appearance.as_ref().and_then(|appearance| serde_json::to_value(appearance).ok()),
-            floats: workspace.floats.ids().iter().filter_map(float).collect(),
-            visible_float: workspace.floats.visible().and_then(|id| float(&id)).map(|float| float.pane),
-            float_size: workspace.floats.size().map(|size| [size.top, size.bottom, size.left, size.right]),
-            name: workspace.name.clone(),
-            panes,
-        })
     }
 
     /// Take up what the daemons have changed in the layouts of the
@@ -651,6 +534,11 @@ impl TerminalView {
         }
         floats.set_size(float_size(layout));
 
+        // What it is called, and how it is drawn.
+        let workspace = &mut self.workspaces[at];
+        workspace.name = layout.name.as_deref().and_then(workspace::named);
+        workspace.appearance = appearance(layout);
+
         // The panes the workspace had and has no more are closed, unless
         // they are another workspace's now.
         let workspace = &self.workspaces[at];
@@ -697,35 +585,15 @@ impl TerminalView {
                     beside,
                     mode: workspace.layout,
                     name: workspace.name.clone(),
-                    appearance: appearance.clone(),
+                    appearance,
                 };
                 let session = workspace.session.as_mut().expect("the session that waits");
                 // Not connected yet: asked again when it is.
                 if let Some(request) = crate::session::change_layout(&workspace.place, session.id.clone(), change) {
                     session.made = true;
-                    session.name = workspace.name.clone();
-                    session.appearance = appearance.as_ref().map(ToString::to_string).unwrap_or_default();
                     self.placing.insert(request, pane);
                     self.starts.insert(request, workspace.id);
                 }
-                continue;
-            }
-            // A workspace its daemon has is told what it is called and
-            // how it is drawn, when that changes here.
-            // `None` while the daemon has numbered none of its panes.
-            let Some(saved) = self.describe(&self.workspaces[at]) else { continue };
-            let place = self.workspaces[at].place.clone();
-            let appearance = saved.appearance.as_ref().map(ToString::to_string).unwrap_or_default();
-            let Some(session) = self.workspaces[at].session.as_mut().filter(|session| session.made) else { continue };
-            let id = session.id.clone();
-            if session.name != saved.name {
-                session.name = saved.name.clone();
-                crate::session::change_layout(&place, id.clone(), Change::SetName { name: saved.name.clone() });
-            }
-            if session.appearance != appearance {
-                session.appearance = appearance;
-                let appearance = saved.appearance.clone();
-                crate::session::change_layout(&place, id, Change::SetAppearance { appearance });
             }
         }
     }

@@ -2,8 +2,6 @@
 #[cfg(test)]
 use super::layout::{Laid as _, Motion};
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use nterm_session::arrange::{NUDGE_RESIZE_STEP, RESIZE_STEP};
 
 /// How a group of panes is arranged: the session daemon keeps it with the
 /// workspace, so it is the daemon's and a window's alike.
@@ -180,9 +178,6 @@ pub(crate) struct Session {
     pub made: bool,
     /// The panes the daemon last said are in it.
     pub members: Vec<u32>,
-    /// The name and the appearance the daemon was last told.
-    pub name: Option<String>,
-    pub appearance: String,
     /// The pane this window made to be the workspace's first, while the
     /// daemon has not said the workspace is there: it is asked to make
     /// the workspace around that pane's shell, and until it says the
