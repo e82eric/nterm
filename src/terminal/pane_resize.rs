@@ -3,10 +3,11 @@
 //! and what moving one does; this module follows the pointer.
 use super::{
     TerminalView,
-    layout::{Axis, DividerAt, DividerId, Motion},
+    layout::{Axis, DividerAt, DividerId, Laid as _, Motion},
     workspace::Appearance,
 };
 use crate::config::FloatingPadding;
+use nterm_session::arrange::Act;
 use egui::{CursorIcon, Pos2, Rect, Vec2, pos2};
 
 /// How far outside a floating pane's frame its edges can still be grabbed.
@@ -389,7 +390,8 @@ impl TerminalView {
                 let d = self.workspace().dividers(bounds, style).into_iter().find(|d| d.id == id)?;
                 if let Some(pos) = pos {
                     let to = coordinate(d.axis, pos) - offset;
-                    self.change_group_of(self.current, None, |w| w.move_divider(bounds, style, id, to));
+                    let within = super::layout::within(bounds, style);
+                    self.change_group_of(self.current, None, Act::MoveDivider { divider: id, to, within });
                 }
                 Some(axis_cursor(d.axis))
             }
@@ -408,7 +410,8 @@ impl TerminalView {
                 let d = self.active_group().dividers(rect, &style).into_iter().find(|d| d.id == id)?;
                 if let Some(pos) = pos {
                     let to = coordinate(d.axis, pos) - offset;
-                    self.change_group(|group| group.move_divider(rect, &style, id, to));
+                    let within = super::layout::within(rect, &style);
+                    self.change_group(Act::MoveDivider { divider: id, to, within });
                 }
                 Some(axis_cursor(d.axis))
             }

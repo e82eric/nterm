@@ -1,12 +1,9 @@
 //! Window-local workspaces. Layout geometry and behavior live in `layout`.
-use super::layout::{Area, Arranged as _, Axis, DividerAt, DividerId, Motion, Splits};
+#[cfg(test)]
+use super::layout::{Laid as _, Motion};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-
-/// How far a resize key moves a divider, as a fraction of the space it
-/// splits, and how far it moves when nudged.
-pub(super) const RESIZE_STEP: f32 = 0.05;
-pub(super) const NUDGE_RESIZE_STEP: f32 = 0.01;
+#[cfg(test)]
+use nterm_session::arrange::{NUDGE_RESIZE_STEP, RESIZE_STEP};
 
 /// How a group of panes is arranged: the session daemon keeps it with the
 /// workspace, so it is the daemon's and a window's alike.
@@ -198,28 +195,10 @@ impl Session {
 }
 /// Panes arranged by a layout: which they are and in what order, the one
 /// with focus, the layout and the sizes it gives them. A workspace has one
-/// for its tiled panes, and each of its floats is one.
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct Group {
-    pub panes: Vec<u64>,
-    pub focused: Option<u64>,
-    pub layout: Layout,
-    pub main_ratio: f32,
-    /// Each layout's pane sizes within its groups, by pane ID; a missing pane
-    /// weighs 1.0. Kept per layout because layouts group panes differently.
-    pub pane_weights: BTreeMap<Layout, BTreeMap<u64, f32>>,
-}
-impl Default for Group {
-    fn default() -> Self {
-        Self {
-            panes: Vec::new(),
-            focused: None,
-            layout: Layout::Tile,
-            main_ratio: 0.5,
-            pane_weights: Default::default(),
-        }
-    }
-}
+/// for its tiled panes, and each of its floats is one. What is done to one
+/// is the session daemon's to say as much as a window's: see
+/// `nterm_session::arrange`.
+pub(crate) type Group = nterm_session::arrange::Group<u64>;
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Workspace {
     pub id: u64,
@@ -291,179 +270,6 @@ impl std::ops::Deref for Workspace {
 impl std::ops::DerefMut for Workspace {
     fn deref_mut(&mut self) -> &mut Group {
         &mut self.group
-    }
-}
-impl Group {
-    pub fn focus(&mut self, id: u64) {
-        self.focused = Some(id);
-        self.reveal();
-    }
-    pub fn set_layout(&mut self, layout: Layout) {
-        self.layout = layout;
-        self.reveal();
-    }
-    /// Lets the layout reorder panes so the focused one is on screen, after
-    /// focus, layout, or pane order changes.
-    fn reveal(&mut self) {
-        if self.panes.len() >= 2 {
-            self.layout.arrange().reveal(self);
-        }
-    }
-    pub fn remove(&mut self, id: u64) {
-        let position = self.panes.iter().position(|p| *p == id).unwrap_or(0);
-        self.panes.retain(|p| *p != id);
-        for weights in self.pane_weights.values_mut() {
-            weights.remove(&id);
-        }
-        if self.focused == Some(id) {
-            self.focused = self
-                .panes
-                .get(position.min(self.panes.len().saturating_sub(1)))
-                .copied();
-        }
-        self.reveal();
-    }
-    /// The current layout's pane weights.
-    pub(super) fn weights(&self) -> &BTreeMap<u64, f32> {
-        static EMPTY: BTreeMap<u64, f32> = BTreeMap::new();
-        self.pane_weights.get(&self.layout).unwrap_or(&EMPTY)
-    }
-    pub(super) fn weights_mut(&mut self) -> &mut BTreeMap<u64, f32> {
-        self.pane_weights.entry(self.layout).or_default()
-    }
-    fn focused_index(&self) -> Option<usize> {
-        self.panes.iter().position(|id| Some(*id) == self.focused)
-    }
-    /// Where each visible pane goes, as decided by the layout. A single pane
-    /// fills the area in every layout.
-    pub fn rectangles(&self, bounds: egui::Rect, style: &Appearance) -> Vec<(u64, egui::Rect)> {
-        if self.panes.is_empty() {
-            return Vec::new();
-        }
-        let area = Area::new(bounds, style, self.panes.len());
-        if let [only] = self.panes[..] {
-            return vec![(only, area.rect)];
-        }
-        self.layout.arrange().rectangles(self, &area)
-    }
-    /// The dividers the mouse can move, in screen order.
-    pub(super) fn dividers(&self, bounds: egui::Rect, style: &Appearance) -> Vec<DividerAt> {
-        let Some(splits) = self.splits() else {
-            return Vec::new();
-        };
-        let area = Area::new(bounds, style, self.panes.len());
-        splits.dividers(self, &area, &self.rectangles(bounds, style))
-    }
-    /// Moves a divider so its center is at `to` along its axis, as far as
-    /// minimum sizes allow. Does nothing if the divider no longer exists.
-    pub(super) fn move_divider(
-        &mut self,
-        bounds: egui::Rect,
-        style: &Appearance,
-        id: DividerId,
-        to: f32,
-    ) {
-        let Some(splits) = self.splits() else {
-            return;
-        };
-        let area = Area::new(bounds, style, self.panes.len());
-        let rects = self.rectangles(bounds, style);
-        splits.move_divider(self, &area, &rects, id, to);
-    }
-    fn splits(&self) -> Option<Splits> {
-        if self.panes.len() < 2 {
-            return None;
-        }
-        self.layout.arrange().splits(self)
-    }
-    /// Moves a divider on the focused pane's edge one step, `forward` meaning
-    /// right or down: its left or top one, or with `far` its right or bottom
-    /// one. A pane with a divider on only one side moves that one either way.
-    /// The step is `RESIZE_STEP`, or with `nudge` the much smaller
-    /// `NUDGE_RESIZE_STEP`.
-    pub fn resize_by(&mut self, horizontal: bool, far: bool, forward: bool, nudge: bool) {
-        let Some(index) = self.focused_index().filter(|_| self.panes.len() >= 2) else {
-            return;
-        };
-        let axis = if horizontal { Axis::X } else { Axis::Y };
-        let step = if nudge {
-            NUDGE_RESIZE_STEP
-        } else {
-            RESIZE_STEP
-        };
-        let step = if forward { step } else { -step };
-        self.layout.arrange().resize(self, index, axis, far, step);
-    }
-    /// Moves focus, or with `moving` moves the focused pane. `rects` are this
-    /// workspace's current rectangles. Returns whether anything changed.
-    pub(super) fn navigate(
-        &mut self,
-        motion: Motion,
-        moving: bool,
-        rects: &[(u64, egui::Rect)],
-    ) -> bool {
-        let Some(index) = self.focused_index().filter(|_| self.panes.len() >= 2) else {
-            return false;
-        };
-        let arrange = self.layout.arrange();
-        if !moving {
-            return arrange.focus(self, index, motion, rects);
-        }
-        let moved = arrange.move_pane(self, index, motion, rects);
-        self.reveal();
-        moved
-    }
-    /// Which ways the move keys can move the focused pane, given this
-    /// workspace's current `rects`: left, right, up and down.
-    pub(super) fn move_sides(&self, rects: &[(u64, egui::Rect)]) -> [bool; 4] {
-        [Motion::Left, Motion::Right, Motion::Up, Motion::Down]
-            .map(|motion| self.clone().navigate(motion, true, rects))
-    }
-    /// Moves the focused pane as far as it goes toward `motion`, laid out in
-    /// `bounds` with `style`: in Monocle to the start or end of the stack, in
-    /// Deck one step as `navigate` does, and otherwise swap after swap until
-    /// nothing lies further that way. Returns whether anything changed.
-    pub(super) fn move_far(
-        &mut self,
-        motion: Motion,
-        bounds: egui::Rect,
-        style: &Appearance,
-    ) -> bool {
-        let Some(index) = self.focused_index().filter(|_| self.panes.len() >= 2) else {
-            return false;
-        };
-        match self.layout {
-            Layout::Monocle => {
-                let id = self.panes.remove(index);
-                let to = if motion.backwards() {
-                    0
-                } else {
-                    self.panes.len()
-                };
-                self.panes.insert(to, id);
-                return to != index;
-            }
-            Layout::Deck => {
-                let rects = self.rectangles(bounds, style);
-                return self.navigate(motion, true, &rects);
-            }
-            _ => {}
-        }
-        let mut moved = false;
-        // Each swap goes strictly further, so there are at most n - 1.
-        for _ in 1..self.panes.len() {
-            let rects = self.rectangles(bounds, style);
-            if !self.navigate(motion, true, &rects) {
-                break;
-            }
-            moved = true;
-        }
-        moved
-    }
-    /// The focused pane's number for the status bar, or 0 without focus.
-    pub fn pane_number(&self) -> usize {
-        self.focused_index()
-            .map_or(0, |index| self.layout.arrange().pane_number(self, index))
     }
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -674,7 +480,7 @@ mod tests {
     #[test]
     fn move_sides_are_the_ways_a_move_would_change_something() {
         let style = Appearance::default();
-        let sides = |w: &Workspace| w.move_sides(&w.rectangles(screen(), &style));
+        let sides = |w: &Workspace| w.move_sides(screen(), &style);
         // The main pane in Tile only has the stack to its right.
         assert_eq!(sides(&panes(Layout::Tile, 1)), [false, true, false, false]);
         // A middle stack pane can go left, up and down.

@@ -537,6 +537,7 @@ impl TerminalView {
 #[cfg(test)]
 mod tests {
     use super::super::workspace::{Appearance, Layout, Workspace};
+    use super::super::layout::Laid as _;
     use super::*;
 
     fn bounds() -> Rect {

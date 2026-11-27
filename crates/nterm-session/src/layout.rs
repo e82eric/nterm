@@ -211,33 +211,13 @@ pub enum Change {
     /// Focus goes to `pane`, which is in the workspace. One in a float is
     /// what its float is known by from then on, and that float shows.
     Focus { pane: PaneId },
-    /// How a group of panes is arranged. In each of these `float` says
-    /// which group: a pane of the float it is, or nothing for the tiled
-    /// panes.
-    SetMode {
+    /// One thing a user does to a group of panes, which the daemon does to
+    /// it: see `arrange::Act`. `float` says which group: a pane of the
+    /// float it is, or nothing for the tiled panes.
+    Act {
         #[serde(default)]
         float: Option<PaneId>,
-        mode: Mode,
-    },
-    /// How much of a group its main area takes: 0.1 to 0.9.
-    SetMainRatio {
-        #[serde(default)]
-        float: Option<PaneId>,
-        ratio: f32,
-    },
-    /// The order of a group's panes: the panes it has, each once.
-    SetOrder {
-        #[serde(default)]
-        float: Option<PaneId>,
-        panes: Vec<PaneId>,
-    },
-    /// The sizes of a group's panes in one mode: see `Weights`. None for
-    /// every pane the same.
-    SetWeights {
-        #[serde(default)]
-        float: Option<PaneId>,
-        mode: Mode,
-        weights: Vec<(PaneId, f32)>,
+        act: crate::arrange::Act<PaneId>,
     },
     /// The float that shows: the one `float` is a pane of, or none.
     ShowFloat {
@@ -458,51 +438,19 @@ impl Workspace {
     /// Make a change that needs nothing but the layout. Says why not
     /// otherwise, and the layout is as it was.
     pub fn apply(&mut self, change: &Change) -> Result<(), String> {
-        fn reordered(has: &[PaneId], order: &[PaneId]) -> Result<(), String> {
-            let (mut has, mut wanted) = (has.to_vec(), order.to_vec());
-            has.sort_unstable();
-            wanted.sort_unstable();
-            if has == wanted { Ok(()) } else { Err("an order is of the panes the group has, each once".into()) }
-        }
         match change {
             Change::Focus { pane } => {
                 if !self.focus(*pane) {
                     return Err(format!("the workspace has no pane {pane}"));
                 }
             }
-            Change::SetMode { float: None, mode } => self.layout = *mode,
-            Change::SetMode { float: Some(pane), mode } => self.float_of(*pane)?.layout = Some(*mode),
-            Change::SetMainRatio { float, ratio } => {
-                if !ratio.is_finite() || !(0.1..=0.9).contains(ratio) {
-                    return Err("a main ratio is 0.1 to 0.9".into());
+            Change::Act { float, act } => {
+                if !act.sound() {
+                    return Err("what is done to a group is said in numbers".into());
                 }
-                match float {
-                    None => self.main_ratio = Some(*ratio),
-                    Some(pane) => self.float_of(*pane)?.main_ratio = Some(*ratio),
-                }
-            }
-            Change::SetOrder { float: None, panes } => {
-                reordered(&self.panes, panes)?;
-                self.panes.clone_from(panes);
-            }
-            Change::SetOrder { float: Some(pane), panes } => {
-                let float = self.float_of(*pane)?;
-                reordered(&float.all(), panes)?;
-                float.panes.clone_from(panes);
-            }
-            Change::SetWeights { float, mode, weights } => {
-                if weights.iter().any(|(_, weight)| !weight.is_finite() || *weight <= 0.0) {
-                    return Err("a pane's weight is more than nothing".into());
-                }
-                let kept = match float {
-                    None => &mut self.weights,
-                    Some(pane) => &mut self.float_of(*pane)?.weights,
-                };
-                if weights.is_empty() {
-                    kept.remove(mode);
-                } else {
-                    kept.insert(*mode, weights.iter().copied().collect());
-                }
+                let mut group = self.group(*float)?;
+                group.act(act);
+                self.set_group(*float, group)?;
             }
             Change::ShowFloat { float: None } => self.visible_float = None,
             Change::ShowFloat { float: Some(pane) } => self.visible_float = Some(self.float_of(*pane)?.pane),
@@ -532,6 +480,58 @@ impl Workspace {
     }
 
     /// The float `pane` is in.
+    /// A group of the workspace as what arranges panes knows one: the
+    /// float `float` is a pane of, or the tiled panes.
+    fn group(&mut self, float: Option<PaneId>) -> Result<crate::arrange::Group<PaneId>, String> {
+        use crate::arrange::Group;
+        Ok(match float {
+            None => Group {
+                panes: self.panes.clone(),
+                focused: self.focused,
+                layout: self.layout,
+                main_ratio: self.main_ratio.unwrap_or(0.5),
+                pane_weights: self.weights.clone(),
+            },
+            Some(pane) => {
+                let float = self.float_of(pane)?;
+                Group {
+                    panes: float.all(),
+                    focused: Some(float.pane),
+                    layout: float.layout.unwrap_or_default(),
+                    main_ratio: float.main_ratio.unwrap_or(0.5),
+                    pane_weights: float.weights.clone(),
+                }
+            }
+        })
+    }
+
+    /// Keep `group` as that group of the workspace: see `group`.
+    fn set_group(&mut self, float: Option<PaneId>, group: crate::arrange::Group<PaneId>) -> Result<(), String> {
+        match float {
+            None => {
+                self.panes = group.panes;
+                self.focused = group.focused;
+                self.layout = group.layout;
+                self.main_ratio = Some(group.main_ratio);
+                self.weights = group.pane_weights;
+            }
+            Some(pane) => {
+                let float = self.float_of(pane)?;
+                // A float is known by the pane with focus.
+                let (was, now) = (float.pane, group.focused.unwrap_or(float.pane));
+                float.pane = now;
+                float.panes = group.panes;
+                float.layout = Some(group.layout);
+                float.main_ratio = Some(group.main_ratio);
+                float.weights = group.pane_weights;
+                if self.visible_float == Some(was) {
+                    self.visible_float = Some(now);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn float_of(&mut self, pane: PaneId) -> Result<&mut Float, String> {
         let float = self.floats.iter_mut().find(|float| float.all().contains(&pane));
         float.ok_or_else(|| format!("the workspace has no float with pane {pane}"))
@@ -728,26 +728,32 @@ mod tests {
     fn a_group_is_arranged_as_asked_and_what_cannot_be_is_refused() {
         let float = Float { pane: 3, panes: vec![2, 3], ..Float::default() };
         let mut workspace = Workspace { panes: vec![1, 4], floats: vec![float], ..Workspace::default() };
-        let weights = vec![(1, 2.0)];
+        use crate::arrange::{Act, DividerId, Motion, Within};
+        let within = Within { left: 0.0, top: 0.0, width: 1000.0, height: 800.0, outer_gap: 0.0, inner_gap: 0.0 };
+        let wider = Act::MoveDivider { divider: DividerId::Between(2, 3), to: 600.0, within };
         for change in [
-            Change::SetMode { float: None, mode: Mode::Grid },
-            Change::SetMode { float: Some(2), mode: Mode::Deck },
-            Change::SetMainRatio { float: None, ratio: 0.7 },
-            Change::SetMainRatio { float: Some(3), ratio: 0.3 },
-            Change::SetOrder { float: None, panes: vec![4, 1] },
-            Change::SetOrder { float: Some(3), panes: vec![3, 2] },
-            Change::SetWeights { float: None, mode: Mode::Grid, weights: weights.clone() },
-            Change::SetWeights { float: Some(2), mode: Mode::Tile, weights: vec![(2, 0.5)] },
+            Change::Act { float: None, act: Act::SetMode { mode: Mode::Grid } },
+            Change::Act { float: Some(2), act: Act::SetMainRatio { ratio: 0.3 } },
+            Change::Act { float: None, act: Act::SetMainRatio { ratio: 0.7 } },
+            Change::Act { float: None, act: Act::Navigate { motion: Motion::Right, moving: true, within } },
+            Change::Act { float: Some(3), act: Act::SetMode { mode: Mode::Grid } },
+            Change::Act { float: Some(3), act: wider },
+            Change::Act { float: Some(2), act: Act::Navigate { motion: Motion::Left, moving: false, within } },
         ] {
             assert_eq!(workspace.apply(&change), Ok(()), "{change:?}");
             let text = serde_json::to_string(&change).unwrap();
             assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         }
-        assert_eq!((workspace.layout, workspace.main_ratio, workspace.panes.clone()), (Mode::Grid, Some(0.7), vec![4, 1]));
-        assert_eq!(workspace.weights[&Mode::Grid][&1], 2.0);
+        // The pane with focus moved right; nothing had focus but the first.
+        assert_eq!((workspace.layout, workspace.main_ratio), (Mode::Grid, Some(0.7)));
+        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![4, 1], None));
+        // A float is known by the pane with focus, which went left.
         let float = &workspace.floats[0];
-        assert_eq!((float.layout, float.main_ratio, float.panes.clone()), (Some(Mode::Deck), Some(0.3), vec![3, 2]));
-        assert_eq!(float.weights[&Mode::Tile][&2], 0.5);
+        assert_eq!((float.layout, float.main_ratio, float.pane), (Some(Mode::Grid), Some(0.6), 2));
+        workspace.visible_float = Some(2);
+        let back = Change::Act { float: Some(2), act: Act::Focus { pane: 3 } };
+        assert_eq!(workspace.apply(&back), Ok(()));
+        assert_eq!((workspace.floats[0].pane, workspace.visible_float), (3, Some(3)));
         // Which float shows, and where floats are shown.
         for (change, shows) in [
             (Change::ShowFloat { float: Some(2) }, Some(3)),
@@ -762,20 +768,10 @@ mod tests {
         assert_eq!(workspace.float_size, Some([0.1, 0.2, 0.3, 0.4]));
         assert_eq!(workspace.apply(&Change::SetFloatSize { size: None }), Ok(()));
         assert_eq!(workspace.float_size, None);
-        // No weights is every pane the same.
-        let even = Change::SetWeights { float: None, mode: Mode::Grid, weights: Vec::new() };
-        assert_eq!(workspace.apply(&even), Ok(()));
-        assert!(workspace.weights.is_empty());
-
         let before = workspace.clone();
         for refused in [
-            Change::SetMode { float: Some(9), mode: Mode::Grid },
-            Change::SetMainRatio { float: None, ratio: 0.95 },
-            Change::SetMainRatio { float: None, ratio: f32::NAN },
-            Change::SetOrder { float: None, panes: vec![4] },
-            Change::SetOrder { float: None, panes: vec![4, 4] },
-            Change::SetOrder { float: Some(2), panes: vec![2, 1] },
-            Change::SetWeights { float: None, mode: Mode::Tile, weights: vec![(1, 0.0)] },
+            Change::Act { float: Some(9), act: Act::Reset },
+            Change::Act { float: None, act: Act::SetMainRatio { ratio: f32::NAN } },
             Change::Focus { pane: 9 },
             Change::ShowFloat { float: Some(1) },
             Change::SetFloatSize { size: Some([0.1, f32::NAN, 0.3, 0.4]) },

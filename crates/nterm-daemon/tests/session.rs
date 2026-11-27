@@ -796,14 +796,19 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
         ui.send(Control::LayoutChange { request, session: "w".into(), change });
         ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }))
     };
-    let order = Change::SetOrder { float: None, panes: vec![b, a] };
-    let Control::LayoutChanged { changes, layout, .. } = ask(&mut ui, 33, order) else { panic!() };
-    assert_eq!((changes, layout.panes.clone()), (3, vec![b, a]));
-    let refused = ask(&mut ui, 34, Change::SetOrder { float: None, panes: vec![b] });
+    use nterm_session::arrange::{Act, Motion, Within};
+    let within = Within { left: 0.0, top: 0.0, width: 1000.0, height: 800.0, outer_gap: 0.0, inner_gap: 0.0 };
+    let right = Change::Act { float: None, act: Act::Navigate { motion: Motion::Right, moving: true, within } };
+    ui.send(Control::LayoutChange { request: 30, session: "w".into(), change: Change::Focus { pane: a } });
+    ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    let Control::LayoutChanged { changes, layout, .. } = ask(&mut ui, 33, right) else { panic!() };
+    assert_eq!((changes, layout.panes.clone(), layout.focused), (4, vec![b, a], Some(a)));
+    let refused = Change::Act { float: Some(99), act: Act::MoveFar { motion: Motion::Left, within } };
+    let refused = ask(&mut ui, 34, refused);
     assert!(matches!(refused, Control::Error { request: Some(34), .. }), "{refused:?}");
-    let mode = Change::SetMode { float: Some(c), mode: nterm_session::layout::Mode::Grid };
+    let mode = Change::Act { float: Some(c), act: Act::SetMode { mode: nterm_session::layout::Mode::Grid } };
     let Control::LayoutChanged { changes, layout, .. } = ask(&mut ui, 35, mode) else { panic!() };
-    assert_eq!((changes, layout.floats[0].layout), (4, Some(nterm_session::layout::Mode::Grid)));
+    assert_eq!((changes, layout.floats[0].layout), (5, Some(nterm_session::layout::Mode::Grid)));
 
     // A pane goes to another workspace, which is made for it: the daemon
     // says how both are laid out, the one it went to first.
@@ -812,7 +817,7 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     assert_eq!((of.as_str(), changes, layout.panes.clone(), request), ("v", 1, vec![a], Some(36)));
     let from = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
     let Control::LayoutChanged { session: of, changes, layout, .. } = from else { unreachable!() };
-    assert_eq!((of.as_str(), changes, layout.panes.clone()), ("w", 5, vec![b]));
+    assert_eq!((of.as_str(), changes, layout.panes.clone()), ("w", 6, vec![b]));
     // A float goes whole. The workspace it leaves has its tiled pane.
     let float = Change::Move { pane: c, to: "v".into(), float: true };
     let Control::LayoutChanged { session: of, layout, .. } = ask(&mut ui, 37, float) else { panic!() };

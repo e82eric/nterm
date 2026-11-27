@@ -18,6 +18,7 @@
 
 use super::{
     TerminalPane, TerminalView,
+    layout::Laid as _,
     workspace::{Appearance, Group, Workspace},
 };
 use crate::{actions::AppAction, graphics as glow};
