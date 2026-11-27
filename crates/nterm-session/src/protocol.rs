@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 29;
+pub const PROTOCOL_VERSION: u32 = 30;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -194,29 +194,6 @@ pub enum Control {
     },
     /// Applies to panes made afterwards and to every pane that exists.
     Settings { settings: TerminalSettings },
-    /// A pane that is to run `command`, which is not started yet: nothing
-    /// says what size it is. Answered with `Added` and the pane's number.
-    /// Its shell has the daemon's own environment. It is forgotten when it
-    /// is closed, or when the UI that asked goes before starting it.
-    Add {
-        request: u32,
-        command: String,
-        #[serde(default)]
-        cwd: Option<String>,
-        /// A pane of the daemon's. The shell starts in the folder that pane's
-        /// shell last reported, if there is one there; otherwise in `cwd`.
-        #[serde(default)]
-        beside: Option<PaneId>,
-    },
-    /// Start the shell of a pane asked for with `Add`, at `size`: the size
-    /// it is shown at, so that it starts at the size it keeps. Answered
-    /// with `Spawned`, or with `Error` when there is no such pane waiting
-    /// or its command does not start, and then the pane is forgotten.
-    Start {
-        request: u32,
-        pane: PaneId,
-        size: Size,
-    },
     /// Resize the pane to `size`, send its screen, then its output.
     /// Answered with `Attached` before the screen. Answered with `Error`,
     /// and the pane left as it was, when there is no such pane, or when
@@ -320,9 +297,7 @@ pub enum Control {
         #[serde(default)]
         user: String,
     },
-    /// The pane asked for with `Add`, whose shell waits for `Start`.
-    Added { request: u32, pane: PaneId },
-    Spawned { request: u32, info: PaneInfo },
+
     /// The attach asked for by `request` was done. `info.attached` is true:
     /// the asker shows it.
     Attached { request: u32, info: PaneInfo },
@@ -332,8 +307,7 @@ pub enum Control {
     /// one changes.
     Sessions { sessions: Vec<SessionInfo> },
     /// The daemon changed the layout of session `session`: this is how it
-    /// is laid out now, after `changes` changes of the daemon's. A pane in
-    /// it that the UI does not show waits to be started (see `Start`).
+    /// is laid out now, after `changes` changes of the daemon's.
     /// `request` and `change` when a UI's `LayoutChange` asked for it:
     /// what it asked.
     LayoutChanged {
@@ -344,19 +318,18 @@ pub enum Control {
         request: Option<u32>,
         #[serde(default)]
         change: Option<crate::layout::Change>,
-        /// The pane the change added, which waits to be started.
+        /// The pane the change added. Its shell runs: the daemon started
+        /// it at the size the pane has where the UI shows the session
+        /// (see `Space`). The UI takes it as it takes any shell that
+        /// runs, with `Attach`.
         #[serde(default)]
-        added: Option<PaneId>,
-        /// The pane the change added runs already: the daemon knew where
-        /// the UI shows the session (see `Space`), and started its shell
-        /// at the size it has there. The UI takes it as it takes any
-        /// shell that runs, with `Attach`.
-        #[serde(default)]
-        started: Option<PaneInfo>,
+        added: Option<PaneInfo>,
     },
     /// From a UI: where it shows session `session`, and how its terminals
-    /// fit cells. Said when it changes. A pane the daemon adds to the
-    /// session is started at the size it has there, with no `Start`.
+    /// fit cells. Said before anything is asked that adds a pane to the
+    /// session, and again when it changes: the daemon starts a pane's
+    /// shell as it adds the pane, at the size the pane has there, and
+    /// adds none to a session it has not been told this of.
     Space { session: String, space: crate::layout::Space },
     Error {
         #[serde(default)]
@@ -728,11 +701,7 @@ mod tests {
         round_trip(
             Control::Hello { protocol: PROTOCOL_VERSION, ghostty: "abc".into(), snapshot: 1 }.into(),
         );
-        round_trip(
-            Control::Add { request: 1, command: "pwsh.exe".into(), cwd: Some(r"C:\src".into()), beside: Some(4) }
-                .into(),
-        );
-        round_trip(Control::Added { request: 1, pane: 7 }.into());
+
         let mut layout = crate::layout::Workspace { panes: vec![1], ..Default::default() };
         // Sizes are kept by pane number, which a message has as text.
         layout.weights.insert(crate::layout::Mode::Grid, [(1, 2.0)].into_iter().collect());
@@ -748,14 +717,9 @@ mod tests {
             layout,
             request: Some(3),
             change: Some(change),
-            added: Some(4),
-            started: None,
+            added: None,
         };
         round_trip(changed.into());
-        round_trip(
-            Control::Start { request: 2, pane: 7, size: Size { cols: 120, rows: 30, cell_width: 9, cell_height: 18 } }
-                .into(),
-        );
     }
 
     #[test]

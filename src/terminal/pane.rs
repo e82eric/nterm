@@ -575,9 +575,7 @@ impl TerminalPane {
     }
 
     /// The daemon has made pane `pane` for this one: see `Link::placed`.
-    pub(super) fn placed(&self, pane: u32) -> bool {
-        self.session.placed(pane)
-    }
+
 
     /// The daemon has started the pane it made for this one: see
     /// `Link::running`.

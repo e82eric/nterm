@@ -355,9 +355,10 @@ pub(crate) enum Start {
     /// Start one.
     #[default]
     Shell,
-    /// Start the one the daemon has made this pane for and not started:
-    /// see `Control::LayoutChanged`.
-    Added(PaneId),
+    /// Take the one the daemon has added and started with no pane here
+    /// made for it: see `Control::LayoutChanged`. It is this pane's as one
+    /// it asked for is.
+    Added(Box<Adopt>),
     /// Take this one, which the daemon is running with nothing showing it.
     Adopt(Box<Adopt>),
     /// Only look at this one, which the daemon is running: the pane is
@@ -385,6 +386,12 @@ pub(crate) struct Listing {
     daemon: u64,
     /// The place whose daemon holds them.
     pub(crate) place: Place,
+}
+
+/// What a pane needs to take the shell `info`, which the daemon of `place`
+/// has just said it added. None when that daemon has gone.
+pub(crate) fn added(place: &Place, info: PaneInfo) -> Option<Adopt> {
+    Some(Adopt { info, daemon: daemon(place)?.number })
 }
 
 impl Listing {
@@ -456,10 +463,8 @@ pub(crate) struct LayoutNews {
     pub(crate) layout: nterm_session::layout::Workspace,
     /// What `change_layout` gave for the change that was asked for.
     pub(crate) request: Option<u32>,
-    /// The pane the change added.
-    pub(crate) added: Option<PaneId>,
-    /// That pane as it runs, when the daemon started it as it added it.
-    pub(crate) started: Option<PaneInfo>,
+    /// The pane the change added, whose shell the daemon has started.
+    pub(crate) added: Option<PaneInfo>,
 }
 
 /// The layouts a place's daemon has changed since this was last asked, in
@@ -1532,22 +1537,10 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     wake_ui();
                 }
             }
-            Frame::Control(Control::LayoutChanged { session, layout, request, added, started, .. }) => {
-                let news = LayoutNews { session, layout, request, added, started };
+            Frame::Control(Control::LayoutChanged { session, layout, request, added, .. }) => {
+                let news = LayoutNews { session, layout, request, added };
                 daemon.layouts.lock().unwrap().push(news);
                 wake_ui();
-            }
-            Frame::Control(Control::Added { request, pane }) => {
-                let link = daemon.starting.lock().unwrap().remove(&request);
-                if let Some(link) = link {
-                    link.added(pane);
-                }
-            }
-            Frame::Control(Control::Spawned { request, info }) => {
-                let link = daemon.starting.lock().unwrap().remove(&request);
-                if let Some(link) = link {
-                    link.spawned(&info);
-                }
             }
             Frame::Control(Control::Attached { request, .. }) => {
                 let link = daemon.starting.lock().unwrap().remove(&request);
@@ -1855,11 +1848,10 @@ pub(crate) struct SpawnSpec {
 
 /// What a link does once its surface has a size.
 enum Want {
-    /// Start what the surface would have run, once the fork has described
-    /// it.
+    /// Have the daemon start what the surface would have run, once the
+    /// fork has described it: the window asks, with what `asks` gives, and
+    /// `running` says the shell runs.
     Spawn(Option<SpawnSpec>),
-    /// Start the shell of a pane the daemon has and has not started.
-    Start(PaneId),
     /// Take a shell the daemon is running.
     Adopt(PaneInfo),
     /// Only look at a shell the daemon is running.
@@ -1871,11 +1863,7 @@ enum Phase {
     /// The surface is being made and laid out. `grid` is its grid at the
     /// last layout, to tell when it has settled.
     Sizing { want: Want, grid: Option<(u16, u16)> },
-    /// The daemon has been asked for a pane, which is to be started at
-    /// `size` once the daemon has said which it is.
-    Adding { size: Size },
-    /// The daemon has been asked to start the shell of its pane `pane`.
-    Spawning { pane: PaneId },
+
     /// The daemon has been asked to attach this link to `pane`, at the size
     /// `sent`.
     Attaching { pane: PaneId, sent: Size },
@@ -1978,11 +1966,10 @@ impl Link {
         let daemon = daemon(place);
         let want = match (start, &daemon) {
             (Start::Shell, _) => Want::Spawn(None),
-            (Start::Added(pane), Some(_)) => Want::Start(*pane),
             (Start::Added(_) | Start::Adopt(_) | Start::Look(_), None) => {
                 return Err("the session daemon cannot be reached".into());
             }
-            (Start::Adopt(adopt), Some(daemon)) => {
+            (Start::Added(adopt) | Start::Adopt(adopt), Some(daemon)) => {
                 if adopt.daemon != daemon.number {
                     let pane = adopt.info.pane;
                     return Err(format!("shell {pane} was in a daemon that has gone"));
@@ -2002,7 +1989,7 @@ impl Link {
         };
         let link = Arc::new(Link {
             daemon,
-            adopted: matches!(want, Want::Adopt(_)),
+            adopted: matches!(start, Start::Adopt(_)),
             looks: matches!(want, Want::Look(_)),
             requests: crossbeam_channel::unbounded(),
             programs: AtomicUsize::new(0),
@@ -2046,27 +2033,12 @@ impl Link {
         }
     }
 
-    /// The daemon has made pane `pane` for what this link `asks`: that is
-    /// the one to start. False when the link had gone on without it.
-    pub(crate) fn placed(&self, pane: PaneId) -> bool {
-        match &mut self.state.lock().unwrap().phase {
-            Phase::Sizing { want, .. } if matches!(want, Want::Spawn(_)) => {
-                *want = Want::Start(pane);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// The daemon started the pane it made for this link as it made it,
-    /// and `info` is that pane: there is nothing to start, and the link
-    /// takes the shell as it takes any that runs. False when the link had
-    /// gone on without it.
+    /// The daemon has added a pane for what this link `asks`, and started
+    /// its shell: `info` is that pane, and the link takes the shell as it
+    /// takes any that runs. False when the link had gone on without it.
     pub(crate) fn running(&self, info: PaneInfo) -> bool {
         match &mut self.state.lock().unwrap().phase {
-            Phase::Sizing { want, .. }
-                if matches!(&*want, Want::Spawn(_)) || matches!(&*want, Want::Start(pane) if *pane == info.pane) =>
-            {
+            Phase::Sizing { want, .. } if matches!(&*want, Want::Spawn(_)) => {
                 *want = Want::Adopt(info);
                 true
             }
@@ -2080,9 +2052,10 @@ impl Link {
     }
 
     /// Called at every layout while `Sizing`. Once the grid has been the
-    /// same for two layouts in a row, the daemon is asked to start the
-    /// shell, or to attach to the one being taken, so that it starts at the
-    /// size it will keep. Returns true while still waiting for that.
+    /// same for two layouts in a row, the daemon is asked to attach this
+    /// link to its shell at that size. A link whose shell the daemon has
+    /// yet to start waits to hear of it: see `running`. Returns true while
+    /// the size has not settled.
     pub(crate) fn layout(self: &Arc<Self>, surface: SurfaceSize) -> bool {
         let mut state = self.state.lock().unwrap();
         let Phase::Sizing { want, grid } = &mut state.phase else {
@@ -2114,34 +2087,12 @@ impl Link {
             cell_width: surface.cell_width_px,
             cell_height: surface.cell_height_px,
         };
-        let want = std::mem::replace(want, Want::Spawn(None));
+        // The daemon starts the shell as it adds the pane to its
+        // workspace, which the window asks of it: see `asks`.
+        let Want::Adopt(info) = want else { return false };
+        let info = info.clone();
         state.size = Some(size);
-        match want {
-            Want::Adopt(info) => self.ask_attach(state, &info),
-            Want::Spawn(Some(spec)) => {
-                // The pane first, then its size: the daemon starts the shell
-                // when it has both.
-                state.phase = Phase::Adding { size };
-                drop(state);
-                self.ask(|request| Control::Add {
-                    request,
-                    command: spec.command,
-                    cwd: spec.cwd,
-                    beside: self.beside,
-                });
-            }
-            Want::Start(pane) => {
-                state.phase = Phase::Spawning { pane };
-                drop(state);
-                self.ask(|request| Control::Start { request, pane, size });
-            }
-            // Dealt with above.
-            Want::Look(_) => {}
-            Want::Spawn(None) => {
-                drop(state);
-                self.refused("The shell could not be started", "The terminal did not describe it.");
-            }
-        }
+        self.ask_attach(state, &info);
         false
     }
 
@@ -2184,33 +2135,6 @@ impl Link {
         // Registered before the attach is sent, so its screen finds us.
         self.daemon.panes.lock().unwrap().insert(pane, self.clone());
         self.ask(|request| Control::Attach { request, pane, size });
-    }
-
-    /// The daemon has the pane this link asked for: its shell is started
-    /// at the size the surface settled at.
-    fn added(self: &Arc<Self>, pane: PaneId) {
-        let mut state = self.state.lock().unwrap();
-        let Phase::Adding { size } = state.phase else {
-            // The pane was closed before the daemon answered.
-            drop(state);
-            self.daemon.control(Control::Close { pane });
-            return;
-        };
-        state.phase = Phase::Spawning { pane };
-        drop(state);
-        self.ask(|request| Control::Start { request, pane, size });
-    }
-
-    /// The daemon has started the shell this link asked for.
-    fn spawned(self: &Arc<Self>, info: &PaneInfo) {
-        let state = self.state.lock().unwrap();
-        if !matches!(state.phase, Phase::Spawning { .. }) {
-            // The pane was closed while the shell was being started.
-            drop(state);
-            self.daemon.control(Control::Close { pane: info.pane });
-            return;
-        }
-        self.ask_attach(state, info);
     }
 
     /// The daemon has attached this link to its pane: the shell is ours.
@@ -2277,7 +2201,6 @@ impl Link {
         let state = self.state.lock().unwrap();
         match &state.phase {
             Phase::Sizing { want: Want::Adopt(info), .. } => Some(info.pane),
-            Phase::Sizing { want: Want::Start(pane), .. } | Phase::Spawning { pane } => Some(*pane),
             _ => state.pane(),
         }
     }
@@ -2453,7 +2376,6 @@ extern "C" fn on_resize(userdata: *mut c_void, cols: u16, rows: u16, width: u32,
         state.size = Some(size);
         let (Phase::Attaching { pane, sent } | Phase::Attached { pane, sent }) = &mut state.phase
         else {
-            // Spawning: the attach that follows is sent this size.
             return;
         };
         if (sent.cols, sent.rows) == (size.cols, size.rows) {
@@ -2735,16 +2657,31 @@ mod tests {
 
         // A shell is started, and the list follows without being asked for.
         let daemon_now = daemon().unwrap();
-        // The first pane of a daemon is pane 1.
-        daemon_now.control(Control::Add { request: 9, command: "cmd.exe /d /q /k".into(), cwd: None, beside: None });
-        daemon_now.control(Control::Start {
-            request: 10,
-            pane: 1,
-            size: Size { cols: 80, rows: 24, cell_width: 9, cell_height: 18 },
-        });
+        // The daemon starts it as it makes a workspace around it, at the
+        // size it has where the workspace is said to be shown.
+        let _ = &daemon_now;
+        let rect = |width: f32, height: f32| nterm_session::arrange::Rect { left: 0.0, top: 0.0, right: width, bottom: height };
+        let space = nterm_session::layout::Space {
+            cells: nterm_session::arrange::Cells { scale: 1.0, cell_width: 9, cell_height: 18, edge_x: 0, edge_y: 0, padding: 0.0 },
+            bounds: rect(720.0, 432.0),
+            outer_gap: 0.0,
+            inner_gap: 0.0,
+            float: rect(360.0, 216.0),
+        };
+        assert!(show_space(here, "made".into(), space).is_some());
+        let make = nterm_session::layout::Change::Make {
+            command: "cmd.exe /d /q /k".into(),
+            cwd: None,
+            beside: None,
+            mode: Default::default(),
+            name: None,
+            appearance: None,
+        };
+        change_layout(here, "made".into(), make);
         let listed = until("the shell", || sessions().filter(|held| !held.sessions.is_empty()));
         let pane = listed.sessions[0].panes[0].pane;
-        assert_eq!(listed.sessions[0].id, "");
+        assert_eq!(listed.sessions[0].id, "made");
+        assert_eq!((listed.sessions[0].panes[0].size.cols, listed.sessions[0].panes[0].size.rows), (80, 24));
         // Nothing shows it, so it is there to take; no other shell is.
         assert!(listed.adopt(pane).is_some());
         assert!(listed.adopt(pane + 1).is_none());

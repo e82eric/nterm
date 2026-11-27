@@ -395,21 +395,13 @@ impl TerminalView {
                     self.starts.remove(&request);
                 }
                 let mine = news.request.and_then(|request| self.placing.remove(&request));
-                if let (Some(id), Some(added)) = (mine, news.added) {
+                // Its daemon has started the shell: the pane takes it.
+                if let (Some(id), Some(added)) = (mine, &news.added) {
                     if let Some(pane) = self.tiled_ref(id) {
-                        pane.placed(added);
+                        pane.running(added.clone());
                     }
                 }
                 self.follow(at, &news.layout, news.added, gl);
-                // Its daemon started the pane as it added it: the pane
-                // here takes the shell, and asks for none to be started.
-                if let Some(info) = news.started {
-                    let (place, number) = (self.workspaces[at].place.clone(), info.pane);
-                    let made = self.tiled.iter().map(|(_, pane)| pane);
-                    if let Some(pane) = made.into_iter().find(|pane| pane.session_pane() == Some(number) && pane.place() == place) {
-                        pane.running(info);
-                    }
-                }
                 if let Some(session) = &mut self.workspaces[at].session {
                     session.starting = None;
                     session.members = news.layout.members();
@@ -425,13 +417,19 @@ impl TerminalView {
     }
 
     /// Make the workspace at `at` what its daemon says it is: `layout`,
-    /// in which `added` is a pane that waits to be started. A pane the
+    /// in which `added` is a pane whose shell it has just started. A pane the
     /// layout has and this window does not is made here if it is that one,
     /// and a pane of the workspace that the layout does not have is closed
     /// here. A pane here that its daemon has not heard is in the workspace
     /// is left where it is: one it has given no number yet, or one it has
     /// not said was in the workspace before.
-    fn follow(&mut self, at: usize, layout: &Saved, added: Option<u32>, gl: &glow::Context) {
+    fn follow(
+        &mut self,
+        at: usize,
+        layout: &Saved,
+        added: Option<nterm_session::protocol::PaneInfo>,
+        gl: &glow::Context,
+    ) {
         let place = self.workspaces[at].place.clone();
         let mut shown: HashMap<u32, u64> = HashMap::new();
         for (id, pane) in &self.tiled {
@@ -440,13 +438,23 @@ impl TerminalView {
             }
         }
         // The pane a change added, when nothing here was made for it.
-        if let Some(added) = added.filter(|added| !shown.contains_key(added) && layout.members().contains(added)) {
-            let options = super::pane::SpawnOptions {
-                start: crate::session::Start::Added(added),
-                place: Some(place.clone()),
-                ..Default::default()
+        let new = |added: &nterm_session::protocol::PaneInfo| {
+            !shown.contains_key(&added.pane) && layout.members().contains(&added.pane)
+        };
+        if let Some(info) = added.filter(new) {
+            let added = info.pane;
+            let made = match crate::session::added(&place, info) {
+                Some(adopt) => {
+                    let options = super::pane::SpawnOptions {
+                        start: crate::session::Start::Added(Box::new(adopt)),
+                        place: Some(place.clone()),
+                        ..Default::default()
+                    };
+                    self.create_pane(gl, &options).map_err(|error| error.to_string())
+                }
+                None => Err("the session daemon cannot be reached".to_string()),
             };
-            match self.create_pane(gl, &options) {
+            match made {
                 Ok(pane) => {
                     shown.insert(added, self.add_terminal(pane));
                 }
