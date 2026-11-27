@@ -131,6 +131,10 @@ pub(crate) enum Event {
     /// The session daemon will not run the picker the pane asked it for
     /// with the number `ask`.
     Refused { ask: u64, message: String },
+    /// The session daemon has a note to show over the pane: what a
+    /// function of its file asked to be said, or, with `error`, what it
+    /// could not do for one.
+    Note { title: Option<String>, message: String, duration_ms: Option<u64>, error: bool },
 }
 
 pub(crate) struct Session {

@@ -1062,29 +1062,6 @@ impl TerminalView {
         self.place_pane(id, workspace, float, None, focus);
         Ok(id)
     }
-    /// Ask the daemon that keeps the workspace of pane `from` for a float
-    /// in it, which starts in the folder `from`'s shell is in unless
-    /// `options` says. False when the daemon keeps no such workspace yet.
-    fn ask_for_float(&self, from: u64, options: &super::floating::CreateOptions) -> bool {
-        let owner = self.workspaces.iter().find(|w| {
-            let in_float = |float: &u64| {
-                self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&from))
-            };
-            w.panes.contains(&from) || w.floats.ids().iter().any(in_float)
-        });
-        let session = owner.and_then(|w| w.session.as_ref().filter(|session| session.made));
-        let beside = self.tiled_ref(from).and_then(|pane| pane.session_pane());
-        let (Some(owner), Some(session), Some(beside)) = (owner, session, beside) else {
-            return false;
-        };
-        let change = nterm_session::layout::Change::AddFloat {
-            command: options.command.clone(),
-            cwd: options.cwd.clone(),
-            beside: Some(beside),
-        };
-        crate::session::change_layout(&owner.place, session.id.clone(), change);
-        true
-    }
     /// Do `act` to a group of panes: the tiled panes of workspace
     /// `workspace`, or those of its float `float`. The daemon that keeps
     /// the workspace is asked to, and the group is so here once it says:
@@ -2599,19 +2576,10 @@ impl TerminalView {
         {
             let origin_id = origin.and_then(|pane| self.pane_id(pane));
             let mut asked = Vec::new();
-            let mut floats = Vec::new();
             for (id, p) in &mut self.tiled {
                 p.handle_pipe_requests(&ctx, &bindings, origin_id == Some(*id));
                 asked.extend(p.pipe_panes.drain(..).map(|pane| (*id, pane)));
-                floats.extend(p.picker_floats.drain(..).map(|float| (*id, float)));
-            }
-            for (from, float) in floats {
-                // A float a daemon's picker asked for and the daemon did
-                // not add itself: it is asked to, and the float is here
-                // when it says. See `apply_layout_changes`.
-                if !self.ask_for_float(from, &float) {
-                    self.show_error("Floating pane action failed", NOT_ASKED.into());
-                }
+
             }
             for (from, (spawn, focus, session)) in asked {
                 let command = spawn.command.clone();

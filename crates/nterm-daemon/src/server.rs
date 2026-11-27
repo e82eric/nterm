@@ -18,7 +18,7 @@ use nterm_session::{
     pipe::{Connection, Listener},
     shell::{DAEMON_VARIABLE, PANE_VARIABLE, PIPE_VARIABLE, PROGRAM_VARIABLE, SHARE_VARIABLE},
     protocol::{
-        Control, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, PaneStep, SessionInfo, Size, TerminalSettings,
+        Control, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, SessionInfo, Size, TerminalSettings,
     },
 };
 use std::{
@@ -469,18 +469,84 @@ impl Session {
 
     /// Carry out `steps` for client `client` and pane `pane`: what a
     /// function of the machine's file asked for, of a picker over that
-    /// pane. The steps that change what the daemon keeps are done here,
-    /// and the client hears of them as of any change; the rest are given
-    /// back, for the client to do. A step that could not be done here is
-    /// among them.
-    fn carry_out(&self, client: u64, pane: Option<PaneId>, steps: Vec<PaneStep>) -> Vec<PaneStep> {
-        let done = |step: &PaneStep| match (step, pane) {
-            (PaneStep::FloatingPane { command, cwd }, Some(pane)) => {
-                self.add_float_beside(client, pane, command.clone(), cwd.clone())
+    /// pane, in order. Each is the daemon's to do. The client hears of a
+    /// float as of any change to a layout, of text as what the shell
+    /// prints, and of another picker as of any that opens; a note is
+    /// sent to it to show. It is sent a note, too, of a step that could
+    /// not be done.
+    fn carry_out(&self, client: u64, pane: Option<PaneId>, steps: Vec<crate::previewing::PaneStep>) {
+        use crate::{previewing::PaneStep, vt::Key};
+        let tell = |told: Control| {
+            if let Some(outbox) = self.clients.lock().unwrap().get(&client) {
+                let _ = outbox.send(Frame::Control(told).encode());
             }
-            _ => false,
         };
-        steps.into_iter().filter(|step| !done(step)).collect()
+        let failed = |title: &str, message: String| {
+            log(format_args!("client {client}: {title}: {message}"));
+            tell(Control::Note { pane, title: Some(title.to_owned()), message, duration_ms: None, error: true });
+        };
+        for step in steps {
+            let ((PaneStep::Toast { .. }, _) | (_, Some(_))) = (&step, pane) else {
+                failed("That was not done", "the picker is over no pane".to_owned());
+                continue;
+            };
+            let over = pane.unwrap_or_default();
+            match step {
+                PaneStep::Toast { title, message, duration_ms } => {
+                    tell(Control::Note { pane, title, message, duration_ms, error: false });
+                }
+                PaneStep::FloatingPane { command, cwd } => {
+                    if !self.add_float_beside(client, over, command, cwd) {
+                        failed("Could not open floating pane", "the pane is in no workspace".to_owned());
+                    }
+                }
+                // Text for the pane's shell, which is the daemon's own.
+                PaneStep::SendText { text } => {
+                    self.write_as(over, |terminal| terminal.typed(&text));
+                }
+                PaneStep::Paste { text } => {
+                    self.write_as(over, |terminal| terminal.pasted(&text));
+                }
+                PaneStep::ReplacePrompt { text, before, after } => {
+                    self.write_as(over, |terminal| {
+                        let mut bytes = Vec::new();
+                        for (key, count) in [(Key::Delete, after), (Key::Backspace, before)] {
+                            for _ in 0..count.min(4096) {
+                                bytes.extend(terminal.pressed(key));
+                            }
+                        }
+                        bytes.extend(terminal.pasted(&text));
+                        bytes
+                    });
+                }
+                // Another picker, where this one was: it lists from the
+                // folder the pane's shell is in, unless told another.
+                PaneStep::Picker { name, mut params } => {
+                    if let Some(folder) = self.folder_of(over) {
+                        params.entry("cwd".into()).or_insert(folder);
+                    }
+                    let Some(outbox) = self.clients.lock().unwrap().get(&client).cloned() else { continue };
+                    let of = self.pane(over);
+                    let at_cursor = || match &of {
+                        Some(pane) => pane.state.lock().unwrap().terminal.at_cursor(),
+                        None => Default::default(),
+                    };
+                    if let Err(message) = self.pickers.following(client, &outbox, over, &name, &params, &at_cursor) {
+                        failed("Could not open picker", message);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Write to the shell of pane `pane` what `bytes` gives for the pane's
+    /// terminal as it is now: keys and pastes, as the shell's program
+    /// asked for them. It is written in turn with what a UI's user types.
+    /// False when the pane has no shell.
+    fn write_as(&self, pane: PaneId, bytes: impl FnOnce(&mut crate::vt::Terminal) -> Vec<u8>) -> bool {
+        let Some(pane) = self.pane(pane) else { return false };
+        let bytes = bytes(&mut pane.state.lock().unwrap().terminal);
+        bytes.is_empty() || pane.input.send(bytes).is_ok()
     }
 
     /// Add a float to the workspace pane `beside` is in, for a picker over
@@ -799,9 +865,10 @@ pub fn run(options: Options) -> io::Result<()> {
         pickers: Pickers::new(options.pickers.clone()),
     });
     let carries = Arc::downgrade(&session);
-    session.pickers.carried_by(Arc::new(move |ui, pane, steps| match carries.upgrade() {
-        Some(session) => session.carry_out(ui, pane, steps),
-        None => steps,
+    session.pickers.carried_by(Arc::new(move |ui, pane, steps| {
+        if let Some(session) = carries.upgrade() {
+            session.carry_out(ui, pane, steps);
+        }
     }));
     log(format_args!(
         "serving session {:?}, pid {}, snapshot format {}, ghostty {GHOSTTY_REVISION}, conpty {}",

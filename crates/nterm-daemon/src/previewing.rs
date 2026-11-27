@@ -12,7 +12,27 @@
 
 use crate::configured::short;
 use mlua::{Lua, LuaSerdeExt};
-use nterm_session::protocol::PaneStep;
+
+/// One thing done for a pane, which a function of the machine's file asked
+/// for. The daemon does each: see `Session::carry_out`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PaneStep {
+    /// Text typed at the shell, a line end in it being Enter.
+    SendText { text: String },
+    /// Text pasted at the shell.
+    Paste { text: String },
+    /// Text in place of what is at the shell's cursor: so many characters
+    /// before it and after it are taken away first.
+    ReplacePrompt { text: String, before: u32, after: u32 },
+    /// A note the UI shows for a while.
+    Toast { title: Option<String>, message: String, duration_ms: Option<u64> },
+    /// Another picker of the daemon's, by its name, opened over the pane
+    /// once this one is over.
+    Picker { name: String, params: std::collections::BTreeMap<String, String> },
+    /// A floating pane beside the pane: one that runs `command`, in `cwd`,
+    /// or the shell in the pane's folder without them.
+    FloatingPane { command: Option<String>, cwd: Option<String> },
+}
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

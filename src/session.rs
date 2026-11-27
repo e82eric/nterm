@@ -1203,6 +1203,9 @@ pub(crate) struct Shown {
     /// The pane's number for it, when the pane asked for it itself and no
     /// program did.
     pub(crate) asked: Option<u64>,
+    /// The daemon opened it of itself, where another of its pickers was:
+    /// see `Control::PickerOpen`.
+    pub(crate) follows: bool,
     /// The keys the picker's own machine does something for.
     pub(crate) keys: Vec<nterm_session::protocol::PickerBinding>,
     /// With this it has no rows: it asks for a line of text, shown so.
@@ -1248,8 +1251,7 @@ struct Showing {
     previews: u64,
     /// Who waits for the last preview asked for.
     previewing: Option<(u64, mpsc::Sender<Result<Previewed, String>>)>,
-    /// What the picker's own machine says is done to the pane, yet to be.
-    steps: Vec<nterm_session::protocol::PaneStep>,
+
     /// A row was chosen, and the daemon has yet to say what it is.
     awaiting: bool,
     /// What it said: what the row shows, and its value.
@@ -1275,6 +1277,7 @@ impl Shown {
             preview: None,
             at_cursor: false,
             asked: None,
+            follows: false,
             keys: Vec::new(),
             prompt: None,
             state: Mutex::default(),
@@ -1427,16 +1430,6 @@ impl Shown {
         (self.wake)();
     }
 
-    /// The daemon says what is done to the pane the picker is over.
-    pub(crate) fn acted(&self, steps: Vec<nterm_session::protocol::PaneStep>) {
-        self.state.lock().unwrap().steps.extend(steps);
-        (self.wake)();
-    }
-
-    /// What is to be done to the pane, once only.
-    pub(crate) fn steps(&self) -> Vec<nterm_session::protocol::PaneStep> {
-        std::mem::take(&mut self.state.lock().unwrap().steps)
-    }
 
     /// What the row chosen is, once the daemon has said, and once only.
     pub(crate) fn chosen(&self) -> Option<(String, String)> {
@@ -1561,7 +1554,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             // it to be shown. The daemon finds the rows, where the program
             // is; only what it sends is drawn here, so this is the same for
             // a daemon on another machine.
-            Frame::Control(Control::PickerOpen { picker, pane, label, query, preview, at_cursor, ask, keys, prompt }) => match pane.and_then(|pane| daemon.pane(pane)) {
+            Frame::Control(Control::PickerOpen { picker, pane, label, query, preview, at_cursor, ask, follows, keys, prompt }) => match pane.and_then(|pane| daemon.pane(pane)) {
                 Some(link) => {
                     let (to, woken) = (daemon.clone(), link.clone());
                     let tell = move |control: Control| {
@@ -1579,7 +1572,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                         to.control(control);
                     };
                     let shown = Shown::new(picker, label, query, tell, move || woken.wake_pane());
-                    let shown = Arc::new(Shown { preview, at_cursor, asked: ask, keys, prompt, ..shown });
+                    let shown = Arc::new(Shown { preview, at_cursor, asked: ask, follows, keys, prompt, ..shown });
                     if let Some(ask) = ask {
                         daemon.asks.lock().unwrap().remove(&ask);
                     }
@@ -1690,10 +1683,15 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     );
                 }
             }
-            Frame::Control(Control::PickerActed { picker, steps }) => {
-                let shown = daemon.pickers.lock().unwrap().get(&picker).cloned();
-                if let Some(shown) = shown {
-                    shown.acted(steps);
+            // A note for the pane to show; one of no pane here is kept
+            // with what went wrong.
+            Frame::Control(Control::Note { pane, title, message, duration_ms, error }) => {
+                match pane.and_then(|pane| daemon.pane(pane)) {
+                    Some(link) => {
+                        let _ = link.requests.0.send(Event::Note { title, message, duration_ms, error });
+                        link.wake_pane();
+                    }
+                    None => report(title.as_deref().unwrap_or("The session daemon says"), &message),
                 }
             }
             Frame::Control(Control::PickerChosen { picker, text, value, .. }) => {

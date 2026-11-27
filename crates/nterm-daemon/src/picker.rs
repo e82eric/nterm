@@ -42,7 +42,8 @@ use nfm_search_core::{
         ItemsSource, PublishingStreamingItemStoreWithPayload, SearchPlan, StreamingItemSnapshotWithPayload,
     },
 };
-use nterm_session::protocol::{Control, Frame, PaneId, PickerBinding, PickerPrompt, PickerRow, PickerSaid, PaneStep, PreviewKind};
+use crate::previewing::PaneStep;
+use nterm_session::protocol::{Control, Frame, PaneId, PickerBinding, PickerPrompt, PickerRow, PickerSaid, PreviewKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -839,6 +840,8 @@ struct Picker {
     ui_outbox: Outbox,
     /// Who asked for it, and is told how it ended.
     asker: Asker,
+    /// Does what is done with a row of it: see `Carries`.
+    carries: Carried,
     body: Body,
 }
 /// What a picker is of.
@@ -857,9 +860,8 @@ struct Listing {
     ui_outbox: Outbox,
     /// The pickers under way, of which its own is one: its thread ends it.
     open: std::sync::Weak<Mutex<HashMap<u32, Arc<Picker>>>>,
-    /// Does what a function of the picker's asked for that is the daemon's
-    /// to do, and gives back the steps left for the UI: see `Carries`.
-    carries: Arc<dyn Fn(Vec<PaneStep>) -> Vec<PaneStep> + Send + Sync>,
+    /// Does what a function of the picker's asked for: see `Carries`.
+    carries: Carried,
     source: Source,
     sort: SearchSortMode,
     /// The way to the thread that reads previews, once one was asked for.
@@ -894,6 +896,11 @@ enum Asker {
     Program { to: Outbox, request_id: Value },
     /// The UI that shows it, as when its user asked with a key.
     Ui,
+    /// A function of the daemon's file, of a picker that is over: see
+    /// `PaneStep::Picker`. Nobody is told the row chosen. The daemon does
+    /// what the picker's file says is done with it, or pastes it at the
+    /// pane's shell when the file says nothing.
+    Following,
 }
 
 /// How a picker ended.
@@ -967,15 +974,16 @@ fn text_of(picker: u32, request: u64, text: String, name: Option<String>) -> Con
 /// The pickers under way.
 /// Carries out what a picker's function asked for: the steps, for the UI
 /// that shows the picker and the pane the picker is over, when it is over
-/// one. Those that are the daemon's to do are done, and the steps left for
-/// the UI are given back. What a step is, is not the pickers' to know.
-pub(crate) type Carries = Arc<dyn Fn(u64, Option<PaneId>, Vec<PaneStep>) -> Vec<PaneStep> + Send + Sync>;
+/// one. What a step is, and how it is done, is not the pickers' to know.
+pub(crate) type Carries = Arc<dyn Fn(u64, Option<PaneId>, Vec<PaneStep>) + Send + Sync>;
+/// `Carries` for one picker: its UI and its pane are known.
+type Carried = Arc<dyn Fn(Vec<PaneStep>) + Send + Sync>;
 
 pub(crate) struct Pickers {
     next: AtomicU32,
     open: Arc<Mutex<HashMap<u32, Arc<Picker>>>>,
     /// How the daemon carries out what a picker's function asks for.
-    /// Without one every step is the UI's.
+    /// Without one nothing is done.
     carries: std::sync::OnceLock<Carries>,
     /// The pickers of the file of the machine the daemon is on.
     configured: Configured,
@@ -1265,18 +1273,21 @@ impl Pickers {
             })
         };
         let keys = definition.resolves.as_ref().map(|resolves| resolves.keys.clone()).unwrap_or_default();
+        let carries: Carried = {
+            let carries = self.carries.get().cloned();
+            Arc::new(move |steps| {
+                if let Some(carries) = &carries {
+                    carries(ui, pane, steps);
+                }
+            })
+        };
+        let follows = matches!(asker, Asker::Following);
         let body = match source {
             Some(source) => Body::Rows(Arc::new(Listing {
                 number,
                 ui_outbox: ui_outbox.clone(),
                 open: Arc::downgrade(&self.open),
-                carries: {
-                    let carries = self.carries.get().cloned();
-                    Arc::new(move |steps| match &carries {
-                        Some(carries) => carries(ui, pane, steps),
-                        None => steps,
-                    })
-                },
+                carries: carries.clone(),
                 source,
                 sort: definition.sort,
                 previews: Mutex::default(),
@@ -1286,7 +1297,7 @@ impl Pickers {
             })),
             None => Body::Text,
         };
-        let picker = Arc::new(Picker { number, pane, ui, ui_outbox, asker, body });
+        let picker = Arc::new(Picker { number, pane, ui, ui_outbox, asker, carries, body });
         self.open.lock().unwrap().insert(number, picker.clone());
         picker.tell_ui(Control::PickerOpen {
             picker: number,
@@ -1297,6 +1308,7 @@ impl Pickers {
             at_cursor: definition.at_cursor,
             keys,
             ask,
+            follows,
             prompt,
         });
         if let Some(begin) = begin {
@@ -1378,6 +1390,29 @@ impl Pickers {
         }
     }
 
+    /// A function of the daemon's file asks for the picker `name` over
+    /// `pane`, which UI `ui` shows, of a picker there that is over: see
+    /// `Asker::Following`. The UI is told it is open. Why not, when it is
+    /// not opened.
+    pub(crate) fn following(
+        &self,
+        ui: u64,
+        ui_outbox: &Outbox,
+        pane: PaneId,
+        name: &str,
+        params: &BTreeMap<String, String>,
+        at_cursor: &dyn Fn() -> crate::vt::AtCursor,
+    ) -> Result<(), String> {
+        let definition = match self.define(name, params, at_cursor)? {
+            Definition { lists: Lists::Given | Lists::Typed(_), .. } => {
+                return Err(format!("{name} is a picker for a program"));
+            }
+            definition => definition,
+        };
+        self.open(definition, Asker::Following, None, Some(pane), ui, ui_outbox.clone());
+        Ok(())
+    }
+
     /// The UI `ui` asks for a search of folders over no pane, with its own
     /// number `ask` for it: see `Control::FoldersAsk`. It lists whole
     /// paths, and it ends when the UI closes it or goes.
@@ -1412,7 +1447,7 @@ impl Pickers {
                 // asked for it, that is done: a program that asked is
                 // given the row.
                 let acts = listing.resolves.as_ref().is_some_and(|resolves| resolves.action);
-                if acts && matches!(picker.asker, Asker::Ui) && listing.act(*serial, *row) {
+                if acts && matches!(picker.asker, Asker::Ui | Asker::Following) && listing.act(*serial, *row) {
                     return;
                 }
                 let outcome = listing.chosen(*serial, *row);
@@ -1521,6 +1556,16 @@ fn end(open: &Mutex<HashMap<u32, Arc<Picker>>>, number: u32, outcome: Outcome, t
             picker.tell_ui(Control::PickerChosen { picker: number, text: row.text, value, query });
         }
         (Asker::Ui, _) => {}
+        // The daemon's own: the row is pasted at the pane's shell, as a UI
+        // does with the row of one it asked for.
+        (Asker::Following, Outcome::Accepted(row)) => {
+            let text = match row.value {
+                Value::String(value) => value,
+                other => other.to_string(),
+            };
+            (picker.carries)(vec![PaneStep::Paste { text }]);
+        }
+        (Asker::Following, _) => {}
         // A program is given the row, and does with it what it will.
         (Asker::Program { .. }, Outcome::Acted) => {}
         (Asker::Program { to, request_id }, outcome) => {
@@ -1720,7 +1765,8 @@ impl Listing {
             let files = matches!(self.source, Source::Walk { .. });
             let open = self.open.clone();
             // What the picker's function asks for is the daemon's to carry
-            // out first: the UI is sent the steps that are left.
+            // out, once the picker is over when it is to be: another picker
+            // it asked for is opened in its place.
             let carries = self.carries.clone();
             let read = move || {
                 // The picker's Lua, made when a row is first rested on or
@@ -1764,19 +1810,16 @@ impl Listing {
                                 Ok(previewer) => previewer.act(&text, &value, description.as_deref(), None),
                                 Err(error) => Err(error.clone()),
                             };
-                            // What it asked for is the UI's to do, and the
-                            // picker is over: a row was chosen.
-                            let outcome = match acted {
-                                Ok(acted) => {
-                                    let steps = carries(acted.steps);
-                                    let _ = ui.send(Frame::Control(Control::PickerActed { picker: number, steps }).encode());
-                                    Outcome::Acted
-                                }
-                                Err(message) => Outcome::Error { code: "action_failed", message },
+                            // The picker is over: a row was chosen. What
+                            // its function asked for is done then.
+                            let (outcome, steps) = match acted {
+                                Ok(acted) => (Outcome::Acted, acted.steps),
+                                Err(message) => (Outcome::Error { code: "action_failed", message }, Vec::new()),
                             };
                             if let Some(open) = open.upgrade() {
                                 end(&open, number, outcome, true);
                             }
+                            carries(steps);
                             break;
                         }
                         (Wanted::Key { key, text, value, description }, _) => {
@@ -1796,14 +1839,14 @@ impl Listing {
                                     (vec![PaneStep::Toast { title, message, duration_ms: Some(6000) }], false)
                                 }
                             };
-                            let steps = carries(steps);
-                            let _ = ui.send(Frame::Control(Control::PickerActed { picker: number, steps }).encode());
                             if ends {
                                 if let Some(open) = open.upgrade() {
                                     end(&open, number, Outcome::Cancelled("closed_by_key"), true);
                                 }
+                                carries(steps);
                                 break;
                             }
+                            carries(steps);
                             continue;
                         }
                         (Wanted::Row { text, value, description }, Some(_)) => {

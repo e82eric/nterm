@@ -82,6 +82,8 @@ const DECODER_OPT_RETAIN_CONTINUATION: i32 = 2;
 
 /// DEC private mode 2027; DEC modes carry no flag bit.
 const MODE_GRAPHEME_CLUSTER: u16 = 2027;
+const MODE_BRACKETED_PASTE: u16 = 2004;
+const DATA_MODE: i32 = 37;
 
 /// Unfinished escape sequences up to this size travel in a snapshot.
 const CONTINUATION_MAX: usize = 1 << 20;
@@ -133,6 +135,42 @@ unsafe extern "C" {
     fn ghostty_build_info(data: i32, out: *mut c_void) -> i32;
     fn ghostty_alloc(allocator: *const c_void, len: usize) -> *mut u8;
     fn ghostty_free(allocator: *const c_void, ptr: *mut u8, len: usize);
+    fn ghostty_key_encoder_new(allocator: *const c_void, encoder: *mut *mut c_void) -> i32;
+    fn ghostty_key_encoder_free(encoder: *mut c_void);
+    fn ghostty_key_encoder_set_from_terminal(encoder: *mut c_void, terminal: Raw) -> i32;
+    fn ghostty_key_encoder_encode(
+        encoder: *mut c_void,
+        event: *mut c_void,
+        buf: *mut u8,
+        len: usize,
+        written: *mut usize,
+    ) -> i32;
+    fn ghostty_key_event_new(allocator: *const c_void, event: *mut *mut c_void) -> i32;
+    fn ghostty_key_event_free(event: *mut c_void);
+    fn ghostty_key_event_set_action(event: *mut c_void, action: i32) -> i32;
+    fn ghostty_key_event_set_key(event: *mut c_void, key: i32) -> i32;
+    fn ghostty_key_event_set_utf8(event: *mut c_void, utf8: Text) -> i32;
+    fn ghostty_paste_encode(
+        data: *mut u8,
+        len: usize,
+        bracketed: bool,
+        buf: *mut u8,
+        buf_len: usize,
+        written: *mut usize,
+    ) -> i32;
+}
+
+const OUT_OF_SPACE: i32 = -3;
+const KEY_RELEASE: i32 = 0;
+const KEY_PRESS: i32 = 1;
+const KEY_UNIDENTIFIED: i32 = 0;
+
+/// A key a daemon presses at a shell for a function of its machine's file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Backspace = 53,
+    Enter = 58,
+    Delete = 68,
 }
 
 const SYS_OPT_DECODE_PNG: i32 = 2;
@@ -681,6 +719,97 @@ impl Terminal {
     }
 }
 
+/// What a UI's own terminal writes to the shell for a key or a paste, as
+/// the daemon writes it: by the same code of the library, and by what the
+/// shell's program has asked of the terminal, which is all a UI goes by.
+impl Terminal {
+    /// What one key event is to the shell: `key` or `text`, pressed or
+    /// let go. Nothing when the program is told nothing of it.
+    fn key_event(&mut self, key: i32, text: &str, action: i32) -> Vec<u8> {
+        let (mut encoder, mut event) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let mut out = vec![0u8; text.len() + 64];
+        let mut written = 0usize;
+        unsafe {
+            if ghostty_key_encoder_new(std::ptr::null(), &mut encoder) != 0 {
+                return Vec::new();
+            }
+            if ghostty_key_event_new(std::ptr::null(), &mut event) != 0 {
+                ghostty_key_encoder_free(encoder);
+                return Vec::new();
+            }
+            ghostty_key_encoder_set_from_terminal(encoder, self.raw);
+            ghostty_key_event_set_action(event, action);
+            ghostty_key_event_set_key(event, key);
+            ghostty_key_event_set_utf8(event, Text { ptr: text.as_ptr(), len: text.len() });
+            let mut result = ghostty_key_encoder_encode(encoder, event, out.as_mut_ptr(), out.len(), &mut written);
+            if result == OUT_OF_SPACE {
+                out.resize(written, 0);
+                result = ghostty_key_encoder_encode(encoder, event, out.as_mut_ptr(), out.len(), &mut written);
+            }
+            ghostty_key_event_free(event);
+            ghostty_key_encoder_free(encoder);
+            if result != 0 {
+                return Vec::new();
+            }
+        }
+        out.truncate(written);
+        out
+    }
+
+    /// `key` pressed and let go.
+    #[must_use]
+    pub fn pressed(&mut self, key: Key) -> Vec<u8> {
+        let mut bytes = self.key_event(key as i32, "", KEY_PRESS);
+        bytes.extend(self.key_event(key as i32, "", KEY_RELEASE));
+        bytes
+    }
+
+    /// `text` typed: a line end in it is Enter.
+    #[must_use]
+    pub fn typed(&mut self, text: &str) -> Vec<u8> {
+        let lines = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut bytes = Vec::new();
+        for (index, line) in lines.split('\n').enumerate() {
+            if index > 0 {
+                bytes.extend(self.pressed(Key::Enter));
+            }
+            if !line.is_empty() && !line.contains('\0') {
+                bytes.extend(self.key_event(KEY_UNIDENTIFIED, line, KEY_PRESS));
+            }
+        }
+        bytes
+    }
+
+    /// `text` pasted: marked as a paste for a program that asked for that,
+    /// and with its line ends as Enter for one that did not.
+    #[must_use]
+    pub fn pasted(&mut self, text: &str) -> Vec<u8> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let mut mode = ModeConfig { mode: MODE_BRACKETED_PASTE, value: false };
+        unsafe { ghostty_terminal_get(self.raw, DATA_MODE, (&raw mut mode).cast()) };
+        let mut data = text.as_bytes().to_vec();
+        let mut out = vec![0u8; data.len() + 16];
+        let mut written = 0usize;
+        unsafe {
+            let encode = |data: &mut Vec<u8>, out: &mut Vec<u8>, written: &mut usize| {
+                ghostty_paste_encode(data.as_mut_ptr(), data.len(), mode.value, out.as_mut_ptr(), out.len(), written)
+            };
+            let mut result = encode(&mut data, &mut out, &mut written);
+            if result == OUT_OF_SPACE {
+                out.resize(written, 0);
+                result = encode(&mut data, &mut out, &mut written);
+            }
+            if result != 0 {
+                return Vec::new();
+            }
+        }
+        out.truncate(written);
+        out
+    }
+}
+
 /// What is at a shell's cursor: see `Terminal::at_cursor`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AtCursor {
@@ -728,6 +857,31 @@ mod tests {
 
     fn terminal() -> Terminal {
         Terminal::new(size(80, 24), &TerminalSettings::default()).unwrap()
+    }
+
+    #[test]
+    fn keys_and_pastes_are_written_as_the_program_asked_for_them() {
+        let mut terminal = terminal();
+        // A shell that asked for nothing.
+        assert_eq!(terminal.typed("ls -l\necho hi"), b"ls -l\recho hi");
+        assert_eq!(terminal.typed("one\r\n"), b"one\r");
+        assert_eq!(terminal.pressed(Key::Enter), b"\r");
+        assert_eq!(terminal.pressed(Key::Backspace), b"\x7f");
+        assert_eq!(terminal.pressed(Key::Delete), b"\x1b[3~");
+        assert_eq!(terminal.pasted("a\nb"), b"a\rb");
+        assert_eq!(terminal.pasted(""), b"");
+        // One that wants a paste marked.
+        let _ = terminal.feed(b"\x1b[?2004h");
+        assert_eq!(terminal.pasted("a\nb"), b"\x1b[200~a\nb\x1b[201~");
+        let _ = terminal.feed(b"\x1b[?2004l");
+        assert_eq!(terminal.pasted("a\nb"), b"a\rb");
+        // One that wants the cursor keys of an application, and every key
+        // as an escape code, its letting go too.
+        let _ = terminal.feed(b"\x1b[>11u");
+        assert_eq!(terminal.pressed(Key::Enter), b"\x1b[13u\x1b[13;1:3u");
+        assert_eq!(terminal.pressed(Key::Delete), b"\x1b[3~\x1b[3;1:3~");
+        let _ = terminal.feed(b"\x1b[<u");
+        assert_eq!(terminal.pressed(Key::Enter), b"\r");
     }
 
     #[test]

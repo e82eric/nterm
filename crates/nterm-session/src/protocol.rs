@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 27;
+pub const PROTOCOL_VERSION: u32 = 28;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -123,48 +123,6 @@ pub struct PickerBinding {
     pub description: String,
 }
 
-/// One thing done for a pane, which a function of a machine's file asked
-/// for. Most are a UI's to do, and are sent to it: see
-/// `Control::PickerActed`. One that changes what the daemon keeps is the
-/// daemon's to do, when it can.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "step", rename_all = "snake_case")]
-pub enum PaneStep {
-    /// Text typed at the shell, a line end in it being Enter.
-    SendText { text: String },
-    /// Text pasted at the shell.
-    Paste { text: String },
-    /// Text in place of what is at the shell's cursor: so many characters
-    /// before it and after it are taken away first.
-    ReplacePrompt { text: String, before: u32, after: u32 },
-    /// A note shown for a while.
-    Toast {
-        #[serde(default)]
-        title: Option<String>,
-        message: String,
-        #[serde(default)]
-        duration_ms: Option<u64>,
-    },
-    /// Another picker of the daemon's, by its name, opened for the pane
-    /// once this one is over.
-    Picker {
-        name: String,
-        #[serde(default)]
-        params: std::collections::BTreeMap<String, String>,
-    },
-    /// A floating pane on the pane's machine: one that runs `command`, in
-    /// `cwd`, or the shell in the pane's folder without them.
-    FloatingPane {
-        #[serde(default)]
-        command: Option<String>,
-        #[serde(default)]
-        cwd: Option<String>,
-    },
-    /// A step from a newer version.
-    #[serde(other)]
-    Unknown,
-}
-
 /// What a picker that asks for a line of text shows, in place of rows: see
 /// `Control::PickerOpen`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -216,8 +174,8 @@ pub enum PickerSaid {
     Preview { request: u64, serial: u64, row: u64 },
     /// A key of the picker's was pressed on a row, of those sent with
     /// `serial`. `key` is its place in the keys the picker opened with.
-    /// What is to be done comes back as `PickerActed`; the picker stays
-    /// open unless that is followed by `PickerClosed`.
+    /// The daemon does what the picker's file says is done; the picker
+    /// stays open unless `PickerClosed` follows.
     Key { serial: u64, row: u64, key: u32 },
 }
 
@@ -428,6 +386,12 @@ pub enum Control {
         /// The UI's number for it, when the UI asked with `PickerAsk`.
         #[serde(default)]
         ask: Option<u64>,
+        /// It is the daemon's own: a function of its file asked for it,
+        /// of a picker the UI showed over the pane, which is over. No
+        /// program asked, and it is shown as one the UI's user asked for.
+        /// The daemon does what is done with the row chosen.
+        #[serde(default)]
+        follows: bool,
         /// With this the picker has no rows: it asks for a line of text,
         /// which opens as `query`, and the UI ends it with
         /// `PickerSaid::Submit` or `PickerSaid::Close`.
@@ -440,11 +404,20 @@ pub enum Control {
     /// row shows, what it is, and the query it was found with. The picker
     /// is over.
     PickerChosen { picker: u32, text: String, value: String, query: String },
-    /// To a UI: what the picker's own machine says is done with a row, for
-    /// the UI to do to the pane the picker is over, in order. It is all a
-    /// UI does for a picker beyond drawing it: text for the pane's shell,
-    /// which is the daemon's own, and a note to show.
-    PickerActed { picker: u32, steps: Vec<PaneStep> },
+    /// To a UI: a note to show for a while, over `pane` when it is of one.
+    /// It is what a function of the daemon's file asked to be said, or,
+    /// with `error`, something the daemon could not do for one.
+    Note {
+        #[serde(default)]
+        pane: Option<PaneId>,
+        #[serde(default)]
+        title: Option<String>,
+        message: String,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+        #[serde(default)]
+        error: bool,
+    },
     /// What was found for the query with this revision. There can be
     /// several for one revision while the picker's source is still being
     /// added to, each in place of the one before.

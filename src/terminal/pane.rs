@@ -357,9 +357,7 @@ pub(super) struct TerminalPane {
     search_worker: SnapshotSearchAdapter,
     copy_mode: CopyMode,
     quick_select: Option<ActiveQuickSelect>,
-    /// Floating panes a picker of the daemon's asked for from this pane,
-    /// for the window to make.
-    pub(super) picker_floats: Vec<super::floating::CreateOptions>,
+
     /// Panes a client of this pane's pipe asked for, for the window to make:
     /// what to start, whether it takes focus, and who to answer.
     #[cfg(any(windows, unix))]
@@ -491,7 +489,7 @@ impl TerminalPane {
             copy_mode: command_blocks::copy_mode(),
             quick_select: None,
             #[cfg(any(windows, unix))]
-            picker_floats: Vec::new(),
+
             pipe_panes: Vec::new(),
             pages: PageStack::new(),
             picker_font,
@@ -1149,6 +1147,20 @@ impl TerminalPane {
         }
         unsafe { ghostty_ffi::nterm_host_text(host, text.as_ptr().cast(), text.len()) };
     }
+    /// A picker the daemon runs, which the daemon ended, goes from here:
+    /// its file did what is done with a row, its program went, or the
+    /// daemon did.
+    fn end_closed_picker(&mut self, ctx: &egui::Context) {
+        if let Some(ended) = self.pages.top().and_then(crate::picker::Page::fed).and_then(|fed| fed.closed()) {
+            if let Some(page) = self.take_pages() {
+                page.surrender_focus();
+            }
+            if let Some(message) = ended {
+                self.show_error("The picker ended", message);
+            }
+            ctx.request_repaint();
+        }
+    }
     pub(super) fn open_picker(
         &mut self,
         ctx: &egui::Context,
@@ -1752,68 +1764,7 @@ impl TerminalPane {
             drop(picker);
             self.handle_picker_action(crate::picker::Action::Cancel, generation, from_copy);
         }
-        // What a picker the daemon runs says is done to this pane: its own
-        // machine's file ran what is done with a row. It is text for the
-        // pane's shell, which is that daemon's, and notes to show.
-        let steps = self.pages.top().and_then(crate::picker::Page::fed).map(|fed| fed.steps()).unwrap_or_default();
-        for step in steps {
-            use nterm_session::protocol::PaneStep;
-            match step {
-                PaneStep::SendText { text } => Self::send_picker_text(self.host, &text),
-                PaneStep::Paste { text } => unsafe {
-                    ghostty_ffi::nterm_host_text(self.host, text.as_ptr().cast(), text.len());
-                },
-                PaneStep::ReplacePrompt { text, before, after } => {
-                    Self::replace_picker_prompt(self.host, &text, before.min(4096), after.min(4096));
-                }
-                PaneStep::Toast { title, message, duration_ms } => {
-                    let shown = duration_ms.unwrap_or(2000).clamp(1, 60_000);
-                    self.toasts.push(title.unwrap_or_default(), message, shown);
-                }
-                PaneStep::Picker { name, mut params } => {
-                    // The daemon is asked for it, as it is for one of the
-                    // window's `type = "Daemon"`. It is placed when the
-                    // daemon says it is open, the first being over by then.
-                    if let Some(pwd) = self.pwd() {
-                        params.entry("cwd".into()).or_insert(pwd);
-                    }
-                    let given = params.clone();
-                    match self.session.ask_picker(name, params) {
-                        Some(ask) => {
-                            self.asked = Some(Asked {
-                                ask,
-                                accept: crate::picker::Accept { callback: None, params: given },
-                                direct: true,
-                                replace: false,
-                                cwd: true,
-                            });
-                        }
-                        None => self.show_error(
-                            "Could not open picker",
-                            "The pane's shell has not started yet".into(),
-                        ),
-                    }
-                }
-                // A float its daemon did not add, as the pane's workspace
-                // is not one the daemon keeps yet: the window sees to it.
-                PaneStep::FloatingPane { command, cwd } => {
-                    self.picker_floats.push(super::floating::CreateOptions { command, cwd });
-                }
-                PaneStep::Unknown => {}
-            }
-            ctx.request_repaint();
-        }
-        // A picker the daemon runs, which the daemon ended: its program
-        // went, or the daemon did.
-        if let Some(ended) = self.pages.top().and_then(crate::picker::Page::fed).and_then(|fed| fed.closed()) {
-            if let Some(page) = self.take_pages() {
-                page.surrender_focus();
-            }
-            if let Some(message) = ended {
-                self.show_error("The picker ended", message);
-            }
-            ctx.request_repaint();
-        }
+        self.end_closed_picker(ctx);
         // A producer can refill the queue as batches are acknowledged. Yield to
         // input and preview painting instead of draining it indefinitely.
         let pipe_deadline = std::time::Instant::now() + std::time::Duration::from_millis(4);
@@ -1872,6 +1823,33 @@ impl TerminalPane {
                 // refused where a program's own request for a picker is.
                 // The picker this pane asked the daemon for is open. It goes
                 // where it was asked from, if that is still as it was.
+                // One the daemon opened of itself, where another of its
+                // pickers was. That one has ended, and has gone from here
+                // by now or goes first.
+                Event::Shown(shown) if shown.follows => {
+                    self.end_closed_picker(ctx);
+                    let fits = interactive && self.pages.is_empty() && !self.search.active && self.quick_select.is_none();
+                    if fits {
+                        let at_cursor = shown.at_cursor;
+                        let mut page = crate::picker::Fed::start(ctx.clone(), shown);
+                        if at_cursor {
+                            page.cursor_row = self.picker_cursor_row();
+                        }
+                        self.place_page(true, page);
+                        ctx.request_repaint();
+                    } else {
+                        shown.close(Some("another overlay is active".into()));
+                    }
+                }
+                Event::Note { title, message, duration_ms, error } => {
+                    if error {
+                        self.show_error(title.as_deref().unwrap_or("The session daemon says"), message);
+                    } else {
+                        let shown = duration_ms.unwrap_or(2000).clamp(1, 60_000);
+                        self.toasts.push(title.unwrap_or_default(), message, shown);
+                    }
+                    ctx.request_repaint();
+                }
                 Event::Shown(shown) if shown.asked.is_some() => {
                     let asked = self.asked.take_if(|asked| Some(asked.ask) == shown.asked);
                     let fits = asked.as_ref().is_some_and(|asked| asked.direct == self.pages.is_empty())

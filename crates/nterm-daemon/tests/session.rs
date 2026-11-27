@@ -2606,10 +2606,13 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
     let file = tree.0.join("nterm-daemon.lua");
     std::fs::write(
         &file,
-        r#"local rows = { { text = "Types", value = "types" }, { text = "Fails", value = "fails" } }
+        r#"local rows = { { text = "Types", value = "types" }, { text = "Fails", value = "fails" },
+          { text = "Next", value = "next" }, { text = "Lost", value = "lost" } }
         return { pickers = {
           Acts = { type = "Items", items = rows, action = function(app, item, params)
             if item.value == "fails" then error("no such branch", 0) end
+            if item.value == "next" then app:replace_picker("Shows") return end
+            if item.value == "lost" then app:replace_picker("Nowhere") return end
             app:send_text("echo " .. item.value .. " " .. params.word)
             app:show_toast("Done", item.text)
           end },
@@ -2634,35 +2637,59 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
         let Control::PickerOpen { picker, .. } = opened else { panic!("{name}: {opened:?}") };
         picker
     };
-    use nterm_session::protocol::PaneStep;
+    let ends = |c: &Control| {
+        matches!(c, Control::Note { .. } | Control::PickerChosen { .. } | Control::PickerClosed { .. })
+    };
 
-    // The row a UI chose is acted on where the file is: the UI is told what
-    // to do to the pane, and that the picker is over. It is not told what
-    // the row is, to act on itself.
+    // The row a UI chose is acted on where the file is, and by the daemon:
+    // the UI is told the picker is over, and then only a note to show.
+    // What was typed it sees as what the shell prints. It is not told
+    // what the row is, to act on itself.
     let picker = open(&mut ui, 1, "Acts");
     let found = ui.query(picker, 0, "types");
     ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
-    let told = ui.control(|c| {
-        matches!(c, Control::PickerActed { .. } | Control::PickerChosen { .. } | Control::PickerClosed { .. })
-    });
-    let Control::PickerActed { picker: of, steps } = told else { panic!("{told:?}") };
-    assert_eq!(of, picker);
-    assert_eq!(
-        steps,
-        [
-            PaneStep::SendText { text: "echo types given".into() },
-            PaneStep::Toast { title: Some("Done".into()), message: "Types".into(), duration_ms: None },
-        ]
-    );
-    let closed = ui.control(|c| matches!(c, Control::PickerChosen { .. } | Control::PickerClosed { .. }));
-    assert_eq!(closed, Control::PickerClosed { picker, message: None });
+    assert_eq!(ui.control(ends), Control::PickerClosed { picker, message: None });
+    let note = Control::Note {
+        pane: Some(pane),
+        title: Some("Done".into()),
+        message: "Types".into(),
+        duration_ms: None,
+        error: false,
+    };
+    assert_eq!(ui.control(ends), note);
+    ui.until_text("what the action typed", |text| text.contains("echo types given"));
+
+    // Another picker the action asks for is opened by the daemon where the
+    // first was, once that is over: nobody asked for it, and the UI is
+    // not told what its row is. The daemon pastes it at the shell.
+    let picker = open(&mut ui, 5, "Acts");
+    let found = ui.query(picker, 0, "next");
+    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
+    let opens = |c: &Control| matches!(c, Control::PickerOpen { .. } | Control::PickerClosed { .. } | Control::Note { .. });
+    assert_eq!(ui.control(opens), Control::PickerClosed { picker, message: None });
+    let opened = ui.control(opens);
+    let Control::PickerOpen { picker: next, pane: over, ask: None, follows: true, .. } = opened else {
+        panic!("{opened:?}")
+    };
+    assert_eq!(over, Some(pane));
+    let found = ui.query(next, 0, "fails");
+    ui.send(Control::Picker { picker: next, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
+    ui.until_text("the row pasted", |text| text.contains("echo types givenfails"));
+    // One there is not is said in a note.
+    let picker = open(&mut ui, 6, "Acts");
+    let found = ui.query(picker, 0, "lost");
+    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
+    assert_eq!(ui.control(opens), Control::PickerClosed { picker, message: None });
+    let said = ui.control(opens);
+    let Control::Note { title, error: true, .. } = said else { panic!("{said:?}") };
+    assert_eq!(title.as_deref(), Some("Could not open picker"));
 
     // An action that goes wrong ends the picker saying why, with nothing
     // done to the pane.
     let picker = open(&mut ui, 2, "Acts");
     let found = ui.query(picker, 0, "fails");
     ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
-    let told = ui.control(|c| matches!(c, Control::PickerActed { .. } | Control::PickerClosed { .. }));
+    let told = ui.control(|c| matches!(c, Control::Note { .. } | Control::PickerClosed { .. }));
     let Control::PickerClosed { message, .. } = told else { panic!("{told:?}") };
     assert!(message.is_some_and(|message| message.contains("no such branch")));
 
@@ -2671,7 +2698,7 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
     let picker = open(&mut ui, 3, "Shows");
     let found = ui.query(picker, 0, "types");
     ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
-    let told = ui.control(|c| matches!(c, Control::PickerActed { .. } | Control::PickerChosen { .. }));
+    let told = ui.control(|c| matches!(c, Control::Note { .. } | Control::PickerChosen { .. }));
     assert!(matches!(told, Control::PickerChosen { value, .. } if value == "types"));
 
     // A program that asked is given the row: what is done with it is the
@@ -2700,7 +2727,7 @@ fn a_key_of_the_machines_file_acts_on_a_row_and_leaves_the_picker_open() {
                   app:show_toast("Noted", item.value .. " in " .. params.word)
                 end },
               { key = "y", mods = "CTRL", action = function(app, item)
-                  app:paste(item.value)
+                  app:paste(item.value .. "-pasted")
                   app:close_picker()
                 end },
               { key = "x", mods = "CTRL|SHIFT", action = function() error("not this one", 0) end },
@@ -2719,7 +2746,7 @@ fn a_key_of_the_machines_file_acts_on_a_row_and_leaves_the_picker_open() {
     }
     let mut ui = Ui::connect(&session);
     let pane = ui.shell();
-    use nterm_session::protocol::{PickerBinding, PaneStep};
+    use nterm_session::protocol::PickerBinding;
     let given: std::collections::BTreeMap<String, String> =
         [("cwd".to_owned(), cwd.clone()), ("word".to_owned(), "given".to_owned())].into_iter().collect();
 
@@ -2735,19 +2762,21 @@ fn a_key_of_the_machines_file_acts_on_a_row_and_leaves_the_picker_open() {
             PickerBinding { key: "x".into(), mods: "CTRL|SHIFT".into(), description: String::new() },
         ]
     );
-    let acted = |ui: &mut Ui| {
-        let told = ui.control(|c| matches!(c, Control::PickerActed { .. } | Control::PickerClosed { .. }));
-        let Control::PickerActed { steps, .. } = told else { panic!("{told:?}") };
-        steps
-    };
+    // What a key's function asks for is the daemon's to do: the UI is sent
+    // a note to show, and nothing of the picker while it goes on.
+    let acted = |ui: &mut Ui| ui.control(|c| matches!(c, Control::Note { .. } | Control::PickerClosed { .. }));
 
     // A key runs its function for the row, and the picker goes on: the
     // same key again, on another row.
     let found = ui.query(picker, 0, "");
     let (alpha, beta) = (found.rows[0].0, found.rows[1].0);
     ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: alpha, key: 0 } });
-    let noted = |value: &str| {
-        [PaneStep::Toast { title: Some("Noted".into()), message: format!("{value} in given"), duration_ms: None }]
+    let noted = |value: &str| Control::Note {
+        pane: Some(pane),
+        title: Some("Noted".into()),
+        message: format!("{value} in given"),
+        duration_ms: None,
+        error: false,
     };
     assert_eq!(acted(&mut ui), noted("a"));
     ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: beta, key: 0 } });
@@ -2757,14 +2786,14 @@ fn a_key_of_the_machines_file_acts_on_a_row_and_leaves_the_picker_open() {
     ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: alpha, key: 9 } });
     ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: alpha, key: 2 } });
     let failed = acted(&mut ui);
-    assert!(matches!(&failed[..], [PaneStep::Toast { message, .. }] if message.contains("not this one")));
+    assert!(matches!(&failed, Control::Note { message, .. } if message.contains("not this one")), "{failed:?}");
     assert_eq!(ui.query(picker, 1, "bet").texts(), ["Beta"]);
-    // One that closes the picker: what it asked for, then that it is over.
+    // One that closes the picker: it is over, and what the function asked
+    // for is done then.
     let found = ui.query(picker, 2, "bet");
     ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: found.rows[0].0, key: 1 } });
-    assert_eq!(acted(&mut ui), [PaneStep::Paste { text: "b".into() }]);
-    let closed = ui.control(|c| matches!(c, Control::PickerActed { .. } | Control::PickerClosed { .. }));
-    assert_eq!(closed, Control::PickerClosed { picker, message: None });
+    assert_eq!(acted(&mut ui), Control::PickerClosed { picker, message: None });
+    ui.until_text("what the key pasted", |text| text.contains("b-pasted"));
 
     // Keys that are not written as keys are: the picker is refused.
     ui.send(Control::PickerAsk { ask: 2, pane, picker: "Bad".into(), params: given });
@@ -2831,10 +2860,9 @@ fn a_picker_of_the_machines_file_that_is_a_function_is_told_what_is_at_the_curso
     // which sees what the function kept.
     let found = ui.query(picker, 0, "line");
     ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
-    let told = ui.control(|c| matches!(c, Control::PickerActed { .. } | Control::PickerClosed { .. }));
-    let Control::PickerActed { steps, .. } = told else { panic!("{told:?}") };
-    let [nterm_session::protocol::PaneStep::SendText { text }] = &steps[..] else { panic!("{steps:?}") };
-    assert!(text.ends_with("rem marker-typed+line"), "{text}");
+    let told = ui.control(|c| matches!(c, Control::Note { .. } | Control::PickerClosed { .. }));
+    assert_eq!(told, Control::PickerClosed { picker, message: None });
+    ui.until_text("what the action typed", |text| text.contains("rem marker-typed+line"));
 
     // One that gives no table, and one that fails, are refused saying why.
     for (ask, name, why) in [(2, "Wrong", "does not return a picker's table"), (3, "Fails", "no such thing")] {
