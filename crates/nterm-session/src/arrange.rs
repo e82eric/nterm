@@ -52,6 +52,56 @@ impl Rect {
     }
 }
 
+/// How a UI's terminal fits cells into the space a pane is drawn in: with
+/// it, whoever knows where a pane is knows how many columns and rows its
+/// shell has. A pane's space is in points, as a `Rect` of a group is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cells {
+    /// Pixels to a point.
+    pub scale: f32,
+    /// The size of a cell, in pixels.
+    pub cell_width: u32,
+    pub cell_height: u32,
+    /// What the terminal keeps clear of cells at its left and right edges
+    /// together, and at its top and bottom, in pixels.
+    pub edge_x: u32,
+    pub edge_y: u32,
+    /// What a pane's frame keeps clear on each side of its terminal, in
+    /// points.
+    pub padding: f32,
+}
+impl Cells {
+    /// The pixels a terminal has when its pane is drawn in `rect`: the
+    /// frame's padding comes off, as much as leaves a point of the pane.
+    pub fn pixels(&self, rect: Rect) -> (u32, u32) {
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        let padding = self.padding.min((width.min(height) - 1.0).max(0.0) / 2.0);
+        let across = |points: f32| ((points - 2.0 * padding) * self.scale).round().max(1.0) as u32;
+        (across(width), across(height))
+    }
+
+    /// The columns and rows of a terminal that many pixels wide and high:
+    /// the whole cells there is room for, and one at the least.
+    pub fn grid(&self, width: u32, height: u32) -> (u16, u16) {
+        let count = |pixels: u32, edge: u32, cell: u32| {
+            (pixels.saturating_sub(edge) / cell.max(1)).clamp(1, u16::MAX as u32) as u16
+        };
+        (count(width, self.edge_x, self.cell_width), count(height, self.edge_y, self.cell_height))
+    }
+
+    /// The columns and rows of the shell of a pane drawn in `rect`.
+    pub fn fit(&self, rect: Rect) -> (u16, u16) {
+        let (width, height) = self.pixels(rect);
+        self.grid(width, height)
+    }
+
+    /// What a terminal keeps clear at two facing edges together when it is
+    /// told nothing else: two points at each, in whole pixels.
+    pub fn usual_edge(scale: f32) -> u32 {
+        2 * (2.0 * 96.0 * scale / 72.0).floor() as u32
+    }
+}
+
 /// Where a group is laid out: the space it has, and the gaps around its
 /// panes and between them. What a motion reaches depends on it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -879,6 +929,31 @@ mod tests {
         group
     }
     const SCREEN: Within = Within { left: 0.0, top: 0.0, width: 1000.0, height: 800.0, outer_gap: 4.0, inner_gap: 4.0 };
+
+    #[test]
+    fn a_pane_has_the_whole_cells_its_terminal_has_room_for() {
+        let cells = Cells { scale: 1.0, cell_width: 9, cell_height: 18, edge_x: 4, edge_y: 4, padding: 0.0 };
+        // 724 pixels less 4 at the edges is 80 cells of 9; a pixel less is 79.
+        assert_eq!(cells.grid(724, 436), (80, 24));
+        assert_eq!(cells.grid(723, 435), (79, 23));
+        // There is always a cell.
+        assert_eq!(cells.grid(3, 0), (1, 1));
+        // A pane's frame takes its padding off each side, and pixels are
+        // whole: 364.4 points less 8 is 356 pixels, 39 cells and 4 over.
+        let framed = Cells { padding: 4.0, ..cells };
+        let rect = Rect { left: 10.0, top: 20.0, right: 374.4, bottom: 220.0 };
+        assert_eq!(framed.pixels(rect), (356, 192));
+        assert_eq!(framed.fit(rect), (39, 10));
+        // One too small for its padding keeps a point.
+        let small = Rect { left: 0.0, top: 0.0, right: 5.0, bottom: 5.0 };
+        assert_eq!(framed.pixels(small), (1, 1));
+        // On a screen with more pixels to a point both are scaled.
+        let dense = Cells { scale: 1.5, cell_width: 14, cell_height: 27, edge_x: Cells::usual_edge(1.5), ..cells };
+        assert_eq!(Cells::usual_edge(1.0), 4);
+        assert_eq!(dense.edge_x, 8);
+        assert_eq!(dense.pixels(rect), (547, 300));
+        assert_eq!(dense.fit(rect), (38, 10));
+    }
 
     #[test]
     fn what_a_user_does_is_done_to_a_group_and_says_whether_it_changed_it() {
