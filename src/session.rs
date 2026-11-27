@@ -2219,6 +2219,14 @@ impl Link {
         true
     }
 
+    /// Whether the connection this link was made on has been lost. Its
+    /// pane's number then means nothing: the connection its place has
+    /// next is another's, to a daemon that may have given the number to
+    /// another shell.
+    pub(crate) fn lost(&self) -> bool {
+        self.daemon.gone.load(Ordering::Acquire)
+    }
+
     /// The daemon's pane: known at once for a shell taken over, and once
     /// the daemon has answered for one this pane started.
     pub(crate) fn pane_id(&self) -> Option<PaneId> {

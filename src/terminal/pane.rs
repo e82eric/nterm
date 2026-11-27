@@ -563,9 +563,12 @@ impl TerminalPane {
         self.session.place()
     }
 
-    /// The session daemon's pane this one shows, once known.
+    /// The session daemon's pane this one shows, once known: what its
+    /// daemon is asked about it by. None once the connection it was made
+    /// on is lost, when nothing can be asked: the number is not one the
+    /// place's next connection knows this pane by.
     pub(super) fn session_pane(&self) -> Option<u32> {
-        self.session.pane_id()
+        self.session.pane_id().filter(|_| !self.session.lost())
     }
 
     /// The command and folder this pane's shell is to start with, and the
