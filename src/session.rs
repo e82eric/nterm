@@ -424,11 +424,18 @@ pub(crate) fn set_session(
 /// Ask a place's daemon to change the layout of one of its sessions. It
 /// says how the session is laid out then: see `layout_changes`. One it
 /// refuses is reported.
-pub(crate) fn change_layout(place: &Place, session: String, change: nterm_session::layout::Change) {
-    if let Some(daemon) = daemon(place) {
-        let request = daemon.next_request.fetch_add(1, Ordering::Relaxed);
-        daemon.control(Control::LayoutChange { request, session, change });
-    }
+pub(crate) fn change_layout(place: &Place, session: String, change: nterm_session::layout::Change) -> Option<u32> {
+    let daemon = daemon(place)?;
+    let request = daemon.next_request.fetch_add(1, Ordering::Relaxed);
+    daemon.control(Control::LayoutChange { request, session, change });
+    Some(request)
+}
+
+/// The requests a place's daemon has refused since this was last asked,
+/// that nothing else waited on: the layout changes among them were not
+/// made.
+pub(crate) fn refusals(place: &Place) -> Vec<u32> {
+    daemon(place).map_or_else(Vec::new, |daemon| std::mem::take(&mut *daemon.refused.lock().unwrap()))
 }
 
 /// A session's layout after its daemon changed it, and how many changes
@@ -437,8 +444,12 @@ pub(crate) struct LayoutNews {
     pub(crate) session: String,
     pub(crate) changes: u64,
     pub(crate) layout: nterm_session::layout::Workspace,
-    /// The change that was asked for, when one was.
+    /// The change that was asked for, when one was, and what `change_layout`
+    /// gave for it.
     pub(crate) change: Option<nterm_session::layout::Change>,
+    pub(crate) request: Option<u32>,
+    /// The pane the change added.
+    pub(crate) added: Option<PaneId>,
 }
 
 /// The layouts a place's daemon has changed since this was last asked, in
@@ -780,6 +791,8 @@ struct Daemon {
     looking: Mutex<HashMap<PaneId, Arc<Link>>>,
     /// The layouts the daemon has changed, until the window takes them.
     layouts: Mutex<Vec<LayoutNews>>,
+    /// The requests the daemon refused that nothing waited on.
+    refused: Mutex<Vec<u32>>,
     /// Links waiting for the daemon to answer a `Spawn` or an `Attach`, by
     /// request.
     starting: Mutex<HashMap<u32, Arc<Link>>>,
@@ -958,6 +971,7 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
             panes: Mutex::default(),
             looking: Mutex::default(),
             layouts: Mutex::default(),
+            refused: Mutex::default(),
             starting: Mutex::default(),
             programs: Mutex::default(),
             snapshots: Mutex::default(),
@@ -1507,8 +1521,9 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     wake_ui();
                 }
             }
-            Frame::Control(Control::LayoutChanged { session, changes, layout, change, .. }) => {
-                daemon.layouts.lock().unwrap().push(LayoutNews { session, changes, layout, change });
+            Frame::Control(Control::LayoutChanged { session, changes, layout, change, request, added }) => {
+                let news = LayoutNews { session, changes, layout, change, request, added };
+                daemon.layouts.lock().unwrap().push(news);
                 wake_ui();
             }
             Frame::Control(Control::Added { request, pane }) => {
@@ -1731,7 +1746,11 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 let failed = request.and_then(|id| daemon.starting.lock().unwrap().remove(&id));
                 match failed {
                     Some(link) => link.refused("The shell could not be shown", &message),
-                    None => report("Session daemon error", &message),
+                    None => {
+                        daemon.refused.lock().unwrap().extend(request);
+                        wake_ui();
+                        report("Session daemon error", &message);
+                    }
                 }
             }
             _ => {}
@@ -1812,9 +1831,10 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
 }
 
 /// What the surface would have run, as the fork describes it.
-struct SpawnSpec {
-    command: String,
-    cwd: Option<String>,
+#[derive(Clone)]
+pub(crate) struct SpawnSpec {
+    pub(crate) command: String,
+    pub(crate) cwd: Option<String>,
 }
 
 /// What a link does once its surface has a size.
@@ -1998,6 +2018,27 @@ impl Link {
             // The daemon says where in the output its terminal changed
             // size, and the copy changes there.
             ordered: !self.looks,
+        }
+    }
+
+    /// What this link is to have the daemon start, and the daemon's pane
+    /// it starts beside, while it has asked for nothing yet.
+    pub(crate) fn asks(&self) -> Option<(SpawnSpec, Option<PaneId>)> {
+        match &self.state.lock().unwrap().phase {
+            Phase::Sizing { want: Want::Spawn(Some(spec)), .. } => Some((spec.clone(), self.beside)),
+            _ => None,
+        }
+    }
+
+    /// The daemon has made pane `pane` for what this link `asks`: that is
+    /// the one to start. False when the link had gone on without it.
+    pub(crate) fn placed(&self, pane: PaneId) -> bool {
+        match &mut self.state.lock().unwrap().phase {
+            Phase::Sizing { want, .. } if matches!(want, Want::Spawn(_)) => {
+                *want = Want::Start(pane);
+                true
+            }
+            _ => false,
         }
     }
 

@@ -1050,6 +1050,7 @@ impl TerminalView {
             };
             w.panes.contains(&from) || w.floats.ids().iter().any(in_float)
         });
+        let owner_id = owner.map(|w| w.id);
         let place = owner.map_or_else(|| self.current_place(), |w| w.place.clone());
         spawn.place = Some(place.clone());
         let spawn = super::pane::beside(self.tiled_ref(from), spawn, &place);
@@ -1064,17 +1065,8 @@ impl TerminalView {
         }
         let pane = self.create_pane(gl, &spawn)?;
         let id = self.add_terminal(pane);
-        let group = match float.and_then(|float| self.floating.get_mut(float)) {
-            Some(float) => &mut float.value,
-            None => {
-                let workspace = self.workspaces.iter_mut().find(|w| w.panes.contains(&from));
-                &mut workspace.expect("the workspace just found").group
-            }
-        };
-        group.panes.push(id);
-        if focus || group.focused.is_none() {
-            group.focus(id);
-        }
+        let workspace = owner_id.expect("the workspace just found");
+        self.place_pane(id, workspace, float, None, focus);
         Ok(id)
     }
     /// Ask the daemon that keeps the workspace of pane `from` for a float
@@ -1188,6 +1180,51 @@ impl TerminalView {
         for change in changes {
             crate::session::change_layout(&owner.place, session.id.clone(), change);
         }
+        true
+    }
+    /// Put pane `id`, which this window has just made and keeps in no
+    /// group, in a group of workspace `workspace`: its float `float`, or
+    /// its tiled panes. After pane `after`, or last, with focus if `focus`
+    /// or nothing in the group has it. When a daemon keeps the workspace
+    /// it is asked to, with the shell the pane is to start, and the pane
+    /// is in the group once it says: see `apply_layout_changes`.
+    pub(super) fn place_pane(&mut self, id: u64, workspace: u64, float: Option<u64>, after: Option<u64>, focus: bool) {
+        if self.ask_for_pane(id, workspace, float, after, focus) {
+            return;
+        }
+        let group = match float.and_then(|float| self.floating.get_mut(float)) {
+            Some(float) => &mut float.value,
+            None => match self.workspaces.iter_mut().find(|w| w.id == workspace) {
+                Some(workspace) => &mut workspace.group,
+                None => return,
+            },
+        };
+        put(group, id, after, focus);
+    }
+    fn ask_for_pane(&mut self, id: u64, workspace: u64, float: Option<u64>, after: Option<u64>, focus: bool) -> bool {
+        // So that the daemon knows the workspace as it is here.
+        self.save_sessions();
+        let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
+        let Some(session) = owner.session.as_ref().filter(|session| !session.sent.is_empty()) else {
+            return false;
+        };
+        let number = |id: u64| self.tiled_ref(id).and_then(|pane| pane.session_pane());
+        let Some((command, cwd, beside)) = self.tiled_ref(id).and_then(|pane| pane.asks()) else { return false };
+        // A float is known to the daemon by any pane of it.
+        let float = match float {
+            None => None,
+            Some(float) => {
+                let first = self.floating.get(float).and_then(|entry| entry.panes.first().copied());
+                let Some(known) = first.and_then(number) else { return false };
+                Some(known)
+            }
+        };
+        let after = after.and_then(number);
+        let change = nterm_session::layout::Change::AddPane { command, cwd, beside, float, after, focus };
+        let Some(request) = crate::session::change_layout(&owner.place, session.id.clone(), change) else {
+            return false;
+        };
+        self.placing.insert(request, id);
         true
     }
     /// Change which of the current workspace's floats shows, or where they
@@ -1642,9 +1679,7 @@ impl TerminalView {
                 let id = self.next_pane;
                 self.next_pane += 1;
                 self.tiled.push((id, pane));
-                let w = self.workspaces.iter_mut().find(|w| w.id == target).unwrap();
-                w.panes.push(id);
-                w.focus(id);
+                self.place_pane(id, target, None, None, true);
                 Ok(json!({"id":id,"workspace":target}))
             }
             Request::MovePane(id, target) => {
@@ -1830,9 +1865,8 @@ impl TerminalView {
                     if self.floats().visible().is_some() {
                         let pane = self.create_pane(gl, &self.beside_active(Default::default()))?;
                         let id = self.add_terminal(pane);
-                        let group = self.active_group_mut();
-                        group.panes.push(id);
-                        group.focus(id);
+                        let float = self.floats().visible();
+                        self.place_pane(id, self.current, float, None, true);
                     } else {
                         self.workspace_request(Request::CreatePane(Default::default()), gl)?;
                     }
@@ -2618,5 +2652,15 @@ mod tests {
             WorkspaceAction::SelectWorkspace(3).label(),
             "Select workspace 3"
         );
+    }
+}
+
+/// Put pane `id` in `group`: after pane `after`, or last, with focus if
+/// `focus` or nothing in the group has it.
+pub(super) fn put(group: &mut workspace::Group, id: u64, after: Option<u64>, focus: bool) {
+    let at = after.and_then(|after| group.panes.iter().position(|pane| *pane == after));
+    group.panes.insert(at.map_or(group.panes.len(), |at| at + 1), id);
+    if focus || group.focused.is_none() {
+        group.focus(id);
     }
 }

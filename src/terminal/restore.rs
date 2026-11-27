@@ -463,6 +463,12 @@ impl TerminalView {
             }
         }
         for place in places {
+            // A pane made here for a change its daemon refused goes.
+            for refused in crate::session::refusals(&place) {
+                if let Some(pane) = self.placing.remove(&refused).and_then(|id| self.take_terminal(id)) {
+                    self.closed_panes.push(pane);
+                }
+            }
             for news in crate::session::layout_changes(&place) {
                 let shown = |w: &workspace::Workspace| {
                     w.place == place && w.session.as_ref().is_some_and(|session| session.id == news.session)
@@ -475,34 +481,71 @@ impl TerminalView {
                     // once this is taken up, whatever it was told last.
                     session.sent.clear();
                 }
-                if let Some(change) = &news.change {
-                    self.arrange_as_told(at, change);
-                }
-                let here: Vec<u32> =
-                    self.tiled.iter().filter_map(|(_, pane)| pane.session_pane()).collect();
-                for float in &news.layout.floats {
-                    if float.all().iter().any(|pane| here.contains(pane)) {
-                        continue;
-                    }
-                    // The daemon adds a float of one pane.
-                    let options = super::pane::SpawnOptions {
-                        start: crate::session::Start::Added(float.pane),
-                        place: Some(place.clone()),
-                        ..Default::default()
-                    };
-                    match self.create_pane(gl, &options) {
-                        Ok(pane) => {
-                            let id = self.add_float(pane);
-                            self.workspaces[at].floats.add(id);
+                use nterm_session::layout::Change;
+                let mine = news.request.and_then(|request| self.placing.remove(&request));
+                match (&news.change, news.added) {
+                    (Some(change @ (Change::AddPane { .. } | Change::AddFloat { .. })), Some(added)) => {
+                        // The pane made here for it, or one made now.
+                        let id = match mine {
+                            Some(id) if self.tiled_ref(id).is_some_and(|pane| pane.placed(added)) => Some(id),
+                            Some(_) => {
+                                // It went before the daemon answered.
+                                crate::session::close_pane(&place, added);
+                                None
+                            }
+                            None => {
+                                let options = super::pane::SpawnOptions {
+                                    start: crate::session::Start::Added(added),
+                                    place: Some(place.clone()),
+                                    ..Default::default()
+                                };
+                                match self.create_pane(gl, &options) {
+                                    Ok(pane) => Some(self.add_terminal(pane)),
+                                    Err(error) => {
+                                        crate::session::close_pane(&place, added);
+                                        self.window_error(format!("A new pane could not be shown: {error}"));
+                                        None
+                                    }
+                                }
+                            }
+                        };
+                        if let Some(id) = id {
+                            self.put_as_told(at, id, change);
                         }
-                        Err(error) => {
-                            crate::session::close_pane(&place, float.pane);
-                            self.window_error(format!("A floating pane could not be shown: {error}"));
-                        }
                     }
+                    (Some(change), _) => self.arrange_as_told(at, change),
+                    (None, _) => {}
                 }
                 self.context.request_repaint();
             }
+        }
+    }
+
+    /// Put pane `id`, which is in no group, where its daemon has put it in
+    /// the workspace at `at`.
+    fn put_as_told(&mut self, at: usize, id: u64, change: &nterm_session::layout::Change) {
+        use nterm_session::layout::Change;
+        let shown: HashMap<u32, u64> =
+            self.tiled.iter().filter_map(|(id, pane)| Some((pane.session_pane()?, *id))).collect();
+        match change {
+            Change::AddFloat { .. } => {
+                let float = self.float_around(id);
+                self.workspaces[at].floats.add(float);
+            }
+            Change::AddPane { float, after, focus, .. } => {
+                let inside = float.and_then(|pane| shown.get(&pane)).copied();
+                let floats = self.workspaces[at].floats.ids().to_vec();
+                let holds = |float: &u64| {
+                    inside.is_some_and(|id| self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id)))
+                };
+                let group = match floats.into_iter().find(holds) {
+                    Some(float) => &mut self.floating.get_mut(float).expect("the float just found").value,
+                    None => &mut self.workspaces[at].group,
+                };
+                let after = after.and_then(|pane| shown.get(&pane)).copied();
+                super::workspace_ui::put(group, id, after, *focus);
+            }
+            _ => {}
         }
     }
 
@@ -518,6 +561,7 @@ impl TerminalView {
             | Change::SetMainRatio { float, .. }
             | Change::SetOrder { float, .. }
             | Change::SetWeights { float, .. } => (*float, None),
+            Change::AddPane { .. } => return,
             Change::ShowFloat { float } => {
                 // The float a pane of it is in.
                 let id = float.and_then(|pane| shown.get(&pane)).copied();

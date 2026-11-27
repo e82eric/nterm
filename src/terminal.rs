@@ -40,6 +40,10 @@ pub(crate) struct TerminalView {
     #[cfg(any(windows, unix))]
     pipe_panes_starting: Vec<Starting>,
     workspaces: Vec<workspace::Workspace>,
+    /// The panes made here that a daemon has been asked to put in a
+    /// workspace, by what `change_layout` gave: they are in no group until
+    /// it says.
+    placing: std::collections::HashMap<u32, u64>,
     current: u64,
     previous: u64,
     next_workspace: u64,
@@ -266,6 +270,7 @@ impl TerminalView {
             closed_panes: Vec::new(),
             #[cfg(any(windows, unix))]
             pipe_panes_starting: Vec::new(),
+            placing: Default::default(),
             workspaces: vec![{
                 let mut w = workspace::Workspace::new(1, 1);
                 w.layout = picker_bindings.default_layout;

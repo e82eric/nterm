@@ -266,47 +266,67 @@ impl Session {
     }
 
     /// Change the layout of session `name` for client `client`, which
-    /// shows it. Returns how many changes the daemon has made to it, and
-    /// the layout after this one.
+    /// shows it. Returns how many changes the daemon has made to it, the
+    /// layout after this one, and the pane the change added.
     fn change_layout(
         &self,
         client: u64,
         name: &str,
         change: nterm_session::layout::Change,
-    ) -> Result<(u64, nterm_session::layout::Workspace), String> {
+    ) -> Result<(u64, nterm_session::layout::Workspace, Option<PaneId>), String> {
         use nterm_session::layout::Change;
         let unknown = || format!("there is no workspace {name:?} here");
         if !self.sessions.lock().unwrap().contains_key(name) {
             return Err(unknown());
         }
+        // A pane's folder, unless it is said: where `beside`'s shell is.
+        let folder = |cwd: Option<String>, beside: Option<PaneId>| {
+            cwd.or_else(|| beside.and_then(|pane| self.folder_of(pane)))
+        };
         // What is asked of the panes, before the sessions are held.
-        let added = match change {
+        let (added, change) = match change {
             Change::AddFloat { command, cwd, beside } => {
                 let like = beside.and_then(|pane| self.pane(pane));
-                let command = command.or_else(|| like.map(|pane| pane.command.clone()));
+                let command = command.clone().or_else(|| like.map(|pane| pane.command.clone()));
                 let command = command.filter(|command| !command.is_empty());
                 let command = command.ok_or("a float needs a command, or a pane whose command it runs")?;
-                let cwd = cwd.or_else(|| beside.and_then(|pane| self.folder_of(pane)));
-                self.add(client, command, cwd)
+                let added = self.add(client, command, folder(cwd.clone(), beside));
+                (Some(added), Change::AddFloat { command: None, cwd, beside })
             }
-            // The rest need nothing but the layout.
-            change => {
-                let mut sessions = self.sessions.lock().unwrap();
-                let saved = sessions.get_mut(name).ok_or_else(unknown)?;
-                saved.layout.apply(&change)?;
-                saved.changes += 1;
-                return Ok((saved.changes, saved.layout.clone()));
+            Change::AddPane { command, cwd, beside, float, after, focus } => {
+                // As `Add`: where the pane beside it is, when that is known.
+                let folder = beside.and_then(|pane| self.folder_of(pane)).or_else(|| cwd.clone());
+                let added = self.add(client, command.clone(), folder);
+                (Some(added), Change::AddPane { command, cwd, beside, float, after, focus })
             }
+            change => (None, change),
         };
         let mut sessions = self.sessions.lock().unwrap();
-        let Some(saved) = sessions.get_mut(name) else {
-            self.waiting.lock().unwrap().remove(&added);
-            return Err(unknown());
+        let made = match (sessions.get_mut(name), added, &change) {
+            (None, ..) => Err(unknown()),
+            (Some(saved), Some(added), Change::AddFloat { .. }) => {
+                saved.layout.add_float(added);
+                Ok(saved)
+            }
+            (Some(saved), Some(added), Change::AddPane { float, after, focus, .. }) => {
+                saved.layout.add_pane(added, *float, *after, *focus).map(|()| saved)
+            }
+            (Some(saved), ..) => saved.layout.apply(&change).map(|()| saved),
         };
-        saved.layout.add_float(added);
-        saved.panes.push(added);
-        saved.changes += 1;
-        Ok((saved.changes, saved.layout.clone()))
+        match made {
+            Ok(saved) => {
+                saved.panes.extend(added);
+                saved.changes += 1;
+                Ok((saved.changes, saved.layout.clone(), added))
+            }
+            Err(error) => {
+                // The pane made for a change that was not.
+                if let Some(added) = added {
+                    self.waiting.lock().unwrap().remove(&added);
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Start the shell of pane `id`, which waited for its size.
@@ -916,13 +936,15 @@ fn converse(
                 session.sessions_changed();
             }
             Control::LayoutChange { request, session: name, change } => {
+                log(format_args!("workspace {name}: client {id} asks for {change:?}"));
                 match session.change_layout(id, &name, change.clone()) {
-                    Ok((changes, layout)) => send(Control::LayoutChanged {
+                    Ok((changes, layout, added)) => send(Control::LayoutChanged {
                         session: name,
                         changes,
                         layout,
                         request: Some(request),
                         change: Some(change),
+                        added,
                     }),
                     Err(message) => fail(Some(request), message),
                 }

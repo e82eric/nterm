@@ -570,6 +570,17 @@ impl TerminalPane {
         self.session.pane_id()
     }
 
+    /// The command and folder this pane's shell is to start with, and the
+    /// daemon's pane it starts beside: see `Link::asks`.
+    pub(super) fn asks(&self) -> Option<(String, Option<String>, Option<u32>)> {
+        self.session.asks().map(|(spec, beside)| (spec.command, spec.cwd, beside))
+    }
+
+    /// The daemon has made pane `pane` for this one: see `Link::placed`.
+    pub(super) fn placed(&self, pane: u32) -> bool {
+        self.session.placed(pane)
+    }
+
     /// The window is closing around this pane: leave its shell running in
     /// the session daemon, for the next nterm to show.
     pub(super) fn keep_shell(&mut self) {

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -394,6 +394,9 @@ pub enum Control {
         request: Option<u32>,
         #[serde(default)]
         change: Option<crate::layout::Change>,
+        /// The pane the change added, which waits to be started.
+        #[serde(default)]
+        added: Option<PaneId>,
     },
     Error {
         #[serde(default)]
@@ -764,7 +767,14 @@ mod tests {
         round_trip(Control::SessionSet { id: "b".into(), panes: vec![1, 2], layout: floated, seen: 0 }.into());
         round_trip(Control::SessionSet { id: "a".into(), panes: vec![1], layout: layout.clone(), seen: 2 }.into());
         round_trip(Control::LayoutChange { request: 3, session: "a".into(), change: change.clone() }.into());
-        let changed = Control::LayoutChanged { session: "a".into(), changes: 3, layout, request: Some(3), change: Some(change) };
+        let changed = Control::LayoutChanged {
+            session: "a".into(),
+            changes: 3,
+            layout,
+            request: Some(3),
+            change: Some(change),
+            added: Some(4),
+        };
         round_trip(changed.into());
         round_trip(
             Control::Start { request: 2, pane: 7, size: Size { cols: 120, rows: 30, cell_width: 9, cell_height: 18 } }

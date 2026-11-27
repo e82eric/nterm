@@ -142,6 +142,24 @@ pub enum Change {
         #[serde(default)]
         beside: Option<PaneId>,
     },
+    /// A new pane in a group: the float `float` is a pane of, or the tiled
+    /// panes. It runs `command`, or the shell of the daemon's machine
+    /// when that is empty, in the folder `beside`'s shell is in when
+    /// that is known, or else in `cwd`. It goes after `after`, or last, and has
+    /// focus in its group if `focus` or nothing there has.
+    AddPane {
+        command: String,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        beside: Option<PaneId>,
+        #[serde(default)]
+        float: Option<PaneId>,
+        #[serde(default)]
+        after: Option<PaneId>,
+        #[serde(default)]
+        focus: bool,
+    },
     /// Focus goes to `pane`, which is in the workspace. One in a float is
     /// what its float is known by from then on, and that float shows.
     Focus { pane: PaneId },
@@ -206,6 +224,41 @@ impl Workspace {
     pub fn add_float(&mut self, pane: PaneId) {
         self.floats.push(Float { pane, panes: vec![pane], ..Float::default() });
         self.visible_float = Some(pane);
+    }
+
+    /// Put new pane `pane` in a group: see `Change::AddPane`.
+    pub fn add_pane(
+        &mut self,
+        pane: PaneId,
+        float: Option<PaneId>,
+        after: Option<PaneId>,
+        focus: bool,
+    ) -> Result<(), String> {
+        let place = |panes: &mut Vec<PaneId>| {
+            let at = after.and_then(|after| panes.iter().position(|pane| *pane == after));
+            panes.insert(at.map_or(panes.len(), |at| at + 1), pane);
+        };
+        match float {
+            None => {
+                place(&mut self.panes);
+                if focus || self.focused.is_none() {
+                    self.focused = Some(pane);
+                }
+            }
+            Some(inside) => {
+                let float = self.float_of(inside)?;
+                float.panes = float.all();
+                place(&mut float.panes);
+                if focus {
+                    let known = float.pane;
+                    float.pane = pane;
+                    if self.visible_float == Some(known) {
+                        self.visible_float = Some(pane);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Give `pane` focus. False when the workspace has no such pane.
@@ -279,7 +332,7 @@ impl Workspace {
                 }
                 self.float_size = *size;
             }
-            Change::AddFloat { .. } => return Err("a float is added with its pane".into()),
+            Change::AddFloat { .. } | Change::AddPane { .. } => return Err("a pane is added with its shell".into()),
             Change::Unknown => return Err("this daemon does not know that change".into()),
         }
         Ok(())
@@ -367,6 +420,29 @@ mod tests {
         assert!(!workspace.focus(9));
         let text = serde_json::to_string(&Change::Focus { pane: 4 }).unwrap();
         assert_eq!(text, r#"{"change":"focus","pane":4}"#);
+    }
+
+    #[test]
+    fn a_new_pane_goes_where_it_is_asked_to_and_has_focus_when_it_should() {
+        let float = Float { pane: 3, panes: vec![2, 3], ..Float::default() };
+        let mut workspace =
+            Workspace { panes: vec![1, 4], focused: Some(1), floats: vec![float], visible_float: Some(3), ..Workspace::default() };
+        assert_eq!(workspace.add_pane(5, None, Some(1), false), Ok(()));
+        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![1, 5, 4], Some(1)));
+        assert_eq!(workspace.add_pane(6, None, None, true), Ok(()));
+        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![1, 5, 4, 6], Some(6)));
+        // In a float, which is known by the pane with focus.
+        assert_eq!(workspace.add_pane(7, Some(2), Some(2), true), Ok(()));
+        assert_eq!((workspace.floats[0].panes.clone(), workspace.floats[0].pane), (vec![2, 7, 3], 7));
+        assert_eq!(workspace.visible_float, Some(7));
+        assert!(workspace.add_pane(8, Some(1), None, true).is_err());
+        // The first pane of a workspace has focus.
+        let mut empty = Workspace::default();
+        assert_eq!(empty.add_pane(1, None, None, false), Ok(()));
+        assert_eq!(empty.focused, Some(1));
+        let change = Change::AddPane { command: "sh".into(), cwd: None, beside: Some(1), float: None, after: Some(1), focus: true };
+        let text = serde_json::to_string(&change).unwrap();
+        assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
     }
 
     #[test]
