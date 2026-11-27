@@ -102,8 +102,7 @@ pub struct PaneInfo {
 }
 
 /// A session and the shells of it that are running. One with no running
-/// shell is forgotten. The shells in no session are given as one more, with
-/// an empty `id` and no layout, last.
+/// shell is forgotten. Every shell is in a session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub id: String,

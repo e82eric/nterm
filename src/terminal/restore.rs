@@ -31,12 +31,11 @@ pub(super) fn new_id() -> String {
 
 /// The shells of a session that can be taken: all of them, when nothing
 /// shows any. A session is taken whole, so one a window shows part of is
-/// not offered. The shells in no session, which the daemon gives under no
-/// name, are not one thing, and those of them that wait are offered.
+/// not offered.
 fn takeable(session: &SessionInfo) -> Vec<&PaneInfo> {
     let waiting: Vec<&PaneInfo> =
         session.panes.iter().filter(|pane| crate::session::waiting(pane)).collect();
-    if session.id.is_empty() || waiting.len() == session.panes.len() {
+    if waiting.len() == session.panes.len() {
         waiting
     } else {
         Vec::new()
@@ -121,7 +120,7 @@ pub(super) fn session_rows(listing: &crate::session::Listing) -> Vec<crate::acti
             .collect();
         let places: Vec<String> = panes.iter().filter_map(|pane| pane.pwd.clone()).collect();
         let (name, running) = called(&titles, &places);
-        let kind = if session.id.is_empty() { "Shells in no session: " } else { "" };
+
         let held = crate::session::Held { place: listing.place.clone(), id: session.id.clone() };
         Some(crate::actions::Entry {
             id: match listing.place.name() {
@@ -132,7 +131,7 @@ pub(super) fn session_rows(listing: &crate::session::Listing) -> Vec<crate::acti
             shortcut: None,
             cells: vec![
                 // A session of another machine says which.
-                at_place(&format!("{kind}{name}"), &listing.place),
+                at_place(&name, &listing.place),
                 "detached".into(),
                 saved.layout.tag().to_owned(),
                 counted(saved.panes.len(), saved.floats.iter().map(|float| float.all().len())),
@@ -267,18 +266,7 @@ impl TerminalView {
         let workspace = self.push_workspace(index, Some(saved.layout));
         workspace.place = held.place.clone();
         let workspace_id = workspace.id;
-        // Shells in no workspace are one from now on: their daemon is
-        // asked to make it of them, laid out as they were found.
-        let session = match id {
-            "" => {
-                let made = new_id();
-                let change = nterm_session::layout::Change::New { layout: saved.clone() };
-                crate::session::change_layout(&held.place, made.clone(), change);
-                made
-            }
-            id => id.to_owned(),
-        };
-        workspace.session = Some(workspace::Session::kept(session, saved.members()));
+        workspace.session = Some(workspace::Session::kept(id.to_owned(), saved.members()));
         // A pane here for each of its shells, in no group yet.
         let mut taken = Vec::new();
         for number in saved.members() {
@@ -797,15 +785,13 @@ mod tests {
             session("b", layout(&[3], &[]), &[pane(3, true, None)]),
             // A window shows one of its shells: it is taken whole or not.
             session("c", layout(&[6, 7], &[]), &[pane(6, true, None), pane(7, false, None)]),
-            // In no session: the one that waits is offered.
-            session("", String::new(), &[pane(5, false, Some("stray")), pane(8, true, None)]),
         ];
         let rows = session_rows(&crate::session::Listing::of(sessions));
         let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-        assert_eq!(ids, ["session.a", "session."]);
+        assert_eq!(ids, ["session.a"]);
         assert_eq!(rows[0].cells[..2], ["build, cmd.exe", "detached"]);
         assert_eq!(rows[0].cells[3..], ["2", ""]);
-        assert_eq!(rows[1].cells[0], "Shells in no session: stray");
+
     }
 
     #[test]

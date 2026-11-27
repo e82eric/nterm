@@ -200,13 +200,13 @@ impl Session {
         let _ = self.sessions_changed.send(());
     }
 
-    /// Every session with the shells of it that are running, and last the
-    /// running shells in none. A session with no running shell is forgotten
-    /// here: nothing could show it again.
+    /// Every session with the shells of it that are running. A session
+    /// with no running shell is forgotten here: nothing could show it
+    /// again. Every shell is in one: it was started as a pane of it.
     fn sessions(&self) -> Vec<SessionInfo> {
         let mut panes: Vec<Arc<Pane>> = self.panes.lock().unwrap().values().cloned().collect();
         panes.sort_by_key(|pane| pane.id);
-        let mut running: BTreeMap<PaneId, PaneInfo> = panes
+        let running: BTreeMap<PaneId, PaneInfo> = panes
             .iter()
             .map(|pane| (pane.id, pane.info()))
             .filter(|(_, info)| info.exited.is_none())
@@ -215,17 +215,13 @@ impl Session {
         let mut listed = Vec::new();
         sessions.retain(|id, saved| {
             let panes: Vec<PaneInfo> =
-                saved.panes.iter().filter_map(|pane| running.remove(pane)).collect();
+                saved.panes.iter().filter_map(|pane| running.get(pane).cloned()).collect();
             let runs = !panes.is_empty();
             if runs {
                 listed.push(SessionInfo { id: id.clone(), panes, layout: Some(saved.layout.clone()) });
             }
             runs
         });
-        if !running.is_empty() {
-            let panes = running.into_values().collect();
-            listed.push(SessionInfo { id: String::new(), panes, layout: None });
-        }
         listed
     }
 
@@ -357,7 +353,7 @@ impl Session {
         if !self.sessions.lock().unwrap().contains_key(name) {
             return Err(unknown());
         }
-        // A pane from another workspace, or from none.
+        // A pane from another workspace.
         if let Change::Take { pane } = change {
             let known = self.pane(pane).is_some();
             let mut sessions = self.sessions.lock().unwrap();
@@ -789,29 +785,19 @@ impl Session {
                 };
                 drop(console);
                 let _ = reader.join();
-                let closing = {
-                    let mut state = pane.state.lock().unwrap();
-                    state.exited = Some(code);
-                    state.closing
-                };
+                pane.state.lock().unwrap().exited = Some(code);
                 log(format_args!(
                     "pane {}: exited with {code}{}",
                     pane.id,
                     if silent { ", after its output had ended" } else { "" }
                 ));
-                // With no UI connected there is nobody to close it, and it
-                // would keep the daemon from ever being idle.
-                if closing || session.clients.lock().unwrap().is_empty() {
-                    session.panes.lock().unwrap().remove(&pane.id);
-                }
                 session.end_channels(|_, channel| channel.pane == pane.id, true);
                 session.pickers.end_where(|of, _| of == Some(pane.id), true);
                 session.broadcast(Control::Exited { pane: pane.id, code });
-                // It goes from its workspace, and with that from here: no
-                // UI has to ask.
-                if session.left(pane.id) {
-                    session.panes.lock().unwrap().remove(&pane.id);
-                }
+                // It goes from its workspace, unless closing it took it
+                // from there already, and from here: no UI has to ask.
+                session.left(pane.id);
+                session.panes.lock().unwrap().remove(&pane.id);
                 session.sessions_changed();
             })
             .map_err(|error| error.to_string())?;

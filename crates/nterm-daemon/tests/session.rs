@@ -1006,8 +1006,8 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     let _ = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
     let refused = ask(&mut ui, 39, Change::Focus { pane: b });
     assert!(matches!(refused, Control::Error { request: Some(39), .. }), "{refused:?}");
-    // A workspace takes a pane that is in none, or in another: that one
-    // is said first as it is left, and a pane it has changes nothing.
+    // A workspace takes a pane that is in another: that one is said
+    // first as it is left, and a pane it has changes nothing.
     let stray = ui.shell();
     let mut ask = |ui: &mut Ui, request: u32, session: &str, change: Change| {
         ui.send(Control::LayoutChange { request, session: session.into(), change });
