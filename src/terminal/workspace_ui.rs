@@ -1159,6 +1159,16 @@ impl TerminalView {
         if self.ask_for_pane(id, workspace, float, after, focus) {
             return;
         }
+        // The first pane of a workspace no daemon has: its daemon is
+        // asked to make the workspace around it. See `save_sessions`.
+        if let Some(owner) = self.workspaces.iter_mut().find(|w| w.id == workspace) {
+            let made = owner.session.as_ref().is_some_and(|session| session.made);
+            if float.is_none() && owner.panes.is_empty() && !made && !owner.awaited() {
+                let session = workspace::Session { id: super::restore::new_id(), starting: Some(id), ..Default::default() };
+                owner.session = Some(session);
+                return;
+            }
+        }
         let group = match float.and_then(|float| self.floating.get_mut(float)) {
             Some(float) => &mut float.value,
             None => match self.workspaces.iter_mut().find(|w| w.id == workspace) {
@@ -1231,6 +1241,21 @@ impl TerminalView {
             }
             None => false,
         }
+    }
+    /// Whether the daemon that keeps the workspace of pane `id` has the
+    /// pane in it, and is there to say so: it then takes out a pane whose
+    /// shell has ended, and the pane goes from here when it says.
+    fn daemon_closes(&self, id: u64) -> bool {
+        let Some(number) = self.tiled_ref(id).and_then(|pane| pane.session_pane()) else { return false };
+        let owner = self.workspaces.iter().find(|w| {
+            let in_float = |float: &u64| {
+                self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id))
+            };
+            w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
+        });
+        let Some(owner) = owner else { return false };
+        let held = owner.session.as_ref().is_some_and(|session| session.made && session.members.contains(&number));
+        held && matches!(crate::session::status(&owner.place), crate::session::Status::Connected)
     }
     /// Close pane `id` here, its daemon having refused to: it keeps the
     /// pane's workspace no more, as when the last shell of it has ended.
@@ -1747,10 +1772,12 @@ impl TerminalView {
                 let pane_id = self.next_pane;
                 self.next_pane += 1;
                 self.tiled.push((pane_id, pane));
+                // Its daemon is asked to make it around the pane, which
+                // is in it when the daemon says: see `save_sessions`.
                 let w = self.push_workspace(index, o.layout);
                 w.place = place;
-                w.panes.push(pane_id);
-                w.focus(pane_id);
+                let id = super::restore::new_id();
+                w.session = Some(workspace::Session { id, starting: Some(pane_id), ..Default::default() });
                 let result = json!(w);
                 self.prune_workspaces();
                 Ok(result)
@@ -2324,6 +2351,8 @@ impl TerminalView {
             .flat_map(|w| w.panes.iter())
             .filter(|id| self.tiled_ref(**id).is_some_and(|p| p.should_close()))
             .copied()
+            // Its daemon takes it out of the workspace, and says so.
+            .filter(|id| !self.daemon_closes(*id))
             .collect();
         for id in exited {
             let _ = self.close_tiled(id);
@@ -2334,6 +2363,7 @@ impl TerminalView {
             .iter()
             .flat_map(|float| float.panes.iter().map(|pane| (float.id, *pane)))
             .filter(|(_, pane)| self.tiled_ref(*pane).is_some_and(|p| p.should_close()))
+            .filter(|(_, pane)| !self.daemon_closes(*pane))
             .collect();
         for (float, pane) in exited {
             self.close_float_pane(float, pane);

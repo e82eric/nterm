@@ -176,6 +176,24 @@ pub enum Change {
     /// name. The panes it holds are the daemon's, and are taken from the
     /// workspaces they were in. From then on only changes change it.
     New { layout: Workspace },
+    /// The workspace is made, with one new pane: there was none of its
+    /// name. The pane runs `command`, in the folder the shell of pane
+    /// `beside` is in when that is known, or else in `cwd`, and waits to
+    /// be started as one `AddPane` adds does. The workspace is arranged
+    /// by `mode`, and called and drawn as said.
+    Make {
+        command: String,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        beside: Option<PaneId>,
+        #[serde(default)]
+        mode: Mode,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        appearance: Option<serde_json::Value>,
+    },
     /// `pane`, a pane of the daemon that is in another workspace or in
     /// none, is this workspace's last tiled pane and has focus. Nothing
     /// changes when the workspace has it.
@@ -469,7 +487,9 @@ impl Workspace {
             Change::Tile { pane } => self.tile(*pane)?,
             Change::SetName { name } => self.name = name.clone(),
             Change::SetAppearance { appearance } => self.appearance = appearance.clone(),
-            Change::New { .. } => return Err("a workspace is made by the daemon that keeps it".into()),
+            Change::New { .. } | Change::Make { .. } => {
+                return Err("a workspace is made by the daemon that keeps it".into());
+            }
             Change::Move { .. } | Change::Take { .. } => {
                 return Err("a pane is moved by the daemon that keeps both workspaces".into());
             }

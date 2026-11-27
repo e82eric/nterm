@@ -186,6 +186,11 @@ pub(crate) struct Session {
     /// The name and the appearance the daemon was last told.
     pub name: Option<String>,
     pub appearance: String,
+    /// The pane this window made to be the workspace's first, while the
+    /// daemon has not said the workspace is there: it is asked to make
+    /// the workspace around that pane's shell, and until it says the
+    /// workspace has no pane.
+    pub starting: Option<u64>,
 }
 impl Session {
     /// One the daemon has, which holds `members`.
@@ -334,16 +339,27 @@ pub(super) fn renumber(workspaces: &mut [Workspace]) {
 /// the floats they owned, which close with them. Keep the final empty
 /// workspace as a teardown sentinel until the host closes the native window;
 /// callbacks in the current frame may still inspect it.
+impl Workspace {
+    /// Whether its daemon has yet to say it is there: see
+    /// `Session::starting`.
+    pub(super) fn awaited(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| session.starting.is_some())
+    }
+    /// Whether it has no tiled pane and none is on its way.
+    pub(super) fn gone(&self) -> bool {
+        self.panes.is_empty() && !self.awaited()
+    }
+}
 #[must_use = "floats of removed workspaces must be closed"]
 pub(super) fn prune_empty(
     workspaces: &mut Vec<Workspace>,
     current: &mut u64,
     previous: &mut u64,
 ) -> Vec<u64> {
-    let sentinel = workspaces.iter().all(|w| w.panes.is_empty());
+    let sentinel = workspaces.iter().all(|w| w.gone());
     let orphaned = workspaces
         .iter()
-        .filter(|w| w.panes.is_empty() && !(sentinel && w.id == *current))
+        .filter(|w| w.gone() && !(sentinel && w.id == *current))
         .flat_map(|w| w.floats.ids().to_vec())
         .collect();
     if sentinel {
@@ -356,7 +372,7 @@ pub(super) fn prune_empty(
         .iter()
         .find(|w| w.id == *current)
         .map_or(1, |w| w.index);
-    workspaces.retain(|w| !w.panes.is_empty());
+    workspaces.retain(|w| !w.gone());
     if !workspaces.iter().any(|w| w.id == *current) {
         *current = workspaces
             .iter()

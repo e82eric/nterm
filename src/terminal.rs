@@ -51,6 +51,9 @@ pub(crate) struct TerminalView {
     /// The panes a daemon has been asked to close, by what `change_layout`
     /// gave: each is asked for once, and goes when the daemon says.
     closing: std::collections::HashMap<u32, u64>,
+    /// The workspaces a daemon has been asked to make around a pane made
+    /// here, by what `change_layout` gave.
+    starts: std::collections::HashMap<u32, u64>,
     /// The panes a daemon would not close, which the window closes: their
     /// workspace is one the daemon keeps no more.
     unclosed: std::collections::HashSet<u64>,
@@ -274,6 +277,9 @@ impl TerminalView {
         floating_padding: Option<crate::config::FloatingPadding>,
     ) -> Self {
         let first = pane.is_some();
+        // A pane whose shell is yet to start is the first of a workspace
+        // its daemon is asked to make; one that runs is in one already.
+        let starting = pane.as_ref().is_some_and(|pane| pane.asks().is_some());
         // A pane moved here brings its place; a window with none starts in
         // the place it was started for.
         let place = pane.as_ref().map_or_else(crate::session::home, |pane| pane.place());
@@ -288,12 +294,16 @@ impl TerminalView {
             placing: Default::default(),
             making: Vec::new(),
             closing: Default::default(),
+            starts: Default::default(),
             unclosed: Default::default(),
             workspaces: vec![{
                 let mut w = workspace::Workspace::new(1, 1);
                 w.layout = picker_bindings.default_layout;
                 w.place = place;
-                if first {
+                if starting {
+                    let id = restore::new_id();
+                    w.session = Some(workspace::Session { id, starting: Some(0), ..Default::default() });
+                } else if first {
                     w.panes.push(0);
                     w.focused = Some(0);
                 }

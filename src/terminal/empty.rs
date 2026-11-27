@@ -33,7 +33,7 @@ impl TerminalView {
     /// Whether the window has a tiled terminal. Floats alone do not keep
     /// a window.
     pub(super) fn has_panes(&self) -> bool {
-        self.workspaces.iter().any(|w| !w.panes.is_empty())
+        self.workspaces.iter().any(|w| !w.gone())
     }
 
     /// What the status bar shows in place of a pane's status.

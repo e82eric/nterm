@@ -742,23 +742,75 @@ fn a_float_the_daemon_adds_waits_to_be_started_and_a_workspace_is_made_once() {
     ui.send(Control::Start { request: 22, pane: added, size: size(80, 24) });
     let started = ui.control(|c| matches!(c, Control::Spawned { .. } | Control::Error { .. }));
     assert!(matches!(started, Control::Spawned { request: 22, .. }), "{started:?}");
-    ui.control(|c| matches!(c, Control::Exited { pane, .. } if *pane == added));
-    assert!(ui.snapshot(added).text().contains("floated"));
+    // Its shell ends, and it goes from the workspace: no UI asked.
+    let gone = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    let Control::LayoutChanged { changes, layout, request, change, .. } = gone else { unreachable!() };
+    assert_eq!((changes, request, change), (2, None, Some(Change::Close { pane: added })));
+    assert_eq!((layout.panes.clone(), layout.floats.len(), layout.visible_float), (vec![a], 0, None));
     let floats = |sessions: &[SessionInfo]| {
         let layout = sessions.iter().find(|session| session.id == "w").and_then(|session| session.layout.clone());
         layout.map(|layout| layout.floats.len())
     };
-    ui.sessions("the float kept", |sessions| floats(sessions) == Some(1));
+    ui.sessions("the float gone", |sessions| floats(sessions) == Some(0));
 
     // With no command the float runs what the pane beside it runs.
     ui.send(Control::LayoutChange { request: 23, session: "w".into(), change: float(None) });
     let changed = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
     let Control::LayoutChanged { changes, layout, .. } = changed else { unreachable!() };
-    assert_eq!(changes, 2);
-    ui.send(Control::Start { request: 24, pane: layout.floats[1].pane, size: size(80, 24) });
+    assert_eq!(changes, 3);
+    ui.send(Control::Start { request: 24, pane: layout.floats[0].pane, size: size(80, 24) });
     let started = ui.control(|c| matches!(c, Control::Spawned { .. } | Control::Error { .. }));
     let Control::Spawned { info, .. } = started else { panic!("{started:?}") };
     assert_eq!(info.command, SHELL);
+    ui.shutdown();
+}
+
+#[test]
+fn a_workspace_is_made_around_a_new_pane_and_one_with_no_shell_goes_with_it() {
+    use nterm_session::layout::{Change, Mode};
+    let session = session("make");
+    let mut ui = Ui::connect(&session);
+    let make = |command: &str| Change::Make {
+        command: command.into(),
+        cwd: None,
+        beside: None,
+        mode: Mode::Grid,
+        name: Some("called".into()),
+        appearance: None,
+    };
+    let changed = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. });
+    ui.send(Control::LayoutChange { request: 1, session: "w".into(), change: make(SHELL) });
+    let Control::LayoutChanged { session: of, changes, layout, request, added, .. } = ui.control(changed) else { panic!() };
+    let first = added.expect("the pane the workspace is made around");
+    assert_eq!((of.as_str(), changes, request), ("w", 0, Some(1)));
+    assert_eq!((layout.panes.clone(), layout.focused, layout.layout), (vec![first], Some(first), Mode::Grid));
+    assert_eq!(layout.name.as_deref(), Some("called"));
+    // There is one of a name.
+    ui.send(Control::LayoutChange { request: 2, session: "w".into(), change: make(SHELL) });
+    let refused = ui.control(changed);
+    assert!(matches!(refused, Control::Error { request: Some(2), .. }), "{refused:?}");
+    // It is kept while its pane waits, and listed once a shell of it runs.
+    ui.send(Control::Start { request: 3, pane: first, size: size(80, 24) });
+    let started = ui.control(|c| matches!(c, Control::Spawned { .. } | Control::Error { .. }));
+    assert!(matches!(started, Control::Spawned { request: 3, .. }), "{started:?}");
+    ui.sessions("the workspace listed", |sessions| sessions.iter().any(|session| session.id == "w"));
+
+    // A workspace whose only shell ends, or cannot be started, goes.
+    let says = os!("cmd.exe /d /q /c echo gone", "echo gone");
+    for (request, name, command) in [(4, "ends", says), (6, "never", "no-such-program-here")] {
+        ui.send(Control::LayoutChange { request, session: name.into(), change: make(command) });
+        let Control::LayoutChanged { added, .. } = ui.control(changed) else { panic!() };
+        let pane = added.expect("its pane");
+        ui.send(Control::Start { request: request + 1, pane, size: size(80, 24) });
+        let gone = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+        let Control::LayoutChanged { session: of, layout, request, change, .. } = gone else { unreachable!() };
+        assert_eq!((of.as_str(), request, change), (name, None, Some(Change::Close { pane })));
+        assert!(layout.panes.is_empty(), "{layout:?}");
+        // No workspace of the name is left to change.
+        ui.send(Control::LayoutChange { request: 9, session: name.into(), change: Change::Focus { pane } });
+        let refused = ui.control(changed);
+        assert!(matches!(refused, Control::Error { request: Some(9), .. }), "{refused:?}");
+    }
     ui.shutdown();
 }
 

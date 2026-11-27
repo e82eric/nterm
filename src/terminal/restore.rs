@@ -471,6 +471,14 @@ impl TerminalView {
                 if let Some(pane) = self.placing.remove(&refused).and_then(|id| self.take_terminal(id)) {
                     self.closed_panes.push(pane);
                 }
+                // A workspace that was to be made around it goes too.
+                if let Some(id) = self.starts.remove(&refused) {
+                    if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) {
+                        workspace.session = None;
+                    }
+                    self.prune_workspaces();
+                    self.window_error("A workspace could not be made.".to_owned());
+                }
             }
             // A pane its daemon would not close is closed here.
             let closing: Vec<u32> = self.closing.keys().copied().collect();
@@ -501,6 +509,7 @@ impl TerminalView {
                 // The pane made here for the one the change added shows it.
                 if let Some(request) = news.request {
                     self.closing.remove(&request);
+                    self.starts.remove(&request);
                 }
                 let mine = news.request.and_then(|request| self.placing.remove(&request));
                 if let (Some(id), Some(added)) = (mine, news.added) {
@@ -510,6 +519,7 @@ impl TerminalView {
                 }
                 self.follow(at, &news.layout, news.added, gl);
                 if let Some(session) = &mut self.workspaces[at].session {
+                    session.starting = None;
                     session.members = news.layout.members();
                     let members = &session.members;
                     session.asked.retain(|pane| !members.contains(pane));
@@ -668,6 +678,42 @@ impl TerminalView {
     pub(super) fn save_sessions(&mut self) {
         use nterm_session::layout::Change;
         for at in 0..self.workspaces.len() {
+            // One that waits for its first pane: its daemon is asked, once,
+            // to make it around the shell that pane is to start.
+            let waits = self.workspaces[at].session.as_ref().filter(|session| !session.made);
+            if let Some(pane) = waits.and_then(|session| session.starting) {
+                let asks = self.tiled_ref(pane).map(|pane| pane.asks());
+                let workspace = &mut self.workspaces[at];
+                let Some(Some((command, cwd, beside))) = asks else {
+                    // The pane has gone, or has started by itself: the
+                    // workspace is as the window has it.
+                    workspace.session = None;
+                    if asks.is_some() {
+                        workspace.panes.push(pane);
+                        workspace.focus(pane);
+                    }
+                    continue;
+                };
+                let appearance = workspace.appearance.as_ref().and_then(|appearance| serde_json::to_value(appearance).ok());
+                let change = Change::Make {
+                    command,
+                    cwd,
+                    beside,
+                    mode: workspace.layout,
+                    name: workspace.name.clone(),
+                    appearance: appearance.clone(),
+                };
+                let session = workspace.session.as_mut().expect("the session that waits");
+                // Not connected yet: asked again when it is.
+                if let Some(request) = crate::session::change_layout(&workspace.place, session.id.clone(), change) {
+                    session.made = true;
+                    session.name = workspace.name.clone();
+                    session.appearance = appearance.as_ref().map(ToString::to_string).unwrap_or_default();
+                    self.placing.insert(request, pane);
+                    self.starts.insert(request, workspace.id);
+                }
+                continue;
+            }
             // `None` while the daemon has numbered none of its panes.
             let Some(saved) = self.describe(&self.workspaces[at]) else { continue };
             let place = self.workspaces[at].place.clone();

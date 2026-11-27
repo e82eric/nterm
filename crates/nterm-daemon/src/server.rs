@@ -217,16 +217,19 @@ impl Session {
             .map(|pane| (pane.id, pane.info()))
             .filter(|(_, info)| info.exited.is_none())
             .collect();
+        // A pane that waits to be started keeps its session, which is not
+        // listed until a shell of it runs.
+        let waiting: Vec<PaneId> = self.waiting.lock().unwrap().keys().copied().collect();
         let mut sessions = self.sessions.lock().unwrap();
         let mut listed = Vec::new();
         sessions.retain(|id, saved| {
             let panes: Vec<PaneInfo> =
                 saved.panes.iter().filter_map(|pane| running.remove(pane)).collect();
-            let kept = !panes.is_empty();
-            if kept {
+            let runs = !panes.is_empty();
+            if runs {
                 listed.push(SessionInfo { id: id.clone(), panes, layout: Some(saved.layout.clone()) });
             }
-            kept
+            runs || saved.panes.iter().any(|pane| waiting.contains(pane))
         });
         if !running.is_empty() {
             let panes = running.into_values().collect();
@@ -313,6 +316,30 @@ impl Session {
             self.sessions_changed();
             changed.push((name.to_string(), 0, layout, None));
             return Ok(changed);
+        }
+        // A workspace is made around one new pane.
+        if let Change::Make { command, cwd, beside, mode, name: called, appearance } = change {
+            if name.is_empty() {
+                return Err("a workspace needs a name".into());
+            }
+            if self.sessions.lock().unwrap().contains_key(name) {
+                return Err(format!("there is a workspace {name:?} here already"));
+            }
+            // As `AddPane`: where the pane beside it is, when that is known.
+            let folder = beside.and_then(|pane| self.folder_of(pane)).or(cwd);
+            let added = self.add(client, command, folder);
+            let layout = nterm_session::layout::Workspace {
+                panes: vec![added],
+                focused: Some(added),
+                layout: mode,
+                name: called,
+                appearance,
+                ..Default::default()
+            };
+            let saved = Saved { panes: vec![added], layout: layout.clone(), changes: 0 };
+            self.sessions.lock().unwrap().insert(name.to_string(), saved);
+            self.sessions_changed();
+            return Ok(vec![(name.to_string(), 0, layout, Some(added))]);
         }
         if !self.sessions.lock().unwrap().contains_key(name) {
             return Err(unknown());
@@ -458,6 +485,37 @@ impl Session {
             let told = Control::LayoutChanged { session, changes, layout, request: None, change: Some(change.clone()), added };
             let _ = outbox.send(Frame::Control(told).encode());
         }
+        true
+    }
+
+    /// Pane `pane` has no shell any more, and nobody asked for it to be
+    /// closed: its shell ended, or could not be started. It goes from the
+    /// workspace it is in, and every UI is told how the workspace is then.
+    /// False when it is in none.
+    fn left(&self, pane: PaneId) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        let held = |(_, saved): &(&String, &Saved)| saved.panes.contains(&pane);
+        let Some(name) = sessions.iter().find(held).map(|(name, _)| name.clone()) else { return false };
+        let saved = sessions.get_mut(&name).expect("the session just found");
+        saved.layout.remove(pane);
+        saved.panes.retain(|held| *held != pane);
+        saved.changes += 1;
+        let told = Control::LayoutChanged {
+            session: name.clone(),
+            changes: saved.changes,
+            layout: saved.layout.clone(),
+            request: None,
+            change: Some(nterm_session::layout::Change::Close { pane }),
+            added: None,
+        };
+        // A workspace with no pane left is not kept.
+        if saved.panes.is_empty() {
+            sessions.remove(&name);
+        }
+        drop(sessions);
+        log(format_args!("workspace {name}: pane {pane} has gone from it"));
+        self.broadcast(told);
+        self.sessions_changed();
         true
     }
 
@@ -646,6 +704,11 @@ impl Session {
                 session.end_channels(|_, channel| channel.pane == pane.id, true);
                 session.pickers.end_where(|of, _| of == Some(pane.id), true);
                 session.broadcast(Control::Exited { pane: pane.id, code });
+                // It goes from its workspace, and with that from here: no
+                // UI has to ask.
+                if session.left(pane.id) {
+                    session.panes.lock().unwrap().remove(&pane.id);
+                }
                 session.sessions_changed();
             })
             .map_err(|error| error.to_string())?;
@@ -1042,7 +1105,11 @@ fn converse(
                 drop(waiting);
                 match session.start(pane, command, cwd, size) {
                     Ok(pane) => send(Control::Spawned { request, info: pane.info() }),
-                    Err(message) => fail(Some(request), message),
+                    Err(message) => {
+                        fail(Some(request), message);
+                        // A pane with no shell is none of its workspace's.
+                        session.left(pane);
+                    }
                 }
             }
             Control::Attach { request, pane: pane_id, size } => {
