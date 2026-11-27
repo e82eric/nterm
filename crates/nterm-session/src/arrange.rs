@@ -73,11 +73,14 @@ pub struct Cells {
 impl Cells {
     /// The pixels a terminal has when its pane is drawn in `rect`: the
     /// frame's padding comes off, as much as leaves a point of the pane.
+    /// It is worked out as the window that draws the pane works it out,
+    /// step for step, so that the two never differ by a pixel: each edge
+    /// is moved in by the padding, and what is between them is scaled.
     pub fn pixels(&self, rect: Rect) -> (u32, u32) {
         let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
         let padding = self.padding.min((width.min(height) - 1.0).max(0.0) / 2.0);
-        let across = |points: f32| ((points - 2.0 * padding) * self.scale).round().max(1.0) as u32;
-        (across(width), across(height))
+        let across = |from: f32, to: f32| (((to - padding) - (from + padding)) * self.scale).round().max(1.0) as u32;
+        (across(rect.left, rect.right), across(rect.top, rect.bottom))
     }
 
     /// The columns and rows of a terminal that many pixels wide and high:

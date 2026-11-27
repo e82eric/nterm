@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 30;
+pub const PROTOCOL_VERSION: u32 = 31;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -206,8 +206,7 @@ pub enum Control {
     /// Send the pane's screen once, as it is. The pane is not resized, its
     /// output does not follow, and the asker does not count as showing it.
     Peek { pane: PaneId },
-    /// The daemon resizes and sends the pane's screen again.
-    Resize { pane: PaneId, size: Size },
+
     /// Ask for the whole terminal, history included.
     Snapshot { request: u32, pane: PaneId },
     /// End the shell if it is running and forget the pane.
@@ -328,7 +327,10 @@ pub enum Control {
     /// fit cells. Said before anything is asked that adds a pane to the
     /// session, and again when it changes: the daemon starts a pane's
     /// shell as it adds the pane, at the size the pane has there, and
-    /// adds none to a session it has not been told this of.
+    /// adds none to a session it has not been told this of. It is the
+    /// daemon that resizes a pane: when this changes, or the session's
+    /// layout does, each pane of the session is given the size it has
+    /// then, and the UI that shows it is told with `Frame::Resized`.
     Space { session: String, space: crate::layout::Space },
     Error {
         #[serde(default)]

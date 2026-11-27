@@ -1864,11 +1864,10 @@ enum Phase {
     /// last layout, to tell when it has settled.
     Sizing { want: Want, grid: Option<(u16, u16)> },
 
-    /// The daemon has been asked to attach this link to `pane`, at the size
-    /// `sent`.
-    Attaching { pane: PaneId, sent: Size },
+    /// The daemon has been asked to attach this link to `pane`.
+    Attaching { pane: PaneId },
     /// `pane` is this link's: its output comes here and input goes to it.
-    Attached { pane: PaneId, sent: Size },
+    Attached { pane: PaneId },
     /// This link only looks at `pane`, whose screen it has asked for. It
     /// is not attached: nothing follows the screen, and nothing is sent.
     Looking { pane: PaneId },
@@ -2117,7 +2116,7 @@ impl Link {
     fn ask_attach(self: &Arc<Self>, mut state: std::sync::MutexGuard<'_, State>, info: &PaneInfo) {
         let pane = info.pane;
         let size = state.size.unwrap_or(info.size);
-        state.phase = Phase::Attaching { pane, sent: size };
+        state.phase = Phase::Attaching { pane };
         drop(state);
         // What the shell told the terminal before this UI was there.
         let wake = self.wake as *mut c_void;
@@ -2140,11 +2139,11 @@ impl Link {
     /// The daemon has attached this link to its pane: the shell is ours.
     fn attached(&self) {
         let mut state = self.state.lock().unwrap();
-        let Phase::Attaching { pane, sent } = state.phase else {
+        let Phase::Attaching { pane } = state.phase else {
             // Closed meanwhile; `detach` has dealt with the pane.
             return;
         };
-        state.phase = Phase::Attached { pane, sent };
+        state.phase = Phase::Attached { pane };
         let queued = std::mem::take(&mut state.queued_input);
         drop(state);
         if !queued.is_empty() {
@@ -2355,9 +2354,11 @@ extern "C" fn on_write(userdata: *mut c_void, bytes: *const u8, len: usize) {
 }
 
 /// The surface has a new size. Its terminal keeps the old one until the
-/// daemon says where in the output the size changed.
+/// daemon says where in the output the size changed: the daemon knows
+/// where the window shows the pane's workspace (see `show_space`), and
+/// resizes the shell itself. Nothing is asked of it here.
 extern "C" fn on_resize(userdata: *mut c_void, cols: u16, rows: u16, width: u32, height: u32) {
-    crate::native_error::ffi_boundary("send a resize to the session daemon", || {
+    crate::native_error::ffi_boundary("note the size of a terminal", || {
         if cols == 0 || rows == 0 {
             return;
         }
@@ -2374,17 +2375,6 @@ extern "C" fn on_resize(userdata: *mut c_void, cols: u16, rows: u16, width: u32,
             return;
         }
         state.size = Some(size);
-        let (Phase::Attaching { pane, sent } | Phase::Attached { pane, sent }) = &mut state.phase
-        else {
-            return;
-        };
-        if (sent.cols, sent.rows) == (size.cols, size.rows) {
-            return;
-        }
-        *sent = size;
-        let pane = *pane;
-        drop(state);
-        link.daemon.control(Control::Resize { pane, size });
     });
 }
 

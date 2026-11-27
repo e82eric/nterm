@@ -253,6 +253,31 @@ impl Session {
         space.ok_or_else(|| format!("no window has said where workspace {name:?} is shown, so a pane of it has no size"))
     }
 
+    /// Give each pane of session `name` the size it has where the UI that
+    /// shows the session shows it, as the session is laid out now: after
+    /// its layout has changed, or where it is shown has. The UI that shows
+    /// a pane is told where in the pane's output its size changed.
+    fn fit(&self, name: &str) {
+        let Some((_, space)) = self.spaces.lock().unwrap().get(name).copied() else { return };
+        let layout = self.sessions.lock().unwrap().get(name).map(|saved| saved.layout.clone());
+        let Some(layout) = layout else { return };
+        for number in layout.members() {
+            let (Some(pane), Some((cols, rows))) = (self.pane(number), layout.grid_of(number, &space)) else { continue };
+            let size = Size { cols, rows, cell_width: space.cells.cell_width, cell_height: space.cells.cell_height };
+            let mut state = pane.state.lock().unwrap();
+            let was = (state.size.cols, state.size.rows);
+            state.resize(&pane, size);
+            // Between the output before the resize and the output after,
+            // so the UI resizes its copy at the same point and the copy
+            // stays the same as this.
+            let now = (state.size.cols, state.size.rows);
+            if now != was {
+                log(format_args!("pane {number}: resized to {}x{}, was {}x{}", now.0, now.1, was.0, was.1));
+                state.send(Frame::Resized { pane: number, cols: now.0, rows: now.1 }.encode());
+            }
+        }
+    }
+
     /// Start the shell of pane `pane`, which is new in `layout`, at the
     /// size the pane has where that layout is shown in `space`. The number
     /// of one whose shell does not start is not used again.
@@ -584,8 +609,16 @@ impl Session {
         };
         let Some(outbox) = self.clients.lock().unwrap().get(&client).cloned() else { return true };
         for (session, changes, layout, added) in changed {
-            let told = Control::LayoutChanged { session, changes, layout, request: None, change: Some(change.clone()), added };
+            let told = Control::LayoutChanged {
+                session: session.clone(),
+                changes,
+                layout,
+                request: None,
+                change: Some(change.clone()),
+                added,
+            };
             let _ = outbox.send(Frame::Control(told).encode());
+            self.fit(&session);
         }
         true
     }
@@ -617,6 +650,7 @@ impl Session {
         drop(sessions);
         log(format_args!("workspace {name}: pane {pane} has gone from it"));
         self.broadcast(told);
+        self.fit(&name);
         self.sessions_changed();
         true
     }
@@ -1232,13 +1266,15 @@ fn converse(
                     Ok(changed) => {
                         for (name, changes, layout, added) in changed {
                             send(Control::LayoutChanged {
-                                session: name,
+                                session: name.clone(),
                                 changes,
                                 layout,
                                 request: Some(request),
                                 change: Some(change.clone()),
                                 added,
                             });
+                            // Its panes are the size they have now.
+                            session.fit(&name);
                         }
                     }
                     Err(message) => {
@@ -1249,32 +1285,14 @@ fn converse(
             }
             Control::Space { session: name, space } => {
                 // Numbers no terminal could have are not gone by.
-                let mut spaces = session.spaces.lock().unwrap();
                 if space.sound() {
-                    spaces.insert(name, (id, space));
+                    session.spaces.lock().unwrap().insert(name.clone(), (id, space));
+                    // Its panes are the size they have there.
+                    session.fit(&name);
                 } else {
                     log(format_args!("workspace {name}: client {id} says it is shown in {space:?}, which is not gone by"));
-                    spaces.remove(&name);
+                    session.spaces.lock().unwrap().remove(&name);
                 }
-            }
-            Control::Resize { pane: pane_id, size } => {
-                let Some(pane) = session.pane(pane_id) else {
-                    missing(None, pane_id);
-                    continue;
-                };
-                let mut state = pane.state.lock().unwrap();
-                if (size.cols, size.rows) != (state.size.cols, state.size.rows) {
-                    log(format_args!(
-                        "pane {pane_id}: resized to {}x{}, was {}x{}",
-                        size.cols, size.rows, state.size.cols, state.size.rows
-                    ));
-                }
-                state.resize(&pane, size);
-                // Between the output before the resize and the output after,
-                // so the UI resizes its copy at the same point and the copy
-                // stays the same as this.
-                let (cols, rows) = (state.size.cols, state.size.rows);
-                state.send(Frame::Resized { pane: pane_id, cols, rows }.encode());
             }
             Control::Snapshot { request, pane: pane_id } => {
                 let Some(pane) = session.pane(pane_id) else {

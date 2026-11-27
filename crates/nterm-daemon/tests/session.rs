@@ -177,6 +177,8 @@ struct Ui {
     mirror: Option<Terminal>,
     /// The sessions as the daemon last gave them.
     sessions: Option<Vec<SessionInfo>>,
+    /// The workspace `started` had each pane made in.
+    own: std::collections::HashMap<PaneId, String>,
 }
 
 impl Ui {
@@ -212,6 +214,7 @@ impl Ui {
             welcome: Control::Unknown,
             mirror: None,
             sessions: None,
+            own: Default::default(),
         };
         ui.send(Control::Hello {
             protocol: PROTOCOL_VERSION,
@@ -370,15 +373,25 @@ impl Ui {
             name: None,
             appearance: None,
         };
-        self.send(Control::LayoutChange { request, session: name, change });
+        self.send(Control::LayoutChange { request, session: name.clone(), change });
         let answer = self.control(|c| match c {
             Control::LayoutChanged { request: r, .. } | Control::Error { request: r, .. } => *r == Some(request),
             _ => false,
         });
         match answer {
-            Control::LayoutChanged { added: Some(info), .. } => Ok(info),
+            Control::LayoutChanged { added: Some(info), .. } => {
+                self.own.insert(info.pane, name);
+                Ok(info)
+            }
             other => Err(other),
         }
+    }
+
+    /// Have pane `pane`, which `started` started, be `size`, as a UI does:
+    /// it says its workspace is shown where one pane has that size.
+    fn resize(&mut self, pane: PaneId, size: Size) {
+        let session = self.own[&pane].clone();
+        self.send(Control::Space { session, space: space(size) });
     }
 
     fn spawn(&mut self, command: &str, size: Size) -> PaneInfo {
@@ -483,7 +496,7 @@ fn lifecycle(session: &str) {
 
     // Resize: the daemon says where in the output its terminal changed
     // size, and the shell sees the new width.
-    ui.send(Control::Resize { pane: pane.pane, size: size(100, 30) });
+    ui.resize(pane.pane, size(100, 30));
     ui.frame(|frame| matches!(frame, Frame::Resized { .. }));
     assert_eq!(ui.mirror.as_mut().unwrap().grid(), (100, 30));
     ui.input(pane.pane, os!("mode con\r", "stty size\r"));
@@ -910,6 +923,17 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     let info = added.expect("the pane as it runs");
     assert_eq!(Some((info.size.cols, info.size.rows)), layout.grid_of(info.pane, &space));
     assert_eq!((info.size.cols, info.size.rows), (49, 30));
+    // The first has less room, and the daemon makes it the size it has
+    // now: the UI that shows it is told, and asked nothing.
+    let resized = ui.frame(|frame| matches!(frame, Frame::Resized { .. }));
+    assert!(matches!(resized, Frame::Resized { pane, cols: 49, rows: 30 } if pane == first), "{resized:?}");
+    // And so when the UI shows the workspace somewhere else.
+    let narrower = Space { bounds: Rect { right: 804.0, ..space.bounds }, ..space };
+    ui.send(Control::Space { session: "w".into(), space: narrower });
+    let resized = ui.frame(|frame| matches!(frame, Frame::Resized { .. }));
+    assert!(matches!(resized, Frame::Resized { pane, cols: 39, rows: 30 } if pane == first), "{resized:?}");
+    ui.send(Control::Space { session: "w".into(), space });
+    ui.frame(|frame| matches!(frame, Frame::Resized { pane, cols: 49, .. } if *pane == first));
     // And a float is the size of the space a float has.
     let float = Change::AddFloat { command: None, cwd: None, beside: Some(first) };
     ui.send(Control::LayoutChange { request: 5, session: "w".into(), change: float });
@@ -1558,7 +1582,7 @@ fn ordered_resizes(name: &str) {
         (80, 24),
     ];
     for (at, (cols, rows)) in steps.into_iter().enumerate() {
-        ui.send(Control::Resize { pane: pane.pane, size: size(cols, rows) });
+        ui.resize(pane.pane, size(cols, rows));
         ui.frame(|frame| matches!(frame, Frame::Resized { .. }));
         if let Some(what) = ui.differs_from_daemon(pane.pane) {
             failures.push(format!("step {at} to {cols}x{rows}, at once: {what}"));
@@ -1572,7 +1596,7 @@ fn ordered_resizes(name: &str) {
     }
     // Several sizes with no time between them, as a dragged edge sends.
     for cols in (60..=120).step_by(3) {
-        ui.send(Control::Resize { pane: pane.pane, size: size(cols, 30) });
+        ui.resize(pane.pane, size(cols, 30));
     }
     ui.input(pane.pane, "echo dragged\r");
     ui.until_text("the echo after the drag", |text| text.contains("\ndragged"));
