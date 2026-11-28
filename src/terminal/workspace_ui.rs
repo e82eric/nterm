@@ -1,5 +1,5 @@
 use super::{
-    PaneRef, TerminalView, floating, pane_resize,
+    TerminalView, floating, pane_resize,
     resize_keys::{self, KeyOverlay},
     workspace::{self, Layout, Request, Workspace},
 };
@@ -91,17 +91,11 @@ pub(crate) enum WorkspaceAction {
     /// End every shell in the workspace.
     EndWorkspace,
     WorkspacePicker,
-    /// Moves the focused pane, or the visible float, into a new workspace.
-    MovePaneToNewWorkspace,
-    /// Moves the focused pane, or the visible float, into a new window.
-    MovePaneToNewWindow,
     NextWorkspace,
     PreviousWorkspace,
     LastWorkspace,
     /// The 1-based workspace index shown in the bar.
     SelectWorkspace(usize),
-    /// Moves the focused pane to the 1-based workspace index.
-    MoveToWorkspace(usize),
     CreatePane,
     /// Closes the visible float, or else the focused tiled pane.
     ClosePane,
@@ -151,8 +145,6 @@ impl WorkspaceAction {
         Self::DetachWorkspace,
         Self::EndWorkspace,
         Self::WorkspacePicker,
-        Self::MovePaneToNewWorkspace,
-        Self::MovePaneToNewWindow,
         Self::NextWorkspace,
         Self::PreviousWorkspace,
         Self::LastWorkspace,
@@ -189,8 +181,8 @@ impl WorkspaceAction {
         Self::ResizeFarUp,
         Self::ResizeFarDown,
     ];
-    /// Parses a config name, including `SelectWorkspace:N` and
-    /// `MoveToWorkspace:N` with N >= 1, and the old `SetHorizontalDeck` name.
+    /// Parses a config name, including `SelectWorkspace:N` with N >= 1,
+    /// and the old `SetHorizontalDeck` name.
     pub(crate) fn parse(name: &str) -> Option<Self> {
         if name == "SetHorizontalDeck" {
             return Some(Self::SetHorizontalGrid);
@@ -204,9 +196,7 @@ impl WorkspaceAction {
                 .ok()
                 .filter(|n| *n > 0)
         };
-        index("SelectWorkspace:")
-            .map(Self::SelectWorkspace)
-            .or_else(|| index("MoveToWorkspace:").map(Self::MoveToWorkspace))
+        index("SelectWorkspace:").map(Self::SelectWorkspace)
     }
     /// The config name. Spelled out rather than derived from the variant so
     /// renaming a variant cannot silently break existing configs.
@@ -214,15 +204,12 @@ impl WorkspaceAction {
         use WorkspaceAction::*;
         match self {
             SelectWorkspace(index) => format!("SelectWorkspace:{index}").into(),
-            MoveToWorkspace(index) => format!("MoveToWorkspace:{index}").into(),
             CreateWorkspace => "CreateWorkspace".into(),
             RemoveWorkspace => "RemoveWorkspace".into(),
             RenameWorkspace => "RenameWorkspace".into(),
             DetachWorkspace => "DetachWorkspace".into(),
             EndWorkspace => "EndWorkspace".into(),
             WorkspacePicker => "WorkspacePicker".into(),
-            MovePaneToNewWorkspace => "MovePaneToNewWorkspace".into(),
-            MovePaneToNewWindow => "MovePaneToNewWindow".into(),
             NextWorkspace => "NextWorkspace".into(),
             PreviousWorkspace => "PreviousWorkspace".into(),
             LastWorkspace => "LastWorkspace".into(),
@@ -338,13 +325,10 @@ impl WorkspaceAction {
             | DetachWorkspace
             | EndWorkspace
             | WorkspacePicker
-            | MovePaneToNewWorkspace
-            | MovePaneToNewWindow
             | NextWorkspace
             | PreviousWorkspace
             | LastWorkspace
             | SelectWorkspace(_)
-            | MoveToWorkspace(_)
             | CreatePane
             | ClosePane
             | MoveToMain
@@ -417,7 +401,6 @@ pub(crate) fn default_bindings() -> Vec<crate::picker::config::KeyBinding> {
     for index in 1..=10 {
         let key = (index % 10).to_string();
         add(&key, false, SelectWorkspace(index));
-        add(&key, true, MoveToWorkspace(index));
     }
     keys
 }
@@ -559,7 +542,6 @@ fn remote_state(status: &crate::session::Status) -> (String, String) {
 }
 
 /// Why a pane stays in its workspace: its shell is where it is.
-const OTHER_PLACE: &str = "A pane cannot move to a workspace on another machine.";
 
 impl TerminalView {
     /// The rows of the picker of workspaces and sessions: this window's
@@ -1363,20 +1345,6 @@ impl TerminalView {
         }
         self.unclosed.remove(&id);
     }
-    /// The session of workspace `id`, when a daemon keeps it.
-    fn told_session(&mut self, id: u64) -> Option<String> {
-        Some(self.workspaces.iter().find(|w| w.id == id)?.session.as_ref()?.id.clone())
-    }
-    /// The float that shows when `float` goes, if `float` is the one that
-    /// shows in the current workspace: the one that last did.
-    fn float_shown_after(&self, float: u64) -> Option<u64> {
-        let mut floats = self.floats().clone();
-        if floats.visible() != Some(float) {
-            return None;
-        }
-        floats.remove(float);
-        floats.visible()
-    }
     /// Ask the daemon that keeps the workspace of pane `id` for the change
     /// `change` gives for the pane's number there. The request and the
     /// daemon's place, or `None` when it is not asked: no daemon keeps
@@ -1547,20 +1515,6 @@ impl TerminalView {
         }
         Err(NOT_ASKED.into())
     }
-    /// Takes the pane a float has focus on out of the float, which goes when
-    /// that was its last. The pane stays in the window, in no group.
-    fn take_from_float(&mut self, float: u64) -> Option<u64> {
-        let pane = self.float_pane_id(float)?;
-        let group = &mut self.floating.get_mut(float)?.value;
-        group.remove(pane);
-        if group.panes.is_empty() {
-            self.floating.remove(float);
-            for w in &mut self.workspaces {
-                w.floats.remove(float);
-            }
-        }
-        Some(pane)
-    }
     /// Moves the pane a float has focus on into its workspace's tiled panes,
     /// after the focused pane, and focuses it. Returns the pane's ID.
     pub(super) fn tile_float(&mut self, id: u64) -> Result<u64, String> {
@@ -1600,130 +1554,6 @@ impl TerminalView {
         self.workspaces.push(w);
         self.workspaces.sort_by_key(|w| w.index);
         self.workspaces.iter_mut().find(|w| w.id == id).unwrap()
-    }
-    pub(super) fn move_pane_to_workspace(
-        &mut self,
-        pane: PaneRef,
-        workspace: u64,
-        gl: &glow::Context,
-    ) -> Result<(), String> {
-        let request = match pane {
-            PaneRef::Tiled(id) => Request::MovePane(id, workspace),
-            PaneRef::Floating(id) => Request::MoveFloat(id, workspace),
-        };
-        self.workspace_request(request, gl).map(|_| ())
-    }
-    /// Moves a pane into a new workspace at the lowest free index without
-    /// selecting it. A float becomes the new workspace's tiled pane, because a
-    /// workspace needs at least one.
-    fn move_pane_to_new_workspace(
-        &mut self,
-        pane: PaneRef,
-        gl: &glow::Context,
-    ) -> Result<(), String> {
-        // Check before creating so a failure leaves no empty workspace.
-        let exists = match pane {
-            PaneRef::Tiled(id) => self.workspaces.iter().any(|w| w.panes.contains(&id)),
-            PaneRef::Floating(id) => self.workspaces.iter().any(|w| w.floats.contains(id)),
-        };
-        if !exists {
-            return Err("pane does not exist".into());
-        }
-        let index = self.free_index();
-        // By the daemon that keeps the pane's workspace: the new one is
-        // shown here when the daemon says it is there. A float's panes are
-        // its tiled panes.
-        let (moved, float) = match pane {
-            PaneRef::Tiled(id) => (Some(id), None),
-            PaneRef::Floating(float) => (self.float_pane_id(float), Some(float)),
-        };
-        if let Some(moved) = moved {
-            use nterm_session::layout::Change;
-            let to = super::restore::new_id();
-            let next = float.and_then(|float| self.float_shown_after(float));
-            // Where it is to be here goes with what is asked, and comes
-            // back with the answer: see `restore::Asked`.
-            let note = super::restore::Asked { index, select: false }.note(self.asks_as);
-            let change = |pane| Change::Move { pane, to: to.clone(), float: float.is_some(), note: Some(note.clone()) };
-            if let Some((_, place)) = self.ask_about(moved, change) {
-                if float.is_none() {
-                    let mode = self.picker_bindings.default_layout;
-                    let act = Act::SetMode { mode };
-                    crate::session::change_layout(&place, to.clone(), Change::Act { float: None, act });
-                }
-
-                if let Some(next) = next {
-                    self.change_floats(|floats| floats.show(next));
-                }
-                return Ok(());
-            }
-        }
-        let _ = gl;
-        Err(NOT_ASKED.into())
-    }
-    /// Takes a pane out of this window; the app opens a new window around it
-    /// after this frame. Its process, copy mode, search, quick select, and
-    /// pane pickers carry over; a workspace-scope picker is cancelled. A float
-    /// becomes the new window's tiled pane.
-    pub(super) fn move_pane_to_new_window(&mut self, pane: PaneRef) -> Result<(), String> {
-        // Its daemon puts the pane in a workspace of its own, which the
-        // new window shows.
-        let moved = match pane {
-            PaneRef::Tiled(id) => Some(id),
-            PaneRef::Floating(float) => self.float_pane_id(float),
-        };
-        let session = moved.and_then(|moved| {
-            let to = super::restore::new_id();
-            let change = |pane| nterm_session::layout::Change::Move { pane, to: to.clone(), float: false, note: None };
-            self.ask_about(moved, change).map(|_| to)
-        });
-        // Its daemon cannot be asked: it stays where it is.
-        if session.is_none() {
-            return Err(NOT_ASKED.into());
-        }
-        let pane = match pane {
-            PaneRef::Tiled(id) => {
-                let at = self
-                    .tiled
-                    .iter()
-                    .position(|(i, _)| *i == id)
-                    .ok_or("pane does not exist")?;
-                for w in &mut self.workspaces {
-                    w.remove(id);
-                }
-                self.prune_workspaces();
-                self.tiled.remove(at).1
-            }
-            PaneRef::Floating(id) => self
-                .take_from_float(id)
-                .and_then(|pane| self.take_terminal(pane))
-                .ok_or("floating pane does not exist")?,
-        };
-        self.requests
-            .push(super::WindowRequest::MovePaneToNewWindow(super::MovedPane(pane, session)));
-        self.context.request_repaint();
-        Ok(())
-    }
-    /// Takes back a pane whose new window could not open: its daemon is
-    /// asked to move it from the workspace made for that window to the
-    /// current one, where it is when the daemon says.
-    pub(crate) fn return_moved_pane(&mut self, mut pane: super::MovedPane) {
-        use nterm_session::layout::Change;
-        let to = self.told_session(self.current);
-        let (number, place) = (pane.0.session_pane(), pane.0.place());
-        match (number, pane.1.take(), to) {
-            (Some(number), Some(from), Some(to)) if place == self.current_place() => {
-                self.add_terminal(pane.0);
-                crate::session::change_layout(&place, from, Change::Move { pane: number, to, float: false, note: None });
-            }
-            // Nowhere here for it: its shell is left running in the
-            // session its daemon made for it.
-            _ => {
-                pane.0.keep_shell();
-                self.closed_panes.push(pane.0);
-            }
-        }
-        self.context.request_repaint();
     }
     pub(super) fn close_tiled(&mut self, id: u64) -> Result<(), String> {
         if !self.workspaces.iter().any(|w| w.panes.contains(&id)) {
@@ -1851,60 +1681,8 @@ impl TerminalView {
                 self.place_pane(spawn, target, None, None, true)?;
                 Ok(Value::Null)
             }
-            Request::MovePane(id, target) => {
-                if !self.workspaces.iter().any(|w| w.id == target) {
-                    return Err("workspace does not exist".into());
-                }
-                let Some(source) = self.workspaces.iter().find(|w| w.panes.contains(&id)) else {
-                    return Err("pane does not exist".into());
-                };
-                if source.place != self.place_of(target) {
-                    return Err(OTHER_PLACE.into());
-                }
-                if let Some(to) = self.told_session(target) {
-                    let change = |pane| nterm_session::layout::Change::Move { pane, to, float: false, note: None };
-                    if self.ask_about(id, change).is_some() {
-                        return Ok(Value::Null);
-                    }
-                }
-                Err(NOT_ASKED.into())
-            }
-            Request::MoveFloat(id, target) => {
-                if !self.workspaces.iter().any(|w| w.id == target) {
-                    return Err("workspace does not exist".into());
-                }
-                let place = self.place_of(target);
-                let source = self
-                    .workspaces
-                    .iter()
-                    .find(|w| w.floats.contains(id))
-                    .ok_or("floating pane does not exist")?;
-                if source.place != place {
-                    return Err(OTHER_PLACE.into());
-                }
-                let source = source.id;
-                if let (Some(pane), Some(to)) = (self.float_pane_id(id), self.told_session(target)) {
-                    let next = Some(id).filter(|_| source == self.current).and_then(|id| self.float_shown_after(id));
-                    let change = |pane| nterm_session::layout::Change::Move { pane, to, float: true, note: None };
-                    if self.ask_about(pane, change).is_some() {
-                        if let Some(next) = next {
-                            self.change_floats(|floats| floats.show(next));
-                        }
-                        return Ok(Value::Null);
-                    }
-                }
-                Err(NOT_ASKED.into())
-            }
             Request::ClosePane(id) => {
                 self.close_tiled(id)?;
-                Ok(Value::Null)
-            }
-            Request::MovePaneToNewWindow(id) => {
-                self.move_pane_to_new_window(PaneRef::Tiled(id))?;
-                Ok(Value::Null)
-            }
-            Request::MoveFloatToNewWindow(id) => {
-                self.move_pane_to_new_window(PaneRef::Floating(id))?;
                 Ok(Value::Null)
             }
             Request::FocusPane(id) => {
@@ -1983,35 +1761,19 @@ impl TerminalView {
         use WorkspaceAction::*;
         let result = (|| -> Result<(), String> {
             match action {
-                SelectWorkspace(index) | MoveToWorkspace(index) => {
+                SelectWorkspace(index) => {
                     let id = self
                         .workspaces
                         .iter()
                         .find(|w| w.index == index)
                         .map(|w| w.id)
                         .ok_or("workspace index does not exist")?;
-                    if let MoveToWorkspace(_) = action {
-                        if let Some(pane) = self.active_pane() {
-                            self.move_pane_to_workspace(pane, id, gl)?;
-                        }
-                    } else {
-                        self.select_workspace(id)?;
-                    }
+                    self.select_workspace(id)?;
                 }
                 CreateWorkspace => {
                     // Where the current one is. One in a folder is started
                     // from the picker of workspaces.
                     self.create_workspace_in(None, gl)?;
-                }
-                MovePaneToNewWorkspace => {
-                    if let Some(pane) = self.active_pane() {
-                        self.move_pane_to_new_workspace(pane, gl)?;
-                    }
-                }
-                MovePaneToNewWindow => {
-                    if let Some(pane) = self.active_pane() {
-                        self.move_pane_to_new_window(pane)?;
-                    }
                 }
                 WorkspacePicker => self.open_workspace_picker(ctx),
                 RemoveWorkspace => {
@@ -2780,10 +2542,7 @@ mod tests {
 
     #[test]
     fn workspace_action_names_round_trip() {
-        for action in WorkspaceAction::ALL.iter().copied().chain([
-            WorkspaceAction::SelectWorkspace(3),
-            WorkspaceAction::MoveToWorkspace(10),
-        ]) {
+        for action in WorkspaceAction::ALL.iter().copied().chain([WorkspaceAction::SelectWorkspace(3)]) {
             assert_eq!(WorkspaceAction::parse(&action.name()), Some(action));
         }
         assert_eq!(
@@ -2794,7 +2553,7 @@ mod tests {
             "",
             "focusleft",
             "SelectWorkspace:0",
-            "MoveToWorkspace:x",
+            "MoveToWorkspace:1",
             "Unknown",
         ] {
             assert_eq!(WorkspaceAction::parse(invalid), None, "{invalid}");

@@ -864,23 +864,6 @@ impl TerminalPane {
         Ok(Self::new(host, wake, session, gl))
     }
 
-    /// Moves this terminal to another window, keeping its process and UI
-    /// state. Frame, pipe, and picker search wakes go to that window; its next
-    /// layout resizes the terminal for the window's size and scale.
-    pub(super) fn move_to_window(&mut self, window_id: egui_winit::winit::window::WindowId) {
-        self.wake
-            .window_id
-            .store(window_id.into(), Ordering::Release);
-        if let Some(picker) = self.pages.top().and_then(crate::picker::Page::picker) {
-            picker.bind_pipe_search_wake(self.wake.proxy.clone(), window_id);
-        }
-        // A notification already sent went to the old window.
-        self.wake
-            .frame_ready_pending
-            .store(false, Ordering::Release);
-        self.workspace_bounds = None;
-    }
-
     pub(super) fn should_close(&self) -> bool {
         self.wake.close.load(Ordering::Acquire)
     }

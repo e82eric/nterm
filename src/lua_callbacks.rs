@@ -295,8 +295,6 @@ mod tests {
                 app:set_workspace_style(w.id,{inner_gap=12})
                 local pane=app:create_pane {workspace=w.id,command='cmd.exe',cwd='C:/src'}
                 assert(pane.id==9)
-                app:move_pane(pane.id,w.id)
-                app:move_float(3,w.id)
                 app:focus_pane(pane.id)
                 app:focus_direction("down")
                 app:move_pane_direction("left")
@@ -338,14 +336,14 @@ mod tests {
                 || callback.call_action(String::new()),
             )
             .unwrap();
-        assert_eq!(calls.len(), 17);
+        assert_eq!(calls.len(), 15);
         use crate::terminal::workspace::Direction;
         assert!(matches!(
-            calls[12],
+            calls[10],
             Request::FocusDirection(Direction::Down)
         ));
         assert!(matches!(
-            calls[13],
+            calls[11],
             Request::MovePaneDirection(Direction::Left)
         ));
         let result = callback
@@ -913,10 +911,6 @@ impl UserData for App {
             ("set_workspace_style", "SetAppearance"),
             ("set_main_ratio", "MainRatio"),
             ("create_pane", "CreatePane"),
-            ("move_pane", "MovePane"),
-            ("move_float", "MoveFloat"),
-            ("move_pane_to_new_window", "MovePaneToNewWindow"),
-            ("move_float_to_new_window", "MoveFloatToNewWindow"),
             ("close_pane", "ClosePane"),
             ("focus_pane", "FocusPane"),
             ("focus_direction", "FocusDirection"),
@@ -933,7 +927,7 @@ impl UserData for App {
                 let mut args: Vec<_> = args.into_iter().collect();
                 if matches!(
                     op,
-                    "SetLayout" | "MovePane" | "MoveFloat" | "SetAppearance" | "MainRatio"
+                    "SetLayout" | "SetAppearance" | "MainRatio"
                 ) {
                     request.set("args", lua.create_sequence_from(args)?)?;
                 } else if matches!(op, "Create" | "Ensure" | "CreatePane") {

@@ -349,43 +349,6 @@ impl NativeApp {
         Ok(())
     }
 
-    /// Opens a window whose first pane is one moved out of `origin`. Startup
-    /// does not run: the pane's shell is already running. On failure the pane
-    /// is handed back for the origin to keep.
-    fn open_window_with_pane(
-        &mut self,
-        event_loop: &winit::event_loop::ActiveEventLoop,
-        origin: winit::window::WindowId,
-        pane: crate::terminal::MovedPane,
-    ) -> Result<(), (crate::terminal::MovedPane, FatalError)> {
-        let mut window = match NativeWindow::new(
-            event_loop,
-            self.shared_ui.as_ref().expect("shared renderer").clone(),
-        ) {
-            Ok(window) => window,
-            Err(error) => return Err((pane, error)),
-        };
-        let origin = self.windows[&origin]
-            .shell
-            .as_ref()
-            .expect("origin terminal");
-        let terminal = origin
-            .terminal
-            .adopt_window(pane, window.surface.pane_window());
-        window.shell = Some(ShellApp {
-            terminal,
-        });
-        window.show();
-        self.windows.insert(window.surface.window().id(), window);
-        // The pane is already this window's; a failure here is fatal like
-        // any other viewport sync failure.
-        if let Err(error) = self.sync_viewports() {
-            self.fatal_error = Some(error);
-            event_loop.exit();
-        }
-        Ok(())
-    }
-
     /// Carries out what a window's frames asked for, in order, then closes the
     /// window if it has no panes left. Moved panes leave before that check, so
     /// moving a window's last pane out opens the new window first.
@@ -405,23 +368,14 @@ impl NativeApp {
             .terminal
             .take_requests();
         for request in requests {
-            let (returned, error) = match request {
+            let error = match request {
                 WindowRequest::NewWindow => match self.open_window(event_loop, id) {
                     Ok(()) => continue,
-                    Err(error) => (None, error),
+                    Err(error) => error,
                 },
-                WindowRequest::MovePaneToNewWindow(pane) => {
-                    match self.open_window_with_pane(event_loop, id, pane) {
-                        Ok(()) => continue,
-                        Err((pane, error)) => (Some(pane), error),
-                    }
-                }
             };
             let origin = self.windows.get_mut(&id).expect("requesting window");
             let terminal = &mut origin.shell.as_mut().expect("terminal shell").terminal;
-            if let Some(pane) = returned {
-                terminal.return_moved_pane(pane);
-            }
             terminal.window_error(error.to_string());
             origin.surface.window().request_redraw();
         }

@@ -420,40 +420,6 @@ impl Session {
             self.sessions_changed();
             return Ok(changed);
         }
-        // From one workspace to another, which may be new.
-        if let Change::Move { pane, to, float, .. } = &change {
-            if to.is_empty() || to == name {
-                return Err("a pane is moved to another workspace".into());
-            }
-            let mut sessions = self.sessions.lock().unwrap();
-            let source = sessions.get_mut(name).ok_or_else(unknown)?;
-            let Some(moved) = source.layout.take_out(*pane, *float) else {
-                return Err(format!("the workspace has no pane {pane}"));
-            };
-            let gone = match &moved {
-                Moved::Pane(pane) => vec![*pane],
-                Moved::Float(float) => float.all(),
-            };
-            source.panes.retain(|pane| !gone.contains(pane));
-            source.changes += 1;
-            let from = (name.to_string(), source.changes, source.layout.clone(), None);
-            if source.panes.is_empty() {
-                sessions.remove(name);
-            }
-            let target = sessions
-                .entry(to.clone())
-                .or_insert_with(|| {
-                    let layout = nterm_session::layout::Workspace { version: nterm_session::layout::VERSION, ..Default::default() };
-                    Saved { panes: Vec::new(), layout, changes: 0 }
-                });
-            target.layout.take_in(moved);
-            target.panes.extend(gone);
-            target.changes += 1;
-            let into = (to.clone(), target.changes, target.layout.clone(), None);
-            drop(sessions);
-            self.sessions_changed();
-            return Ok(vec![into, from]);
-        }
         // What is asked of the panes, before the sessions are held: the
         // shell of a pane the change adds, and where it starts.
         let (shell, change) = match change {

@@ -1048,24 +1048,17 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     let Control::LayoutChanged { changes, layout, .. } = ask(&mut ui, 35, mode) else { panic!() };
     assert_eq!((changes, layout.floats[0].layout), (5, Some(nterm_session::layout::Mode::Grid)));
 
-    // A pane goes to another workspace, which is made for it: the daemon
-    // says how both are laid out, the one it went to first.
-    let to_new = Change::Move { pane: a, to: "v".into(), float: false, note: None };
-    let Control::LayoutChanged { session: of, changes, layout, request, .. } = ask(&mut ui, 36, to_new) else { panic!() };
-    assert_eq!((of.as_str(), changes, layout.panes.clone(), request), ("v", 1, vec![a], Some(36)));
-    let from = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
-    let Control::LayoutChanged { session: of, changes, layout, .. } = from else { unreachable!() };
-    assert_eq!((of.as_str(), changes, layout.panes.clone()), ("w", 6, vec![b]));
-    // A float goes whole. The workspace it leaves has its tiled pane.
-    let float = Change::Move { pane: c, to: "v".into(), float: true, note: None };
-    let Control::LayoutChanged { session: of, layout, .. } = ask(&mut ui, 37, float) else { panic!() };
-    assert_eq!((of.as_str(), layout.panes.clone(), layout.visible_float), ("v", vec![a], Some(c)));
-    let _ = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
-    // The last pane of a workspace: the workspace is not kept.
-    let last = Change::Move { pane: b, to: "v".into(), float: false, note: None };
-    let Control::LayoutChanged { layout, .. } = ask(&mut ui, 38, last) else { panic!() };
-    assert_eq!(layout.panes, vec![a, b]);
-    let _ = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    // A workspace made of the panes of another takes them from it, float
+    // and all: the one they leave is said first, and is not kept.
+    let mut all = layout.clone();
+    all.panes = vec![a, b];
+    ui.send(Control::LayoutChange { request: 36, session: "v".into(), change: Change::New { layout: all } });
+    let left = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    let Control::LayoutChanged { session: of, layout, .. } = left else { unreachable!() };
+    assert_eq!((of.as_str(), layout.panes.is_empty()), ("w", true));
+    let made = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    let Control::LayoutChanged { session: of, layout, .. } = made else { unreachable!() };
+    assert_eq!((of.as_str(), layout.panes.clone(), layout.visible_float), ("v", vec![a, b], Some(c)));
     let refused = ask(&mut ui, 39, Change::Focus { pane: b });
     assert!(matches!(refused, Control::Error { request: Some(39), .. }), "{refused:?}");
     // A workspace takes a pane that is in another: that one is said
@@ -1096,7 +1089,16 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     assert!(matches!(ask(&mut ui, 54, "v", Change::Take { pane: 999 }), Control::Error { request: Some(54), .. }));
     // What is refused is said with whose it was: the workspace it was
     // asked of, and the note the asker sent with it.
-    let noted = Change::Move { pane: 999, to: "w".into(), float: false, note: Some("mine".into()) };
+    let noted = Change::Make {
+        command: String::new(),
+        args: Vec::new(),
+        note: Some("mine".into()),
+        cwd: None,
+        beside: None,
+        mode: Default::default(),
+        name: None,
+        appearance: None,
+    };
     let refused = ask(&mut ui, 56, "v", noted);
     assert!(
         matches!(&refused, Control::Error { request: Some(56), session: Some(s), note: Some(n), .. } if s == "v" && n == "mine"),

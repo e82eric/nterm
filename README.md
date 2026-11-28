@@ -374,8 +374,7 @@ These ship with nterm or its samples and are built from the same parts:
   splits and tabs, nterm arranges terminals like a tiling window manager.
   - A **window** is an independent nterm window. Press Ctrl+Shift+N to open
     another in the same process, sharing configuration, fonts, and theme
-    settings. Any tiled or floating pane can also move into a new window
-    without restarting its shell.
+    settings.
   - A **pane** is one terminal. Panes are tiled automatically, or can float
     above the tiled panes.
   - A **workspace** is a numbered set of panes with its own focus and layout.

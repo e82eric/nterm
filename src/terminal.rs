@@ -100,8 +100,6 @@ pub(crate) struct TerminalView {
     picker_said: Option<(String, std::time::Instant)>,
 }
 
-/// A terminal taken out of one window on its way to a new window.
-pub(crate) struct MovedPane(TerminalPane, Option<String>);
 
 /// Something a window's frame asks of the app. A frame cannot do these
 /// itself: they need the event loop or other windows, which the app holds.
@@ -109,9 +107,6 @@ pub(crate) enum WindowRequest {
     /// Open another window, with no terminal: it asks what to show, as a
     /// window just started does.
     NewWindow,
-    /// Open a new window whose first pane is this one, moved out of the
-    /// requesting window.
-    MovePaneToNewWindow(MovedPane),
 }
 
 /// Window state that a pane's pickers show: the command palette's float and
@@ -207,22 +202,6 @@ impl TerminalView {
         let mut view = self.sibling(None, window);
         view.empty = Some(empty::Empty::Connecting);
         Ok(view)
-    }
-
-    /// A view for a new window whose first pane is one moved out of this
-    /// window, with its process and UI state intact.
-    pub(crate) fn adopt_window(
-        &self,
-        mut pane: MovedPane,
-        window: crate::graphics::PaneWindow,
-    ) -> Self {
-        pane.0.move_to_window(window.id);
-        let mut view = self.sibling(Some(pane.0), window);
-        // The session its daemon has made for the pane is the one shown.
-        if let (Some(id), Some(workspace)) = (pane.1, view.workspaces.first_mut()) {
-            workspace.session = Some(workspace::Session::kept(id, Vec::new()));
-        }
-        view
     }
 
     /// A view for another window around `pane`, sharing this window's settings.
@@ -1200,12 +1179,6 @@ impl TerminalView {
         self.floating.entries.clear();
         for mut pane in self.closed_panes.drain(..) {
             pane.destroy();
-        }
-        for request in self.requests.drain(..) {
-            if let WindowRequest::MovePaneToNewWindow(mut pane) = request {
-                pane.0.keep_shell();
-                pane.0.destroy();
-            }
         }
         for (_, mut pane) in self.tiled.drain(..) {
             pane.keep_shell();

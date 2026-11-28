@@ -259,21 +259,6 @@ pub enum Change {
     /// `pane` goes from its float to the tiled panes, after the one with
     /// focus, and has focus. No float shows.
     Tile { pane: PaneId },
-    /// `pane` goes to workspace `to` of the same daemon, which is made if
-    /// there is none: its last tiled pane, with focus. With `float`, the
-    /// whole float `pane` is in goes, is a float there and shows. Both
-    /// workspaces are as `Workspace::remove` leaves them: one with floats
-    /// and no tiled pane has the panes of one as its tiled panes. The
-    /// daemon says how both are laid out after, `to` first. `note` is
-    /// the asker's own, as that of `Make` is.
-    Move {
-        pane: PaneId,
-        to: String,
-        #[serde(default)]
-        float: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        note: Option<String>,
-    },
     /// Focus goes to `pane`, which is in the workspace. One in a float is
     /// what its float is known by from then on, and that float shows.
     Focus { pane: PaneId },
@@ -306,7 +291,7 @@ impl Change {
     /// answer.
     pub fn note(&self) -> Option<&str> {
         match self {
-            Self::Make { note, .. } | Self::Move { note, .. } => note.as_deref(),
+            Self::Make { note, .. } => note.as_deref(),
             _ => None,
         }
     }
@@ -549,8 +534,8 @@ impl Workspace {
             Change::New { .. } | Change::Make { .. } => {
                 return Err("a workspace is made by the daemon that keeps it".into());
             }
-            Change::Move { .. } | Change::Take { .. } => {
-                return Err("a pane is moved by the daemon that keeps both workspaces".into());
+            Change::Take { .. } => {
+                return Err("a pane is taken by the daemon that keeps both workspaces".into());
             }
             Change::AddFloat { .. } | Change::AddPane { .. } => return Err("a pane is added with its shell".into()),
             Change::Unknown => return Err("this daemon does not know that change".into()),
@@ -872,8 +857,6 @@ mod tests {
         let mut new = Workspace::default();
         new.take_in(other.take_out(2, true).unwrap());
         assert_eq!((new.panes.clone(), new.focused, new.floats.len(), new.visible_float), (vec![2], Some(2), 0, None));
-        // The daemon moves a pane: it keeps both workspaces.
-        assert!(new.apply(&Change::Move { pane: 2, to: "w".into(), float: false, note: None }).is_err());
     }
 
     #[test]

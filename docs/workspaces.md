@@ -90,7 +90,7 @@ floating panes, copy mode, and pickers remain available.
 | Keys | Action |
 | --- | --- |
 | Ctrl+Alt+1…9,0 | Select workspace index 1…10 |
-| Ctrl+Alt+Shift+1…9,0 | Move focused pane, or the visible float, to an existing workspace |
+
 | Ctrl+Alt+W | Workspace picker; type an index, arrows and Enter to select |
 | Ctrl+Alt+Shift+W | Create a workspace |
 | Ctrl+Alt+C | Create terminal pane (a float while a float is visible) |
@@ -115,20 +115,13 @@ to the next, in creation order and wrapping around. Hide the float to return to 
 
 A workspace's floats act as a layer over its tiled panes. While a float is
 visible, the layer has focus: `CreatePane` (Ctrl+Alt+C) creates a new float
-instead of a tiled pane. Closing or moving away the visible float shows the
+instead of a tiled pane. Closing the visible float shows the
 workspace's most recently focused remaining float, and the layer hides only
 when no floats remain. Tiling the visible float hides the layer, because the
 new tiled pane takes focus.
 
-The move-pane shortcuts and picker act on the visible float when one is shown,
-otherwise on the focused tiled pane. A float moved to an existing workspace
-stays floating and becomes the destination's visible float, so it is showing
-when you select that workspace; you stay on the current workspace.
-`MovePaneToNewWorkspace` moves the pane into a new last workspace; you stay on
-the current workspace. A float moved this way becomes the new
-workspace's tiled pane, since every workspace needs one. As with other moves,
-moving a workspace's last tiled pane removes that workspace and closes its
-floats.
+A pane stays in the workspace it was made in: it can be floated or tiled
+there, but not moved to another workspace or window.
 
 The bar shows a clickable button per workspace index next to the status text.
 The active workspace is filled with the accent color, workspaces containing
@@ -139,11 +132,9 @@ connection indicator. Index 10 is displayed as `0`, matching its shortcut.
 workspaces through the shortcut or palette.
 
 The command palette also exposes remove, creation, previous/next/
-last workspace, move pane to new workspace,
-move pane to new window, tile-reversed, and horizontal-grid. Bind their
+last workspace, tile-reversed, and horizontal-grid. Bind their
 action names in Lua: `RemoveWorkspace`, `CreateWorkspace`, `NextWorkspace`,
 `PreviousWorkspace`, `LastWorkspace`,
-`MovePaneToNewWorkspace`, `MovePaneToNewWindow`,
 `SetTileReversed`, and `SetHorizontalGrid`.
 
 `ResizeLeft`, `ResizeRight`, `ResizeUp`, and `ResizeDown` move a shared divider
@@ -382,10 +373,6 @@ workspace and of workspaces created without an explicit `layout`, including
 | `app:focus_pane(id)` | Switch workspace and focus pane |
 | `app:focus_direction(dir)` | Same as `FocusLeft`/`Right`/`Up`/`Down`; `dir` is `"left"`, `"right"`, `"up"`, or `"down"` |
 | `app:move_pane_direction(dir)` | Same as `MoveLeft`/`Right`/`Up`/`Down` |
-| `app:move_pane(id,workspace_id)` | Move without restarting; stay on current workspace |
-| `app:move_float(id,workspace_id)` | Move a floating pane; it becomes the destination's visible float; stay on current workspace |
-| `app:move_pane_to_new_window(id)` | Move a tiled pane into a new window without restarting |
-| `app:move_float_to_new_window(id)` | Move a floating pane into a new window as its tiled pane |
 | `app:close_pane(id)` | Close terminal; remove empty workspace, or close window if it was the final pane |
 | `app:float_pane(id)` | Turn a tiled pane into a floating pane in its workspace; returns the float's description |
 | `app:tile_floating_pane(id?)` | Turn the current workspace's float (default: last focused) into a tiled pane after the focused pane; returns `{id,workspace}` |
@@ -413,15 +400,7 @@ keeps running while it has shells, so a variable changed since it started
 It exits a while after its last shell has ended and its last window has
 closed, and the next window starts a new one.
 
-`MovePaneToNewWindow` (unbound by default; also in the command palette) moves
-the visible float, or else the focused tiled pane, into a new window. The shell
-keeps running, and copy mode, search, quick select, and pane-scope pickers
-stay open; a workspace-scope picker is cancelled. A float becomes the new
-window's tiled pane. The new window starts with one workspace. Any pane can
-move, including the window's first. Moving a
-workspace's last tiled pane removes that
-workspace and closes its floats, as with other moves, and moving a window's
-last pane closes that window.
+
 
 ## Floating panes
 
