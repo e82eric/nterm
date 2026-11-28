@@ -1,7 +1,7 @@
 # Workspaces and layouts
 
 Each native window owns independent indexed workspaces. A workspace remembers its
-ordered terminal panes, focused pane, layout, and main size. Switching
+ordered terminal panes, focused pane, and layout. Switching
 workspaces or layouts preserves the running terminals and scrollback. Each
 workspace also owns its floating panes: floating shortcuts, cycling, and the
 palette's restore entries only see the current workspace's floats, and each
@@ -12,18 +12,19 @@ terminal.
 Indexes are positions: workspaces are always numbered 1…n, and removing one
 renumbers the workspaces after it, like tmux's `renumber-windows`. New
 workspaces take the next index, n+1. A Lua `index` above n+1 would leave a gap
-and is an error. Selecting or moving to an index past the last workspace does
+and is an error. Selecting an index past the last workspace does
 nothing but report an error. Indexes can change, so use stable IDs for
 automation. New workspaces automatically
-start with one terminal pane. Closing or moving their last tiled pane removes the
+start with one terminal pane. Closing their last tiled pane removes the
 workspace, closing its floating panes, and selects the last-used remaining
 workspace when available. Closing
-the final pane in the final workspace closes its native window. Other native
-windows remain open. Closing a native window releases all its terminals.
+the final pane in the final workspace leaves its native window open, asking
+what to show next, as a new window does. Closing a native window leaves its
+shells running in the session daemon.
 
-The workspace picker and move-pane destination picker use NFM with fuzzy search
-by index. Both appear at the bottom of the workspace, spanning its panes,
-and show each workspace's layout, pane count, and current-workspace marker.
+The workspace picker uses NFM with fuzzy search
+by index. It appears at the bottom of the workspace, spanning its panes,
+and shows each workspace's layout, pane count, and current-workspace marker.
 A row calls a workspace or session by the folders its panes' shells are in,
 each folder once, in the order of the panes, and says what runs in them in
 its last column. One none of whose shells has said its folder (see OSC 7
@@ -90,7 +91,6 @@ floating panes, copy mode, and pickers remain available.
 | Keys | Action |
 | --- | --- |
 | Ctrl+Alt+1…9,0 | Select workspace index 1…10 |
-
 | Ctrl+Alt+W | Workspace picker; type an index, arrows and Enter to select |
 | Ctrl+Alt+Shift+W | Create a workspace |
 | Ctrl+Alt+C | Create terminal pane (a float while a float is visible) |
@@ -101,7 +101,7 @@ floating panes, copy mode, and pickers remain available.
 | Ctrl+Alt+F | Float the focused pane, or tile the visible floating pane |
 | Ctrl+Alt+T/M/Y/U | Tile / monocle / deck / grid |
 | Ctrl+Alt+Shift+Y | Horizontal grid (two rows, all panes visible) |
-| Ctrl+Alt+N | Reset main size and individual pane sizes |
+
 
 `FloatOrTilePane` (Ctrl+Alt+F) moves a terminal between the tiled layout and the
 workspace's floating panes without restarting it. A tiled pane becomes the
@@ -228,8 +228,7 @@ Tile-reversed places the main pane on the right. Monocle shows the focused pane 
 Deck shows the main pane beside the selected stack pane. Grid uses SimpleWindowManager's
 two-column arrangement, with `floor(n/2)` panes in the first column. Horizontal
 grid transposes that arrangement into two rows: `floor(n/2)` panes across the
-top and the remainder across the bottom. All panes are visible. Main size
-adjusts the column balance in grid and row balance in horizontal grid.
+top and the remainder across the bottom. All panes are visible.
 
 Focus and movement follow visible geometry in tile/grid/horizontal grid. In
 monocle, directional navigation cycles the pane order. In deck, H/L switch between
@@ -311,7 +310,6 @@ workspace and of workspaces created without an explicit `layout`, including
 | `app:select_workspace(id)` | Switch workspace |
 | `app:remove_workspace(id)` | Remove a workspace without tiled panes; its floating panes close |
 | `app:set_workspace_layout(id,layout)` | `tile`, `tile_reversed`, `monocle`, `deck`, `horizontal_grid`, `grid` |
-
 | `app:set_workspace_appearance(options)` | Change window defaults |
 | `app:set_workspace_style(id,options)` | Set per-workspace appearance; omitted fields use standard defaults |
 | `app:create_pane {workspace=?,command=?,cwd=?}` | `{id,workspace}`; focuses pane within destination workspace |
@@ -319,7 +317,7 @@ workspace and of workspaces created without an explicit `layout`, including
 | `app:focus_pane(id)` | Switch workspace and focus pane |
 | `app:focus_direction(dir)` | Same as `FocusLeft`/`Right`/`Up`/`Down`; `dir` is `"left"`, `"right"`, `"up"`, or `"down"` |
 | `app:move_pane_direction(dir)` | Same as `MoveLeft`/`Right`/`Up`/`Down` |
-| `app:close_pane(id)` | Close terminal; remove empty workspace, or close window if it was the final pane |
+| `app:close_pane(id)` | Close terminal; remove empty workspace. The window stays open after its final pane |
 | `app:float_pane(id)` | Turn a tiled pane into a floating pane in its workspace; returns the float's description |
 | `app:tile_floating_pane(id?)` | Turn the current workspace's float (default: last focused) into a tiled pane after the focused pane; returns `{id,workspace}` |
 

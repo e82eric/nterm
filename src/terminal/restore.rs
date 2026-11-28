@@ -447,9 +447,7 @@ impl TerminalView {
     /// in which `added` is a pane whose shell it has just started. A pane the
     /// layout has and this window does not is made here if it is that one,
     /// and a pane of the workspace that the layout does not have is closed
-    /// here. A pane here that its daemon has not heard is in the workspace
-    /// is left where it is: one it has given no number yet, or one it has
-    /// not said was in the workspace before.
+    /// here: a group is what its daemon says it is.
     fn follow(
         &mut self,
         at: usize,
@@ -548,8 +546,10 @@ impl TerminalView {
         workspace.name = layout.name.as_deref().and_then(workspace::named);
         workspace.appearance = appearance(layout);
 
-        // The panes the workspace had and has no more are closed, unless
-        // they are another workspace's now.
+        // The panes the workspace had and has no more are closed. A pane
+        // stays in the workspace it was made in, so none of them should
+        // be in another: one that is, is left to the group that has it
+        // rather than closed under it.
         let workspace = &self.workspaces[at];
         let floats = workspace.floats.ids().iter().filter_map(|float| self.floating.get(*float));
         let after: Vec<u64> =

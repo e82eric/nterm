@@ -395,8 +395,8 @@ These ship with nterm or its samples and are built from the same parts:
     floats keep running, and the command palette can restore any of them.
   - **[Lua automation](docs/workspaces.md#lua-automation-and-appearance):**
     named actions run Lua from a key or the command palette. Through `app` they
-    create workspaces and panes with a command and working directory, set layouts and
-    the main pane's share, and move, float, or close panes. This one opens a
+    create workspaces and panes with a command and working directory, set layouts,
+    and reorder, float, or close panes. This one opens a
     project with an editor as the main pane and a build and a shell beside it:
 
     ```lua
@@ -428,7 +428,7 @@ These ship with nterm or its samples and are built from the same parts:
     [Key bindings](docs/configuration.md#key-bindings). [workspaces.example.lua](workspaces.example.lua) has more,
     including gaps, borders, and shadows.
 
-  <img src="https://raw.githubusercontent.com/e82eric/nterm-demo/main/tour.gif" width="800" alt="Captioned tour: panes tile as they are added and closed, the workspace switches through each layout, a floating nvim pane takes scratch notes and is hidden and restored, a second workspace is created with its own layout, and the scratch pane is tiled, floated again, and moved to a workspace of its own from the command palette">
+  <img src="https://raw.githubusercontent.com/e82eric/nterm-demo/main/tour.gif" width="800" alt="Captioned tour: panes tile as they are added and closed, the workspace switches through each layout, a floating nvim pane takes scratch notes and is hidden and restored, a second workspace is created with its own layout, and the scratch pane is tiled and floated again">
 
 ## Getting started
 

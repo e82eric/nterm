@@ -79,7 +79,7 @@ in. If it cannot be reached, its row says why, as its page does, until it is
 tried again: when the picker next opens, or its row is chosen. A machine that
 does not answer is given up on after 5 seconds. Escape goes back. A workspace is
 of one place: its splits and new panes are made where it is, and
-a pane cannot move to a workspace of another place. The status line says
+a pane stays in the workspace it was made in. The status line says
 which machine the current workspace is on, first in its label, as in
 `claudecode@HOME · PWSH.EXE`: the user its daemon runs as and that
 machine's own name, which the daemon says when the window connects. Those
