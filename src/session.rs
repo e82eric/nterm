@@ -1893,10 +1893,16 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                         if session.is_none() {
                             report("Session daemon error", &message);
                         }
-                        if let Some(request) = request {
+                        // What a window asked for with its number, and has
+                        // closed since, is nobody's to hear of.
+                        let windows = WINDOWS.lock().unwrap();
+                        let asker = note.as_deref().and_then(asker);
+                        let gone = asker.is_some_and(|window| !windows.1.contains(&window));
+                        if let Some(request) = request.filter(|_| !gone) {
                             let ticket = Ticket { connection: daemon.number, request };
                             daemon.refused.lock().unwrap().push(Refused { ticket, session, note, message });
                         }
+                        drop(windows);
                         wake_ui();
                     }
                 }
@@ -2907,6 +2913,9 @@ mod tests {
             window_closed(window);
             shown(false);
             assert!(layout_changes(here, |news| news.note.is_some()).is_empty());
+            // Nor is what its daemon refuses it kept for a window to hear.
+            let none = Change::Show { note: Some(format!("{window}:0:1")) };
+            change_layout(here, "no such session".into(), none);
             change_layout(here, "made".into(), show());
             // It can be asked for again then, and is not until then.
             until("the session left again", || {
@@ -2916,7 +2925,10 @@ mod tests {
                 (!granted.is_empty()).then_some(())
             });
             assert!(layout_changes(here, |news| news.note.is_some()).is_empty());
-            let _ = refusals(here, |_| true);
+            // The asks that were refused while it was shown are heard of,
+            // and none of the closed window's.
+            let refused = refusals(here, |_| true);
+            assert!(refused.iter().all(|refused| refused.note.is_none()), "a closed window's refusal was kept");
         }
         // A link that is to take it knows its number, on this connection.
         let take = Start::Adopt(Box::new(listed.adopt(pane).unwrap()));

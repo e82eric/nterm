@@ -329,10 +329,17 @@ impl TerminalView {
             let closing: Vec<_> = self.closing.keys().copied().collect();
             let asked = self.asked.clone();
             let refused = |refused: &crate::session::Refused| {
-                closing.contains(&refused.ticket)
-                    || asked.contains(&refused.ticket)
-                    || refused.session.as_ref().is_some_and(|session| mine.contains(session))
-                    || for_me(refused.note.as_deref()).is_some()
+                match refused.note.as_deref().and_then(crate::session::asker) {
+                    // A workspace a window asked for, with its number, is
+                    // that window's to hear of: not the one's that shows
+                    // the workspace, which did not ask.
+                    Some(window) => window == me,
+                    None => {
+                        closing.contains(&refused.ticket)
+                            || asked.contains(&refused.ticket)
+                            || refused.session.as_ref().is_some_and(|session| mine.contains(session))
+                    }
+                }
             };
             for refused in crate::session::refusals(&place, refused) {
                 // A pane its daemon would not close is closed here.
