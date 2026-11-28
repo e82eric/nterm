@@ -1199,11 +1199,13 @@ impl TerminalView {
             None => false,
         }
     }
-    /// Whether the daemon that keeps the workspace of pane `id` has the
-    /// pane in it, and is there to say so: it then takes out a pane whose
-    /// shell has ended, and the pane goes from here when it says.
+    /// Whether a daemon keeps the workspace of pane `id`, and is there
+    /// to say so: it then takes out a pane whose shell has ended, and the
+    /// pane goes from here when it says.
     fn daemon_closes(&self, id: u64) -> bool {
-        let Some(number) = self.tiled_ref(id).and_then(|pane| pane.session_pane()) else { return false };
+        if self.tiled_ref(id).and_then(|pane| pane.session_pane()).is_none() {
+            return false;
+        }
         let owner = self.workspaces.iter().find(|w| {
             let in_float = |float: &u64| {
                 self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id))
@@ -1211,8 +1213,7 @@ impl TerminalView {
             w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
         });
         let Some(owner) = owner else { return false };
-        let held = owner.session.as_ref().is_some_and(|session| session.members.contains(&number));
-        held && matches!(crate::session::status(&owner.place), crate::session::Status::Connected)
+        owner.session.is_some() && matches!(crate::session::status(&owner.place), crate::session::Status::Connected)
     }
     /// Close every pane here whose connection to its daemon has been
     /// lost, wherever it is: in a group, shown or in a workspace not yet

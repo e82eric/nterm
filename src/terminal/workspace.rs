@@ -173,13 +173,11 @@ impl Appearance {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Session {
     pub id: String,
-    /// The panes the daemon last said are in it.
-    pub members: Vec<u32>,
 }
 impl Session {
-    /// The one its daemon keeps as `id`, which holds `members`.
-    pub fn kept(id: String, members: Vec<u32>) -> Self {
-        Self { id, members }
+    /// The one its daemon keeps as `id`.
+    pub fn kept(id: String) -> Self {
+        Self { id }
     }
 }
 /// Panes arranged by a layout: which they are and in what order, the one

@@ -265,7 +265,7 @@ impl TerminalView {
         let workspace = self.push_workspace(index, Some(saved.layout));
         workspace.place = held.place.clone();
         let workspace_id = workspace.id;
-        workspace.session = Some(workspace::Session::kept(id.to_owned(), saved.members()));
+        workspace.session = Some(workspace::Session::kept(id.to_owned()));
         // A pane here for each of its shells, in no group yet.
         let mut taken = Vec::new();
         for number in saved.members() {
@@ -394,7 +394,7 @@ impl TerminalView {
                 if shown(&self.workspaces).is_none() {
                     match for_me(news.note.as_deref()) {
                         Some(Asked { index, select: go }) => {
-                            let kept = workspace::Session::kept(news.session.clone(), Vec::new());
+                            let kept = workspace::Session::kept(news.session.clone());
                             // The one this window keeps with nothing in
                             // it, which the pane was asked for in; or a
                             // new one, where it was to be if that is free.
@@ -430,9 +430,6 @@ impl TerminalView {
                     self.closing.remove(&request);
                 }
                 self.follow(at, &news.layout, news.added, gl);
-                if let Some(session) = &mut self.workspaces[at].session {
-                    session.members = news.layout.members();
-                }
                 emptied |= self.workspaces[at].panes.is_empty();
                 if let Some(id) = select.filter(|_| !self.workspaces[at].panes.is_empty()) {
                     let _ = self.select_workspace(id);
@@ -487,15 +484,8 @@ impl TerminalView {
                 }
             }
         }
-        // The panes the daemon has said are the workspace's, then or now.
-        let mut heard = layout.members();
-        heard.extend(self.workspaces[at].session.iter().flat_map(|session| session.members.iter().copied()));
-        let numbered: Vec<u64> = heard.iter().filter_map(|number| shown.get(number).copied()).collect();
+        // The panes here of those the daemon says: a group is as it says.
         let here = |numbers: &[u32]| -> Vec<u64> { numbers.iter().filter_map(|number| shown.get(number).copied()).collect() };
-        // What a group keeps that the daemon has not heard of.
-        let unheard = |group: &workspace::Group| -> Vec<u64> {
-            group.panes.iter().copied().filter(|id| !numbered.contains(id)).collect()
-        };
         let before: Vec<u64> = {
             let workspace = &self.workspaces[at];
             let floats = workspace.floats.ids().iter().filter_map(|float| self.floating.get(*float));
@@ -521,20 +511,16 @@ impl TerminalView {
                 }
             };
             let group = &mut self.floating.get_mut(id).expect("the float just found").value;
-            let rest = unheard(group);
             group.panes = panes;
-            group.panes.extend(rest);
             if let Some(mode) = float.layout {
                 group.layout = mode;
             }
             group.focused = shown.get(&float.pane).copied().or(Some(first));
             kept.push((float.pane, id));
         }
-        // A float here that the layout has none of goes, unless the daemon
-        // has not heard of a pane of it.
+        // A float here that the layout has none of goes.
         for id in self.workspaces[at].floats.ids().to_vec() {
-            let unheard_of = self.floating.get(id).is_some_and(|entry| !unheard(&entry.value).is_empty());
-            if kept.iter().any(|(_, kept)| *kept == id) || unheard_of {
+            if kept.iter().any(|(_, kept)| *kept == id) {
                 continue;
             }
             self.workspaces[at].floats.remove(id);
@@ -543,9 +529,7 @@ impl TerminalView {
 
         // The tiled panes.
         let group = &mut self.workspaces[at].group;
-        let rest = unheard(group);
         group.panes = here(&layout.panes);
-        group.panes.extend(rest);
         group.layout = layout.layout;
         let focused = layout.focused.and_then(|pane| shown.get(&pane)).copied();
         group.focused = focused.filter(|id| group.panes.contains(id)).or(group.panes.first().copied());

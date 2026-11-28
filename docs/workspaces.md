@@ -138,8 +138,7 @@ action names in Lua: `RemoveWorkspace`, `CreateWorkspace`, `NextWorkspace`,
 
 Panes are not resized. Each layout gives its panes fixed shares of the
 workspace: the main pane, or the first half of a grid, has half of it, and the
-panes on each side share that side equally. The layout reserves a 48-pixel
-minimum per pane along each split when space permits. A floating pane has the
+panes on each side share that side equally. A floating pane has the
 size `floating.padding` gives it, in every workspace; it is not moved or
 resized.
 

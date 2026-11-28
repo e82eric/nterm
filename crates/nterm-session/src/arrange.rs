@@ -169,8 +169,6 @@ impl Motion {
     }
 }
 
-/// The smallest a pane gets along a divided axis, when it fits.
-const MINIMUM: f32 = 48.0;
 
 fn length(rect: Rect, axis: Axis) -> f32 {
     match axis {
@@ -193,35 +191,21 @@ impl Area {
         let gap = within.inner_gap.min((rect.width().min(rect.height()) / panes as f32 - 1.0).max(0.0));
         Self { rect, gap }
     }
-    /// The space `split` divides along `axis`: everything but one gap.
-    fn split_space(&self, axis: Axis) -> f32 {
-        (length(self.rect, axis) - self.gap).max(0.0)
-    }
     /// Splits along `axis`, giving the first part `FIRST_SHARE` of the
-    /// space, with at least `MINIMUM` pixels on each side when it fits.
+    /// space but the gap.
     fn split(&self, axis: Axis) -> (Rect, Rect) {
         let (b, gap) = (self.rect, self.gap);
-        let available = self.split_space(axis);
-        let minimum = MINIMUM.min(available / 2.0);
-        let first = (available * FIRST_SHARE).clamp(minimum, available - minimum);
+        let first = (length(self.rect, axis) - gap).max(0.0) * FIRST_SHARE;
         match axis {
             Axis::X => (Rect { right: b.left + first, ..b }, Rect { left: b.left + first + gap, ..b }),
             Axis::Y => (Rect { bottom: b.top + first, ..b }, Rect { top: b.top + first + gap, ..b }),
         }
     }
-    /// Each pane's guaranteed minimum, and the space shared out equally,
-    /// when `partition` divides `rect` among `panes` along `axis`.
-    fn partition_space(&self, rect: Rect, panes: usize, axis: Axis) -> (f32, f32) {
-        let panes = panes.max(1);
-        let available = (length(rect, axis) - self.gap * (panes - 1) as f32).max(0.0);
-        let minimum = MINIMUM.min(available / panes as f32);
-        (minimum, (available - minimum * panes as f32).max(0.0))
-    }
-    /// Divides `rect` equally among `ids` along `axis`.
+    /// Divides `rect` equally among `ids` along `axis`, with a gap between.
     fn partition<P: Id>(&self, rect: Rect, ids: &[P], axis: Axis) -> Vec<(P, Rect)> {
         let horizontal = axis == Axis::X;
-        let (minimum, extra) = self.partition_space(rect, ids.len(), axis);
-        let total = ids.len().max(1) as f32;
+        let panes = ids.len().max(1);
+        let each = (length(rect, axis) - self.gap * (panes - 1) as f32).max(0.0) / panes as f32;
         let mut start = if horizontal { rect.left } else { rect.top };
         ids.iter()
             .enumerate()
@@ -229,7 +213,7 @@ impl Area {
                 let end = if i + 1 == ids.len() {
                     if horizontal { rect.right } else { rect.bottom }
                 } else {
-                    start + minimum + extra / total
+                    start + each
                 };
                 let pane =
                     if horizontal { Rect { left: start, right: end, ..rect } } else { Rect { top: start, bottom: end, ..rect } };

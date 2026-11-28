@@ -349,31 +349,24 @@ impl NativeApp {
         Ok(())
     }
 
-    /// Carries out what a window's frames asked for, in order, then closes the
-    /// window if it has no panes left. Moved panes leave before that check, so
-    /// moving a window's last pane out opens the new window first.
+    /// Opens the windows a window's frames asked for, then closes the
+    /// window if it is to close.
     fn handle_window_requests(
         &mut self,
         event_loop: &winit::event_loop::ActiveEventLoop,
         id: winit::window::WindowId,
     ) {
-        use crate::terminal::WindowRequest;
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
-        let requests = window
+        let new_windows = window
             .shell
             .as_mut()
             .expect("terminal shell")
             .terminal
             .take_requests();
-        for request in requests {
-            let error = match request {
-                WindowRequest::NewWindow => match self.open_window(event_loop, id) {
-                    Ok(()) => continue,
-                    Err(error) => error,
-                },
-            };
+        for _ in 0..new_windows {
+            let Err(error) = self.open_window(event_loop, id) else { continue };
             let origin = self.windows.get_mut(&id).expect("requesting window");
             let terminal = &mut origin.shell.as_mut().expect("terminal shell").terminal;
             terminal.window_error(error.to_string());

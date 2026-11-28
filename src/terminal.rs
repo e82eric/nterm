@@ -57,8 +57,10 @@ pub(crate) struct TerminalView {
     picker_bindings: std::rc::Rc<crate::picker::config::Bindings>,
     floating_padding: Option<crate::config::FloatingPadding>,
     floating: floating::Panes<workspace::Group>,
-    /// Work for the app to do after this window's frame; see `post_requests`.
-    requests: Vec<WindowRequest>,
+    /// How many windows the app is to open after this window's frame; see
+    /// `post_requests`. A frame cannot open one itself: that needs the
+    /// event loop, which the app holds.
+    new_windows: usize,
     /// Whether a `UserEvent::WindowRequests` is on its way to the app.
     requests_posted: bool,
     proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
@@ -96,13 +98,6 @@ pub(crate) struct TerminalView {
 }
 
 
-/// Something a window's frame asks of the app. A frame cannot do these
-/// itself: they need the event loop or other windows, which the app holds.
-pub(crate) enum WindowRequest {
-    /// Open another window, with no terminal: it asks what to show, as a
-    /// window just started does.
-    NewWindow,
-}
 
 /// Window state that a pane's pickers show: the command palette's float and
 /// workspace entries, and the messages picker's configuration issues. Built by
@@ -167,9 +162,8 @@ impl TerminalView {
         // what the session daemon holds, and the daemon is reached while the
         // window is already up.
         crate::session::connect(&crate::session::home());
-        let mut view = Self::with_pane(
+        let mut view = Self::without_panes(
             app,
-            None,
             egui_ctx,
             proxy,
             window,
@@ -179,9 +173,7 @@ impl TerminalView {
             std::rc::Rc::new(picker_bindings),
             floating_padding,
         );
-        if view.tiled.is_empty() {
-            view.empty = Some(empty::Empty::Connecting);
-        }
+        view.empty = Some(empty::Empty::Connecting);
         Ok(view)
     }
 
@@ -194,16 +186,15 @@ impl TerminalView {
         let _ = (egui_ctx, gl);
         // As a window just started: it has no terminal, and asks what
         // to show. See `empty`.
-        let mut view = self.sibling(None, window);
+        let mut view = self.sibling(window);
         view.empty = Some(empty::Empty::Connecting);
         Ok(view)
     }
 
-    /// A view for another window around `pane`, sharing this window's settings.
-    fn sibling(&self, pane: Option<TerminalPane>, window: crate::graphics::PaneWindow) -> Self {
-        Self::with_pane(
+    /// A view for another window, sharing this window's settings.
+    fn sibling(&self, window: crate::graphics::PaneWindow) -> Self {
+        Self::without_panes(
             self.app.clone(),
-            pane,
             &self.context,
             self.proxy.clone(),
             window,
@@ -215,11 +206,9 @@ impl TerminalView {
         )
     }
 
-    /// A one-workspace view whose only pane is `pane`, tiled pane 0, or which
-    /// has none yet.
-    fn with_pane(
+    /// A view of one workspace, which has no pane yet.
+    fn without_panes(
         app: std::rc::Rc<GhosttyApp>,
-        pane: Option<TerminalPane>,
         context: &egui::Context,
         proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
         window: crate::graphics::PaneWindow,
@@ -229,16 +218,13 @@ impl TerminalView {
         picker_bindings: std::rc::Rc<crate::picker::config::Bindings>,
         floating_padding: Option<crate::config::FloatingPadding>,
     ) -> Self {
-        let first = pane.is_some();
-
-        // A pane moved here brings its place; a window with none starts in
-        // the place it was started for.
-        let place = pane.as_ref().map_or_else(crate::session::home, |pane| pane.place());
+        // The place the window was started for.
+        let place = crate::session::home();
         Self {
             messages: crate::messages::Messages::new(issues),
             toasts: Default::default(),
             context: context.clone(),
-            tiled: pane.into_iter().map(|pane| (0, pane)).collect(),
+            tiled: Vec::new(),
             closed_panes: Vec::new(),
             asks_as: {
                 static VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -248,16 +234,11 @@ impl TerminalView {
             spaces: Default::default(),
             space: None,
             closing: Default::default(),
-
             unclosed: Default::default(),
             workspaces: vec![{
                 let mut w = workspace::Workspace::new(1, 1);
                 w.layout = picker_bindings.default_layout;
                 w.place = place;
-                if first {
-                    w.panes.push(0);
-                    w.focused = Some(0);
-                }
                 w
             }],
             current: 1,
@@ -267,7 +248,6 @@ impl TerminalView {
             command_label,
             reload_source,
             close_requested: false,
-
             peek: None,
             peek_rest: Default::default(),
             key_table: None,
@@ -280,7 +260,7 @@ impl TerminalView {
             picker_bindings,
             floating_padding,
             floating: Default::default(),
-            requests: Vec::new(),
+            new_windows: 0,
             requests_posted: false,
             proxy,
             window,
@@ -327,10 +307,11 @@ impl TerminalView {
         pane::beside(active, spawn, &place)
     }
 
-    /// Requests made since the last call, in order, for the app to carry out.
-    pub(crate) fn take_requests(&mut self) -> Vec<WindowRequest> {
+    /// How many windows were asked for since the last call, for the app to
+    /// open.
+    pub(crate) fn take_requests(&mut self) -> usize {
         self.requests_posted = false;
-        std::mem::take(&mut self.requests)
+        std::mem::take(&mut self.new_windows)
     }
 
     /// Asks the app, by a posted event, to handle this window's requests, and
@@ -338,7 +319,7 @@ impl TerminalView {
     /// a Lua callback; the app handles the event after the current one, so
     /// never in the middle of a frame.
     fn post_requests(&mut self) {
-        if self.requests_posted || (self.requests.is_empty() && !self.should_close()) {
+        if self.requests_posted || (self.new_windows == 0 && !self.should_close()) {
             return;
         }
         self.requests_posted = self
@@ -622,7 +603,7 @@ impl TerminalView {
             },
             AppAction::ShowMessages | AppAction::OpenErrorLog => self.show_messages(ctx),
             AppAction::NewWindow => {
-                self.requests.push(WindowRequest::NewWindow);
+                self.new_windows += 1;
             }
             AppAction::RestoreFloatingPane(id) => {
                 if self.floats().contains(id) {
