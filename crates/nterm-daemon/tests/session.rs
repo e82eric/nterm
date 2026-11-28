@@ -220,6 +220,7 @@ impl Ui {
             protocol: PROTOCOL_VERSION,
             ghostty: GHOSTTY_REVISION.into(),
             snapshot: nterm_daemon::vt::snapshot_version(),
+            command: None,
         });
         ui.welcome = ui.control(|control| matches!(control, Control::Welcome { .. }));
         ui

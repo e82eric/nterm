@@ -66,6 +66,9 @@ struct Session {
     /// changed: see `tell_sessions`.
     sessions_changed: Sender<()>,
     clients: Mutex<HashMap<u64, Outbox>>,
+    /// What each UI has a shell run when nothing names a command, by its
+    /// client: see `Control::Hello`.
+    commands: Mutex<HashMap<u64, String>>,
     /// The conversations under way between programs in shells and UIs.
     channels: Mutex<HashMap<u32, Channel>>,
     next_channel: AtomicU32,
@@ -598,6 +601,10 @@ impl Session {
         let held = |(_, saved): &(&String, &Saved)| saved.panes.contains(&beside);
         let name = self.sessions.lock().unwrap().iter().find(held).map(|(name, _)| name.clone());
         let Some(name) = name else { return false };
+        // With no command said, it runs what its UI has a shell run when
+        // nothing says: not what the pane it is over happens to run. Only
+        // a UI that has said nothing of that is left with the latter.
+        let command = command.or_else(|| self.commands.lock().unwrap().get(&client).cloned());
         // A picker that says where its float starts is gone by, whatever
         // the pane it is over: the float is then beside no pane, and runs
         // what that pane runs by being told to.
@@ -916,6 +923,7 @@ pub fn run(options: Options) -> io::Result<()> {
         panes: Mutex::default(),
 
         spaces: Mutex::default(),
+        commands: Mutex::default(),
         next_pane: AtomicU32::new(1),
         next_client: AtomicU64::new(1),
         settings: Mutex::default(),
@@ -1055,6 +1063,7 @@ fn serve(session: &Arc<Session>, connection: Connection) {
     };
     // Where it showed its sessions: nothing is shown there now.
     session.spaces.lock().unwrap().retain(|_, (client, _)| *client != id);
+    session.commands.lock().unwrap().remove(&id);
     let panes: Vec<_> = session.panes.lock().unwrap().values().cloned().collect();
     for pane in panes {
         let mut state = pane.state.lock().unwrap();
@@ -1125,7 +1134,7 @@ fn converse(
     if let Frame::Control(Control::Pick { pane }) = first {
         return pick(session, connection, &mut reader, pane, outbox);
     }
-    let Frame::Control(Control::Hello { protocol, ghostty, snapshot }) = first else {
+    let Frame::Control(Control::Hello { protocol, ghostty, snapshot, command }) = first else {
         fail(None, "expected hello".into());
         return Err(io::Error::new(io::ErrorKind::InvalidData, "no hello"));
     };
@@ -1147,6 +1156,9 @@ fn converse(
         "client {id} (pid {}) connected, snapshot format {snapshot}, ghostty {ghostty}",
         connection.peer_pid()
     ));
+    if let Some(command) = command {
+        session.commands.lock().unwrap().insert(id, command);
+    }
     session.clients.lock().unwrap().insert(id, outbox.clone());
     // A UI starts from what there is, and hears of changes from then on.
     send(Control::Sessions { sessions: session.sessions() });

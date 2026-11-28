@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 31;
+pub const PROTOCOL_VERSION: u32 = 32;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -185,11 +185,16 @@ pub enum Control {
     /// First message on a connection.
     /// `snapshot` is the version of ghostty's snapshot format the UI reads,
     /// and `ghostty` the revision it was built from, which is only logged.
+    /// `command` is what the UI has a shell run when nothing names a
+    /// command, and empty for the machine's own shell: a pane the daemon
+    /// adds for this UI without being told what it runs, runs that.
     Hello {
         protocol: u32,
         ghostty: String,
         #[serde(default)]
         snapshot: u16,
+        #[serde(default)]
+        command: Option<String>,
     },
     /// Applies to panes made afterwards and to every pane that exists.
     Settings { settings: TerminalSettings },
@@ -700,7 +705,8 @@ mod tests {
         round_trip(Control::Picker { picker: 4, said: PickerSaid::Submit { text: "fn \"main\"".into() } }.into());
         round_trip(Control::Picker { picker: 4, said: PickerSaid::Close { refused: None } }.into());
         round_trip(
-            Control::Hello { protocol: PROTOCOL_VERSION, ghostty: "abc".into(), snapshot: 1 }.into(),
+            Control::Hello { protocol: PROTOCOL_VERSION, ghostty: "abc".into(), snapshot: 1, command: Some("pwsh".into()) }
+                .into(),
         );
 
         let mut layout = crate::layout::Workspace { panes: vec![1], ..Default::default() };

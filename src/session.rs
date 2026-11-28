@@ -947,6 +947,13 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
             protocol: PROTOCOL_VERSION,
             ghostty: GHOSTTY_REVISION.to_owned(),
             snapshot: reads,
+            // What a pane the daemon adds for this window runs when
+            // nothing says: as `spawn_spec` has it, less what nterm was
+            // started to run, which is one shell's.
+            command: Some(match &remote {
+                Some(remote) => remote.command.clone().unwrap_or_else(|| REMOTE_COMMAND.into()),
+                None => usual_command().unwrap_or_default(),
+            }),
         })
         .write(&mut writer)?;
         let Frame::Control(Control::Welcome {
