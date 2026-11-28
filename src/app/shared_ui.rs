@@ -44,6 +44,9 @@ impl SharedUi {
             .insert(crate::painter::Compositor::new(&gpu.device, SURFACE_FORMAT));
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(false);
+        // The keys that zoom everything a window draws do nothing: no zoom
+        // is offered for now, of a window or of one terminal's font.
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
         crate::colors::COLORS.set(&ctx, crate::colors::palette());
         ctx.global_style_mut(|style| style.animation_time = 0.0);
         // Async workers hold a Context clone, which doesn't bind them to a
