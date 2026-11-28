@@ -465,17 +465,27 @@ pub(crate) fn daemon_number(place: &Place) -> Option<u64> {
 /// The requests a place's daemon has refused since this was last asked,
 /// that nothing else waited on: the layout changes among them were not
 /// made.
-pub(crate) fn refusals(place: &Place, mine: impl Fn(Ticket) -> bool) -> Vec<Ticket> {
+pub(crate) fn refusals(place: &Place, mine: impl Fn(&Refused) -> bool) -> Vec<Refused> {
     let Some(daemon) = daemon(place) else { return Vec::new() };
-    let ticket = |request: u32| Ticket { connection: daemon.number, request };
     let mut refused = daemon.refused.lock().unwrap();
-    let (taken, mut left): (Vec<u32>, Vec<u32>) =
-        std::mem::take(&mut *refused).into_iter().partition(|request| mine(ticket(*request)));
+    let (taken, mut left): (Vec<Refused>, Vec<Refused>) =
+        std::mem::take(&mut *refused).into_iter().partition(|refused| mine(refused));
     // What no window waits on is not kept for ever.
     let over = left.len().saturating_sub(UNCLAIMED);
     left.drain(..over);
     *refused = left;
-    taken.into_iter().map(ticket).collect()
+    taken
+}
+
+/// What a daemon would not do, as it said it.
+pub(crate) struct Refused {
+    /// What was asked.
+    pub(crate) ticket: Ticket,
+    /// The workspace a layout change was asked of.
+    pub(crate) session: Option<String>,
+    /// What was sent with the change for the asker itself.
+    pub(crate) note: Option<String>,
+    pub(crate) message: String,
 }
 
 /// How much news that no window has taken is kept for one that may.
@@ -848,7 +858,7 @@ struct Daemon {
     /// The layouts the daemon has changed, until the window takes them.
     layouts: Mutex<Vec<LayoutNews>>,
     /// The requests the daemon refused that nothing waited on.
-    refused: Mutex<Vec<u32>>,
+    refused: Mutex<Vec<Refused>>,
     /// Links waiting for the daemon to answer a `Spawn` or an `Attach`, by
     /// request.
     starting: Mutex<HashMap<u32, Arc<Link>>>,
@@ -1581,10 +1591,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             }
             Frame::Control(Control::LayoutChanged { session, layout, request, added, change, .. }) => {
                 let request = request.map(|request| Ticket { connection: daemon.number, request });
-                let note = match change {
-                    Some(nterm_session::layout::Change::Make { note, .. }) => note,
-                    _ => None,
-                };
+                let note = change.as_ref().and_then(|change| change.note()).map(str::to_owned);
                 let news = LayoutNews { session, layout, request, added, note };
                 daemon.layouts.lock().unwrap().push(news);
                 wake_ui();
@@ -1789,7 +1796,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     kept(Ok(path));
                 }
             }
-            Frame::Control(Control::Error { request, message }) => {
+            Frame::Control(Control::Error { request, message, session, note }) => {
                 // Dropping the sender tells whoever waits for a snapshot.
                 if let Some(id) = request {
                     daemon.snapshots.lock().unwrap().remove(&id);
@@ -1803,9 +1810,16 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 match failed {
                     Some(link) => link.refused("The shell could not be shown", &message),
                     None => {
-                        daemon.refused.lock().unwrap().extend(request);
+                        // A layout change that was not made is said by
+                        // the window it was for: see `refusals`.
+                        if session.is_none() {
+                            report("Session daemon error", &message);
+                        }
+                        if let Some(request) = request {
+                            let ticket = Ticket { connection: daemon.number, request };
+                            daemon.refused.lock().unwrap().push(Refused { ticket, session, note, message });
+                        }
                         wake_ui();
-                        report("Session daemon error", &message);
                     }
                 }
             }

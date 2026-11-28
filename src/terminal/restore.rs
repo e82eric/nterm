@@ -364,9 +364,6 @@ impl TerminalView {
                 self.close_refused(pane);
             }
         }
-        // And a workspace that was to be made for a pane moved out of
-        // another is not made.
-        self.making.retain(|(asked, ..)| asked.awaited());
         // A workspace asked for where this window shows none yet is
         // heard of from its place all the same.
         let mut places = crate::session::places();
@@ -376,28 +373,35 @@ impl TerminalView {
             }
         }
         let me = self.asks_as;
-        let for_me = |news: &crate::session::LayoutNews| {
-            news.note.as_deref().and_then(Asked::of).filter(|(view, _)| *view == me).map(|(_, asked)| asked)
-        };
+        let for_me =
+            move |note: Option<&str>| note.and_then(Asked::of).filter(|(view, _)| *view == me).map(|(_, asked)| asked);
         for place in places {
-            // A pane its daemon would not move is not shown in a new
-            // workspace.
-            let making: Vec<_> = self.making.iter().map(|(asked, ..)| *asked).collect();
-            for refused in crate::session::refusals(&place, |request| making.contains(&request)) {
-                self.making.retain(|(asked, ..)| *asked != refused);
-            }
-            // A pane its daemon would not close is closed here.
-            let closing: Vec<_> = self.closing.keys().copied().collect();
-            for refused in crate::session::refusals(&place, |request| closing.contains(&request)) {
-                if let Some(pane) = self.closing.remove(&refused) {
-                    self.close_refused(pane);
-                }
-            }
-            // What is shown here, or was asked to be made to show here.
-            let mut mine: Vec<String> = self.making.iter().map(|(_, session, _)| session.clone()).collect();
+            // What is shown here.
             let here = self.workspaces.iter().filter(|w| w.place == place);
-            mine.extend(here.filter_map(|w| Some(w.session.as_ref()?.id.clone())));
-            let wanted = |news: &crate::session::LayoutNews| mine.iter().any(|id| *id == news.session) || for_me(news).is_some();
+            let mine: Vec<String> = here.filter_map(|w| Some(w.session.as_ref()?.id.clone())).collect();
+            // What its daemon would not do, of what this window asked:
+            // known by what was asked where an answer is waited for, and
+            // else by the workspace or the note the daemon says it with.
+            let closing: Vec<_> = self.closing.keys().copied().collect();
+            let asked = self.asked;
+            let refused = |refused: &crate::session::Refused| {
+                closing.contains(&refused.ticket)
+                    || asked == Some(refused.ticket)
+                    || refused.session.as_ref().is_some_and(|session| mine.contains(session))
+                    || for_me(refused.note.as_deref()).is_some()
+            };
+            for refused in crate::session::refusals(&place, refused) {
+                // A pane its daemon would not close is closed here.
+                if let Some(pane) = self.closing.remove(&refused.ticket) {
+                    self.close_refused(pane);
+                    continue;
+                }
+                if self.asked == Some(refused.ticket) {
+                    self.asked = None;
+                }
+                self.show_error("The session daemon would not do that", refused.message);
+            }
+            let wanted = |news: &crate::session::LayoutNews| mine.contains(&news.session) || for_me(news.note.as_deref()).is_some();
             let mut emptied = false;
             for news in crate::session::layout_changes(&place, wanted) {
                 let shown = |workspaces: &[workspace::Workspace]| {
@@ -405,17 +409,10 @@ impl TerminalView {
                         w.place == place && w.session.as_ref().is_some_and(|session| session.id == news.session)
                     })
                 };
-                // A workspace made for a pane moved out of another.
-                if let Some(made) = self.making.iter().position(|(_, session, _)| *session == news.session) {
-                    let (_, id, index) = self.making.remove(made);
-                    let workspace = self.push_workspace(index, None);
-                    workspace.place = place.clone();
-                    workspace.session = Some(workspace::Session::kept(id, Vec::new()));
-                }
                 // A workspace its daemon has made because this window asked.
                 let mut select = None;
                 if shown(&self.workspaces).is_none() {
-                    match for_me(&news) {
+                    match for_me(news.note.as_deref()) {
                         Some(Asked { index, select: go }) => {
                             let kept = workspace::Session::kept(news.session.clone(), Vec::new());
                             // The one this window keeps with nothing in

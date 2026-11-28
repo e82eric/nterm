@@ -28,11 +28,11 @@ pub(crate) struct TerminalView {
     /// What this window is to a daemon it asks to make a workspace: sent
     /// with what it asks, and sent back with the answer. See `restore::Asked`.
     asks_as: u64,
-    /// The workspaces a daemon was asked to make for a pane moved out of
-    /// another, each shown here when the daemon says it is there: what
-    /// `change_layout` gave for the move, its session and the index it is
-    /// to have.
-    making: Vec<(crate::session::Ticket, String, usize)>,
+    /// The workspace this window asked for while it had no terminal,
+    /// until its daemon answers: the window says it waits, and takes no
+    /// keys. It says nothing of the workspace, which is its daemon's to
+    /// say. See `update_empty`.
+    asked: Option<crate::session::Ticket>,
     /// Where each session was last said to be shown, and the daemon it was
     /// said to: see `say_space`. And where the workspace last drawn is.
     spaces: std::collections::HashMap<String, (u64, nterm_session::layout::Space)>,
@@ -273,7 +273,7 @@ impl TerminalView {
                 static VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
-            making: Vec::new(),
+            asked: None,
             spaces: Default::default(),
             space: None,
             closing: Default::default(),

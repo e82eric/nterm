@@ -264,12 +264,15 @@ pub enum Change {
     /// whole float `pane` is in goes, is a float there and shows. Both
     /// workspaces are as `Workspace::remove` leaves them: one with floats
     /// and no tiled pane has the panes of one as its tiled panes. The
-    /// daemon says how both are laid out after, `to` first.
+    /// daemon says how both are laid out after, `to` first. `note` is
+    /// the asker's own, as that of `Make` is.
     Move {
         pane: PaneId,
         to: String,
         #[serde(default)]
         float: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// Focus goes to `pane`, which is in the workspace. One in a float is
     /// what its float is known by from then on, and that float shows.
@@ -296,6 +299,17 @@ pub enum Change {
     /// A change from a newer version.
     #[serde(other)]
     Unknown,
+}
+
+impl Change {
+    /// What the asker sent with it for itself, which goes back with the
+    /// answer.
+    pub fn note(&self) -> Option<&str> {
+        match self {
+            Self::Make { note, .. } | Self::Move { note, .. } => note.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 impl Float {
@@ -859,7 +873,7 @@ mod tests {
         new.take_in(other.take_out(2, true).unwrap());
         assert_eq!((new.panes.clone(), new.focused, new.floats.len(), new.visible_float), (vec![2], Some(2), 0, None));
         // The daemon moves a pane: it keeps both workspaces.
-        assert!(new.apply(&Change::Move { pane: 2, to: "w".into(), float: false }).is_err());
+        assert!(new.apply(&Change::Move { pane: 2, to: "w".into(), float: false, note: None }).is_err());
     }
 
     #[test]

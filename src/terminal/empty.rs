@@ -94,8 +94,23 @@ impl TerminalView {
         if self.has_panes() {
             self.close_window_picker();
             self.empty = None;
+            self.asked = None;
             ctx.request_repaint();
             return;
+        }
+        // A workspace was asked for, and its daemon has yet to answer:
+        // the window waits, and there is nothing for a key to do. What
+        // the daemon refuses ends the wait where the refusal is taken
+        // up, in `apply_layout_changes`; a lost connection ends it here.
+        if let Some(asked) = self.asked {
+            if asked.awaited() {
+                say(ui, content, "Starting the shell", "");
+                self.show_mode_status(ui, status, &[]);
+                self.toasts.show(&ctx, content, egui::Id::new("window-toasts"), None, 0.0);
+                return;
+            }
+            self.asked = None;
+            self.show_error("The workspace was not made", "The connection to its session daemon was lost.".into());
         }
         let now = crate::session::status(&crate::session::home());
         let Some(empty) = self.empty.take() else { return };

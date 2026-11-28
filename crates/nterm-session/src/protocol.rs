@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 34;
+pub const PROTOCOL_VERSION: u32 = 35;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -342,10 +342,18 @@ pub enum Control {
     /// layout does, each pane of the session is given the size it has
     /// then, and the UI that shows it is told with `Frame::Resized`.
     Space { session: String, space: crate::layout::Space },
+    /// What was asked with `request` was not done. For a layout change,
+    /// `session` is the workspace it was asked of and `note` what the
+    /// asker sent with it: who shows the workspace, or wrote the note,
+    /// knows by them that it is theirs to say, having kept nothing.
     Error {
         #[serde(default)]
         request: Option<u32>,
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// The file sent with `Frame::File` and this `request` was kept, at
     /// `path` on the daemon's machine. Refused with `Error` instead.

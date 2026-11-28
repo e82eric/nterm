@@ -421,7 +421,7 @@ impl Session {
             return Ok(changed);
         }
         // From one workspace to another, which may be new.
-        if let Change::Move { pane, to, float } = &change {
+        if let Change::Move { pane, to, float, .. } = &change {
             if to.is_empty() || to == name {
                 return Err("a pane is moved to another workspace".into());
             }
@@ -1117,7 +1117,7 @@ fn converse(
         let _ = outbox.send(Frame::Control(control).encode());
     };
     let fail = |request: Option<u32>, message: String| {
-        send(Control::Error { request, message });
+        send(Control::Error { request, message, session: None, note: None });
     };
 
     let first = match Frame::read(&mut reader) {
@@ -1185,7 +1185,7 @@ fn converse(
                         }
                         Err(message) => {
                             log(format_args!("client {id}: file not kept: {message}"));
-                            Control::Error { request: Some(request), message }
+                            Control::Error { request: Some(request), message, session: None, note: None }
                         }
                     };
                     let _ = outbox.send(Frame::Control(answer).encode());
@@ -1309,7 +1309,10 @@ fn converse(
                     }
                     Err(message) => {
                         log(format_args!("workspace {name}: that was not done: {message}"));
-                        fail(Some(request), message)
+                        // With whose it was: the workspace, and the
+                        // asker's note.
+                        let note = change.note().map(str::to_owned);
+                        send(Control::Error { request: Some(request), message, session: Some(name), note })
                     }
                 }
             }
@@ -1361,7 +1364,7 @@ fn relay(
 ) -> io::Result<()> {
     let refuse = |message: String| {
         log(format_args!("program {} refused for pane {pane_id}: {message}", connection.peer_pid()));
-        let _ = outbox.send(Frame::Control(Control::Error { request: None, message }).encode());
+        let _ = outbox.send(Frame::Control(Control::Error { request: None, message, session: None, note: None }).encode());
         Ok(())
     };
     let Some(pane) = session.pane(pane_id) else {
@@ -1413,7 +1416,7 @@ fn pick(
     let Some(pane) = session.pane(pane_id) else {
         let message = format!("no pane {pane_id}");
         log(format_args!("program {} refused for pane {pane_id}: {message}", connection.peer_pid()));
-        let _ = outbox.send(Frame::Control(Control::Error { request: None, message }).encode());
+        let _ = outbox.send(Frame::Control(Control::Error { request: None, message, session: None, note: None }).encode());
         return Ok(());
     };
     // The UI that shows the pane, if it is the one a picker was opened for.

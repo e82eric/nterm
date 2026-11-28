@@ -1216,7 +1216,11 @@ impl TerminalView {
         };
         let session = super::restore::new_id();
         crate::session::show_space(place, session.clone(), space).ok_or(UNREACHED)?;
-        crate::session::change_layout(place, session, change).ok_or(UNREACHED)?;
+        let ticket = crate::session::change_layout(place, session, change).ok_or(UNREACHED)?;
+        // A window with nothing to show waits for this, and says so.
+        if !self.has_panes() {
+            self.asked = Some(ticket);
+        }
         if first {
             crate::session::first_shell_started();
         }
@@ -1644,14 +1648,17 @@ impl TerminalView {
             use nterm_session::layout::Change;
             let to = super::restore::new_id();
             let next = float.and_then(|float| self.float_shown_after(float));
-            let change = |pane| Change::Move { pane, to: to.clone(), float: float.is_some() };
-            if let Some((asked, place)) = self.ask_about(moved, change) {
+            // Where it is to be here goes with what is asked, and comes
+            // back with the answer: see `restore::Asked`.
+            let note = super::restore::Asked { index, select: false }.note(self.asks_as);
+            let change = |pane| Change::Move { pane, to: to.clone(), float: float.is_some(), note: Some(note.clone()) };
+            if let Some((_, place)) = self.ask_about(moved, change) {
                 if float.is_none() {
                     let mode = self.picker_bindings.default_layout;
                     let act = Act::SetMode { mode };
                     crate::session::change_layout(&place, to.clone(), Change::Act { float: None, act });
                 }
-                self.making.push((asked, to, index));
+
                 if let Some(next) = next {
                     self.change_floats(|floats| floats.show(next));
                 }
@@ -1674,7 +1681,7 @@ impl TerminalView {
         };
         let session = moved.and_then(|moved| {
             let to = super::restore::new_id();
-            let change = |pane| nterm_session::layout::Change::Move { pane, to: to.clone(), float: false };
+            let change = |pane| nterm_session::layout::Change::Move { pane, to: to.clone(), float: false, note: None };
             self.ask_about(moved, change).map(|_| to)
         });
         // Its daemon cannot be asked: it stays where it is.
@@ -1714,7 +1721,7 @@ impl TerminalView {
         match (number, pane.1.take(), to) {
             (Some(number), Some(from), Some(to)) if place == self.current_place() => {
                 self.add_terminal(pane.0);
-                crate::session::change_layout(&place, from, Change::Move { pane: number, to, float: false });
+                crate::session::change_layout(&place, from, Change::Move { pane: number, to, float: false, note: None });
             }
             // Nowhere here for it: its shell is left running in the
             // session its daemon made for it.
@@ -1862,7 +1869,7 @@ impl TerminalView {
                     return Err(OTHER_PLACE.into());
                 }
                 if let Some(to) = self.told_session(target) {
-                    let change = |pane| nterm_session::layout::Change::Move { pane, to, float: false };
+                    let change = |pane| nterm_session::layout::Change::Move { pane, to, float: false, note: None };
                     if self.ask_about(id, change).is_some() {
                         return Ok(Value::Null);
                     }
@@ -1885,7 +1892,7 @@ impl TerminalView {
                 let source = source.id;
                 if let (Some(pane), Some(to)) = (self.float_pane_id(id), self.told_session(target)) {
                     let next = Some(id).filter(|_| source == self.current).and_then(|id| self.float_shown_after(id));
-                    let change = |pane| nterm_session::layout::Change::Move { pane, to, float: true };
+                    let change = |pane| nterm_session::layout::Change::Move { pane, to, float: true, note: None };
                     if self.ask_about(pane, change).is_some() {
                         if let Some(next) = next {
                             self.change_floats(|floats| floats.show(next));
