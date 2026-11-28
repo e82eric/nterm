@@ -30,11 +30,8 @@ pub(crate) struct TerminalView {
     /// The workspaces this window has asked for, until their daemons
     /// answer: a window with no terminal says it waits for them, taking
     /// no keys, and does not close. They say nothing of the workspaces,
-    /// which are their daemons' to say. See `update_empty`. With each,
-    /// where it is and what it is called there: a window that goes before
-    /// the answer says it shows that one no more, as it does of those it
-    /// has. See `destroy`.
-    asked: Vec<(crate::session::Ticket, crate::session::Place, String)>,
+    /// which are their daemons' to say. See `update_empty`.
+    asked: Vec<crate::session::Ticket>,
     /// Where each session was last said to be shown, and the daemon it was
     /// said to: see `say_space`. And where the workspace last drawn is.
     spaces: std::collections::HashMap<String, (u64, nterm_session::layout::Space)>,
@@ -217,10 +214,7 @@ impl TerminalView {
             context: context.clone(),
             tiled: Vec::new(),
             closed_panes: Vec::new(),
-            asks_as: {
-                static VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            },
+            asks_as: crate::session::window_opened(),
             asked: Vec::new(),
             spaces: Default::default(),
             space: None,
@@ -1142,13 +1136,14 @@ impl TerminalView {
         self.drop_peek();
         // Its workspaces are shown no more, and their daemons are told:
         // other windows of this program keep the connection up.
-        // Those it asked for and has not heard of too: a daemon that has
-        // let it show one would go on saying it does, and none could.
-        let has = self.workspaces.iter().filter_map(|w| Some((w.place.clone(), w.session.clone()?)));
-        let waits = self.asked.drain(..).map(|(_, place, session)| (place, session));
-        for (place, session) in has.chain(waits).collect::<Vec<_>>() {
-            crate::session::change_layout(&place, session, nterm_session::layout::Change::Leave);
+        for workspace in &self.workspaces {
+            if let Some(session) = workspace.session.clone() {
+                crate::session::change_layout(&workspace.place, session, nterm_session::layout::Change::Leave);
+            }
         }
+        // And one it asked for and has not heard of is left for it when
+        // its daemon says the window shows it.
+        crate::session::window_closed(self.asks_as);
         self.floating.entries.clear();
         for mut pane in self.closed_panes.drain(..) {
             pane.destroy();

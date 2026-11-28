@@ -501,6 +501,52 @@ pub(crate) struct LayoutNews {
     pub(crate) taken: bool,
 }
 
+/// The windows of this program that are open, by the numbers they ask
+/// their daemons as, and the number the next one is given. Its windows
+/// share a connection, and a daemon lets a connection show a session: so
+/// a session a daemon lets a window show that has closed is left here,
+/// for that window, and no other window's is. See `window_closed`.
+static WINDOWS: Mutex<(u64, Vec<u64>)> = Mutex::new((1, Vec::new()));
+
+/// A window has opened: the number it asks its daemons as.
+pub(crate) fn window_opened() -> u64 {
+    let mut windows = WINDOWS.lock().unwrap();
+    let number = windows.0;
+    windows.0 += 1;
+    windows.1.push(number);
+    number
+}
+
+/// The window that sent `note` with a session it asked a daemon to make
+/// or to show: a note starts with its window's number.
+pub(crate) fn asker(note: &str) -> Option<u64> {
+    note.split(':').next()?.parse().ok()
+}
+
+/// Window `window` has closed. The sessions it has are for it to leave.
+/// One a daemon has let it show that it has not taken up is left here,
+/// as one its daemon lets it show from now on is when that is heard; and
+/// nothing waits to hear what its daemons refused it.
+pub(crate) fn window_closed(window: u64) {
+    // Held until the news is gone through, so that none for the window
+    // is kept meanwhile: see where a `LayoutChanged` is heard.
+    let mut windows = WINDOWS.lock().unwrap();
+    windows.1.retain(|open| *open != window);
+    let its = |note: &Option<String>| note.as_deref().and_then(asker) == Some(window);
+    for place in places() {
+        let Some(daemon) = daemon(&place) else { continue };
+        let mut layouts = daemon.layouts.lock().unwrap();
+        let (granted, left): (Vec<LayoutNews>, Vec<LayoutNews>) =
+            std::mem::take(&mut *layouts).into_iter().partition(|news| its(&news.note));
+        *layouts = left;
+        drop(layouts);
+        for news in granted {
+            daemon.leave(news.session);
+        }
+        daemon.refused.lock().unwrap().retain(|refused| !its(&refused.note));
+    }
+}
+
 /// Every place this program has had to do with: a window takes up what
 /// each one's daemon has to say.
 pub(crate) fn places() -> Vec<Place> {
@@ -918,6 +964,14 @@ impl Daemon {
 
     fn control(&self, control: Control) {
         self.send(Frame::Control(control));
+    }
+
+    /// Say that `session` is shown here no more. Nothing waits on the
+    /// answer.
+    fn leave(&self, session: String) {
+        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
+        let change = nterm_session::layout::Change::Leave;
+        self.control(Control::LayoutChange { request, session, change });
     }
 
     /// The pane's link, without holding the table while it is used.
@@ -1607,7 +1661,17 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 let note = change.as_ref().and_then(|change| change.note()).map(str::to_owned);
                 let taken = matches!(change, Some(Change::Show { .. }));
                 let news = LayoutNews { session, layout, request, added, note, taken };
+                // A session the daemon has made for a window, or let it
+                // show, is that window's to take up. One that has closed
+                // shows nothing: its daemon is told the session is left.
+                let windows = WINDOWS.lock().unwrap();
+                let asker = news.note.as_deref().and_then(asker);
+                if asker.is_some_and(|window| !windows.1.contains(&window)) {
+                    daemon.leave(news.session);
+                    continue;
+                }
                 daemon.layouts.lock().unwrap().push(news);
+                drop(windows);
                 wake_ui();
             }
             Frame::Control(Control::Attached { request, .. }) => {
@@ -2826,6 +2890,34 @@ mod tests {
         // Nothing shows it, so it is there to take; no other shell is.
         assert!(listed.adopt(pane).is_some());
         assert!(listed.adopt(pane + 1).is_none());
+        // A session the daemon lets a window show is left when the window
+        // has closed: one it had not taken up when it closed, and one the
+        // daemon lets it show after. No window could show either.
+        {
+            use nterm_session::layout::Change;
+            let shown = |shown: bool| {
+                until("who shows the session", || sessions().filter(|held| held.sessions[0].shown == shown));
+            };
+            let window = window_opened();
+            let show = || Change::Show { note: Some(format!("{window}:0:1")) };
+            change_layout(here, "made".into(), Change::Leave);
+            shown(false);
+            change_layout(here, "made".into(), show());
+            shown(true);
+            window_closed(window);
+            shown(false);
+            assert!(layout_changes(here, |news| news.note.is_some()).is_empty());
+            change_layout(here, "made".into(), show());
+            // It can be asked for again then, and is not until then.
+            until("the session left again", || {
+                change_layout(here, "made".into(), Change::Show { note: None });
+                std::thread::sleep(Duration::from_millis(20));
+                let granted = layout_changes(here, |news| news.taken);
+                (!granted.is_empty()).then_some(())
+            });
+            assert!(layout_changes(here, |news| news.note.is_some()).is_empty());
+            let _ = refusals(here, |_| true);
+        }
         // A link that is to take it knows its number, on this connection.
         let take = Start::Adopt(Box::new(listed.adopt(pane).unwrap()));
         let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
