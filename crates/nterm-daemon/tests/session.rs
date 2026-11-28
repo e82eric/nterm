@@ -894,6 +894,12 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     let mut ui = Ui::connect(&session);
     let make = |mode: Mode| Change::Make { command: SHELL.into(), cwd: None, beside: None, mode, name: None, appearance: None };
     let changed = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. });
+    // The answer to a change that is to be made: why not, if it is not.
+    let answered = |c: &Control| match c {
+        Control::LayoutChanged { .. } => true,
+        Control::Error { .. } => panic!("refused: {c:?}"),
+        _ => false,
+    };
     // Cells of 10 by 20 pixels, 4 pixels kept clear across and down: the
     // tiled panes in 1004 by 604, a float in 404 by 304.
     let space = Space {
@@ -908,7 +914,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     // The workspace's first pane has the whole space, and runs when the
     // UI hears of it.
     ui.send(Control::LayoutChange { request: 1, session: "w".into(), change: make(Mode::Grid) });
-    let Control::LayoutChanged { added, .. } = ui.control(changed) else { panic!() };
+    let Control::LayoutChanged { added, .. } = ui.control(answered) else { panic!() };
     let info = added.expect("the pane as it runs");
     let first = info.pane;
     assert_eq!((info.size.cols, info.size.rows, info.size.cell_width, info.size.cell_height), (100, 30, 10, 20));
@@ -920,7 +926,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     // A second shares the space with it, and is the size it has there.
     let add = |focus: bool| Change::AddPane { command: SHELL.into(), cwd: None, beside: Some(first), float: None, after: None, focus };
     ui.send(Control::LayoutChange { request: 4, session: "w".into(), change: add(true) });
-    let Control::LayoutChanged { layout, added, .. } = ui.control(changed) else { panic!() };
+    let Control::LayoutChanged { layout, added, .. } = ui.control(answered) else { panic!() };
     let info = added.expect("the pane as it runs");
     assert_eq!(Some((info.size.cols, info.size.rows)), layout.grid_of(info.pane, &space));
     assert_eq!((info.size.cols, info.size.rows), (49, 30));
@@ -938,18 +944,18 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     // And a float is the size of the space a float has.
     let float = Change::AddFloat { command: None, cwd: None, beside: Some(first) };
     ui.send(Control::LayoutChange { request: 5, session: "w".into(), change: float });
-    let Control::LayoutChanged { added, .. } = ui.control(changed) else { panic!() };
+    let Control::LayoutChanged { added, .. } = ui.control(answered) else { panic!() };
     let info = added.expect("the float's pane as it runs");
     assert_eq!((info.size.cols, info.size.rows), (40, 15));
 
     // One the layout keeps behind another is the size it will be shown at.
     ui.send(Control::Space { session: "one at a time".into(), space });
     ui.send(Control::LayoutChange { request: 6, session: "one at a time".into(), change: make(Mode::Monocle) });
-    let Control::LayoutChanged { added, .. } = ui.control(changed) else { panic!() };
+    let Control::LayoutChanged { added, .. } = ui.control(answered) else { panic!() };
     let shown = added.expect("the pane as it runs").pane;
     let behind = Change::AddPane { command: SHELL.into(), cwd: None, beside: None, float: None, after: None, focus: false };
     ui.send(Control::LayoutChange { request: 7, session: "one at a time".into(), change: behind });
-    let Control::LayoutChanged { layout, added, .. } = ui.control(changed) else { panic!() };
+    let Control::LayoutChanged { layout, added, .. } = ui.control(answered) else { panic!() };
     let info = added.expect("the pane as it runs");
     assert_eq!((layout.focused, info.size.cols, info.size.rows), (Some(shown), 100, 30));
 

@@ -397,9 +397,7 @@ bool nterm_host_read_font(NtermHost *host, bool bold, ghostty_font_data_s *resul
 ghostty_surface_size_s nterm_host_surface_size(NtermHost *host) {
     return ghostty_surface_size(host->surface);
 }
-bool nterm_host_edges(NtermHost *host, ghostty_host_edges_s *result) {
-    return ghostty_surface_host_edges(host->surface, result);
-}
+
 bool nterm_app_cells(NtermApp *app, double scale, ghostty_host_cells_s *result) {
     return ghostty_app_host_cells(app->app, scale, scale, result);
 }

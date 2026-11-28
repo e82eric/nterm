@@ -17,7 +17,24 @@ pub(crate) struct GhosttyApp {
     /// and keeps pointers into.
     _args: Vec<CString>,
     _argv: Vec<*mut c_char>,
+    /// What `cells` last found, and the scale it found it for: the same
+    /// until the settings change.
+    fits: std::cell::Cell<Option<(f32, [u32; 4])>>,
 }
+
+/// The keys the terminal library changes one terminal's font size with are
+/// bound to nothing: each is taken and does nothing. A session's daemon
+/// sizes every pane of a workspace by the cells of the configured font, so a pane with a font of another
+/// size would be given rows and columns it has no room to draw, or has
+/// room for more than. They are given after the library's own files are
+/// read, and so undo what those bind these keys to as well.
+const NO_FONT_SIZE_KEYS: [&str; 5] = [
+    "--keybind=ctrl+equal=ignore",
+    "--keybind=ctrl+plus=ignore",
+    "--keybind=ctrl+minus=ignore",
+    "--keybind=ctrl+zero=ignore",
+    "--keybind=ctrl+digit_0=ignore",
+];
 
 struct State {
     /// The UI every window draws with: a theme's colours are set on it.
@@ -31,7 +48,8 @@ struct State {
 impl GhosttyApp {
     /// `ctx` is the UI all windows share, which is told the theme's
     /// colours as the configuration loads and whenever they change.
-    pub(crate) fn new(ctx: &egui::Context, args: Vec<CString>) -> Result<Self, FatalError> {
+    pub(crate) fn new(ctx: &egui::Context, mut args: Vec<CString>) -> Result<Self, FatalError> {
+        args.extend(NO_FONT_SIZE_KEYS.iter().map(|arg| CString::new(*arg).expect("no NUL in it")));
         let state = Box::new(State {
             context: ctx.clone(),
             config_issues: Mutex::default(),
@@ -57,6 +75,7 @@ impl GhosttyApp {
             state,
             _args: args,
             _argv: argv,
+            fits: Default::default(),
         })
     }
 
@@ -65,22 +84,27 @@ impl GhosttyApp {
     }
 
     /// Drains the app's mailbox.
-    /// How a terminal made now would fit cells into its space, at `scale`
-    /// pixels to a point and with `padding` points of frame around it: as
-    /// `TerminalPane::cells` says of one there is. For when there is none.
+    /// How a terminal fits cells into its space, at `scale` pixels to a
+    /// point and with `padding` points of frame around it: for a daemon to
+    /// go by. Every terminal fits them alike, one there is and one that is
+    /// yet to be made: each has the configured font, at the size
+    /// configured. The library is asked once for a scale, and again when
+    /// the settings have changed.
     pub(crate) fn cells(&self, scale: f32, padding: f32) -> Option<nterm_session::arrange::Cells> {
-        let mut has = ghostty_ffi::AppCells::default();
-        if !unsafe { ghostty_ffi::nterm_app_cells(self.raw(), scale.into(), &mut has) } {
-            return None;
-        }
-        let cells = nterm_session::arrange::Cells {
-            scale,
-            cell_width: has.cell_width,
-            cell_height: has.cell_height,
-            edge_x: has.edges.left + has.edges.right,
-            edge_y: has.edges.top + has.edges.bottom,
-            padding,
+        let [cell_width, cell_height, edge_x, edge_y] = match self.fits.get() {
+            Some((of, fits)) if of == scale => fits,
+            _ => {
+                let mut has = ghostty_ffi::AppCells::default();
+                if !unsafe { ghostty_ffi::nterm_app_cells(self.raw(), scale.into(), &mut has) } {
+                    return None;
+                }
+                let edges = has.edges;
+                let fits = [has.cell_width, has.cell_height, edges.left + edges.right, edges.top + edges.bottom];
+                self.fits.set(Some((scale, fits)));
+                fits
+            }
         };
+        let cells = nterm_session::arrange::Cells { scale, cell_width, cell_height, edge_x, edge_y, padding };
         cells.sound().then_some(cells)
     }
 
@@ -122,6 +146,8 @@ impl GhosttyApp {
             .transpose()
             .map_err(|_| "Font contains NUL")?;
         let mut error = [0u8; 4096];
+        // A font of another size has cells of another.
+        self.fits.set(None);
         if unsafe {
             ghostty_ffi::nterm_app_apply_settings(
                 self.raw,

@@ -139,7 +139,7 @@ pub(crate) struct SurfaceSize {
 }
 
 /// The pixels a surface keeps clear of cells at each edge: see
-/// `ghostty_surface_host_edges`.
+/// `ghostty_app_host_cells`.
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct Edges {
@@ -451,7 +451,7 @@ unsafe extern "C" {
     pub(crate) fn nterm_host_read_font(host: *mut Host, bold: bool, result: *mut FontData) -> bool;
     pub(crate) fn ghostty_font_data_free(result: *mut FontData);
     pub(crate) fn nterm_host_surface_size(host: *mut Host) -> SurfaceSize;
-    pub(crate) fn nterm_host_edges(host: *mut Host, result: *mut Edges) -> bool;
+
     pub(crate) fn nterm_host_create(
         app: *mut App,
         options: *const HostOptions,
