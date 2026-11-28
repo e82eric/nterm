@@ -364,7 +364,10 @@ impl TerminalView {
         let before = self.asked.len();
         self.asked.retain(|asked| asked.awaited());
         if self.asked.len() != before {
-            self.show_error("The workspace was not made", "The connection to its session daemon was lost.".into());
+            self.show_error(
+                "The workspace is not shown",
+                "The connection to its session daemon was lost before it answered. If the workspace was made, it is among the sessions that wait there.".into(),
+            );
         }
         // A workspace asked for where this window shows none yet is
         // heard of from its place all the same.
