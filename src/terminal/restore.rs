@@ -29,10 +29,12 @@ pub(super) fn new_id() -> String {
     format!("{time:x}-{:x}-{:x}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// The shells of a session that can be taken: all of them, when nothing
-/// shows any. A session is taken whole, so one a window shows part of is
-/// not offered.
+/// The shells of a session that can be taken: all of them, when its
+/// daemon says nothing shows the session. A session is taken whole.
 fn takeable(session: &SessionInfo) -> Vec<&PaneInfo> {
+    if session.shown {
+        return Vec::new();
+    }
     let waiting: Vec<&PaneInfo> =
         session.panes.iter().filter(|pane| crate::session::waiting(pane)).collect();
     if waiting.len() == session.panes.len() {
@@ -246,54 +248,43 @@ impl Asked {
 }
 
 impl TerminalView {
-    /// Show a waiting session as a new workspace of this window, and go to
-    /// it. In a window that had no terminal it is the only workspace.
-    pub(super) fn attach_session(
-        &mut self,
-        held: &crate::session::Held,
-        gl: &glow::Context,
-    ) -> Result<(), String> {
-        let id = held.id.as_str();
+    /// Ask the daemon of a waiting session to let this window show it, as
+    /// a new workspace that is gone to. Its daemon says who shows a
+    /// session: the workspace is here when it says this window does, and
+    /// not if it says another has it. See `apply_layout_changes`.
+    pub(super) fn attach_session(&mut self, held: &crate::session::Held) -> Result<(), String> {
+        const UNREACHED: &str = "the session daemon cannot be reached";
         // Nothing looks at the session once it is shown.
         self.drop_peek();
-        // The sessions as they are now, which the rows chosen from followed.
-        let listing =
-            crate::session::sessions(&held.place).ok_or("That session is no longer waiting.")?;
-        let session = listing.sessions.iter().find(|session| session.id == id);
-        let saved = session.and_then(arrangement).ok_or("That session is no longer waiting.")?;
-        let index = self.free_index();
-        let workspace = self.push_workspace(index, Some(saved.layout));
-        workspace.place = held.place.clone();
-        let workspace_id = workspace.id;
-        workspace.session = Some(id.to_owned());
-        // A pane here for each of its shells, in no group yet.
-        let mut taken = Vec::new();
-        for number in saved.members() {
-            if let Some(pane) = self.adopt(number, &listing, gl) {
-                taken.push(self.add_terminal(pane));
-            }
-        }
-        // And the workspace is as its daemon says: see `follow`.
-        let at = self.workspaces.iter().position(|w| w.id == workspace_id).expect("the workspace just made");
-        self.follow(at, &saved, None, gl);
-        if self.workspaces[at].panes.is_empty() {
-            let floats = self.workspaces[at].floats.ids().to_vec();
-            self.workspaces.retain(|workspace| workspace.id != workspace_id);
-            self.close_floats(floats);
-            for pane in taken {
-                if let Some(mut pane) = self.take_terminal(pane) {
-                    pane.keep_shell();
-                    self.closed_panes.push(pane);
-                }
-            }
-            return Err("None of the session's shells could be shown.".into());
-        }
-        self.select_workspace(workspace_id)?;
-        // A window that had no terminal had a workspace with nothing in it.
-        self.prune_workspaces();
-        workspace::renumber(&mut self.workspaces);
-        self.context.request_repaint();
+        let space = self.space.ok_or("the window has not been drawn yet")?;
+        let asked = Asked { index: self.free_index(), select: true };
+        let change = nterm_session::layout::Change::Show { note: Some(asked.note(self.asks_as)) };
+        // Where it is shown, so that its panes have their sizes here.
+        crate::session::show_space(&held.place, held.id.clone(), space).ok_or(UNREACHED)?;
+        let ticket = crate::session::change_layout(&held.place, held.id.clone(), change).ok_or(UNREACHED)?;
+        // A window with nothing to show waits for this, and says so.
+        self.asked.push(ticket);
         Ok(())
+    }
+
+    /// A pane here for each shell of a session its daemon has let this
+    /// window show, in no group yet: `follow` puts them where the layout
+    /// has them. Gives the panes made.
+    fn adopt_all(
+        &mut self,
+        place: &crate::session::Place,
+        layout: &Saved,
+        gl: &glow::Context,
+    ) -> Vec<u64> {
+        let Some(listing) = crate::session::sessions(place) else { return Vec::new() };
+        let mut made = Vec::new();
+        for number in layout.members() {
+            let here = self.tiled.iter().any(|(_, pane)| pane.session_pane() == Some(number) && pane.place() == *place);
+            if !here && let Some(pane) = self.adopt(number, &listing, gl) {
+                made.push(self.add_terminal(pane));
+            }
+        }
+        made
     }
 
     /// A pane on a shell the daemon is running. `None`, with the error
@@ -424,12 +415,27 @@ impl TerminalView {
                         None => {}
                     }
                 }
-                // A session that has gone from here is another window's now.
+                // A session that is not shown here is not taken up here.
                 let Some(at) = shown(&self.workspaces) else { continue };
                 if let Some(request) = news.request {
                     self.closing.remove(&request);
                 }
+                // A session taken has its shells running: a pane for each.
+                let adopted = if news.taken { self.adopt_all(&place, &news.layout, gl) } else { Vec::new() };
                 self.follow(at, &news.layout, news.added, gl);
+                // One none of whose shells could be shown is left to wait.
+                if news.taken && self.workspaces[at].panes.is_empty() {
+                    let leave = nterm_session::layout::Change::Leave;
+                    crate::session::change_layout(&place, news.session.clone(), leave);
+                    self.workspaces[at].session = None;
+                    for pane in adopted {
+                        if let Some(mut pane) = self.take_terminal(pane) {
+                            pane.keep_shell();
+                            self.closed_panes.push(pane);
+                        }
+                    }
+                    self.show_error("Session could not be shown", "None of the session's shells could be shown.".into());
+                }
                 emptied |= self.workspaces[at].panes.is_empty();
                 if let Some(id) = select.filter(|_| !self.workspaces[at].panes.is_empty()) {
                     let _ = self.select_workspace(id);
@@ -596,9 +602,13 @@ impl TerminalView {
             self.close_requested = true;
             return Ok(());
         }
-        // Gone from here and left in the daemon.
+        // Gone from here and left in the daemon, which is told: nothing
+        // shows it then, and it can be taken.
         let at = self.workspaces.iter().position(|w| w.id == id).expect("the workspace");
         let workspace = self.workspaces.remove(at);
+        if let Some(session) = workspace.session.clone() {
+            crate::session::change_layout(&workspace.place, session, nterm_session::layout::Change::Leave);
+        }
         let mut panes = workspace.panes.clone();
         for float in workspace.floats.ids() {
             panes.extend(self.floating.remove(*float).map(|group| group.panes).unwrap_or_default());
@@ -700,7 +710,7 @@ mod tests {
     }
 
     fn session(id: &str, layout: String, panes: &[PaneInfo]) -> SessionInfo {
-        SessionInfo { id: id.into(), panes: panes.to_vec(), layout: serde_json::from_str(&layout).ok() }
+        SessionInfo { id: id.into(), panes: panes.to_vec(), layout: serde_json::from_str(&layout).ok(), shown: false }
     }
 
     fn labels(sessions: Vec<SessionInfo>) -> Vec<String> {

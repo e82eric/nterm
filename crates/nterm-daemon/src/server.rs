@@ -51,11 +51,11 @@ const CLOSE: &[u8] = &[];
 struct Session {
     name: String,
     panes: Mutex<HashMap<PaneId, Arc<Pane>>>,
-    /// Where the UI that shows a session shows it, by the session's name,
-    /// as the UI last said, and which client that UI is: see
-    /// `Control::Space`. A pane added to the session has the size it has
-    /// there.
-    spaces: Mutex<HashMap<String, (u64, nterm_session::layout::Space)>>,
+    /// Where each UI shows a session, or would, by its client and the
+    /// session's name, as the UI last said: see `Control::Space`. The
+    /// panes of a session have the size they have where the UI that shows
+    /// it says.
+    spaces: Mutex<HashMap<(u64, String), nterm_session::layout::Space>>,
     next_pane: AtomicU32,
     next_client: AtomicU64,
     /// What the UI last sent; new panes start from it.
@@ -89,9 +89,13 @@ struct Channel {
     shell: Outbox,
 }
 
-/// One workspace of a UI: the panes in it, and the UI's own account of how
-/// they are laid out, which the daemon keeps and does not read.
+/// One workspace: the panes in it, how they are laid out, and which UI
+/// shows it.
 struct Saved {
+    /// The client that shows the workspace: the one that made it, or that
+    /// took it when nothing showed it. None when nothing does, and it
+    /// waits. Only that client changes it or is told how it is laid out.
+    shown: Option<u64>,
     panes: Vec<PaneId>,
     layout: nterm_session::layout::Workspace,
     /// How many changes the daemon itself has made to the layout.
@@ -207,6 +211,10 @@ impl Session {
     /// with no running shell is forgotten here: nothing could show it
     /// again. Every shell is in one: it was started as a pane of it.
     fn sessions(&self) -> Vec<SessionInfo> {
+        // The sessions are held before the panes are looked at: a workspace
+        // made meanwhile, whose pane was not yet there to see, would be
+        // taken for one with no shell and forgotten.
+        let mut sessions = self.sessions.lock().unwrap();
         let mut panes: Vec<Arc<Pane>> = self.panes.lock().unwrap().values().cloned().collect();
         panes.sort_by_key(|pane| pane.id);
         let running: BTreeMap<PaneId, PaneInfo> = panes
@@ -214,14 +222,13 @@ impl Session {
             .map(|pane| (pane.id, pane.info()))
             .filter(|(_, info)| info.exited.is_none())
             .collect();
-        let mut sessions = self.sessions.lock().unwrap();
         let mut listed = Vec::new();
         sessions.retain(|id, saved| {
             let panes: Vec<PaneInfo> =
                 saved.panes.iter().filter_map(|pane| running.get(pane).cloned()).collect();
             let runs = !panes.is_empty();
             if runs {
-                listed.push(SessionInfo { id: id.clone(), panes, layout: Some(saved.layout.clone()) });
+                listed.push(SessionInfo { id: id.clone(), panes, layout: Some(saved.layout.clone()), shown: saved.shown.is_some() });
             }
             runs
         });
@@ -248,12 +255,30 @@ impl Session {
         }
     }
 
-    /// Where the UI that shows session `name` shows it, as it last said.
-    /// Why not, when none has: a pane of the session has no size then.
-    fn space_of(&self, name: &str) -> Result<nterm_session::layout::Space, String> {
+    /// Where client `client` shows session `name`, as it last said. Why
+    /// not, when it has not: a pane of the session has no size then.
+    fn space_of(&self, client: u64, name: &str) -> Result<nterm_session::layout::Space, String> {
         let spaces = self.spaces.lock().unwrap();
-        let space = spaces.get(name).map(|(_, space)| *space);
-        space.ok_or_else(|| format!("no window has said where workspace {name:?} is shown, so a pane of it has no size"))
+        let space = spaces.get(&(client, name.to_owned())).copied();
+        space.ok_or_else(|| format!("the window has not said where workspace {name:?} is shown, so a pane of it has no size"))
+    }
+
+    /// The client that shows the session pane `pane` is in: none when
+    /// nothing shows it. A pane in no session is nobody's.
+    fn shown_by(&self, pane: PaneId) -> Option<u64> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.values().find(|saved| saved.panes.contains(&pane)).and_then(|saved| saved.shown)
+    }
+
+    /// Client `client` shows pane `pane_id` no more. What a program in
+    /// the pane's shell had under way with it is over.
+    fn release(&self, client: u64, pane_id: PaneId) {
+        if let Some(pane) = self.pane(pane_id) {
+            pane.state.lock().unwrap().shown.take_if(|(shows, _)| *shows == client);
+        }
+        // After it has left the pane, so no program finds it there.
+        self.end_channels(|_, c| c.pane == pane_id && c.ui == client, false);
+        self.pickers.end_where(|pane, ui| pane == Some(pane_id) && ui == client, true);
     }
 
     /// Give each pane of session `name` the size it has where the UI that
@@ -261,9 +286,9 @@ impl Session {
     /// its layout has changed, or where it is shown has. The UI that shows
     /// a pane is told where in the pane's output its size changed.
     fn fit(&self, name: &str) {
-        let Some((_, space)) = self.spaces.lock().unwrap().get(name).copied() else { return };
-        let layout = self.sessions.lock().unwrap().get(name).map(|saved| saved.layout.clone());
-        let Some(layout) = layout else { return };
+        let kept = self.sessions.lock().unwrap().get(name).map(|saved| (saved.shown, saved.layout.clone()));
+        let Some((Some(shows), layout)) = kept else { return };
+        let Some(space) = self.spaces.lock().unwrap().get(&(shows, name.to_owned())).copied() else { return };
         for number in layout.members() {
             let (Some(pane), Some((cols, rows))) = (self.pane(number), layout.grid_of(number, &space)) else { continue };
             let size = Size { cols, rows, cell_width: space.cells.cell_width, cell_height: space.cells.cell_height };
@@ -315,8 +340,9 @@ impl Session {
         Ok(self.start(pane, command, cwd, size)?.info())
     }
 
-    /// Change the layout of session `name` for client `client`, which
-    /// shows it. Returns how many changes the daemon has made to it, its
+    /// Change the layout of session `name` for client `client`. It is
+    /// done only for the client that shows the session: see
+    /// `Control::LayoutChange`. Returns how many changes the daemon has made to it, its
     /// layout after this one, and the pane the change added, whose shell
     /// runs. A change that adds a pane is made once the
     /// pane's shell has started: one that does not start changes nothing.
@@ -335,7 +361,7 @@ impl Session {
             }
             let command = self.runs(client, Some(command), &args);
             let folder = self.starts_in(client, cwd, beside);
-            let space = self.space_of(name)?;
+            let space = self.space_of(client, name)?;
             let mut sessions = self.sessions.lock().unwrap();
             if sessions.contains_key(name) {
                 return Err(format!("there is a workspace {name:?} here already"));
@@ -352,14 +378,42 @@ impl Session {
             };
             // Its shell first: a workspace is kept while a shell of it runs.
             let info = self.start_in(&layout, added, &space, command, folder)?;
-            let saved = Saved { panes: vec![added], layout: layout.clone(), changes: 0 };
+            let saved = Saved { shown: Some(client), panes: vec![added], layout: layout.clone(), changes: 0 };
             sessions.insert(name.to_string(), saved);
             drop(sessions);
             self.sessions_changed();
             return Ok((0, layout, Some(info)));
         }
-        if !self.sessions.lock().unwrap().contains_key(name) {
-            return Err(unknown());
+        // Who shows it: the daemon says, and a UI asks.
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            let saved = sessions.get_mut(name).ok_or_else(unknown)?;
+            match (&change, saved.shown) {
+                (Change::Show { .. }, Some(_)) => return Err(format!("workspace {name:?} is shown already")),
+                (Change::Show { .. }, None) => {
+                    saved.shown = Some(client);
+                    let answer = (saved.changes, saved.layout.clone(), None);
+                    drop(sessions);
+                    self.sessions_changed();
+                    return Ok(answer);
+                }
+                (_, shows) if shows != Some(client) => {
+                    return Err(format!("workspace {name:?} is not shown by the window that asks"));
+                }
+                (Change::Leave, _) => {
+                    saved.shown = None;
+                    let answer = (saved.changes, saved.layout.clone(), None);
+                    let panes = saved.panes.clone();
+                    drop(sessions);
+                    for pane in panes {
+                        self.release(client, pane);
+                    }
+                    self.spaces.lock().unwrap().remove(&(client, name.to_owned()));
+                    self.sessions_changed();
+                    return Ok(answer);
+                }
+                _ => {}
+            }
         }
         // What is asked of the panes, before the sessions are held: the
         // shell of a pane the change adds, and where it starts.
@@ -376,7 +430,7 @@ impl Session {
         };
         // A pane has the size it has where its workspace is shown.
         let space = match &shell {
-            Some(_) => Some(self.space_of(name)?),
+            Some(_) => Some(self.space_of(client, name)?),
             None => None,
         };
         let mut sessions = self.sessions.lock().unwrap();
@@ -535,8 +589,8 @@ impl Session {
 
     /// Pane `pane` has no shell any more, and nobody asked for it to be
     /// closed: its shell ended, or could not be started. It goes from the
-    /// workspace it is in, and every UI is told how the workspace is then.
-    /// False when it is in none.
+    /// workspace it is in, and the UI that shows the workspace is told
+    /// how it is then. False when it is in none.
     fn left(&self, pane: PaneId) -> bool {
         let mut sessions = self.sessions.lock().unwrap();
         let held = |(_, saved): &(&String, &Saved)| saved.panes.contains(&pane);
@@ -545,6 +599,7 @@ impl Session {
         saved.layout.remove(pane);
         saved.panes.retain(|held| *held != pane);
         saved.changes += 1;
+        let shows = saved.shown;
         let told = Control::LayoutChanged {
             session: name.clone(),
             changes: saved.changes,
@@ -559,15 +614,23 @@ impl Session {
         }
         drop(sessions);
         log(format_args!("workspace {name}: pane {pane} has gone from it"));
-        self.broadcast(told);
+        let outbox = shows.and_then(|client| self.clients.lock().unwrap().get(&client).cloned());
+        if let Some(outbox) = outbox {
+            let _ = outbox.send(Frame::Control(told).encode());
+        }
         self.fit(&name);
         self.sessions_changed();
         true
     }
 
-    /// End the shell of pane `pane_id` for client `client`.
+    /// End the shell of pane `pane_id` for client `client`: not one of a
+    /// workspace another client shows.
     fn close(&self, client: u64, pane_id: PaneId) {
         let Some(pane) = self.pane(pane_id) else { return };
+        if self.shown_by(pane_id).is_some_and(|shows| shows != client) {
+            log(format_args!("pane {pane_id}: client {client} asks to close it, and does not show its workspace"));
+            return;
+        }
         // An exit that follows is this client's doing, and the log of a
         // lost shell says so.
         log(format_args!("pane {pane_id}: client {client} asks to close it"));
@@ -956,8 +1019,11 @@ fn serve(session: &Arc<Session>, connection: Connection) {
         clients.remove(&id);
         clients.is_empty()
     };
-    // Where it showed its sessions: nothing is shown there now.
-    session.spaces.lock().unwrap().retain(|_, (client, _)| *client != id);
+    // The sessions it showed wait now: nothing shows them.
+    for saved in session.sessions.lock().unwrap().values_mut() {
+        saved.shown.take_if(|shows| *shows == id);
+    }
+    session.spaces.lock().unwrap().retain(|(client, _), _| *client != id);
     session.defaults.lock().unwrap().remove(&id);
     let panes: Vec<_> = session.panes.lock().unwrap().values().cloned().collect();
     for pane in panes {
@@ -1146,16 +1212,15 @@ fn converse(
                     missing(Some(request), pane_id);
                     continue;
                 };
-                // The check, the resize, the screen and the subscription
-                // under one lock: of two UIs that ask for a pane one is
-                // refused, and the output that follows starts exactly
-                // where the screen ends.
-                let mut state = pane.state.lock().unwrap();
-                if state.shown.as_ref().is_some_and(|(client, _)| *client != id) {
-                    drop(state);
-                    fail(Some(request), format!("pane {pane_id} is already shown"));
+                // A pane is shown by the UI that shows its workspace.
+                if session.shown_by(pane_id) != Some(id) {
+                    fail(Some(request), format!("pane {pane_id} is of a workspace the window that asks does not show"));
                     continue;
                 }
+                // The resize, the screen and the subscription under one
+                // lock: the output that follows starts exactly where the
+                // screen ends.
+                let mut state = pane.state.lock().unwrap();
                 log(format_args!(
                     "pane {pane_id}: client {id} attaches at {}x{}, was {}x{}",
                     size.cols, size.rows, state.size.cols, state.size.rows
@@ -1179,12 +1244,7 @@ fn converse(
                 }
             }
             Control::Detach { pane: pane_id } => {
-                if let Some(pane) = session.pane(pane_id) {
-                    pane.state.lock().unwrap().shown.take_if(|(client, _)| *client == id);
-                }
-                // After it has left the pane, so no program finds it there.
-                session.end_channels(|_, c| c.pane == pane_id && c.ui == id, false);
-                session.pickers.end_where(|pane, ui| pane == Some(pane_id) && ui == id, true);
+                session.release(id, pane_id);
                 session.sessions_changed();
             }
             Control::LayoutChange { request, session: name, change } => {
@@ -1214,12 +1274,12 @@ fn converse(
             Control::Space { session: name, space } => {
                 // Numbers no terminal could have are not gone by.
                 if space.sound() {
-                    session.spaces.lock().unwrap().insert(name.clone(), (id, space));
+                    session.spaces.lock().unwrap().insert((id, name.clone()), space);
                     // Its panes are the size they have there.
                     session.fit(&name);
                 } else {
                     log(format_args!("workspace {name}: client {id} says it is shown in {space:?}, which is not gone by"));
-                    session.spaces.lock().unwrap().remove(&name);
+                    session.spaces.lock().unwrap().remove(&(id, name));
                 }
             }
             Control::Snapshot { request, pane: pane_id } => {

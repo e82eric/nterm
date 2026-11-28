@@ -202,6 +202,16 @@ pub enum Change {
         #[serde(default)]
         float: Option<PaneId>,
     },
+    /// The asker shows the workspace, which nothing showed: see
+    /// `Control::LayoutChange`. Its layout is not changed. Refused when a
+    /// UI shows it already, the asker too. `note` is as in `Make`.
+    Show {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    /// The asker shows the workspace no more: nothing does, and it waits
+    /// with its shells running. Its layout is not changed.
+    Leave,
     /// A change from a newer version.
     #[serde(other)]
     Unknown,
@@ -212,7 +222,7 @@ impl Change {
     /// answer.
     pub fn note(&self) -> Option<&str> {
         match self {
-            Self::Make { note, .. } => note.as_deref(),
+            Self::Make { note, .. } | Self::Show { note } => note.as_deref(),
             _ => None,
         }
     }
@@ -407,6 +417,9 @@ impl Workspace {
                 return Err("a workspace is made by the daemon that keeps it".into());
             }
             Change::AddFloat { .. } | Change::AddPane { .. } => return Err("a pane is added with its shell".into()),
+            Change::Show { .. } | Change::Leave => {
+                return Err("who shows a workspace is for the daemon that keeps it to say".into());
+            }
             Change::Unknown => return Err("this daemon does not know that change".into()),
         }
         Ok(())

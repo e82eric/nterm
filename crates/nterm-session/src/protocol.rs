@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 39;
+pub const PROTOCOL_VERSION: u32 = 40;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -109,6 +109,10 @@ pub struct SessionInfo {
     pub panes: Vec<PaneInfo>,
     #[serde(default)]
     pub layout: Option<crate::layout::Workspace>,
+    /// Whether a UI shows it. One nothing shows waits, and can be taken
+    /// with `Change::Show`.
+    #[serde(default)]
+    pub shown: bool,
 }
 
 /// A key a picker's own machine does something for: as it is written in a
@@ -206,7 +210,8 @@ pub enum Control {
     /// Resize the pane to `size`, send its screen, then its output.
     /// Answered with `Attached` before the screen. Answered with `Error`,
     /// and the pane left as it was, when there is no such pane, or when
-    /// another UI shows it: a pane is shown by one UI at a time.
+    /// the asker does not show the pane's session: a pane is shown by the
+    /// UI that shows its session, and by no other.
     Attach {
         request: u32,
         pane: PaneId,
@@ -219,15 +224,29 @@ pub enum Control {
 
     /// Ask for the whole terminal, history included.
     Snapshot { request: u32, pane: PaneId },
-    /// End the shell if it is running and forget the pane.
+    /// End the shell if it is running and forget the pane. Not done for a
+    /// pane of a session another UI shows.
     Close { pane: PaneId },
     List { request: u32 },
     /// Ask the daemon to change the layout of session `session`: one
     /// workspace of a UI, which the daemon keeps so that it can be shown
     /// again when nothing shows it. It makes the change and answers with
     /// `LayoutChanged`, or with `Error`. A session is made by the change
-    /// `New`, and is forgotten when none of its panes is running or other
-    /// sessions have taken them all: there is nothing to say to end one.
+    /// `Make`, and is forgotten when none of its panes is running: there
+    /// is nothing to say to end one.
+    ///
+    /// A session is shown by one UI at a time, and the daemon says which:
+    /// the one that made it, until that UI leaves it with the change
+    /// `Leave` or its connection ends; then none, and the session waits;
+    /// then the first that asks for it with the change `Show`. Any other
+    /// change is made only for the UI that shows the session, and is
+    /// refused from another.
+    ///
+    /// Who is told follows from that. How a session is laid out is told
+    /// to the UI that shows it and to no other: the answer to what it
+    /// asked, and what the daemon changed unasked, as when a shell ends.
+    /// Which sessions there are, and whether each is shown, is told to
+    /// every UI, in `Sessions`.
     LayoutChange { request: u32, session: String, change: crate::layout::Change },
     /// The first message of a program running in pane `pane`'s shell, in
     /// place of `Hello`. What it sends from then on, in `Frame::Shell`, is
@@ -333,8 +352,10 @@ pub enum Control {
         #[serde(default)]
         added: Option<PaneInfo>,
     },
-    /// From a UI: where it shows session `session`, and how its terminals
-    /// fit cells. Said before anything is asked that adds a pane to the
+    /// From a UI: where it shows session `session`, or would, and how its
+    /// terminals fit cells. Each UI's is kept apart, and the daemon goes
+    /// by that of the UI that shows the session: what another says
+    /// changes nothing. Said before anything is asked that adds a pane to the
     /// session, and again when it changes: the daemon starts a pane's
     /// shell as it adds the pane, at the size the pane has there, and
     /// adds none to a session it has not been told this of. It is the

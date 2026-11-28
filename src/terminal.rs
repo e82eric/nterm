@@ -530,7 +530,7 @@ impl TerminalView {
             AppAction::EndWorkspaceId(id) => self.end_workspace(id),
             AppAction::EndSession(held) => self.end_session(&held),
             AppAction::AttachSession(held) => {
-                if let Err(error) = self.attach_session(&held, gl) {
+                if let Err(error) = self.attach_session(&held) {
                     self.show_error("Session could not be shown", error);
                 }
             }
@@ -1137,6 +1137,13 @@ impl TerminalView {
     /// them.
     pub(crate) fn destroy(&mut self) {
         self.drop_peek();
+        // Its workspaces are shown no more, and their daemons are told:
+        // other windows of this program keep the connection up.
+        for workspace in &self.workspaces {
+            if let Some(session) = workspace.session.clone() {
+                crate::session::change_layout(&workspace.place, session, nterm_session::layout::Change::Leave);
+            }
+        }
         self.floating.entries.clear();
         for mut pane in self.closed_panes.drain(..) {
             pane.destroy();

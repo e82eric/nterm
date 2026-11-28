@@ -398,7 +398,7 @@ impl Listing {
         Self { sessions, ..Self::default() }
     }
 
-    /// What a pane needs to take the shell `pane`, if it is waiting.
+    /// What a pane needs to take the shell `pane`, if nothing shows it.
     pub(crate) fn adopt(&self, pane: PaneId) -> Option<Adopt> {
         let mut panes = self.sessions.iter().flat_map(|session| &session.panes);
         let info = panes.find(|info| info.pane == pane && waiting(info))?.clone();
@@ -497,9 +497,12 @@ pub(crate) struct LayoutNews {
     pub(crate) request: Option<Ticket>,
     /// The pane the change added, whose shell the daemon has started.
     pub(crate) added: Option<PaneInfo>,
-    /// What was sent with a `Change::Make` that asked for the session,
-    /// as its daemon sent it back.
+    /// What was sent with the `Change::Make` or `Change::Show` that asked
+    /// for the session, as its daemon sent it back.
     pub(crate) note: Option<String>,
+    /// The daemon has let this program show the session, which waited:
+    /// the answer to a `Change::Show`. Its shells are there to show.
+    pub(crate) taken: bool,
 }
 
 /// Every place this program has had to do with: a window takes up what
@@ -1599,8 +1602,15 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             }
             Frame::Control(Control::LayoutChanged { session, layout, request, added, change, .. }) => {
                 let request = request.map(|request| Ticket { connection: daemon.number, request });
+                use nterm_session::layout::Change;
+                // A session left is shown here no more: there is nothing
+                // to take up of it.
+                if matches!(change, Some(Change::Leave)) {
+                    continue;
+                }
                 let note = change.as_ref().and_then(|change| change.note()).map(str::to_owned);
-                let news = LayoutNews { session, layout, request, added, note };
+                let taken = matches!(change, Some(Change::Show { .. }));
+                let news = LayoutNews { session, layout, request, added, note, taken };
                 daemon.layouts.lock().unwrap().push(news);
                 wake_ui();
             }
