@@ -2372,11 +2372,11 @@ impl TerminalView {
             self.close_float_pane(float, pane);
         }
         self.note_daemon_loss();
-        self.stay_for_sessions();
+        self.stay_when_empty();
     }
     pub(super) fn update_workspaces(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         let ctx = ui.ctx().clone();
-        if self.should_close() {
+        if self.nothing_to_show() {
             return;
         }
         if self.empty.is_some() {
@@ -2413,7 +2413,7 @@ impl TerminalView {
             a => a,
         };
         // A global shortcut may have closed the window's last pane.
-        if self.should_close() {
+        if self.nothing_to_show() {
             return;
         }
         let available = ui.max_rect();

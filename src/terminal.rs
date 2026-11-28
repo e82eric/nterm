@@ -68,9 +68,6 @@ pub(crate) struct TerminalView {
     app: std::rc::Rc<GhosttyApp>,
     /// Set by the status bar's close button; the app then closes this window.
     close_requested: bool,
-    /// A workspace was closed by its command this frame: a window that
-    /// leaves empty stays, to ask what to show next.
-    stay_open: bool,
     /// The waiting session whose row the picker has selected, and the
     /// panes that look at it.
     peek: Option<miniature::Peek>,
@@ -296,7 +293,7 @@ impl TerminalView {
             command_label,
             reload_source,
             close_requested: false,
-            stay_open: false,
+
             peek: None,
             peek_rest: Default::default(),
             pane_drag: None,
@@ -891,11 +888,20 @@ impl TerminalView {
     pub(crate) fn update(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         self.update_workspaces(ui, gl);
         // A pane closed in the frame may have been the last.
-        self.stay_for_sessions();
+        self.stay_when_empty();
         self.post_requests();
     }
 
+    /// A window closes when it is asked to. One whose last terminal has
+    /// gone stays, and asks what to show next: see `stay_when_empty`.
     pub(crate) fn should_close(&self) -> bool {
+        self.close_requested
+    }
+
+    /// Whether there is nothing to draw this frame: the window is to
+    /// close, or its last terminal has just gone and it has yet to ask
+    /// what to show.
+    fn nothing_to_show(&self) -> bool {
         self.close_requested || (self.empty.is_none() && !self.has_panes())
     }
 

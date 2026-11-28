@@ -51,8 +51,8 @@ impl TerminalView {
     }
 
     /// Before a frame: a window whose terminals all went with the daemon
-    /// stays, to say so. One whose last terminal was closed, or whose last
-    /// shell ended, closes as usual.
+    /// says so. One whose last terminal was closed, or whose last shell
+    /// ended, asks what to show next: see `stay_when_empty`.
     pub(super) fn note_daemon_loss(&mut self) {
         if self.empty.is_some() || self.close_requested || self.has_panes() {
             return;

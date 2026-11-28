@@ -682,7 +682,6 @@ impl TerminalView {
     /// End every shell in a workspace, and its session with them. A window
     /// this leaves without a terminal asks what to show next.
     pub(super) fn end_workspace(&mut self, id: u64) {
-        self.stay_open = true;
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
         let floats = workspace.floats.ids().to_vec();
         let panes = workspace.panes.clone();
@@ -705,26 +704,12 @@ impl TerminalView {
         }
     }
 
-    /// A window whose last terminal has just gone stays when sessions wait
-    /// in the daemon, when a workspace was closed by its command, or when
-    /// a workspace it asked for is yet to come: it is then as a window
-    /// just opened, which asks what to show next or waits for what it
-    /// asked. Otherwise it closes, as `should_close` then says.
-    pub(super) fn stay_for_sessions(&mut self) {
-        let stay = std::mem::take(&mut self.stay_open);
+    /// A window whose last terminal has just gone stays: it is then as a
+    /// window just opened, which asks what to show next, or waits for a
+    /// workspace it has asked for. It closes when it is asked to.
+    pub(super) fn stay_when_empty(&mut self) {
         if self.empty.is_some() || self.close_requested || self.has_panes() {
             return;
-        }
-        let asked = self.asked.iter().any(|asked| asked.awaited());
-        if !asked {
-            if crate::session::status(&crate::session::home()) != crate::session::Status::Connected {
-                return;
-            }
-            let waiting = crate::session::sessions(&crate::session::home())
-                .is_some_and(|listing| !session_rows(&listing).is_empty());
-            if !(stay || waiting) {
-                return;
-            }
         }
         // The workspace kept for the window to stand on is no session's
         // any more, and its floats go as those of any emptied workspace.

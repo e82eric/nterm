@@ -403,7 +403,8 @@ a new window within the same process. Each window has its own panes, terminal
 view, floating pane, and UI state. Windows share the native Ghostty app and its
 configuration; theme and font changes apply to all windows. Closing a window
 leaves its shells running in the session daemon, and the app exits after the
-last window closes.
+last window closes. A window whose last pane closes, or whose last shell
+exits, stays open and asks what to show next, as a new window does.
 
 The session daemon starts every shell, and a shell has the daemon's
 environment, not the window's: on this machine as on a remote. The daemon
