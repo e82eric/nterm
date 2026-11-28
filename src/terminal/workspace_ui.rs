@@ -727,14 +727,12 @@ impl TerminalView {
     pub(super) fn create_workspace_in(
         &mut self,
         folder: Option<(crate::session::Place, String)>,
-        gl: &glow::Context,
     ) -> Result<(), String> {
         let name = folder.as_ref().and_then(|(_, cwd)| workspace::named_after(cwd, &self.workspaces));
         let options = match folder {
             Some((place, cwd)) => workspace::CreateOptions::in_folder(place, cwd),
             None => workspace::CreateOptions::default(),
         };
-        let _ = gl;
         let place = options.place.clone().unwrap_or_else(|| self.current_place());
         let spawn = super::pane::SpawnOptions {
             cwd: options.cwd.clone(),
@@ -786,7 +784,7 @@ impl TerminalView {
             workspace.name = name;
         } else if let Some(session) = workspace.session.as_ref() {
             let change = nterm_session::layout::Change::SetName { name };
-            crate::session::change_layout(&workspace.place, session.id.clone(), change);
+            crate::session::change_layout(&workspace.place, session.clone(), change);
         }
         self.context.request_repaint();
     }
@@ -908,7 +906,7 @@ impl TerminalView {
         self.space = Some(space);
         let workspace = self.workspace();
         let Some(session) = workspace.session.as_ref() else { return };
-        let (place, id) = (workspace.place.clone(), session.id.clone());
+        let (place, id) = (workspace.place.clone(), session.clone());
         let told = self.spaces.get(&id).copied();
         if told.is_some_and(|(daemon, told)| told == space && crate::session::daemon_number(&place) == Some(daemon)) {
             return;
@@ -957,7 +955,6 @@ impl TerminalView {
         from: u64,
         mut spawn: super::pane::SpawnOptions,
         focus: bool,
-        gl: &glow::Context,
     ) -> Result<(), String> {
         spawn.validate()?;
         // In the place of the workspace `from` is in, tiled or in a float.
@@ -980,7 +977,6 @@ impl TerminalView {
         if float.is_none() && !self.workspaces.iter().any(|w| w.panes.contains(&from)) {
             return Err("the pane that asked has gone".into());
         }
-        let _ = gl;
         let workspace = owner_id.expect("the workspace just found");
         self.place_pane(spawn, workspace, float, None, focus)
     }
@@ -1039,7 +1035,7 @@ impl TerminalView {
         };
         let Some(act) = act.of(number) else { return false };
         let change = nterm_session::layout::Change::Act { float, act };
-        crate::session::change_layout(&owner.place, session.id.clone(), change).is_some()
+        crate::session::change_layout(&owner.place, session.clone(), change).is_some()
     }
     /// Have a pane made with `spawn` in a group of workspace `workspace`:
     /// its float `float`, or its tiled panes. After pane `after`, or last,
@@ -1115,7 +1111,7 @@ impl TerminalView {
     /// not reached.
     pub(super) fn ask_for_new_float(&mut self, spawn: &super::pane::SpawnOptions) -> bool {
         let owner = self.workspace();
-        let Some(session) = owner.session.as_ref().map(|session| session.id.clone()) else {
+        let Some(session) = owner.session.as_ref().map(|session| session.clone()) else {
             return false;
         };
         let place = owner.place.clone();
@@ -1169,7 +1165,7 @@ impl TerminalView {
             after,
             focus,
         };
-        if crate::session::change_layout(&owner.place, session.id.clone(), change).is_none() {
+        if crate::session::change_layout(&owner.place, session.clone(), change).is_none() {
             return false;
         }
         if first {
@@ -1226,7 +1222,6 @@ impl TerminalView {
             return;
         }
         for id in lost {
-
             // From its group, as when its daemon keeps its workspace no
             // more; one in no group only goes.
             self.close_refused(id);
@@ -1270,7 +1265,7 @@ impl TerminalView {
         let (Some(owner), Some(session), Some(pane)) = (owner, session, pane) else {
             return None;
         };
-        let request = crate::session::change_layout(&owner.place, session.id.clone(), change(pane))?;
+        let request = crate::session::change_layout(&owner.place, session.clone(), change(pane))?;
         Some((request, owner.place.clone()))
     }
     /// Change which of the current workspace's floats shows, or where they
@@ -1282,31 +1277,24 @@ impl TerminalView {
         let before = self.floats().clone();
         let mut after = before.clone();
         edit(&mut after);
-        // A float is known to the daemon by any pane of it.
-        let known = |float: u64| {
-            let pane = self.floating.get(float)?.panes.first().copied()?;
-            self.tiled_ref(pane)?.session_pane()
+        // Floats that come and go are not only shown or put away.
+        if before.ids() != after.ids() || after.visible() == before.visible() {
+            return;
+        }
+        // A float is known to the daemon by any pane of it; one it does
+        // not know is not its to show.
+        let float = match after.visible() {
+            Some(float) => {
+                let pane = self.floating.get(float).and_then(|float| float.panes.first().copied());
+                let Some(known) = pane.and_then(|pane| self.tiled_ref(pane)?.session_pane()) else { return };
+                Some(known)
+            }
+            None => None,
         };
         let owner = self.workspace();
-        let session = owner.session.as_ref();
-        let shows = after.visible().map(known);
-        let asked = match (session, shows) {
-            // Floats that come and go are not only shown or put away, and
-            // a float the daemon does not know is not its to show.
-            _ if before.ids() != after.ids() => false,
-            (None, _) | (_, Some(None)) => false,
-            (Some(session), shows) => {
-                let mut changes = Vec::new();
-                if after.visible() != before.visible() {
-                    changes.push(Change::ShowFloat { float: shows.flatten() });
-                }
-                for change in changes {
-                    crate::session::change_layout(&owner.place, session.id.clone(), change);
-                }
-                true
-            }
-        };
-        let _ = asked;
+        if let Some(session) = owner.session.as_ref() {
+            crate::session::change_layout(&owner.place, session.clone(), Change::ShowFloat { float });
+        }
     }
     /// Give pane `id` focus in the group the keys act in.
     fn give_focus(&mut self, id: u64) {
@@ -1341,8 +1329,7 @@ impl TerminalView {
                 });
                 let asked: Vec<bool> = panes.iter().map(|pane| self.ask_to_close(*pane)).collect();
                 if asked.iter().all(|asked| *asked) {
-                    if let Some((workspace, next)) = next.filter(|(workspace, _)| *workspace == self.current) {
-                        let _ = workspace;
+                    if let Some((_, next)) = next.filter(|(workspace, _)| *workspace == self.current) {
                         self.change_floats(|floats| floats.show(next));
                     }
                     continue;
@@ -1419,13 +1406,9 @@ impl TerminalView {
     /// Moves the pane a float has focus on into its workspace's tiled panes,
     /// after the focused pane, and focuses it. Returns the pane's ID.
     pub(super) fn tile_float(&mut self, id: u64) -> Result<u64, String> {
-        let workspace = self
-            .workspaces
-            .iter()
-            .find(|w| w.floats.contains(id))
-            .ok_or("floating pane does not exist")?
-            .id;
-        let _ = workspace;
+        if !self.workspaces.iter().any(|w| w.floats.contains(id)) {
+            return Err("floating pane does not exist".into());
+        }
         if let Some(pane) = self.float_pane_id(id) {
             if self.ask_about(pane, |pane| nterm_session::layout::Change::Tile { pane }).is_some() {
                 return Ok(pane);
@@ -1640,7 +1623,7 @@ impl TerminalView {
                 }
                 let session = workspace.session.as_ref().ok_or(NOT_ASKED)?;
                 let change = nterm_session::layout::Change::SetAppearance { appearance: serde_json::to_value(&a).ok() };
-                crate::session::change_layout(&workspace.place, session.id.clone(), change).ok_or(NOT_ASKED)?;
+                crate::session::change_layout(&workspace.place, session.clone(), change).ok_or(NOT_ASKED)?;
                 Ok(Value::Null)
             }
         }
@@ -1666,7 +1649,7 @@ impl TerminalView {
                 CreateWorkspace => {
                     // Where the current one is. One in a folder is started
                     // from the picker of workspaces.
-                    self.create_workspace_in(None, gl)?;
+                    self.create_workspace_in(None)?;
                 }
                 WorkspacePicker => self.open_workspace_picker(ctx),
                 RemoveWorkspace => {
@@ -2214,13 +2197,12 @@ impl TerminalView {
             for (id, p) in &mut self.tiled {
                 p.handle_pipe_requests(&ctx, &bindings, origin_id == Some(*id));
                 asked.extend(p.pipe_panes.drain(..).map(|pane| (*id, pane)));
-
             }
             for (from, (spawn, focus, session)) in asked {
                 // Asked of the daemon, and no more is known here: the
                 // pane is there when the daemon says, and what it will
                 // not do it says in this window.
-                match self.create_pane_beside(from, spawn, focus, gl) {
+                match self.create_pane_beside(from, spawn, focus) {
                     Ok(()) => session.finish("accepted", serde_json::json!({"selected":[]})),
                     Err(message) => session.finish(
                         "error",

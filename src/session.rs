@@ -411,7 +411,6 @@ pub(crate) fn waiting(pane: &PaneInfo) -> bool {
     pane.exited.is_none() && !pane.attached
 }
 
-
 /// Ask a place's daemon to change the layout of one of its sessions. It
 /// says how the session is laid out then: see `layout_changes`. One it
 /// refuses is reported.
@@ -1515,7 +1514,6 @@ impl Shown {
         (self.wake)();
     }
 
-
     /// What the row chosen is, once the daemon has said, and once only.
     pub(crate) fn chosen(&self) -> Option<(String, String)> {
         self.state.lock().unwrap().chosen.take()
@@ -2014,7 +2012,6 @@ pub(crate) fn spawn_request(
     let commands = COMMANDS.lock().unwrap();
     Some(spawn_spec(daemon.remote.clone(), command, cwd, there, &commands))
 }
-
 
 /// What a link does once its surface has a size.
 enum Want {

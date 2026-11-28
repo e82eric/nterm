@@ -265,7 +265,7 @@ impl TerminalView {
         let workspace = self.push_workspace(index, Some(saved.layout));
         workspace.place = held.place.clone();
         let workspace_id = workspace.id;
-        workspace.session = Some(workspace::Session::kept(id.to_owned()));
+        workspace.session = Some(id.to_owned());
         // A pane here for each of its shells, in no group yet.
         let mut taken = Vec::new();
         for number in saved.members() {
@@ -357,7 +357,7 @@ impl TerminalView {
         for place in places {
             // What is shown here.
             let here = self.workspaces.iter().filter(|w| w.place == place);
-            let mine: Vec<String> = here.filter_map(|w| Some(w.session.as_ref()?.id.clone())).collect();
+            let mine: Vec<String> = here.filter_map(|w| w.session.clone()).collect();
             // What its daemon would not do, of what this window asked:
             // known by what was asked where an answer is waited for, and
             // else by the workspace or the note the daemon says it with.
@@ -383,7 +383,7 @@ impl TerminalView {
             for news in crate::session::layout_changes(&place, wanted) {
                 let shown = |workspaces: &[workspace::Workspace]| {
                     workspaces.iter().position(|w| {
-                        w.place == place && w.session.as_ref().is_some_and(|session| session.id == news.session)
+                        w.place == place && w.session.as_ref() == Some(&news.session)
                     })
                 };
                 // The daemon has answered what a window with no terminal
@@ -394,7 +394,7 @@ impl TerminalView {
                 if shown(&self.workspaces).is_none() {
                     match for_me(news.note.as_deref()) {
                         Some(Asked { index, select: go }) => {
-                            let kept = workspace::Session::kept(news.session.clone());
+                            let kept = news.session.clone();
                             // The one this window keeps with nothing in
                             // it, which the pane was asked for in; or a
                             // new one, where it was to be if that is free.
@@ -734,7 +734,6 @@ mod tests {
         assert_eq!(ids, ["session.a"]);
         assert_eq!(rows[0].cells[..2], ["build, cmd.exe", "detached"]);
         assert_eq!(rows[0].cells[3..], ["2", ""]);
-
     }
 
     #[test]

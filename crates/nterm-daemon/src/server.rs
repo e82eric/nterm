@@ -98,7 +98,6 @@ struct Saved {
     changes: u64,
 }
 
-
 struct Pane {
     id: PaneId,
     command: String,
@@ -568,7 +567,6 @@ impl Session {
 
     /// End the shell of pane `pane_id` for client `client`.
     fn close(&self, client: u64, pane_id: PaneId) {
-
         let Some(pane) = self.pane(pane_id) else { return };
         // An exit that follows is this client's doing, and the log of a
         // lost shell says so.

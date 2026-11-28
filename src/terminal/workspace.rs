@@ -168,20 +168,8 @@ impl Appearance {
         Ok(())
     }
 }
-/// A workspace as the session daemon knows it: its shells are kept there
-/// under this name, with how they are laid out, to be shown again.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Session {
-    pub id: String,
-}
-impl Session {
-    /// The one its daemon keeps as `id`.
-    pub fn kept(id: String) -> Self {
-        Self { id }
-    }
-}
 /// Panes arranged by a layout: which they are and in what order, the one
-/// with focus, the layout and the sizes it gives them. A workspace has one
+/// with focus, and the layout. A workspace has one
 /// for its tiled panes, and each of its floats is one. What is done to one
 /// is the session daemon's to say as much as a window's: see
 /// `nterm_session::arrange`.
@@ -199,10 +187,10 @@ pub(crate) struct Workspace {
     pub name: Option<String>,
     #[serde(flatten)]
     pub floats: super::floating::Floats,
-    /// What the workspace is in the session daemon, once it has told the
-    /// daemon of itself.
+    /// The name a session daemon keeps the workspace by, with its shells
+    /// and how they are laid out: none until a daemon keeps it.
     #[serde(skip)]
-    pub session: Option<Session>,
+    pub session: Option<String>,
     /// Where its shells run: every pane of it, tiled or floating, is made
     /// there, and that place's daemon keeps its session.
     #[serde(skip)]

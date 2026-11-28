@@ -97,8 +97,6 @@ impl Cells {
             && self.edge_y <= 4096
             && (0.0..=1024.0).contains(&self.padding)
     }
-
-
 }
 
 /// Where a group is laid out: the space it has, and the gaps around its
@@ -168,7 +166,6 @@ impl Motion {
         }
     }
 }
-
 
 fn length(rect: Rect, axis: Axis) -> f32 {
     match axis {

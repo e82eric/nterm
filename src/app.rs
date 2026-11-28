@@ -151,7 +151,6 @@ pub(crate) fn wake(ctx: &egui::Context) {
     }
 }
 
-
 // The shared native app outlives any particular pane's callback userdata.
 #[unsafe(no_mangle)]
 extern "C" fn nterm_app_wakeup() {
@@ -335,11 +334,7 @@ impl NativeApp {
             self.shared_ui.as_ref().expect("shared renderer").clone(),
         )?;
         let parent_shell = parent.shell.as_ref().expect("parent terminal");
-        let terminal = parent_shell.terminal.new_window(
-            &window.egui.egui_ctx,
-            &window.gl,
-            window.surface.pane_window(),
-        )?;
+        let terminal = parent_shell.terminal.new_window(window.surface.pane_window());
         window.shell = Some(ShellApp {
             terminal,
         });

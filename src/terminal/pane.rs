@@ -24,7 +24,7 @@ use nfm_egui::{Outcome, PageStack};
 use std::ffi::{c_char, c_void};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 use std::time::Instant;
 
@@ -107,8 +107,8 @@ struct WakeState {
     pipe_enabled: AtomicBool,
     context: egui::Context,
     proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
-    /// Read on native threads; changes when the pane moves to another window.
-    window_id: AtomicU64,
+    /// The window the pane is in, which native threads wake.
+    window_id: egui_winit::winit::window::WindowId,
     frame_ready_pending: AtomicBool,
     close: AtomicBool,
     title: std::sync::Mutex<String>,
@@ -116,12 +116,6 @@ struct WakeState {
     pwd: std::sync::Mutex<Option<String>>,
     clipboard_text: std::sync::Mutex<Option<String>>,
     runtime_issues: std::sync::Mutex<Vec<(String, String)>>,
-}
-
-impl WakeState {
-    fn window_id(&self) -> egui_winit::winit::window::WindowId {
-        self.window_id.load(Ordering::Acquire).into()
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -174,7 +168,7 @@ extern "C" fn nterm_frame_ready(userdata: *mut c_void) {
         if !state.frame_ready_pending.swap(true, Ordering::AcqRel)
             && state
                 .proxy
-                .send_event(UserEvent::FrameReady(state.window_id()))
+                .send_event(UserEvent::FrameReady(state.window_id))
                 .is_err()
         {
             state.frame_ready_pending.store(false, Ordering::Release);
@@ -797,7 +791,7 @@ pub(super) struct PaneStatus<'a> {
 /// session thread, where asking the egui context would not be heard.
 pub(crate) fn wake_from_session(wake: *mut c_void) {
     let state = unsafe { &*(wake.cast::<WakeState>()) };
-    let _ = state.proxy.send_event(UserEvent::PickerWake { window_id: state.window_id() });
+    let _ = state.proxy.send_event(UserEvent::PickerWake { window_id: state.window_id });
 }
 
 impl TerminalPane {
@@ -822,7 +816,7 @@ impl TerminalPane {
             pipe_enabled: AtomicBool::new(false),
             context: ctx.clone(),
             proxy,
-            window_id: AtomicU64::new(window.id.into()),
+            window_id: window.id,
             frame_ready_pending: AtomicBool::new(false),
             close: AtomicBool::new(false),
             title: std::sync::Mutex::new(String::new()),
@@ -1934,7 +1928,7 @@ impl TerminalPane {
                 self.handle_picker_action(crate::picker::Action::Cancel, generation, from_copy);
                 return;
             }
-            picker.bind_pipe_search_wake(self.wake.proxy.clone(), self.wake.window_id());
+            picker.bind_pipe_search_wake(self.wake.proxy.clone(), self.wake.window_id);
             session.reply(serde_json::json!({"type":"opened","request_id":session.id}));
         } else {
             session.finish(

@@ -1053,7 +1053,7 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
         unreachable!()
     };
     assert_eq!((layout.panes.clone(), layout.focused, layout.visible_float), (vec![a, b], Some(a), None));
-    let mut focus = |ui: &mut Ui, request: u32, pane: PaneId| {
+    let focus = |ui: &mut Ui, request: u32, pane: PaneId| {
         ui.send(Control::LayoutChange { request, session: "w".into(), change: Change::Focus { pane } });
         ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }))
     };

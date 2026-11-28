@@ -97,8 +97,6 @@ pub(crate) struct TerminalView {
     picker_said: Option<(String, std::time::Instant)>,
 }
 
-
-
 /// Window state that a pane's pickers show: the command palette's float and
 /// workspace entries, and the messages picker's configuration issues. Built by
 /// the window when a picker opens, not kept on each pane.
@@ -177,23 +175,11 @@ impl TerminalView {
         Ok(view)
     }
 
-    pub(crate) fn new_window(
-        &self,
-        egui_ctx: &egui::Context,
-        gl: &glow::Context,
-        window: crate::graphics::PaneWindow,
-    ) -> Result<Self, crate::native_error::FatalError> {
-        let _ = (egui_ctx, gl);
-        // As a window just started: it has no terminal, and asks what
-        // to show. See `empty`.
-        let mut view = self.sibling(window);
-        view.empty = Some(empty::Empty::Connecting);
-        Ok(view)
-    }
-
-    /// A view for another window, sharing this window's settings.
-    fn sibling(&self, window: crate::graphics::PaneWindow) -> Self {
-        Self::without_panes(
+    /// A view for another window, sharing this window's settings. As a
+    /// window just started, it has no terminal and asks what to show: see
+    /// `empty`.
+    pub(crate) fn new_window(&self, window: crate::graphics::PaneWindow) -> Self {
+        let mut view = Self::without_panes(
             self.app.clone(),
             &self.context,
             self.proxy.clone(),
@@ -203,7 +189,9 @@ impl TerminalView {
             self.reload_source.clone(),
             self.picker_bindings.clone(),
             self.floating_padding,
-        )
+        );
+        view.empty = Some(empty::Empty::Connecting);
+        view
     }
 
     /// A view of one workspace, which has no pane yet.
@@ -529,7 +517,7 @@ impl TerminalView {
             }
             AppAction::RenameWorkspace { id, name } => self.rename_workspace(id, &name),
             AppAction::CreateWorkspaceIn(place, cwd) => {
-                if let Err(error) = self.create_workspace_in(Some((place, cwd)), gl) {
+                if let Err(error) = self.create_workspace_in(Some((place, cwd))) {
                     self.show_error("Workspace action failed", error);
                 }
             }
