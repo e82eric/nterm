@@ -237,7 +237,7 @@ impl TerminalView {
         crate::session::show_space(&held.place, held.id.clone(), space).ok_or(UNREACHED)?;
         let ticket = crate::session::change_layout(&held.place, held.id.clone(), change).ok_or(UNREACHED)?;
         // A window with nothing to show waits for this, and says so.
-        self.asked.push(ticket);
+        self.asked.push((ticket, held.place.clone(), held.id.clone()));
         Ok(())
     }
 
@@ -301,7 +301,7 @@ impl TerminalView {
         }
         // Nor is a workspace asked for over one made.
         let before = self.asked.len();
-        self.asked.retain(|asked| asked.awaited());
+        self.asked.retain(|(asked, ..)| asked.awaited());
         if self.asked.len() != before {
             self.show_error(
                 "The workspace is not shown",
@@ -327,7 +327,7 @@ impl TerminalView {
             // known by what was asked where an answer is waited for, and
             // else by the workspace or the note the daemon says it with.
             let closing: Vec<_> = self.closing.keys().copied().collect();
-            let asked = self.asked.clone();
+            let asked: Vec<_> = self.asked.iter().map(|(asked, ..)| *asked).collect();
             let refused = |refused: &crate::session::Refused| {
                 closing.contains(&refused.ticket)
                     || asked.contains(&refused.ticket)
@@ -340,7 +340,7 @@ impl TerminalView {
                     self.close_refused(pane);
                     continue;
                 }
-                self.asked.retain(|asked| *asked != refused.ticket);
+                self.asked.retain(|(asked, ..)| *asked != refused.ticket);
                 self.show_error("The session daemon would not do that", refused.message);
             }
             let wanted = |news: &crate::session::LayoutNews| mine.contains(&news.session) || for_me(news.note.as_deref()).is_some();
@@ -353,7 +353,7 @@ impl TerminalView {
                 };
                 // The daemon has answered what a window with no terminal
                 // waited on: the wait is over, whatever is shown of it.
-                self.asked.retain(|asked| Some(*asked) != news.request);
+                self.asked.retain(|(asked, ..)| Some(*asked) != news.request);
                 // A workspace its daemon has made because this window asked.
                 let mut select = None;
                 if shown(&self.workspaces).is_none() {

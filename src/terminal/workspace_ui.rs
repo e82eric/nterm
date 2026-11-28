@@ -1097,9 +1097,9 @@ impl TerminalView {
         };
         let session = super::restore::new_id();
         crate::session::show_space(place, session.clone(), space).ok_or(UNREACHED)?;
-        let ticket = crate::session::change_layout(place, session, change).ok_or(UNREACHED)?;
+        let ticket = crate::session::change_layout(place, session.clone(), change).ok_or(UNREACHED)?;
         // A window with nothing to show waits for this, and says so.
-        self.asked.push(ticket);
+        self.asked.push((ticket, place.clone(), session));
         if first {
             crate::session::first_shell_started();
         }
