@@ -439,7 +439,8 @@ impl Ticket {
     pub(crate) fn awaited(&self) -> bool {
         let clients = CLIENTS.lock().unwrap().clone();
         clients.iter().any(|client| {
-            matches!(&*client.state.lock().unwrap(), Conn::Connected(daemon) if daemon.number == self.connection)
+            matches!(&*client.state.lock().unwrap(), Conn::Connected(daemon)
+                if daemon.number == self.connection && !daemon.gone.load(Ordering::Acquire))
         })
     }
 }
@@ -737,7 +738,18 @@ fn connect_saying(place: &Place, reports: bool) {
         log(format_args!("connection {number} to {place}: connecting"));
         let began = std::time::Instant::now();
         client.set(match open(number, &client) {
-            Ok(daemon) => Conn::Connected(daemon),
+            // Its reader may have found it ended already, before this
+            // place had it to be told it was lost: it is lost, then, and
+            // not a connection nothing can be asked over. The reader
+            // marks it gone under the state's lock, as this reads it.
+            Ok(daemon) => {
+                let mut state = client.state.lock().unwrap();
+                *state = if daemon.gone.load(Ordering::Acquire) { Conn::Lost } else { Conn::Connected(daemon) };
+                drop(state);
+                client.changed.notify_all();
+                wake_ui();
+                return;
+            }
             Err(error) => {
                 let error = connection_error(&error);
                 let after = nterm_session::log::duration(began.elapsed());
@@ -1829,14 +1841,16 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
     // lost: nothing is asked of it or taken from it for a pane that has
     // no number now. Only if this is still the connection in use: a later
     // one is not lost.
+    // Marked gone under the same lock: one that ends before its place has
+    // it is seen to have, by who gives it to the place. See `connect`.
     {
         let mut state = daemon.client.state.lock().unwrap();
+        daemon.gone.store(true, Ordering::Release);
         if matches!(&*state, Conn::Connected(current) if current.number == daemon.number) {
             *state = Conn::Lost;
         }
     }
     // Closing the queue ends the writer thread.
-    daemon.gone.store(true, Ordering::Release);
     *daemon.outbox.lock().unwrap() = None;
     daemon.connection.close();
     // Through ssh, why: what it says as it goes, once its input is closed.
