@@ -852,15 +852,7 @@ impl TerminalPane {
             runtime_issues: std::sync::Mutex::new(Vec::new()),
             clipboard_text: std::sync::Mutex::new(None),
         });
-        let text = |value: &Option<String>, what: &'static str| {
-            value
-                .as_ref()
-                .map(|s| std::ffi::CString::new(s.as_str()))
-                .transpose()
-                .map_err(|e| FatalError::new(what, e))
-        };
-        let command = text(&options.command, "pane command")?;
-        let cwd = text(&options.cwd, "pane directory")?;
+
         let userdata: *mut c_void = (&mut *wake as *mut WakeState).cast();
         let place = options.place.clone().unwrap_or_else(crate::session::home);
         let session = crate::session::Link::prepare(
@@ -879,8 +871,9 @@ impl TerminalPane {
             window: window.native,
             driver: gl.driver(),
             scale: ctx.pixels_per_point() as f64,
-            command: command.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-            cwd: cwd.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            // The terminal runs nothing: its daemon is asked to, by the link.
+            command: std::ptr::null(),
+            cwd: std::ptr::null(),
             backend: &backend,
         };
         let mut error_buffer = [0 as c_char; 2048];

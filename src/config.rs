@@ -835,8 +835,8 @@ impl AppConfig {
             args.push(format!("--scrollback-limit-bytes={limit}"));
         }
         if let Some(command) = &self.terminal.command {
+            // nterm's own: see `session::SpawnSpec`. The library runs nothing.
             validate_text("terminal.command", command)?;
-            args.push(format!("--command={command}"));
         }
         if let Some(theme) = &self.colors.theme {
             validate_text("colors.theme", theme)?;
@@ -1058,6 +1058,7 @@ pub(crate) fn prepare_with_reload(
     let mut floating_padding = None;
     let mut ui_colors = crate::colors::ColorOverrides::default();
     let mut reload_path = explicit.clone();
+    let mut lua_command: Option<String> = None;
     let loaded = (|| {
         if let Some((path, source)) = read_config(explicit.as_deref(), &default_paths(), |path| {
             std::fs::read_to_string(path)
@@ -1085,6 +1086,7 @@ pub(crate) fn prepare_with_reload(
                     }
                     crate::session::set_remotes(remotes);
                     crate::session::set_clipboard_read(config.terminal.clipboard_read != Some(Access::Deny));
+                    lua_command = config.terminal.command.clone();
                     Ok((
                         config.ghostty_args()?,
                         crate::picker::config::Bindings::compile_with_actions(
@@ -1156,8 +1158,9 @@ pub(crate) fn prepare_with_reload(
         .iter()
         .take_while(|arg| *arg != "-e" && *arg != "--")
         .any(|arg| arg == "--font-size" || arg.starts_with("--font-size="));
-    prepared.extend(remaining);
-    let (usual, first) = commands(&prepared);
+    let (passed, usual, first) = commands(remaining);
+    prepared.extend(passed);
+    let usual = usual.or(lua_command).filter(|command| !command.trim().is_empty());
     crate::session::set_commands(usual, first);
     Ok((
         prepared,
@@ -1173,77 +1176,48 @@ pub(crate) fn prepare_with_reload(
     ))
 }
 
-/// The commands in `args`, which are the Lua configuration's and then
-/// nterm's own: what every shell is started with, which is the last
-/// `--command`, and what the first is, which is all that follows `-e` or
-/// `--`. See `session::SpawnSpec`.
-fn commands(args: &[String]) -> (Option<String>, Option<String>) {
+/// nterm's own arguments `args` without the commands in them, which the
+/// terminal library is not shown; what every shell is started with, the
+/// last `--command`, which is before the Lua `terminal.command`; and what
+/// the first is, the program and arguments that follow `-e` or `--`. See
+/// `session::SpawnSpec`.
+fn commands(args: Vec<String>) -> (Vec<String>, Option<String>, Option<Vec<String>>) {
+    let mut passed = Vec::new();
     let mut usual = None;
-    let mut args = args.iter().skip(1);
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if arg == "-e" || arg == "--" {
-            let rest: Vec<&str> = args.map(String::as_str).collect();
-            return (usual, (!rest.is_empty()).then(|| command_line(&rest)));
+            let rest: Vec<String> = args.collect();
+            return (passed, usual, (!rest.is_empty()).then_some(rest));
         }
         if arg == "--command" {
-            usual = args.next().cloned();
+            usual = args.next();
         } else if let Some(value) = arg.strip_prefix("--command=") {
             usual = Some(value.to_owned());
+        } else {
+            passed.push(arg);
         }
     }
-    (usual.filter(|command| !command.trim().is_empty()), None)
-}
-
-/// One command line of a program and its arguments, as a program splits
-/// its own: one with a space or a quote in it is in quotes.
-fn command_line(args: &[&str]) -> String {
-    let mut line = String::new();
-    for arg in args {
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
-            line.push_str(arg);
-            continue;
-        }
-        line.push('"');
-        let mut slashes = 0;
-        for c in arg.chars() {
-            match c {
-                '\\' => slashes += 1,
-                // The backslashes before a quote are doubled, and it is escaped.
-                '"' => {
-                    line.extend(std::iter::repeat_n('\\', slashes + 1));
-                    slashes = 0;
-                }
-                _ => slashes = 0,
-            }
-            line.push(c);
-        }
-        // And those before the closing quote.
-        line.extend(std::iter::repeat_n('\\', slashes));
-        line.push('"');
-    }
-    line
+    (passed, usual, None)
 }
 
 #[cfg(test)]
 mod command_tests {
-    use super::{command_line, commands};
+    use super::commands;
 
     #[test]
     fn the_commands_nterm_is_started_with_are_read_from_its_arguments() {
         let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        assert_eq!(commands(&args(&["nterm"])), (None, None));
-        // The last `--command`, as the Lua configuration's comes first.
-        let both = args(&["nterm", "--command=pwsh.exe", "--font-size=12", "--command", "cmd.exe /k"]);
-        assert_eq!(commands(&both), (Some("cmd.exe /k".into()), None));
-        // All that follows `-e` or `--` is one command, for the first shell.
-        let first = args(&["nterm", "--command=pwsh.exe", "-e", "nvim", "my notes.txt", "--command=x"]);
-        assert_eq!(commands(&first), (Some("pwsh.exe".into()), Some(r#"nvim "my notes.txt" --command=x"#.into())));
-        assert_eq!(commands(&args(&["nterm", "--", "htop"])), (None, Some("htop".into())));
-        assert_eq!(commands(&args(&["nterm", "-e"])), (None, None));
-        assert_eq!(command_line(&["a", "", r#"say "hi""#, r"C:\dir with space\"]), r#"a "" "say \"hi\"" "C:\dir with space\\""#);
+        assert_eq!(commands(Vec::new()), (Vec::new(), None, None));
+        // The last `--command`; the rest is passed on.
+        let both = args(&["--command=pwsh.exe", "--font-size=12", "--command", "cmd.exe /k"]);
+        assert_eq!(commands(both), (args(&["--font-size=12"]), Some("cmd.exe /k".into()), None));
+        // All that follows `-e` or `--` is one program and its arguments.
+        let first = args(&["--command=pwsh.exe", "-e", "nvim", "my notes.txt", "--command=x"]);
+        let rest = args(&["nvim", "my notes.txt", "--command=x"]);
+        assert_eq!(commands(first), (Vec::new(), Some("pwsh.exe".into()), Some(rest)));
+        assert_eq!(commands(args(&["--", "htop"])), (Vec::new(), None, Some(args(&["htop"]))));
+        assert_eq!(commands(args(&["-e"])), (Vec::new(), None, None));
     }
 }
 
@@ -1583,7 +1557,8 @@ mod tests {
         assert!(issues[0].contains(&path.display().to_string()));
         assert!(issues[0].contains("Using defaults"));
         assert!(padding.is_none());
-        assert!(args.ends_with(&["--font-size=18".into(), "-e".into(), "cmd.exe".into()]));
+        // The command is nterm's own, and the library is not shown it.
+        assert!(args.ends_with(&["--font-size=18".into()]));
     }
 
     #[test]
@@ -4189,7 +4164,6 @@ mod tests {
                 "--font-family=JetBrains Mono",
                 "--font-size=12",
                 "--scrollback-limit-bytes=0",
-                "--command=pwsh.exe",
                 "--theme=Gruvbox Dark"
             ]
         );
@@ -4337,7 +4311,7 @@ mod tests {
         }
         // After `-e` it is the command's own.
         let args = passed_on(&["app", "-e", "child", "--session=x"]).unwrap();
-        assert!(args.ends_with(&["-e".into(), "child".into(), "--session=x".into()]), "{args:?}");
+        assert!(!args.iter().any(|arg| arg == "-e" || arg == "child" || arg == "--session=x"), "{args:?}");
     }
 
     #[test]
@@ -4367,10 +4341,7 @@ mod tests {
                 "--font-size=12",
                 "--font-family=",
                 "--font-family=CLI Font",
-                "--font-size=18",
-                "-e",
-                "child",
-                "--lua-config=child-option"
+                "--font-size=18"
             ]
         );
     }

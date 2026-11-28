@@ -721,12 +721,22 @@ impl Session {
         // With none given it is the user's own, not the daemon's, which is
         // where the daemon keeps its log. A window on another machine gives
         // none: it knows no directory of this one.
-        let cwd = cwd.or_else(|| std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok());
+        let home = || std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok();
+        let cwd = cwd.or_else(home);
         // `~` is this machine's home folder, as a remote's directory says it.
         let cwd = cwd.map(|cwd| match crate::picker::in_home(cwd.clone().into()) {
             Ok(path) => path.to_string_lossy().into_owned(),
             Err(_) => cwd,
         });
+        // A folder that is not there is not the daemon's own instead,
+        // which is where it keeps its log: the shell starts at home.
+        let cwd = match cwd {
+            Some(cwd) if !std::path::Path::new(&cwd).is_dir() => {
+                log(format_args!("pane {id}: {cwd:?} is no folder here: its shell starts in the home folder"));
+                home()
+            }
+            cwd => cwd,
+        };
         // The machine's own shell is known by its name here, as a pane
         // is listed by what it runs. A login shell is not run by its
         // name, and stays the shell that is run with no command.

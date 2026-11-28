@@ -15,7 +15,7 @@
 //! each of them.
 
 use crate::{
-    ghostty_ffi::{self, Host, HostSettings, HostSpawn, SurfaceSize},
+    ghostty_ffi::{self, Host, HostSettings, SurfaceSize},
     picker::pipe::{
         Event,
         relay::{self, Request},
@@ -1871,9 +1871,11 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
 /// the terminal library, its files or its flags.
 ///
 /// The command is, first, the one the pane was made with: by the Lua API,
-/// a pipe, or a step of a picker. Else, on another machine, its remote's
-/// `command`; on this one, what nterm was started with after `-e` or
-/// `--`, for the first shell it starts, and then `--command` or the Lua
+/// a pipe, or a step of a picker. Else what nterm was started with after
+/// `-e` or `--`, which is for the first shell its first window starts,
+/// wherever that is: once that window shows a pane, a shell it started
+/// or one it took, it is for no other. Else, on another machine, its
+/// remote's `command`; on this one, `--command` or the Lua
 /// `terminal.command`. Else none, which a daemon takes as its machine's
 /// own shell.
 ///
@@ -1895,40 +1897,96 @@ pub(crate) struct SpawnSpec {
 struct Commands {
     /// For every shell of this machine with no command of its own.
     usual: Option<String>,
-    /// For the first of them.
-    first: Option<String>,
+    /// For the first shell the first window starts, here or on another
+    /// machine: a program and its arguments.
+    first: Option<Vec<String>>,
 }
 
 static COMMANDS: Mutex<Commands> = Mutex::new(Commands { usual: None, first: None });
 
-/// Say what a shell of this machine is started with when its pane names
-/// no command: `usual`, and before that `first`, once.
-pub(crate) fn set_commands(usual: Option<String>, first: Option<String>) {
+/// Say what a shell is started with when its pane names no command:
+/// `usual` on this machine, and `first` before that: see `SpawnSpec`.
+pub(crate) fn set_commands(usual: Option<String>, first: Option<Vec<String>>) {
     *COMMANDS.lock().unwrap() = Commands { usual, first };
 }
 
+/// What a shell of this machine is started with when nothing else says.
+pub(crate) fn usual_command() -> Option<String> {
+    COMMANDS.lock().unwrap().usual.clone()
+}
+
+/// The first window shows a pane: what nterm was started to run was for
+/// its first shell, and is for no other.
+pub(crate) fn first_shell_started() {
+    COMMANDS.lock().unwrap().first = None;
+}
+
+/// A program and its arguments as one command line for a daemon on this
+/// kind of machine or, `remote`, one reached over ssh, which runs it with
+/// `sh -c`: see `nterm-daemon`'s `command_for`.
+fn command_line(args: &[String], remote: bool) -> String {
+    let line: Vec<String> = if remote || cfg!(unix) {
+        args.iter().map(|arg| sh_word(arg)).collect()
+    } else {
+        args.iter().map(|arg| windows_word(arg)).collect()
+    };
+    line.join(" ")
+}
+
+/// `arg` as one word of a line `sh` reads.
+fn sh_word(arg: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !arg.is_empty() && arg.chars().all(plain) {
+        return arg.to_owned();
+    }
+    format!("'{}'", arg.replace('\'', r"'\''"))
+}
+
+/// `arg` as one word of a command line a Windows program splits itself.
+fn windows_word(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_owned();
+    }
+    let mut word = String::from('"');
+    let mut slashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => slashes += 1,
+            // The backslashes before a quote are doubled, and it is escaped.
+            '"' => {
+                word.extend(std::iter::repeat_n('\\', slashes + 1));
+                slashes = 0;
+            }
+            _ => slashes = 0,
+        }
+        word.push(c);
+    }
+    // And those before the closing quote.
+    word.extend(std::iter::repeat_n('\\', slashes));
+    word.push('"');
+    word
+}
+
 /// What a shell is started with, and whether that names its folder: see
-/// `SpawnSpec`. The command kept for the first shell of this machine is
-/// taken from `commands` if it is used.
+/// `SpawnSpec`.
 fn spawn_spec(
     remote: Option<Remote>,
     command: Option<String>,
     cwd: Option<String>,
     there: Option<String>,
-    commands: &mut Commands,
+    commands: &Commands,
 ) -> (SpawnSpec, bool) {
     let named = there.or(cwd);
     let names = named.is_some();
+    let first = commands.first.as_ref().map(|first| command_line(first, remote.is_some()));
+    let command = command.or(first);
     let spec = match remote {
         Some(remote) => SpawnSpec {
             command: command.or(remote.command).unwrap_or_else(|| REMOTE_COMMAND.into()),
             cwd: named.or(remote.directory),
         },
         None => SpawnSpec {
-            command: command
-                .or_else(|| commands.first.take())
-                .or_else(|| commands.usual.clone())
-                .unwrap_or_default(),
+            command: command.or_else(|| commands.usual.clone()).unwrap_or_default(),
             cwd: named,
         },
     };
@@ -2059,8 +2117,8 @@ impl Link {
             // With no daemon there is no link, and nothing is used up.
             (Start::Shell, None) => Want::Spawn(None),
             (Start::Shell, Some(daemon)) => {
-                let mut commands = COMMANDS.lock().unwrap();
-                let (spec, names) = spawn_spec(daemon.remote.clone(), command, cwd, there.clone(), &mut commands);
+                let commands = COMMANDS.lock().unwrap();
+                let (spec, names) = spawn_spec(daemon.remote.clone(), command, cwd, there.clone(), &commands);
                 // A folder the pane was made with is gone by: see `SpawnSpec`.
                 if names {
                     beside = None;
@@ -2117,7 +2175,7 @@ impl Link {
             userdata: Arc::as_ptr(self).cast_mut().cast(),
             write: on_write,
             resize: on_resize,
-            spawn: on_spawn,
+            spawn: None,
             settings: on_settings,
             // The daemon says where in the output its terminal changed
             // size, and the copy changes there.
@@ -2498,14 +2556,6 @@ extern "C" fn on_resize(userdata: *mut c_void, cols: u16, rows: u16, width: u32,
 
 pub(crate) use nterm_session::url_path;
 
-extern "C" fn on_spawn(userdata: *mut c_void, spawn: *const HostSpawn) {
-    crate::native_error::ffi_boundary("hear what a terminal would have run", || {
-        // What a shell is started with is nterm's to say: see `SpawnSpec`.
-        // What the terminal library would have run is not gone by.
-        let _ = (userdata, spawn);
-    });
-}
-
 /// The surface's terminal settings, at creation and on every change. The
 /// daemon's terminals must match or the two screens drift apart.
 extern "C" fn on_settings(userdata: *mut c_void, settings: *const HostSettings) {
@@ -2683,24 +2733,23 @@ mod tests {
     #[test]
     fn a_shell_is_started_with_what_nterm_says_in_the_order_it_says_it() {
         let text = |text: &str| Some(text.to_owned());
-        let mut commands = Commands { usual: text("pwsh.exe"), first: text("nvim notes") };
-        let mut spec = |command: Option<&str>, cwd: Option<&str>| {
-            spawn_spec(None, command.map(str::to_owned), cwd.map(str::to_owned), None, &mut commands)
+        let first = vec!["nvim".to_owned(), "my notes;x".to_owned()];
+        let mut commands = Commands { usual: text("pwsh.exe"), first: Some(first) };
+        let spec = |commands: &Commands, command: Option<&str>, cwd: Option<&str>| {
+            spawn_spec(None, command.map(str::to_owned), cwd.map(str::to_owned), None, commands)
         };
-        // The pane's own command, which uses up nothing; and its folder,
-        // which is said to be one that is gone by.
+        // The pane's own command; and its folder, which is said to be one
+        // that is gone by.
         let own = (SpawnSpec { command: "htop".into(), cwd: text(r"C:\src") }, true);
-        assert_eq!(spec(Some("htop"), Some(r"C:\src")), own);
-        // Then what nterm was started with, once; then what is configured.
-        // No folder: where the pane beside it is, or the home folder.
-        assert_eq!(spec(None, None), (SpawnSpec { command: "nvim notes".into(), cwd: None }, false));
-        assert_eq!(spec(None, None), (SpawnSpec { command: "pwsh.exe".into(), cwd: None }, false));
-        // With nothing said, none: the machine's own shell.
-        let mut none = Commands::default();
-        assert_eq!(spawn_spec(None, None, None, None, &mut none).0.command, "");
+        assert_eq!(spec(&commands, Some("htop"), Some(r"C:\src")), own);
+        // Then what nterm was started to run, as this machine reads a
+        // line, until the first window shows a pane. No folder: where the
+        // pane beside it is, or the home folder.
+        let line = if cfg!(windows) { r#"nvim "my notes;x""# } else { "nvim 'my notes;x'" };
+        assert_eq!(spec(&commands, None, None), (SpawnSpec { command: line.into(), cwd: None }, false));
 
-        // On another machine: the pane's own, then its remote's, then
-        // none. This machine's commands and folders are not that one's.
+        // On another machine it is that first, as `sh` reads a line; then
+        // the pane's remote's. This machine's usual command is not that one's.
         let remote = Remote {
             name: "vm".into(),
             address: "vm".into(),
@@ -2712,21 +2761,32 @@ mod tests {
             new_depth: None,
             clipboard_read: false,
         };
-        let mut commands = Commands { usual: text("pwsh.exe"), first: text("nvim notes") };
+        let there = spawn_spec(Some(remote.clone()), None, None, None, &commands);
+        assert_eq!(there, (SpawnSpec { command: "nvim 'my notes;x'".into(), cwd: text("~/work") }, false));
+        assert_eq!(sh_word("it's"), r"'it'\''s'");
+        assert_eq!(windows_word(r#"say "hi""#), r#""say \"hi\"""#);
+        assert_eq!(windows_word(r"C:\dir with space\"), r#""C:\dir with space\\""#);
+        assert_eq!((sh_word(""), windows_word("")), ("''".into(), r#""""#.into()));
+
+        // Once that window shows a pane: what is configured.
+        commands.first = None;
+        assert_eq!(spec(&commands, None, None), (SpawnSpec { command: "pwsh.exe".into(), cwd: None }, false));
+        // With nothing said, none: the machine's own shell.
+        assert_eq!(spec(&Commands::default(), None, None).0.command, "");
+
         // The folder there it was listed with, before the one it was made with.
-        let own = spawn_spec(Some(remote.clone()), text("htop"), text("/srv/x"), text("/there"), &mut commands);
+        let own = spawn_spec(Some(remote.clone()), text("htop"), text("/srv/x"), text("/there"), &commands);
         assert_eq!(own, (SpawnSpec { command: "htop".into(), cwd: text("/there") }, true));
         // The one it was made with is gone by there too.
-        let made = spawn_spec(Some(remote.clone()), None, text("/srv/x"), None, &mut commands);
+        let made = spawn_spec(Some(remote.clone()), None, text("/srv/x"), None, &commands);
         assert_eq!(made, (SpawnSpec { command: "bash -l".into(), cwd: text("/srv/x") }, true));
         // With none, its remote's is sent for when the pane beside it has
         // said nothing of where it is, and is not one that is gone by.
-        let usual = spawn_spec(Some(remote.clone()), None, None, None, &mut commands);
+        let usual = spawn_spec(Some(remote.clone()), None, None, None, &commands);
         assert_eq!(usual, (SpawnSpec { command: "bash -l".into(), cwd: text("~/work") }, false));
         let bare = Remote { command: None, directory: None, ..remote };
         let none = (SpawnSpec { command: String::new(), cwd: None }, false);
-        assert_eq!(spawn_spec(Some(bare), None, None, None, &mut commands), none);
-        assert!(commands.first.is_some());
+        assert_eq!(spawn_spec(Some(bare), None, None, None, &commands), none);
     }
 
     #[test]

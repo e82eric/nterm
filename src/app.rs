@@ -88,20 +88,9 @@ impl ShellApp {
     }
 }
 
-fn command_label(args: &[CString]) -> String {
-    let mut command = None;
-    let mut args = args.iter().skip(1).map(|arg| arg.to_string_lossy());
-    while let Some(arg) = args.next() {
-        if arg == "-e" || arg == "--" {
-            command = args.next().map(|arg| arg.into_owned());
-            break;
-        }
-        if arg == "--command" {
-            command = args.next().map(|arg| arg.into_owned());
-        } else if let Some(value) = arg.strip_prefix("--command=") {
-            command = Some(value.to_owned());
-        }
-    }
+/// What a pane is called while nothing else names it: the program every
+/// shell of this machine is started with.
+fn command_label(command: Option<String>) -> String {
     let Some(command) = command else {
         return "TERMINAL".into();
     };
@@ -124,23 +113,16 @@ fn command_label(args: &[CString]) -> String {
 #[cfg(test)]
 mod command_label_tests {
     use super::command_label;
-    use std::ffi::CString;
 
     #[test]
-    fn explicit_command_overrides_lua_command() {
-        let args = [
-            "ghostty",
-            "--command=cmd.exe",
-            "--command=C:\\Program Files\\PowerShell\\7\\pwsh.exe",
-        ]
-        .map(|arg| CString::new(arg).unwrap());
-        assert_eq!(command_label(&args), "PWSH.EXE");
+    fn a_pane_is_called_by_the_program_of_the_usual_command() {
+        let command = Some(r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo"#.to_owned());
+        assert_eq!(command_label(command), "PWSH.EXE");
     }
 
     #[test]
     fn defaults_to_terminal_without_a_command() {
-        let args = [CString::new("ghostty").unwrap()];
-        assert_eq!(command_label(&args), "TERMINAL");
+        assert_eq!(command_label(None), "TERMINAL");
     }
 }
 
@@ -508,7 +490,7 @@ impl winit::application::ApplicationHandler<UserEvent> for NativeApp {
             )?;
             // The ghostty application is made before any terminal. The
             // windows hold it too, so it outlives their terminals.
-            let command_label = command_label(&args);
+            let command_label = command_label(crate::session::usual_command());
             let ghostty = Rc::new(GhosttyApp::new(&window.egui.egui_ctx, args)?);
             self.ghostty = Some(ghostty.clone());
             crate::session::set_ui({

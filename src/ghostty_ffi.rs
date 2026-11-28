@@ -76,11 +76,6 @@ pub(crate) struct FontData {
     pub(crate) variations: [FontVariation; 32],
 }
 
-#[repr(C)]
-pub(crate) struct HostEnv {
-    pub(crate) key: *const c_char,
-    pub(crate) value: *const c_char,
-}
 
 /// ghostty_host_backend_s: what makes a surface one its host drives.
 #[repr(C)]
@@ -88,20 +83,13 @@ pub(crate) struct HostBackend {
     pub(crate) userdata: *mut c_void,
     pub(crate) write: extern "C" fn(*mut c_void, *const u8, usize),
     pub(crate) resize: extern "C" fn(*mut c_void, u16, u16, u32, u32),
-    pub(crate) spawn: extern "C" fn(*mut c_void, *const HostSpawn),
+    /// What the surface would have run is not asked for, and so not
+    /// worked out: nterm says what a shell is started with.
+    pub(crate) spawn: Option<extern "C" fn(*mut c_void, *const c_void)>,
     pub(crate) settings: extern "C" fn(*mut c_void, *const HostSettings),
     /// The host says when the surface's terminal changes size, with
     /// `nterm_host_resized`; the surface never reflows on its own.
     pub(crate) ordered: bool,
-}
-
-/// ghostty_host_spawn_s: the process a surface would have started.
-#[repr(C)]
-pub(crate) struct HostSpawn {
-    pub(crate) command: *const c_char,
-    pub(crate) cwd: *const c_char,
-    pub(crate) env: *const HostEnv,
-    pub(crate) env_len: usize,
 }
 
 /// ghostty_host_settings_s: what a surface's terminal is configured with.

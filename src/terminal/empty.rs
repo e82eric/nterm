@@ -177,7 +177,14 @@ impl TerminalView {
                 return Some(Empty::Choose);
             }
         }
-        if self.has_panes() { None } else { self.first_shell(gl) }
+        let shown = if self.has_panes() { None } else { self.first_shell(gl) };
+        // What nterm was started to run was for this window's first
+        // shell: with a pane shown, one started or one taken, it is for
+        // no later one. A window still empty has it yet.
+        if self.has_panes() {
+            crate::session::first_shell_started();
+        }
+        shown
     }
 
     /// The window's first terminal, on a new shell. On failure the window
