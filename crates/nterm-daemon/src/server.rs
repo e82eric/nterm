@@ -317,55 +317,18 @@ impl Session {
     }
 
     /// Change the layout of session `name` for client `client`, which
-    /// shows it. Returns each session the change has changed: its name,
-    /// how many changes the daemon has made to it, its layout after this
-    /// one, and the pane the change added, whose shell runs. The session
-    /// asked of is last. A change that adds a pane is made once the
+    /// shows it. Returns how many changes the daemon has made to it, its
+    /// layout after this one, and the pane the change added, whose shell
+    /// runs. A change that adds a pane is made once the
     /// pane's shell has started: one that does not start changes nothing.
     fn change_layout(
         self: &Arc<Self>,
         client: u64,
         name: &str,
         change: nterm_session::layout::Change,
-    ) -> Result<Vec<(String, u64, nterm_session::layout::Workspace, Option<PaneInfo>)>, String> {
+    ) -> Result<(u64, nterm_session::layout::Workspace, Option<PaneInfo>), String> {
         use nterm_session::layout::Change;
         let unknown = || format!("there is no workspace {name:?} here");
-        // A workspace is made as a UI says it is, once.
-        if let Change::New { layout } = change {
-            if name.is_empty() {
-                return Err("a workspace needs a name".into());
-            }
-            let mut sessions = self.sessions.lock().unwrap();
-            if sessions.contains_key(name) {
-                return Err(format!("there is a workspace {name:?} here already"));
-            }
-            // A pane stays in the workspace it is in: one is not taken
-            // from beside others. A shell started alone is a session of
-            // its own until a workspace is made of it, and that session
-            // goes: it is said first, as it is left.
-            let panes = layout.members();
-            let beside = |saved: &Saved| saved.panes.len() > 1 && saved.panes.iter().any(|held| panes.contains(held));
-            if sessions.values().any(beside) {
-                return Err("a pane of another workspace stays in it".into());
-            }
-            let mut changed = Vec::new();
-            for (other, saved) in sessions.iter_mut() {
-                if let [alone] = saved.panes[..]
-                    && panes.contains(&alone)
-                {
-                    saved.layout.remove(alone);
-                    saved.panes.clear();
-                    saved.changes += 1;
-                    changed.push((other.clone(), saved.changes, saved.layout.clone(), None));
-                }
-            }
-            sessions.retain(|_, saved| !saved.panes.is_empty());
-            sessions.insert(name.to_string(), Saved { panes, layout: layout.clone(), changes: 0 });
-            drop(sessions);
-            self.sessions_changed();
-            changed.push((name.to_string(), 0, layout, None));
-            return Ok(changed);
-        }
         // A workspace is made around one new pane.
         if let Change::Make { command, args, note: _, cwd, beside, mode, name: called, appearance } = change {
             if name.is_empty() {
@@ -394,7 +357,7 @@ impl Session {
             sessions.insert(name.to_string(), saved);
             drop(sessions);
             self.sessions_changed();
-            return Ok(vec![(name.to_string(), 0, layout, Some(info))]);
+            return Ok((0, layout, Some(info)));
         }
         if !self.sessions.lock().unwrap().contains_key(name) {
             return Err(unknown());
@@ -449,7 +412,7 @@ impl Session {
                 saved.panes.extend(added.as_ref().map(|info| info.pane));
                 saved.panes.retain(|pane| Some(*pane) != closed);
                 saved.changes += 1;
-                let answer = vec![(name.to_string(), saved.changes, saved.layout.clone(), added)];
+                let answer = (saved.changes, saved.layout.clone(), added);
                 // A workspace with no pane left is not kept.
                 if saved.panes.is_empty() {
                     sessions.remove(name);
@@ -557,7 +520,7 @@ impl Session {
         let Some(name) = name else { return false };
         let change = nterm_session::layout::Change::AddFloat { command, args: Vec::new(), cwd, beside: Some(beside) };
         log(format_args!("workspace {name}: a picker over pane {beside} asks for {change:?}"));
-        let changed = match self.change_layout(client, &name, change.clone()) {
+        let (changes, layout, added) = match self.change_layout(client, &name, change.clone()) {
             Ok(changed) => changed,
             Err(error) => {
                 log(format_args!("workspace {name}: the float was not added: {error}"));
@@ -565,18 +528,9 @@ impl Session {
             }
         };
         let Some(outbox) = self.clients.lock().unwrap().get(&client).cloned() else { return true };
-        for (session, changes, layout, added) in changed {
-            let told = Control::LayoutChanged {
-                session: session.clone(),
-                changes,
-                layout,
-                request: None,
-                change: Some(change.clone()),
-                added,
-            };
-            let _ = outbox.send(Frame::Control(told).encode());
-            self.fit(&session);
-        }
+        let told = Control::LayoutChanged { session: name.clone(), changes, layout, request: None, change: Some(change), added };
+        let _ = outbox.send(Frame::Control(told).encode());
+        self.fit(&name);
         true
     }
 
@@ -1238,19 +1192,17 @@ fn converse(
             Control::LayoutChange { request, session: name, change } => {
                 log(format_args!("workspace {name}: client {id} asks for {change:?}"));
                 match session.change_layout(id, &name, change.clone()) {
-                    Ok(changed) => {
-                        for (name, changes, layout, added) in changed {
-                            send(Control::LayoutChanged {
-                                session: name.clone(),
-                                changes,
-                                layout,
-                                request: Some(request),
-                                change: Some(change.clone()),
-                                added,
-                            });
-                            // Its panes are the size they have now.
-                            session.fit(&name);
-                        }
+                    Ok((changes, layout, added)) => {
+                        send(Control::LayoutChanged {
+                            session: name.clone(),
+                            changes,
+                            layout,
+                            request: Some(request),
+                            change: Some(change),
+                            added,
+                        });
+                        // Its panes are the size they have now.
+                        session.fit(&name);
                     }
                     Err(message) => {
                         log(format_args!("workspace {name}: that was not done: {message}"));

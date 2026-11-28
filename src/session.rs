@@ -2828,22 +2828,15 @@ mod tests {
         let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
         assert_eq!((link.pane_id(), link.lost()), (Some(pane), false));
 
-        // What is queued is written in order: the session is the shell's.
-        let called = |name: &str| nterm_session::layout::Workspace {
-            name: Some(name.into()),
-            panes: vec![pane],
-            ..Default::default()
-        };
-        let new = |layout| nterm_session::layout::Change::New { layout };
-        change_layout(here, "one".into(), new(called("a layout")));
-        let listed = until("the session", || {
-            sessions().filter(|held| held.sessions.iter().any(|session| session.id == "one"))
-        });
-        assert_eq!(listed.sessions[0].layout, Some(called("a layout")));
-        // The shell is in the session that named it last; the other is gone.
-        change_layout(here, "two".into(), new(called("another")));
-        let listed = until("the other session", || {
-            sessions().filter(|held| held.sessions.iter().any(|session| session.id == "two"))
+        // What is asked of the session is done to it, and heard of.
+        let name = |name: &str| nterm_session::layout::Change::SetName { name: Some(name.into()) };
+        change_layout(here, "made".into(), name("a layout"));
+        change_layout(here, "made".into(), name("another"));
+        let listed = until("the name", || {
+            sessions().filter(|held| {
+                let layout = held.sessions.first().and_then(|session| session.layout.as_ref());
+                layout.and_then(|layout| layout.name.as_deref()) == Some("another")
+            })
         });
         assert_eq!(listed.sessions.len(), 1);
 

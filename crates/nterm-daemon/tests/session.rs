@@ -407,6 +407,34 @@ impl Ui {
         self.send(Control::Space { session, space: space(size) });
     }
 
+    /// Make workspace `name` as a window does: say where it is shown,
+    /// then ask for it around one pane of `SHELL`, which is given.
+    fn workspace(&mut self, name: &str, size: Size) -> PaneId {
+        use nterm_session::layout::Change;
+        self.send(Control::Space { session: name.into(), space: space(size) });
+        let make = Change::Make {
+            command: SHELL.into(),
+            args: Vec::new(),
+            note: None,
+            cwd: None,
+            beside: None,
+            mode: Default::default(),
+            name: None,
+            appearance: None,
+        };
+        self.added(name, make)
+    }
+    /// Ask for `change`, which adds a pane to workspace `name`: the pane.
+    fn added(&mut self, name: &str, change: nterm_session::layout::Change) -> PaneId {
+        self.send(Control::LayoutChange { request: 900, session: name.into(), change });
+        let answer = self.control(|c| match c {
+            Control::LayoutChanged { request: r, .. } | Control::Error { request: r, .. } => *r == Some(900),
+            _ => false,
+        });
+        let Control::LayoutChanged { added: Some(info), .. } = answer else { panic!("no pane was added: {answer:?}") };
+        self.own.insert(info.pane, name.into());
+        info.pane
+    }
     fn spawn(&mut self, command: &str, size: Size) -> PaneInfo {
         self.started(1, command, None, None, size).unwrap_or_else(|other| panic!("spawn failed: {other:?}"))
     }
@@ -785,16 +813,25 @@ fn errors_are_reported_and_the_daemon_carries_on() {
 
 #[test]
 fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
-    use nterm_session::layout::{Change, Workspace};
+    use nterm_session::layout::Change;
     let session = session("float");
     let mut ui = Ui::connect(&session);
-    let a = ui.spawn(SHELL, size(80, 24)).pane;
-    let tiled = || Workspace { panes: vec![a], ..Default::default() };
-    let new = || Control::LayoutChange { request: 19, session: "w".into(), change: Change::New { layout: tiled() } };
+    let make = Change::Make {
+        command: SHELL.into(),
+        args: Vec::new(),
+        note: None,
+        cwd: None,
+        beside: None,
+        mode: Default::default(),
+        name: None,
+        appearance: None,
+    };
+    let new = || Control::LayoutChange { request: 19, session: "w".into(), change: make.clone() };
+    ui.send(Control::Space { session: "w".into(), space: space(size(60, 20)) });
     ui.send(new());
     let made = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
-    assert!(matches!(&made, Control::LayoutChanged { changes: 0, request: Some(19), .. }), "{made:?}");
-    ui.send(Control::Space { session: "w".into(), space: space(size(60, 20)) });
+    let Control::LayoutChanged { changes: 0, request: Some(19), added: Some(first), .. } = &made else { panic!("{made:?}") };
+    let a = first.pane;
     let float = |command: Option<&str>| Change::AddFloat { command: command.map(Into::into), args: Vec::new(), cwd: None, beside: Some(a) };
 
     // A workspace the daemon does not keep has nothing to add to.
@@ -825,8 +862,7 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     };
     ui.sessions("the float gone", |sessions| floats(sessions) == Some(0));
 
-    // The workspace is the daemon's to lay out from then on: a UI that
-    // says again how it is made is not listened to.
+    // A workspace is made once: there is one of that name.
     ui.send(new());
     let refused = ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }));
     assert!(matches!(refused, Control::Error { request: Some(19), .. }), "{refused:?}");
@@ -1002,27 +1038,34 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
 
 #[test]
 fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
-    use nterm_session::layout::{Change, Float, Workspace};
+    use nterm_session::layout::Change;
     let session = session("focus");
     let mut ui = Ui::connect(&session);
-    let (a, b, c) = (ui.shell(), ui.shell(), ui.shell());
-    let float = Float { pane: c, panes: vec![c], ..Default::default() };
-    let layout = Workspace { panes: vec![a, b], focused: Some(a), floats: vec![float], ..Default::default() };
-    ui.send(Control::LayoutChange { request: 29, session: "w".into(), change: Change::New { layout } });
-    ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    // Two tiled panes and a float, the first with focus and no float
+    // showing.
+    let a = ui.workspace("w", size(80, 24));
+    let b = ui.added("w", Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: Some(a), float: None, after: None, focus: false });
+    let c = ui.added("w", Change::AddFloat { command: Some(SHELL.into()), args: Vec::new(), cwd: None, beside: Some(a) });
+    ui.send(Control::LayoutChange { request: 28, session: "w".into(), change: Change::ShowFloat { float: None } });
+    ui.control(|c| matches!(c, Control::LayoutChanged { request: Some(28), .. }));
+    ui.send(Control::LayoutChange { request: 29, session: "w".into(), change: Change::Focus { pane: a } });
+    let Control::LayoutChanged { changes: base, layout, .. } = ui.control(|c| matches!(c, Control::LayoutChanged { request: Some(29), .. })) else {
+        unreachable!()
+    };
+    assert_eq!((layout.panes.clone(), layout.focused, layout.visible_float), (vec![a, b], Some(a), None));
     let mut focus = |ui: &mut Ui, request: u32, pane: PaneId| {
         ui.send(Control::LayoutChange { request, session: "w".into(), change: Change::Focus { pane } });
         ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }))
     };
 
     let Control::LayoutChanged { changes, layout, request, change, .. } = focus(&mut ui, 30, b) else { panic!() };
-    assert_eq!((changes, request, change), (1, Some(30), Some(Change::Focus { pane: b })));
+    assert_eq!((changes, request, change), (base + 1, Some(30), Some(Change::Focus { pane: b })));
     assert_eq!((layout.focused, layout.visible_float), (Some(b), None));
 
     // A pane of a float: the float shows, and the tiled pane that had
     // focus has it still when the float is put away.
     let Control::LayoutChanged { changes, layout, .. } = focus(&mut ui, 31, c) else { panic!() };
-    assert_eq!((changes, layout.focused, layout.visible_float), (2, Some(b), Some(c)));
+    assert_eq!((changes, layout.focused, layout.visible_float), (base + 2, Some(b), Some(c)));
 
     // A pane the workspace does not hold.
     let refused = focus(&mut ui, 32, 99);
@@ -1040,30 +1083,20 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     ui.send(Control::LayoutChange { request: 30, session: "w".into(), change: Change::Focus { pane: a } });
     ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
     let Control::LayoutChanged { changes, layout, .. } = ask(&mut ui, 33, right) else { panic!() };
-    assert_eq!((changes, layout.panes.clone(), layout.focused), (4, vec![b, a], Some(a)));
+    assert_eq!((changes, layout.panes.clone(), layout.focused), (base + 4, vec![b, a], Some(a)));
     let refused = Change::Act { float: Some(99), act: Act::MoveFar { motion: Motion::Left, within } };
     let refused = ask(&mut ui, 34, refused);
     assert!(matches!(refused, Control::Error { request: Some(34), .. }), "{refused:?}");
     let mode = Change::Act { float: Some(c), act: Act::SetMode { mode: nterm_session::layout::Mode::Grid } };
     let Control::LayoutChanged { changes, layout, .. } = ask(&mut ui, 35, mode) else { panic!() };
-    assert_eq!((changes, layout.floats[0].layout), (5, Some(nterm_session::layout::Mode::Grid)));
+    assert_eq!((changes, layout.floats[0].layout), (base + 5, Some(nterm_session::layout::Mode::Grid)));
 
-    // A workspace is not made of the panes of another: a pane stays in
-    // the workspace it is in. One is made of a shell started alone.
+    // Another workspace, which there is then.
     let mut ask = |ui: &mut Ui, request: u32, session: &str, change: Change| {
         ui.send(Control::LayoutChange { request, session: session.into(), change });
         ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }))
     };
-    let mut all = layout.clone();
-    all.panes = vec![a, b];
-    let refused = ask(&mut ui, 36, "v", Change::New { layout: all });
-    assert!(matches!(refused, Control::Error { request: Some(36), .. }), "{refused:?}");
-    let stray = ui.shell();
-    let other = nterm_session::layout::Workspace { panes: vec![stray], ..Default::default() };
-    ui.send(Control::LayoutChange { request: 51, session: "v".into(), change: Change::New { layout: other } });
-    let made = ui.control(|c| matches!(c, Control::LayoutChanged { session, .. } if session == "v"));
-    let Control::LayoutChanged { layout, .. } = made else { unreachable!() };
-    assert_eq!(layout.panes, vec![stray]);
+    ui.workspace("v", size(80, 24));
     // What is refused is said with whose it was: the workspace it was
     // asked of, and the note the asker sent with it.
     let noted = Change::Make {
@@ -1502,40 +1535,32 @@ fn uis_are_told_of_the_sessions_as_they_change() {
     let mut ui = Ui::connect(&session);
     assert!(ui.sessions("none at first", |_| true).is_empty());
 
-    // Each shell is in the workspace that was made around it.
+    // A shell is in the workspace that was made around it.
     let shell = SHELL;
-    let (a, b) = (ui.spawn(shell, size(80, 24)).pane, ui.spawn(shell, size(80, 24)).pane);
-    let told = ui.sessions("two workspaces", |told| told.len() == 2);
+    let lone = ui.spawn(shell, size(80, 24)).pane;
+    let told = ui.sessions("a workspace", |told| told.len() == 1);
     let own = |session: &SessionInfo| session.id.starts_with(OWN) && session.panes.len() == 1 && session.layout.is_some();
     assert!(told.iter().all(own), "{told:?}");
 
-    // A layout is known here by the name it gives its workspace.
+    // A workspace is known by its name here, and by what it is called.
+    // Its panes come in the order its layout has them.
+    use nterm_session::layout::Change;
     let called = |session: &SessionInfo| session.layout.as_ref().and_then(|layout| layout.name.clone()).unwrap_or_default();
-    let set = |id: &str, panes: &[PaneId], layout: &str| Control::LayoutChange {
-        request: 1,
-        session: id.into(),
-        change: nterm_session::layout::Change::New {
-            layout: nterm_session::layout::Workspace {
-                name: Some(layout.into()),
-                panes: panes.to_vec(),
-                ..Default::default()
-            },
-        },
-    };
     let panes = |told: &SessionInfo| told.panes.iter().map(|pane| pane.pane).collect::<Vec<_>>();
-    ui.send(set("one", &[a], "first layout"));
+    let b = ui.workspace("two", size(80, 24));
+    let a = ui.added("two", Change::AddPane { command: shell.into(), args: Vec::new(), cwd: None, beside: Some(b), float: None, after: None, focus: false });
+    ui.send(Control::LayoutChange { request: 1, session: "two".into(), change: Change::SetName { name: Some("second layout".into()) } });
     let told = ui.sessions("a session, and the other shell's", |told| {
-        told.len() == 2 && told.iter().any(|session| session.id == "one")
+        told.len() == 2 && told.iter().any(|session| session.id == "two" && called(session) == "second layout")
     });
     // They come by name.
-    let (others, one) = (&told[0], &told[1]);
-    assert_eq!((one.id.as_str(), called(one)), ("one", "first layout".to_owned()));
-    assert_eq!((panes(one), panes(others)), (vec![a], vec![b]));
+    let (others, two) = (&told[0], &told[1]);
+    assert_eq!((panes(two), panes(others)), (vec![b, a], vec![lone]));
     assert!(own(others), "{others:?}");
 
-    // A pane is in the session that named it last, and one left with no
-    // pane is forgotten. The panes come in the order the session gave.
-    ui.send(set("two", &[b, a], "second layout"));
+    // A workspace left with no pane is forgotten.
+    let alone = told[0].id.clone();
+    ui.send(Control::LayoutChange { request: 2, session: alone, change: Change::Close { pane: lone } });
     let told = ui.sessions("one session", |told| told.len() == 1 && told[0].id == "two");
     assert_eq!((panes(&told[0]), called(&told[0])), (vec![b, a], "second layout".to_owned()));
 

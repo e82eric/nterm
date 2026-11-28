@@ -146,10 +146,6 @@ pub enum Change {
     /// its last pane; a workspace left with floats and no tiled pane has
     /// the panes of one as its tiled panes: see `Workspace::remove`.
     Close { pane: PaneId },
-    /// The workspace is made, laid out as `layout`: there was none of its
-    /// name. The panes it holds are the daemon's, and are taken from the
-    /// workspaces they were in. From then on only changes change it.
-    New { layout: Workspace },
     /// The workspace is made, with one new pane: there was none of its
     /// name. What the pane runs and where are as `AddFloat` says. The
     /// workspace is arranged by `mode`, and called and drawn as said.
@@ -407,7 +403,7 @@ impl Workspace {
             Change::Tile { pane } => self.tile(*pane)?,
             Change::SetName { name } => self.name = name.clone(),
             Change::SetAppearance { appearance } => self.appearance = appearance.clone(),
-            Change::New { .. } | Change::Make { .. } => {
+            Change::Make { .. } => {
                 return Err("a workspace is made by the daemon that keeps it".into());
             }
             Change::AddFloat { .. } | Change::AddPane { .. } => return Err("a pane is added with its shell".into()),
@@ -601,9 +597,17 @@ mod tests {
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         assert_eq!(serde_json::from_str::<Change>(r#"{"change":"swap","a":1}"#).unwrap(), Change::Unknown);
-        // A whole layout.
-        let layout = Workspace { panes: vec![1, 2], name: Some("n".into()), ..Workspace::default() };
-        let change = Change::New { layout };
+        // A workspace is made by the daemon, around a pane it starts.
+        let change = Change::Make {
+            command: "sh".into(),
+            args: Vec::new(),
+            note: Some("n".into()),
+            cwd: None,
+            beside: None,
+            mode: Mode::Grid,
+            name: Some("n".into()),
+            appearance: None,
+        };
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         let mut workspace = Workspace::default();
