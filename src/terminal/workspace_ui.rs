@@ -1833,6 +1833,10 @@ impl TerminalView {
                     place: Some(place.clone()),
                     ..Default::default()
                 };
+                // One whose daemon is not there to be asked is not made.
+                if crate::session::status(&place) != crate::session::Status::Connected {
+                    return Err("the session daemon cannot be reached".into());
+                }
                 let spawn = self.beside_active(spawn);
                 let pane_id = self.reserve();
                 self.wanted.insert(pane_id, spawn);

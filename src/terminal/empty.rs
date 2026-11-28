@@ -140,7 +140,9 @@ impl TerminalView {
                 self.save_sessions();
                 self.apply_layout_changes(gl);
                 if self.tiled.is_empty() {
-                    say(ui, content, "Starting the shell", "");
+                    // Without it the daemon cannot be asked: it is said.
+                    let waits = if self.space.is_none() { "The size of the terminal's cells is not known yet." } else { "" };
+                    say(ui, content, "Starting the shell", waits);
                     ctx.request_repaint_after(std::time::Duration::from_millis(50));
                     Some(Empty::Starting)
                 } else {

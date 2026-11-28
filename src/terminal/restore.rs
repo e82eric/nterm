@@ -596,6 +596,7 @@ impl TerminalView {
     /// detached is meant to stay.
     pub(super) fn save_sessions(&mut self) {
         use nterm_session::layout::Change;
+        let mut unreached = false;
         for at in 0..self.workspaces.len() {
             // One that waits for its first pane: its daemon is asked, once,
             // to make it around the shell that pane is to start.
@@ -607,13 +608,22 @@ impl TerminalView {
                     workspace.session = None;
                     continue;
                 };
+                let asks = crate::session::spawn_request(&workspace.place, spawn.command, spawn.cwd, spawn.there);
+                let Some((spec, first)) = asks else {
+                    // Its daemon is being reached: asked when it is. One
+                    // that is not, or has gone, is not waited for: there
+                    // is no workspace, which is said.
+                    if crate::session::status(&workspace.place) != crate::session::Status::Connecting {
+                        workspace.session = None;
+                        self.wanted.remove(&pane);
+                        unreached = true;
+                    }
+                    continue;
+                };
                 // Its daemon is told where the window shows a workspace,
                 // and so starts the pane as it makes the workspace: that
                 // is known once a frame has been drawn.
                 let Some(space) = self.space else { continue };
-                // Not connected yet: asked when it is.
-                let asks = crate::session::spawn_request(&workspace.place, spawn.command, spawn.cwd, spawn.there);
-                let Some((spec, first)) = asks else { continue };
                 let appearance = workspace.appearance.as_ref().and_then(|appearance| serde_json::to_value(appearance).ok());
                 let change = Change::Make {
                     command: spec.command,
@@ -638,6 +648,10 @@ impl TerminalView {
                     }
                 }
             }
+        }
+        if unreached {
+            self.prune_workspaces();
+            self.window_error("A workspace could not be made: the session daemon cannot be reached.".to_owned());
         }
     }
 

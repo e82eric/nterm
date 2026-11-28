@@ -229,6 +229,12 @@ impl TerminalView {
     ) -> Result<Self, crate::native_error::FatalError> {
         let _ = (egui_ctx, gl);
         let mut view = self.sibling(None, window);
+        // With its daemon not reached, it is a window that has yet to
+        // reach it: it says so, offers to try again, and asks what to show.
+        if crate::session::status(&view.current_place()) != crate::session::Status::Connected {
+            view.empty = Some(empty::Empty::Connecting);
+            return Ok(view);
+        }
         // Its first shell is asked for, in a workspace made around it:
         // the pane is here when its daemon says the shell runs.
         let id = view.reserve();
