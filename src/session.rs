@@ -398,17 +398,13 @@ impl Listing {
         Self { sessions, ..Self::default() }
     }
 
-    /// What a pane needs to take the shell `pane`, if nothing shows it.
+    /// What a pane needs to take the shell `pane`. Whether it may is its
+    /// daemon's to say: see `Change::Show`.
     pub(crate) fn adopt(&self, pane: PaneId) -> Option<Adopt> {
         let mut panes = self.sessions.iter().flat_map(|session| &session.panes);
-        let info = panes.find(|info| info.pane == pane && waiting(info))?.clone();
+        let info = panes.find(|info| info.pane == pane)?.clone();
         Some(Adopt { info, daemon: self.daemon })
     }
-}
-
-/// Whether a pane's shell is running with nothing showing it.
-pub(crate) fn waiting(pane: &PaneInfo) -> bool {
-    pane.exited.is_none() && !pane.attached
 }
 
 /// Ask a place's daemon to change the layout of one of its sessions. It

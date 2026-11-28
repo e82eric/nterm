@@ -63,7 +63,7 @@ struct Session {
     /// The UIs' sessions, by the names the UIs gave them.
     sessions: Mutex<BTreeMap<String, Saved>>,
     /// Sent to when the sessions, or anything a UI is told of them, may have
-    /// changed: see `tell_sessions`.
+    /// changed: the thread `run` starts tells them.
     sessions_changed: Sender<()>,
     clients: Mutex<HashMap<u64, Outbox>>,
     /// What each UI has a shell run when nothing names a command, and
@@ -267,7 +267,18 @@ impl Session {
     /// nothing shows it. A pane in no session is nobody's.
     fn shown_by(&self, pane: PaneId) -> Option<u64> {
         let sessions = self.sessions.lock().unwrap();
-        sessions.values().find(|saved| saved.panes.contains(&pane)).and_then(|saved| saved.shown)
+        holding(&sessions, pane).and_then(|name| sessions[name].shown)
+    }
+
+    /// Tell the client that shows session `name` how it is laid out now,
+    /// and give its panes the sizes they have then. Nobody is told of one
+    /// nothing shows.
+    fn tell_layout(&self, shows: Option<u64>, name: &str, told: Control) {
+        let outbox = shows.and_then(|client| self.clients.lock().unwrap().get(&client).cloned());
+        if let Some(outbox) = outbox {
+            let _ = outbox.send(Frame::Control(told).encode());
+        }
+        self.fit(name);
     }
 
     /// Client `client` shows pane `pane_id` no more. What a program in
@@ -568,8 +579,7 @@ impl Session {
     /// workspace is laid out then. False when no workspace has the pane,
     /// or the float could not be added: it is the client's to make.
     fn add_float_beside(self: &Arc<Self>, client: u64, beside: PaneId, command: Option<String>, cwd: Option<String>) -> bool {
-        let held = |(_, saved): &(&String, &Saved)| saved.panes.contains(&beside);
-        let name = self.sessions.lock().unwrap().iter().find(held).map(|(name, _)| name.clone());
+        let name = holding(&self.sessions.lock().unwrap(), beside).cloned();
         let Some(name) = name else { return false };
         let change = nterm_session::layout::Change::AddFloat { command, args: Vec::new(), cwd, beside: Some(beside) };
         log(format_args!("workspace {name}: a picker over pane {beside} asks for {change:?}"));
@@ -580,10 +590,8 @@ impl Session {
                 return false;
             }
         };
-        let Some(outbox) = self.clients.lock().unwrap().get(&client).cloned() else { return true };
         let told = Control::LayoutChanged { session: name.clone(), changes, layout, request: None, change: Some(change), added };
-        let _ = outbox.send(Frame::Control(told).encode());
-        self.fit(&name);
+        self.tell_layout(Some(client), &name, told);
         true
     }
 
@@ -593,8 +601,7 @@ impl Session {
     /// how it is then. False when it is in none.
     fn left(&self, pane: PaneId) -> bool {
         let mut sessions = self.sessions.lock().unwrap();
-        let held = |(_, saved): &(&String, &Saved)| saved.panes.contains(&pane);
-        let Some(name) = sessions.iter().find(held).map(|(name, _)| name.clone()) else { return false };
+        let Some(name) = holding(&sessions, pane).cloned() else { return false };
         let saved = sessions.get_mut(&name).expect("the session just found");
         saved.layout.remove(pane);
         saved.panes.retain(|held| *held != pane);
@@ -614,11 +621,7 @@ impl Session {
         }
         drop(sessions);
         log(format_args!("workspace {name}: pane {pane} has gone from it"));
-        let outbox = shows.and_then(|client| self.clients.lock().unwrap().get(&client).cloned());
-        if let Some(outbox) = outbox {
-            let _ = outbox.send(Frame::Control(told).encode());
-        }
-        self.fit(&name);
+        self.tell_layout(shows, &name, told);
         self.sessions_changed();
         true
     }
@@ -832,6 +835,11 @@ impl Session {
         }
         std::process::exit(0);
     }
+}
+
+/// The name of the session that has pane `pane`, if one has.
+fn holding(sessions: &BTreeMap<String, Saved>, pane: PaneId) -> Option<&String> {
+    sessions.iter().find(|(_, saved)| saved.panes.contains(&pane)).map(|(name, _)| name)
 }
 
 /// Whether two environment variable names are one: regardless of case on
@@ -1251,16 +1259,16 @@ fn converse(
                 log(format_args!("workspace {name}: client {id} asks for {change:?}"));
                 match session.change_layout(id, &name, change.clone()) {
                     Ok((changes, layout, added)) => {
-                        send(Control::LayoutChanged {
+                        let told = Control::LayoutChanged {
                             session: name.clone(),
                             changes,
                             layout,
                             request: Some(request),
                             change: Some(change),
                             added,
-                        });
-                        // Its panes are the size they have now.
-                        session.fit(&name);
+                        };
+                        // The one that asked shows it, or has just left it.
+                        session.tell_layout(Some(id), &name, told);
                     }
                     Err(message) => {
                         log(format_args!("workspace {name}: that was not done: {message}"));

@@ -14,8 +14,8 @@ use super::{
     workspace::{self, Appearance, Layout},
 };
 use crate::{actions::AppAction, graphics as glow};
-use nterm_session::layout::{Float, VERSION, Workspace as Saved};
-use nterm_session::protocol::{PaneInfo, SessionInfo};
+use nterm_session::layout::{Float, Workspace as Saved};
+use nterm_session::protocol::SessionInfo;
 use std::collections::HashMap;
 
 /// A new session's name in the daemon. It only has to differ from the
@@ -29,19 +29,10 @@ pub(super) fn new_id() -> String {
     format!("{time:x}-{:x}-{:x}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// The shells of a session that can be taken: all of them, when its
-/// daemon says nothing shows the session. A session is taken whole.
-fn takeable(session: &SessionInfo) -> Vec<&PaneInfo> {
-    if session.shown {
-        return Vec::new();
-    }
-    let waiting: Vec<&PaneInfo> =
-        session.panes.iter().filter(|pane| crate::session::waiting(pane)).collect();
-    if waiting.len() == session.panes.len() {
-        waiting
-    } else {
-        Vec::new()
-    }
+/// How a session that can be taken is laid out, as its daemon says: one
+/// its daemon says nothing shows. A session is taken whole, as it is.
+fn waits(session: &SessionInfo) -> Option<&Saved> {
+    if session.shown { None } else { session.layout.as_ref() }
 }
 
 /// What the rows `session_rows` gives are of: which sessions there are to
@@ -52,8 +43,9 @@ fn takeable(session: &SessionInfo) -> Vec<&PaneInfo> {
 /// its first row for a new title.
 pub(super) fn session_rows_key(listing: &crate::session::Listing) -> String {
     let key = |session: &SessionInfo| {
-        let panes: Vec<u32> = takeable(session).iter().map(|pane| pane.pane).collect();
-        (!panes.is_empty()).then(|| format!("{:?}{panes:?}", session.id))
+        waits(session)?;
+        let panes: Vec<u32> = session.panes.iter().map(|pane| pane.pane).collect();
+        Some(format!("{:?}{panes:?}", session.id))
     };
     listing.sessions.iter().filter_map(key).collect()
 }
@@ -111,8 +103,8 @@ pub(super) fn at_place(name: &str, place: &crate::session::Place) -> String {
 /// what runs.
 pub(super) fn session_rows(listing: &crate::session::Listing) -> Vec<crate::actions::Entry> {
     let row = |session: &SessionInfo| {
-        let panes = takeable(session);
-        let saved = arrangement(session)?;
+        let saved = waits(session)?;
+        let panes = &session.panes;
         let titles: Vec<String> = panes
             .iter()
             .map(|pane| {
@@ -157,24 +149,6 @@ fn place(pwd: &str) -> String {
     drive.unwrap_or(path).to_owned()
 }
 
-/// How a session being taken is laid out: as its window left it, cut down
-/// to the shells that are there to take. Shells its layout does not place,
-/// which is all of them when it cannot be read, are tiled after the rest.
-/// `None` when the session cannot be taken.
-fn arrangement(session: &SessionInfo) -> Option<Saved> {
-    let panes: Vec<u32> = takeable(session).iter().map(|pane| pane.pane).collect();
-    if panes.is_empty() {
-        return None;
-    }
-    let read = session.layout.clone();
-    let mut saved = read.filter(|saved| saved.version == VERSION).unwrap_or_default();
-    saved.version = VERSION;
-    saved.keep_only(|pane| panes.contains(&pane));
-    let placed = saved.members();
-    saved.panes.extend(panes.iter().filter(|pane| !placed.contains(pane)));
-    Some(saved)
-}
-
 /// A waiting session, for drawing it small.
 pub(super) struct Waiting {
     /// Its tiled panes as it lays them out. Their ids are the daemon's pane
@@ -199,7 +173,7 @@ fn appearance(saved: &Saved) -> Option<Appearance> {
 /// when it is not waiting.
 pub(super) fn waiting_workspace(held: &crate::session::Held) -> Option<Waiting> {
     let listing = crate::session::sessions(&held.place)?;
-    let saved = listing.sessions.iter().find(|session| session.id == held.id).and_then(arrangement)?;
+    let saved = listing.sessions.iter().find(|session| session.id == held.id).and_then(waits)?;
     // A group as saved, its pane ids the daemon's pane numbers.
     let group = |layout: Layout, inside: &[u32], focused: Option<u32>| {
         let mut group = workspace::Group { layout, ..Default::default() };
@@ -212,7 +186,7 @@ pub(super) fn waiting_workspace(held: &crate::session::Held) -> Option<Waiting> 
     };
     let mut shown = workspace::Workspace::new(0, 0);
     shown.group = group(saved.layout, &saved.panes, saved.focused);
-    shown.appearance = appearance(&saved);
+    shown.appearance = appearance(saved);
     let float = saved
         .visible_float
         .and_then(|pane| saved.floats.iter().find(|float| float.pane == pane));
@@ -652,7 +626,11 @@ impl TerminalView {
         let Some(session) = listing.sessions.iter().find(|session| session.id == held.id) else {
             return;
         };
-        for pane in takeable(session) {
+        // One that is shown is ended by the window that shows it.
+        if session.shown {
+            return;
+        }
+        for pane in &session.panes {
             crate::session::close_pane(&held.place, pane.pane);
         }
     }
@@ -683,9 +661,10 @@ impl TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nterm_session::protocol::{SessionInfo, Size};
+    use nterm_session::layout::VERSION;
+    use nterm_session::protocol::{PaneInfo, SessionInfo, Size};
 
-    fn pane(number: u32, attached: bool, title: Option<&str>) -> PaneInfo {
+    fn pane(number: u32, title: Option<&str>) -> PaneInfo {
         PaneInfo {
             pane: number,
             pid: 1,
@@ -693,7 +672,7 @@ mod tests {
             command: r"C:\Windows\system32\cmd.exe".into(),
             size: Size { cols: 80, rows: 24, cell_width: 8, cell_height: 16 },
             exited: None,
-            attached,
+            attached: false,
             title: title.map(str::to_owned),
             pwd: None,
         }
@@ -733,11 +712,9 @@ mod tests {
     #[test]
     fn waiting_sessions_are_offered_and_shown_ones_are_not() {
         let sessions = vec![
-            session("a", layout(&[1, 2], &[]), &[pane(1, false, Some("build")), pane(2, false, None)]),
-            // Another window is showing it.
-            session("b", layout(&[3], &[]), &[pane(3, true, None)]),
-            // A window shows one of its shells: it is taken whole or not.
-            session("c", layout(&[6, 7], &[]), &[pane(6, true, None), pane(7, false, None)]),
+            session("a", layout(&[1, 2], &[]), &[pane(1, Some("build")), pane(2, None)]),
+            // Its daemon says it is shown.
+            SessionInfo { shown: true, ..session("b", layout(&[3], &[]), &[pane(3, None)]) },
         ];
         let rows = session_rows(&crate::session::Listing::of(sessions));
         let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
@@ -747,18 +724,9 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_listed_whatever_its_layout_says() {
-        // Listing reads no layout: one this build cannot read is a session
-        // all the same.
-        let other = format!(r#"{{"version":{},"panes":[4]}}"#, VERSION + 1);
-        assert_eq!(labels(vec![session("a", other, &[pane(4, false, None)])]), ["cmd.exe"]);
-        assert_eq!(labels(vec![session("a", "nonsense".into(), &[pane(4, false, None)])]).len(), 1);
-    }
-
-    #[test]
     fn a_session_is_called_by_its_folders_and_not_its_name_and_says_what_runs_beside_them() {
         let named = format!(r#"{{"version":{VERSION},"panes":[1,2],"name":"build"}}"#);
-        let mut panes = [pane(1, false, None), pane(2, false, Some("vim"))];
+        let mut panes = [pane(1, None), pane(2, Some("vim"))];
         panes[0].pwd = Some("file://host/C:/src/nterm".into());
         panes[1].pwd = Some("file://host/C:/src/swm".into());
         let listing = crate::session::Listing::of(vec![session("a", named, &panes)]);
@@ -798,85 +766,21 @@ mod tests {
     fn rows_are_of_the_sessions_and_their_shells_not_of_what_the_shells_say() {
         let key = |sessions| session_rows_key(&crate::session::Listing::of(sessions));
         let named = |name: &str| format!(r#"{{"version":{VERSION},"panes":[1],"name":"{name}"}}"#);
-        let was = key(vec![session("a", named("build"), &[pane(1, false, Some("idle"))])]);
+        let was = key(vec![session("a", named("build"), &[pane(1, Some("idle"))])]);
         // A shell's new title, or directory, is not a reason for new rows.
-        let mut moved = pane(1, false, Some("compiling"));
+        let mut moved = pane(1, Some("compiling"));
         moved.pwd = Some("file://host/C:/src".into());
         assert_eq!(key(vec![session("a", named("build"), &[moved])]), was);
         // Neither is another name, which no row says.
-        assert_eq!(key(vec![session("a", named("test"), &[pane(1, false, None)])]), was);
+        assert_eq!(key(vec![session("a", named("test"), &[pane(1, None)])]), was);
         // Another shell, or another session, is.
-        let two = [pane(1, false, None), pane(2, false, None)];
+        let two = [pane(1, None), pane(2, None)];
         assert_ne!(key(vec![session("a", named("build"), &two)]), was);
-        let other = session("b", String::new(), &[pane(3, false, None)]);
-        let both = vec![session("a", named("build"), &[pane(1, false, None)]), other];
+        let other = session("b", layout(&[3], &[]), &[pane(3, None)]);
+        let both = vec![session("a", named("build"), &[pane(1, None)]), other];
         assert_ne!(key(both), was);
-        // One a window has taken is no row, and neither is its key.
-        assert_eq!(key(vec![session("a", named("build"), &[pane(1, true, None)])]), "");
-    }
-
-    #[test]
-    fn a_session_is_taken_as_it_was_laid_out_with_every_shell_it_has() {
-        let panes = [pane(1, false, None), pane(2, false, None), pane(3, false, None)];
-        // Its float is still a float; a shell the layout leaves out is tiled.
-        let saved = arrangement(&session("a", layout(&[2], &[1]), &panes)).unwrap();
-        assert_eq!(saved.panes, [2, 3]);
-        assert_eq!(saved.floats.len(), 1);
-        // Shells that have ended are gone from it; a float left alone is tiled.
-        let saved = arrangement(&session("a", layout(&[9], &[1]), &panes[..1])).unwrap();
-        assert_eq!(saved.panes, [1]);
-        assert!(saved.floats.is_empty());
-        // A newer description is read; another version is not, and its
-        // shells are tiled in the daemon's order.
-        let newer = format!(r#"{{"version":{VERSION},"later":true,"panes":[2,1]}}"#);
-        assert_eq!(arrangement(&session("a", newer, &panes[..2])).unwrap().panes, [2, 1]);
-        let other = format!(r#"{{"version":{},"panes":[2,1]}}"#, VERSION + 1);
-        assert_eq!(arrangement(&session("a", other, &panes[..2])).unwrap().panes, [1, 2]);
-        // One a window is showing cannot be taken.
-        assert!(arrangement(&session("a", layout(&[1], &[]), &[pane(1, true, None)])).is_none());
-    }
-
-    /// A session's layout as its panes are there to take, by `arrangement`.
-    fn taken(saved: &Saved, panes: &[u32]) -> Saved {
-        let panes: Vec<PaneInfo> = panes.iter().map(|number| pane(*number, false, None)).collect();
-        arrangement(&session("a", serde_json::to_string(saved).unwrap(), &panes)).unwrap()
-    }
-
-    #[test]
-    fn a_float_kept_as_one_pane_is_a_float_of_that_pane() {
-        let old = format!(r#"{{"version":{VERSION},"panes":[1],"floats":[{{"pane":2,"name":"x"}}]}}"#);
-        let panes = [pane(1, false, None), pane(2, false, None)];
-        let saved = arrangement(&session("a", old, &panes)).unwrap();
-        assert_eq!(saved.floats.len(), 1);
-        assert_eq!(saved.floats[0].all(), [2]);
-    }
-
-    #[test]
-    fn a_float_keeps_the_panes_still_waiting_and_goes_with_its_last() {
-        let float = Float { pane: 3, panes: vec![2, 3, 4], ..Float::default() };
-        let saved = Saved {
-            version: VERSION,
-            panes: vec![1],
-            floats: vec![float, Float { pane: 5, ..Float::default() }],
-            visible_float: Some(3),
-            ..Saved::default()
-        };
-        // The float's focused pane and the other float's only pane have gone.
-        let saved = taken(&saved, &[1, 2, 4]);
-        assert_eq!(saved.floats.len(), 1);
-        assert_eq!(saved.floats[0].all(), [2, 4]);
-        // Known by a pane it still has, as is the float that was showing.
-        assert_eq!(saved.floats[0].pane, 2);
-        assert_eq!(saved.visible_float, Some(2));
-        assert_eq!(saved.members(), [1, 2, 4]);
-    }
-
-    #[test]
-    fn floats_left_without_a_tiled_pane_are_tiled_with_all_their_panes() {
-        let float = Float { pane: 2, panes: vec![2, 3], ..Float::default() };
-        let saved = Saved { version: VERSION, panes: vec![1], floats: vec![float], ..Saved::default() };
-        let saved = taken(&saved, &[2, 3]);
-        assert_eq!(saved.panes, [2, 3]);
-        assert!(saved.floats.is_empty());
+        // One that is shown is no row, and neither is its key.
+        let taken = SessionInfo { shown: true, ..session("a", named("build"), &[pane(1, None)]) };
+        assert_eq!(key(vec![taken]), "");
     }
 }

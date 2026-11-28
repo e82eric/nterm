@@ -514,28 +514,6 @@ impl Workspace {
         let float = self.floats.iter_mut().find(|float| float.all().contains(&pane));
         float.ok_or_else(|| format!("the workspace has no float with pane {pane}"))
     }
-
-    /// Cut down to the panes `keep` accepts. Floats belong to a workspace,
-    /// which needs a tiled pane: left without one, they are tiled.
-    pub fn keep_only(&mut self, mut keep: impl FnMut(PaneId) -> bool) {
-        self.panes.retain(|pane| keep(*pane));
-        for float in &mut self.floats {
-            float.panes = float.all();
-            float.panes.retain(|pane| keep(*pane));
-            // A float is known by the pane with focus, which may have gone.
-            if !float.panes.contains(&float.pane) {
-                if self.visible_float == Some(float.pane) {
-                    self.visible_float = float.panes.first().copied();
-                }
-                float.pane = float.panes.first().copied().unwrap_or(float.pane);
-            }
-        }
-        self.floats.retain(|float| !float.panes.is_empty());
-        if self.panes.is_empty() {
-            self.panes = self.floats.drain(..).flat_map(|float| float.panes).collect();
-            self.visible_float = None;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -766,15 +744,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_float_whose_panes_have_gone_goes_and_floats_alone_are_tiled() {
-        let float = Float { pane: 3, panes: vec![2, 3], ..Float::default() };
-        let mut workspace =
-            Workspace { panes: vec![1], floats: vec![float], visible_float: Some(3), ..Workspace::default() };
-        workspace.keep_only(|pane| pane != 3);
-        assert_eq!((workspace.floats[0].pane, workspace.visible_float), (2, Some(2)));
-        workspace.keep_only(|pane| pane == 2);
-        assert_eq!(workspace.panes, [2]);
-        assert!(workspace.floats.is_empty() && workspace.visible_float.is_none());
-    }
 }
