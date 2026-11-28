@@ -240,7 +240,7 @@ pub(crate) struct SpawnOptions {
 /// what that pane last reported, on this machine.
 pub(super) fn beside(
     pane: Option<&TerminalPane>,
-    mut spawn: SpawnOptions,
+    spawn: SpawnOptions,
     place: &crate::session::Place,
 ) -> SpawnOptions {
     let Some(pane) = pane else { return spawn };

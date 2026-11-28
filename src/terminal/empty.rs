@@ -17,6 +17,9 @@ pub(super) enum Empty {
     Choose,
     /// The daemon could not be reached, or was and has gone.
     Unavailable { lost: bool, reason: String },
+    /// A daemon has been asked for the window's first shell, or is about
+    /// to be, and has yet to say it runs: there is no pane until it does.
+    Starting,
 }
 
 impl Empty {
@@ -25,6 +28,7 @@ impl Empty {
             Self::Connecting => "CONNECTING",
             Self::Choose => "SESSIONS",
             Self::Unavailable { .. } => "NO DAEMON",
+            Self::Starting => "STARTING",
         }
     }
 }
@@ -121,6 +125,28 @@ impl TerminalView {
                     self.chosen(action, &ctx, gl)
                 }
             }
+            // The pane is here: the window is one with a terminal.
+            Empty::Starting if !self.tiled.is_empty() => None,
+            // What was asked for was refused, or its daemon has gone:
+            // which is said, and the window asks again what to show.
+            Empty::Starting if !self.has_panes() => Some(Empty::Connecting),
+            Empty::Starting => {
+                // Its daemon starts the shell at the size its pane will
+                // have here, which it is told; and what it answers is
+                // taken up, as in a window with terminals.
+                let style = self.workspace().appearance.as_ref().unwrap_or(&self.picker_bindings.workspace_appearance).clone();
+                let float = self.floating_rect_for(content);
+                self.say_space(content, &style, float, ctx.pixels_per_point());
+                self.save_sessions();
+                self.apply_layout_changes(gl);
+                if self.tiled.is_empty() {
+                    say(ui, content, "Starting the shell", "");
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                    Some(Empty::Starting)
+                } else {
+                    None
+                }
+            }
             // Another window asked again, and it is under way or done.
             Empty::Unavailable { .. } if matches!(now, Status::Connecting | Status::Connected) => {
                 Some(Empty::Connecting)
@@ -177,21 +203,27 @@ impl TerminalView {
                 return Some(Empty::Choose);
             }
         }
-        let shown = if self.has_panes() { None } else { self.first_shell(gl) };
-        // What nterm was started to run was for this window's first
-        // shell: with a pane shown, one started or one taken, it is for
-        // no later one. A window still empty has it yet.
-        if self.has_panes() {
-            crate::session::first_shell_started();
+        if !self.has_panes() {
+            return self.first_shell(gl);
         }
-        shown
+        // A workspace was asked for, in a folder: its shell is yet to run.
+        if self.tiled.is_empty() {
+            return Some(Empty::Starting);
+        }
+        // A session that was waiting is shown, and no shell is started:
+        // what nterm was started to run is not run, here or later.
+        if let Some(first) = crate::session::first_command() {
+            crate::session::first_shell_started();
+            self.show_notice("Not run", format!("{first}: a session that was waiting was opened instead."));
+        }
+        None
     }
 
     /// The window's first terminal, on a new shell. On failure the window
     /// stays empty and says why.
     fn first_shell(&mut self, gl: &glow::Context) -> Option<Empty> {
         match self.workspace_request(Request::CreatePane(Default::default()), gl) {
-            Ok(_) => None,
+            Ok(_) => self.tiled.is_empty().then_some(Empty::Starting),
             Err(reason) => Some(Empty::Unavailable { lost: false, reason }),
         }
     }

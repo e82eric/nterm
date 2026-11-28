@@ -175,31 +175,6 @@ Exit status: 0 selected, 130 cancelled, 2 error.";
         Ok(parsed)
     }
 
-    /// One argument as it is written in a command line, so that it is read
-    /// back as one: in quotes if it has spaces, its own quotes escaped.
-    fn quoted(arg: &str) -> String {
-        if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
-            return arg.to_owned();
-        }
-        let mut quoted = String::from("\"");
-        let mut slashes = 0;
-        for c in arg.chars() {
-            match c {
-                '\\' => slashes += 1,
-                // Backslashes before a quote would otherwise escape it.
-                '"' => {
-                    quoted.extend(std::iter::repeat_n('\\', slashes + 1));
-                    slashes = 0;
-                }
-                _ => slashes = 0,
-            }
-            quoted.push(c);
-        }
-        quoted.extend(std::iter::repeat_n('\\', slashes));
-        quoted.push('"');
-        quoted
-    }
-
     fn positional(parsed: &mut Args, arg: String) -> Result<(), String> {
         if parsed.pane {
             parsed.command.push(arg);
@@ -251,14 +226,12 @@ Exit status: 0 selected, 130 cancelled, 2 error.";
             request.insert("kind".into(), "pane".into());
             request.insert("focus".into(), args.focus.into());
             // One argument is a command line as given; several are joined
-            // into one.
+            // into one, as this machine reads a line: it is the machine
+            // the pane's shell runs on.
             match &args.command[..] {
                 [] => {}
                 [line] => drop(request.insert("command".into(), line.clone().into())),
-                several => {
-                    let line: Vec<_> = several.iter().map(|arg| quoted(arg)).collect();
-                    request.insert("command".into(), line.join(" ").into());
-                }
+                several => drop(request.insert("command".into(), nterm_session::words::command_line(several).into())),
             }
             let here = || std::env::current_dir().ok()?.to_str().map(str::to_owned);
             if let Some(cwd) = args.cwd.clone().or_else(here) {
@@ -436,7 +409,7 @@ Exit status: 0 selected, 130 cancelled, 2 error.";
             let request = request(&parsed);
             assert_eq!(request["kind"], "pane");
             assert_eq!(request["focus"], true);
-            assert_eq!(request["command"], "less -R \"my file.txt\"");
+            assert_eq!(request["command"], if cfg!(windows) { "less -R \"my file.txt\"" } else { "less -R 'my file.txt'" });
             let cwd = std::env::current_dir().unwrap();
             assert_eq!(request["cwd"], cwd.to_str().unwrap());
             // One argument is already a command line.
@@ -444,7 +417,7 @@ Exit status: 0 selected, 130 cancelled, 2 error.";
             assert_eq!(line["command"], "less -R x");
             assert_eq!(line["cwd"], "/tmp");
             assert!(request_of(&["--pane"]).get("command").is_none());
-            assert_eq!(quoted(r#"a "b" c\"#), r#""a \"b\" c\\""#);
+
             for list in [&["--focus", "files"][..], &["--pane", "--stdin", "x"]] {
                 assert!(parse(list.iter().map(|s| s.to_string()).collect()).is_err());
             }

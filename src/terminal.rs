@@ -40,10 +40,15 @@ pub(crate) struct TerminalView {
     #[cfg(any(windows, unix))]
     pipe_panes_starting: Vec<Starting>,
     workspaces: Vec<workspace::Workspace>,
-    /// The panes made here that a daemon has been asked to put in a
-    /// workspace, by what `change_layout` gave: they are in no group until
-    /// it says.
+    /// The panes a daemon has been asked to add to a workspace, by what
+    /// `change_layout` gave: the number each is to have here. There is no
+    /// pane of that number until the daemon says it has started its
+    /// shell: see `apply_layout_changes`.
     placing: std::collections::HashMap<crate::session::Ticket, u64>,
+    /// What each first pane of a workspace no daemon has been asked to
+    /// make yet is to be made with, by the number it is to have here: see
+    /// `save_sessions`.
+    wanted: std::collections::HashMap<u64, pane::SpawnOptions>,
     /// The workspaces a daemon was asked to make for a pane moved out of
     /// another, each shown here when the daemon says it is there: what
     /// `change_layout` gave for the move, its session and the index it is
@@ -222,17 +227,17 @@ impl TerminalView {
         gl: &glow::Context,
         window: crate::graphics::PaneWindow,
     ) -> Result<Self, crate::native_error::FatalError> {
-        let pane = TerminalPane::create(
-            &self.app,
-            egui_ctx,
-            gl,
-            self.proxy.clone(),
-            window,
-            &pane::SpawnOptions::default(),
-        )?;
-        #[cfg(any(windows, unix))]
-        pane.set_pipe_policy(&self.picker_bindings.pipe_policy);
-        Ok(self.sibling(Some(pane), window))
+        let _ = (egui_ctx, gl);
+        let mut view = self.sibling(None, window);
+        // Its first shell is asked for, in a workspace made around it:
+        // the pane is here when its daemon says the shell runs.
+        let id = view.reserve();
+        let place = view.current_place();
+        view.wanted.insert(id, pane::SpawnOptions { place: Some(place), ..Default::default() });
+        let session = workspace::Session { id: restore::new_id(), starting: Some(id), ..Default::default() };
+        view.workspaces[0].session = Some(session);
+        view.empty = Some(empty::Empty::Starting);
+        Ok(view)
     }
 
     /// A view for a new window whose first pane is one moved out of this
@@ -282,9 +287,7 @@ impl TerminalView {
         floating_padding: Option<crate::config::FloatingPadding>,
     ) -> Self {
         let first = pane.is_some();
-        // A pane whose shell is yet to start is the first of a workspace
-        // its daemon is asked to make; one that runs is in one already.
-        let starting = pane.as_ref().is_some_and(|pane| pane.asks().is_some());
+
         // A pane moved here brings its place; a window with none starts in
         // the place it was started for.
         let place = pane.as_ref().map_or_else(crate::session::home, |pane| pane.place());
@@ -297,6 +300,7 @@ impl TerminalView {
             #[cfg(any(windows, unix))]
             pipe_panes_starting: Vec::new(),
             placing: Default::default(),
+            wanted: Default::default(),
             making: Vec::new(),
             spaces: Default::default(),
             space: None,
@@ -307,10 +311,7 @@ impl TerminalView {
                 let mut w = workspace::Workspace::new(1, 1);
                 w.layout = picker_bindings.default_layout;
                 w.place = place;
-                if starting {
-                    let id = restore::new_id();
-                    w.session = Some(workspace::Session { id, starting: Some(0), ..Default::default() });
-                } else if first {
+                if first {
                     w.panes.push(0);
                     w.focused = Some(0);
                 }
@@ -524,14 +525,10 @@ impl TerminalView {
         let result = match request {
             Request::Create(options) => {
                 self.floating.validate_create(&options)?;
-                let pane = self.create_pane(gl, &self.beside_active(options.spawn()))?;
-                let pane = self.add_terminal(pane);
                 // By the daemon that keeps the workspace: the float is
                 // here when it says so, and until then is not to describe.
-                if !self.ask_for_new_float(pane) {
-                    if let Some(pane) = self.take_terminal(pane) {
-                        self.closed_panes.push(pane);
-                    }
+                let spawn = self.beside_active(options.spawn());
+                if !self.ask_for_new_float(&spawn) {
                     return Err(workspace_ui::NOT_ASKED.into());
                 }
                 serde_json::Value::Null

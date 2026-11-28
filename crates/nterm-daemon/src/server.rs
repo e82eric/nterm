@@ -66,9 +66,10 @@ struct Session {
     /// changed: see `tell_sessions`.
     sessions_changed: Sender<()>,
     clients: Mutex<HashMap<u64, Outbox>>,
-    /// What each UI has a shell run when nothing names a command, by its
-    /// client: see `Control::Hello`.
-    commands: Mutex<HashMap<u64, String>>,
+    /// What each UI has a shell run when nothing names a command, and
+    /// where it has one start when nothing says, by its client: see
+    /// `Control::Hello`.
+    defaults: Mutex<HashMap<u64, (Option<String>, Option<String>)>>,
     /// The conversations under way between programs in shells and UIs.
     channels: Mutex<HashMap<u32, Channel>>,
     next_channel: AtomicU32,
@@ -284,6 +285,24 @@ impl Session {
     /// Start the shell of pane `pane`, which is new in `layout`, at the
     /// size the pane has where that layout is shown in `space`. The number
     /// of one whose shell does not start is not used again.
+    /// What a pane client `client` asks for runs: see `Change::AddFloat`.
+    /// Empty is the machine's own shell.
+    fn runs(&self, client: u64, command: Option<String>, args: &[String]) -> String {
+        if !args.is_empty() {
+            return nterm_session::words::command_line(args);
+        }
+        let usual = || self.defaults.lock().unwrap().get(&client).and_then(|(command, _)| command.clone());
+        command.filter(|command| !command.trim().is_empty()).or_else(usual).unwrap_or_default()
+    }
+
+    /// Where the shell of a pane client `client` asks for starts: see
+    /// `Change::AddFloat`. None is the home folder, which `start` makes
+    /// of a folder that is not there too.
+    fn starts_in(&self, client: u64, cwd: Option<String>, beside: Option<PaneId>) -> Option<String> {
+        let usual = || self.defaults.lock().unwrap().get(&client).and_then(|(_, directory)| directory.clone());
+        cwd.or_else(|| beside.and_then(|pane| self.folder_of(pane))).or_else(usual)
+    }
+
     fn start_in(
         self: &Arc<Self>,
         layout: &nterm_session::layout::Workspace,
@@ -349,12 +368,12 @@ impl Session {
             return Ok(changed);
         }
         // A workspace is made around one new pane.
-        if let Change::Make { command, cwd, beside, mode, name: called, appearance } = change {
+        if let Change::Make { command, args, cwd, beside, mode, name: called, appearance } = change {
             if name.is_empty() {
                 return Err("a workspace needs a name".into());
             }
-            // Where the pane beside it is, when that is known: see `Change::AddFloat`.
-            let folder = beside.and_then(|pane| self.folder_of(pane)).or(cwd);
+            let command = self.runs(client, Some(command), &args);
+            let folder = self.starts_in(client, cwd, beside);
             let space = self.space_of(name)?;
             let mut sessions = self.sessions.lock().unwrap();
             if sessions.contains_key(name) {
@@ -435,26 +454,16 @@ impl Session {
             self.sessions_changed();
             return Ok(vec![into, from]);
         }
-        // Where a new pane's shell starts: where `beside`'s is, when that
-        // is known, or else where is said. See `Change::AddFloat`.
-        let folder = |cwd: Option<String>, beside: Option<PaneId>| {
-            beside.and_then(|pane| self.folder_of(pane)).or(cwd)
-        };
         // What is asked of the panes, before the sessions are held: the
         // shell of a pane the change adds, and where it starts.
         let (shell, change) = match change {
-            Change::AddFloat { command, cwd, beside } => {
-                let like = beside.and_then(|pane| self.pane(pane));
-                // What is said, which may be the machine's own shell, or
-                // else what the pane beside it runs: which may be that too.
-                let like = like.map(|pane| pane.command.clone());
-                let command = command.clone().or(like);
-                let command = command.ok_or("a float needs a command, or a pane whose command it runs")?;
-                (Some((command, folder(cwd.clone(), beside))), Change::AddFloat { command: None, cwd, beside })
+            Change::AddFloat { command, args, cwd, beside } => {
+                let shell = (self.runs(client, command, &args), self.starts_in(client, cwd.clone(), beside));
+                (Some(shell), Change::AddFloat { command: None, args: Vec::new(), cwd, beside })
             }
-            Change::AddPane { command, cwd, beside, float, after, focus } => {
-                let folder = folder(cwd.clone(), beside);
-                (Some((command.clone(), folder)), Change::AddPane { command, cwd, beside, float, after, focus })
+            Change::AddPane { command, args, cwd, beside, float, after, focus } => {
+                let shell = (self.runs(client, Some(command.clone()), &args), self.starts_in(client, cwd.clone(), beside));
+                (Some(shell), Change::AddPane { command, args, cwd, beside, float, after, focus })
             }
             change => (None, change),
         };
@@ -601,18 +610,7 @@ impl Session {
         let held = |(_, saved): &(&String, &Saved)| saved.panes.contains(&beside);
         let name = self.sessions.lock().unwrap().iter().find(held).map(|(name, _)| name.clone());
         let Some(name) = name else { return false };
-        // With no command said, it runs what its UI has a shell run when
-        // nothing says: not what the pane it is over happens to run. Only
-        // a UI that has said nothing of that is left with the latter.
-        let command = command.or_else(|| self.commands.lock().unwrap().get(&client).cloned());
-        // A picker that says where its float starts is gone by, whatever
-        // the pane it is over: the float is then beside no pane, and runs
-        // what that pane runs by being told to.
-        let (command, named) = match cwd {
-            Some(_) => (command.or_else(|| self.pane(beside).map(|pane| pane.command.clone())), None),
-            None => (command, Some(beside)),
-        };
-        let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: named };
+        let change = nterm_session::layout::Change::AddFloat { command, args: Vec::new(), cwd, beside: Some(beside) };
         log(format_args!("workspace {name}: a picker over pane {beside} asks for {change:?}"));
         let changed = match self.change_layout(client, &name, change.clone()) {
             Ok(changed) => changed,
@@ -923,7 +921,7 @@ pub fn run(options: Options) -> io::Result<()> {
         panes: Mutex::default(),
 
         spaces: Mutex::default(),
-        commands: Mutex::default(),
+        defaults: Mutex::default(),
         next_pane: AtomicU32::new(1),
         next_client: AtomicU64::new(1),
         settings: Mutex::default(),
@@ -1063,7 +1061,7 @@ fn serve(session: &Arc<Session>, connection: Connection) {
     };
     // Where it showed its sessions: nothing is shown there now.
     session.spaces.lock().unwrap().retain(|_, (client, _)| *client != id);
-    session.commands.lock().unwrap().remove(&id);
+    session.defaults.lock().unwrap().remove(&id);
     let panes: Vec<_> = session.panes.lock().unwrap().values().cloned().collect();
     for pane in panes {
         let mut state = pane.state.lock().unwrap();
@@ -1134,7 +1132,7 @@ fn converse(
     if let Frame::Control(Control::Pick { pane }) = first {
         return pick(session, connection, &mut reader, pane, outbox);
     }
-    let Frame::Control(Control::Hello { protocol, ghostty, snapshot, command }) = first else {
+    let Frame::Control(Control::Hello { protocol, ghostty, snapshot, command, directory }) = first else {
         fail(None, "expected hello".into());
         return Err(io::Error::new(io::ErrorKind::InvalidData, "no hello"));
     };
@@ -1156,9 +1154,7 @@ fn converse(
         "client {id} (pid {}) connected, snapshot format {snapshot}, ghostty {ghostty}",
         connection.peer_pid()
     ));
-    if let Some(command) = command {
-        session.commands.lock().unwrap().insert(id, command);
-    }
+    session.defaults.lock().unwrap().insert(id, (command, directory));
     session.clients.lock().unwrap().insert(id, outbox.clone());
     // A UI starts from what there is, and hears of changes from then on.
     send(Control::Sessions { sessions: session.sessions() });

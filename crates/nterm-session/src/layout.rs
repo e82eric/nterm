@@ -163,31 +163,38 @@ pub enum Moved {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "change", rename_all = "snake_case")]
 pub enum Change {
-    /// A float of one new pane, which shows. The pane runs `command`, or
-    /// what `beside` runs.
+    /// A float of one new pane, which shows.
     ///
-    /// Where a new pane's shell starts is the same for every change that
-    /// adds one, this, `AddPane` and `Make`: in the folder the shell of
-    /// pane `beside` is in, when a pane is named and its folder is known;
-    /// or else in `cwd`; or else in the home folder. So a folder that is
-    /// to be gone by whatever is beside the pane is asked for with no
-    /// `beside`, and a `cwd` sent with one is where the shell starts when
-    /// that pane's folder is not known.
+    /// What a new pane runs is the same for every change that adds one,
+    /// this, `AddPane` and `Make`: the program and arguments `args`,
+    /// which the daemon writes as one line as its machine reads one; or
+    /// with none, the line `command`; or with none or an empty one, what
+    /// the UI that asks said its shells run, in `Control::Hello`; or with
+    /// that empty too, the machine's own shell.
+    ///
+    /// And so is where its shell starts: in `cwd`, when one is named; or
+    /// else in the folder the shell of pane `beside` is in, when a pane
+    /// is named and its folder is known; or else where the UI that asks
+    /// said its shells start, in `Control::Hello`; or else in the home
+    /// folder. A folder that is not there is the home folder.
     AddFloat {
         #[serde(default)]
         command: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
         #[serde(default)]
         cwd: Option<String>,
         #[serde(default)]
         beside: Option<PaneId>,
     },
     /// A new pane in a group: the float `float` is a pane of, or the tiled
-    /// panes. It runs `command`, or the shell of the daemon's machine
-    /// when that is empty, in the folder `beside`'s shell is in when
-    /// that is known, or else in `cwd`. It goes after `after`, or last, and has
-    /// focus in its group if `focus` or nothing there has.
+    /// panes. What it runs and where are as `AddFloat` says. It goes
+    /// after `after`, or last, and has focus in its group if `focus` or
+    /// nothing there has.
     AddPane {
         command: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
         #[serde(default)]
         cwd: Option<String>,
         #[serde(default)]
@@ -209,12 +216,12 @@ pub enum Change {
     /// workspaces they were in. From then on only changes change it.
     New { layout: Workspace },
     /// The workspace is made, with one new pane: there was none of its
-    /// name. The pane runs `command`, in the folder the shell of pane
-    /// `beside` is in when that is known, or else in `cwd`, and waits to
-    /// be started as one `AddPane` adds does. The workspace is arranged
-    /// by `mode`, and called and drawn as said.
+    /// name. What the pane runs and where are as `AddFloat` says. The
+    /// workspace is arranged by `mode`, and called and drawn as said.
     Make {
         command: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
         #[serde(default)]
         cwd: Option<String>,
         #[serde(default)]
@@ -721,7 +728,7 @@ mod tests {
         workspace.add_float(5);
         assert_eq!((workspace.floats[0].all(), workspace.visible_float), (vec![5], Some(5)));
         assert_eq!(workspace.members(), [1, 5]);
-        let change = Change::AddFloat { command: Some("yazi".into()), cwd: None, beside: Some(1) };
+        let change = Change::AddFloat { command: Some("yazi".into()), args: Vec::new(), cwd: None, beside: Some(1) };
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         assert_eq!(serde_json::from_str::<Change>(r#"{"change":"swap","a":1}"#).unwrap(), Change::Unknown);
@@ -769,7 +776,7 @@ mod tests {
         let mut empty = Workspace::default();
         assert_eq!(empty.add_pane(1, None, None, false), Ok(()));
         assert_eq!(empty.focused, Some(1));
-        let change = Change::AddPane { command: "sh".into(), cwd: None, beside: Some(1), float: None, after: Some(1), focus: true };
+        let change = Change::AddPane { command: "sh".into(), args: Vec::new(), cwd: None, beside: Some(1), float: None, after: Some(1), focus: true };
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
     }

@@ -276,7 +276,7 @@ impl TerminalView {
         }
         // And the workspace is as its daemon says: see `follow`.
         let at = self.workspaces.iter().position(|w| w.id == workspace_id).expect("the workspace just made");
-        self.follow(at, &saved, None, gl);
+        self.follow(at, &saved, None, None, gl);
         if self.workspaces[at].panes.is_empty() {
             let floats = self.workspaces[at].floats.ids().to_vec();
             self.workspaces.retain(|workspace| workspace.id != workspace_id);
@@ -394,14 +394,10 @@ impl TerminalView {
                     self.closing.remove(&request);
                     self.starts.remove(&request);
                 }
+                // The pane this window asked for has the number it was to
+                // have here: its daemon has started the shell.
                 let mine = news.request.and_then(|request| self.placing.remove(&request));
-                // Its daemon has started the shell: the pane takes it.
-                if let (Some(id), Some(added)) = (mine, &news.added) {
-                    if let Some(pane) = self.tiled_ref(id) {
-                        pane.running(added.clone());
-                    }
-                }
-                self.follow(at, &news.layout, news.added, gl);
+                self.follow(at, &news.layout, news.added, mine, gl);
                 if let Some(session) = &mut self.workspaces[at].session {
                     session.starting = None;
                     session.members = news.layout.members();
@@ -416,12 +412,12 @@ impl TerminalView {
         }
     }
 
-    /// The change `asked` for, which was to put a pane made here in a
-    /// workspace, is not made: the pane goes, and so does a workspace that
-    /// was to be made around it.
+    /// The change `asked` for, which was to add a pane to a workspace, is
+    /// not made: there is no such pane, nor a workspace that was to be
+    /// made around it.
     fn not_placed(&mut self, asked: crate::session::Ticket) {
-        if let Some(pane) = self.placing.remove(&asked).and_then(|id| self.take_terminal(id)) {
-            self.closed_panes.push(pane);
+        if let Some(id) = self.placing.remove(&asked) {
+            self.wanted.remove(&id);
         }
         if let Some(id) = self.starts.remove(&asked) {
             if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) {
@@ -435,7 +431,8 @@ impl TerminalView {
     /// Make the workspace at `at` what its daemon says it is: `layout`,
     /// in which `added` is a pane whose shell it has just started. A pane the
     /// layout has and this window does not is made here if it is that one,
-    /// and a pane of the workspace that the layout does not have is closed
+    /// as `reserved` when this window asked for it and said what it would
+    /// be here, and a pane of the workspace that the layout does not have is closed
     /// here. A pane here that its daemon has not heard is in the workspace
     /// is left where it is: one it has given no number yet, or one it has
     /// not said was in the workspace before.
@@ -444,6 +441,7 @@ impl TerminalView {
         at: usize,
         layout: &Saved,
         added: Option<nterm_session::protocol::PaneInfo>,
+        reserved: Option<u64>,
         gl: &glow::Context,
     ) {
         let place = self.workspaces[at].place.clone();
@@ -472,7 +470,9 @@ impl TerminalView {
             };
             match made {
                 Ok(pane) => {
-                    shown.insert(added, self.add_terminal(pane));
+                    let id = reserved.unwrap_or_else(|| self.reserve());
+                    self.tiled.push((id, pane));
+                    shown.insert(added, id);
                 }
                 Err(error) => {
                     crate::session::close_pane(&place, added);
@@ -601,38 +601,41 @@ impl TerminalView {
             // to make it around the shell that pane is to start.
             let waits = self.workspaces[at].session.as_ref().filter(|session| !session.made);
             if let Some(pane) = waits.and_then(|session| session.starting) {
-                let asks = self.tiled_ref(pane).map(|pane| pane.asks());
                 let workspace = &mut self.workspaces[at];
-                let Some(Some((command, cwd, beside))) = asks else {
-                    // The pane has gone: so has the workspace. One that
-                    // has yet to say what it runs is waited for.
-                    if asks.is_none() {
-                        workspace.session = None;
-                    }
+                // What it was to be made with has gone: so has the workspace.
+                let Some(spawn) = self.wanted.get(&pane).cloned() else {
+                    workspace.session = None;
                     continue;
                 };
                 // Its daemon is told where the window shows a workspace,
                 // and so starts the pane as it makes the workspace: that
                 // is known once a frame has been drawn.
                 let Some(space) = self.space else { continue };
+                // Not connected yet: asked when it is.
+                let asks = crate::session::spawn_request(&workspace.place, spawn.command, spawn.cwd, spawn.there);
+                let Some((spec, first)) = asks else { continue };
                 let appearance = workspace.appearance.as_ref().and_then(|appearance| serde_json::to_value(appearance).ok());
                 let change = Change::Make {
-                    command,
-                    cwd,
-                    beside,
+                    command: spec.command,
+                    args: spec.args,
+                    cwd: spec.cwd,
+                    beside: spawn.beside,
                     mode: workspace.layout,
                     name: workspace.name.clone(),
                     appearance,
                 };
                 let session = workspace.session.as_mut().expect("the session that waits");
-                // Not connected yet: asked again when it is.
                 if let Some(daemon) = crate::session::show_space(&workspace.place, session.id.clone(), space) {
                     self.spaces.insert(session.id.clone(), (daemon, space));
                 }
                 if let Some(request) = crate::session::change_layout(&workspace.place, session.id.clone(), change) {
                     session.made = true;
+                    self.wanted.remove(&pane);
                     self.placing.insert(request, pane);
                     self.starts.insert(request, workspace.id);
+                    if first {
+                        crate::session::first_shell_started();
+                    }
                 }
             }
         }

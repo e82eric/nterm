@@ -168,6 +168,10 @@ fn each_conpty(test: &str, run: impl Fn(&str)) {
 }
 
 /// A UI: one connection, with what the daemon sends arriving on a channel.
+thread_local! {
+    static DIRECTORY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 struct Ui {
     connection: Connection,
     writer: Writer,
@@ -197,6 +201,12 @@ impl Ui {
         Self::over(relay::connect(&mut relay_command(session)).expect("connect through a relay"))
     }
 
+    /// Where a UI connected from this thread next says its shells start
+    /// when nothing else does: see `Control::Hello`.
+    fn starting_in(directory: &str) {
+        DIRECTORY.with(|said| *said.borrow_mut() = Some(directory.to_owned()));
+    }
+
     fn over(connection: Connection) -> Self {
         let mut reader = connection.reader().unwrap();
         let (tx, frames) = mpsc::channel();
@@ -221,6 +231,7 @@ impl Ui {
             ghostty: GHOSTTY_REVISION.into(),
             snapshot: nterm_daemon::vt::snapshot_version(),
             command: None,
+            directory: DIRECTORY.with(|said| said.borrow().clone()),
         });
         ui.welcome = ui.control(|control| matches!(control, Control::Welcome { .. }));
         ui
@@ -368,6 +379,7 @@ impl Ui {
         self.send(Control::Space { session: name.clone(), space: space(size) });
         let change = nterm_session::layout::Change::Make {
             command: command.into(),
+            args: Vec::new(),
             cwd: cwd.map(Into::into),
             beside,
             mode: Default::default(),
@@ -744,6 +756,7 @@ fn errors_are_reported_and_the_daemon_carries_on() {
     // added to a workspace no UI has said that of.
     let make = nterm_session::layout::Change::Make {
         command: SHELL.into(),
+        args: Vec::new(),
         cwd: None,
         beside: None,
         mode: Default::default(),
@@ -782,7 +795,7 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     let made = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
     assert!(matches!(&made, Control::LayoutChanged { changes: 0, request: Some(19), .. }), "{made:?}");
     ui.send(Control::Space { session: "w".into(), space: space(size(60, 20)) });
-    let float = |command: Option<&str>| Change::AddFloat { command: command.map(Into::into), cwd: None, beside: Some(a) };
+    let float = |command: Option<&str>| Change::AddFloat { command: command.map(Into::into), args: Vec::new(), cwd: None, beside: Some(a) };
 
     // A workspace the daemon does not keep has nothing to add to.
     ui.send(Control::LayoutChange { request: 20, session: "none".into(), change: float(None) });
@@ -818,12 +831,28 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     let refused = ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }));
     assert!(matches!(refused, Control::Error { request: Some(19), .. }), "{refused:?}");
 
-    // With no command the float runs what the pane beside it runs.
+    // With no command the float runs the machine's own shell, this UI
+    // having said nothing of what its shells run: not what the pane
+    // beside it runs.
     ui.send(Control::LayoutChange { request: 23, session: "w".into(), change: float(None) });
     let changed = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
     let Control::LayoutChanged { changes, added, .. } = changed else { unreachable!() };
     assert_eq!(changes, 3);
-    assert_eq!(added.expect("the float's pane as it runs").command, SHELL);
+    let runs = added.expect("the float's pane as it runs").command;
+    assert_ne!(runs, SHELL);
+    assert!(if cfg!(windows) { runs.to_ascii_lowercase().ends_with("cmd.exe") } else { runs.is_empty() }, "{runs:?}");
+
+    // A program and its arguments are written as this machine reads a line.
+    let words = Change::AddFloat {
+        command: None,
+        args: vec![os!("cmd.exe", "echo").to_owned(), os!("/c", "a;b").to_owned(), "two words".to_owned()],
+        cwd: None,
+        beside: Some(a),
+    };
+    ui.send(Control::LayoutChange { request: 24, session: "w".into(), change: words });
+    let changed = ui.control(|c| matches!(c, Control::LayoutChanged { added: Some(_), .. }));
+    let Control::LayoutChanged { added, .. } = changed else { unreachable!() };
+    assert_eq!(added.unwrap().command, os!(r#"cmd.exe /c "two words""#, "echo 'a;b' 'two words'"));
     ui.shutdown();
 }
 
@@ -834,6 +863,7 @@ fn a_workspace_is_made_around_a_new_pane_and_one_with_no_shell_goes_with_it() {
     let mut ui = Ui::connect(&session);
     let make = |command: &str| Change::Make {
         command: command.into(),
+        args: Vec::new(),
         cwd: None,
         beside: None,
         mode: Mode::Grid,
@@ -893,7 +923,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     use nterm_session::layout::{Change, Mode, Space};
     let session = session("space");
     let mut ui = Ui::connect(&session);
-    let make = |mode: Mode| Change::Make { command: SHELL.into(), cwd: None, beside: None, mode, name: None, appearance: None };
+    let make = |mode: Mode| Change::Make { command: SHELL.into(), args: Vec::new(), cwd: None, beside: None, mode, name: None, appearance: None };
     let changed = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. });
     // The answer to a change that is to be made: why not, if it is not.
     let answered = |c: &Control| match c {
@@ -925,7 +955,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     assert!(matches!(taken, Control::Attached { request: 3, .. }), "{taken:?}");
 
     // A second shares the space with it, and is the size it has there.
-    let add = |focus: bool| Change::AddPane { command: SHELL.into(), cwd: None, beside: Some(first), float: None, after: None, focus };
+    let add = |focus: bool| Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: Some(first), float: None, after: None, focus };
     ui.send(Control::LayoutChange { request: 4, session: "w".into(), change: add(true) });
     let Control::LayoutChanged { layout, added, .. } = ui.control(answered) else { panic!() };
     let info = added.expect("the pane as it runs");
@@ -943,7 +973,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     ui.send(Control::Space { session: "w".into(), space });
     ui.frame(|frame| matches!(frame, Frame::Resized { pane, cols: 49, .. } if *pane == first));
     // And a float is the size of the space a float has.
-    let float = Change::AddFloat { command: None, cwd: None, beside: Some(first) };
+    let float = Change::AddFloat { command: None, args: Vec::new(), cwd: None, beside: Some(first) };
     ui.send(Control::LayoutChange { request: 5, session: "w".into(), change: float });
     let Control::LayoutChanged { added, .. } = ui.control(answered) else { panic!() };
     let info = added.expect("the float's pane as it runs");
@@ -954,7 +984,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     ui.send(Control::LayoutChange { request: 6, session: "one at a time".into(), change: make(Mode::Monocle) });
     let Control::LayoutChanged { added, .. } = ui.control(answered) else { panic!() };
     let shown = added.expect("the pane as it runs").pane;
-    let behind = Change::AddPane { command: SHELL.into(), cwd: None, beside: None, float: None, after: None, focus: false };
+    let behind = Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: None, float: None, after: None, focus: false };
     ui.send(Control::LayoutChange { request: 7, session: "one at a time".into(), change: behind });
     let Control::LayoutChanged { layout, added, .. } = ui.control(answered) else { panic!() };
     let info = added.expect("the pane as it runs");
@@ -1109,6 +1139,9 @@ fn the_share_folder_is_never_one_the_daemon_was_started_with() {
 #[test]
 fn a_shell_started_beside_a_pane_starts_in_the_folder_that_pane_reported() {
     let session = session("beside");
+    let (named, inside, usual) =
+        os!((r"C:\Windows", r"C:\Windows\System32", r"C:\Windows\Fonts"), ("/usr", "/usr/share", "/usr/bin"));
+    Ui::starting_in(usual);
     let mut ui = Ui::connect(&session);
     // A shell whose prompt reports a folder, as a profile's would; on Unix
     // one that reports it once and waits.
@@ -1128,17 +1161,24 @@ fn a_shell_started_beside_a_pane_starts_in_the_folder_that_pane_reported() {
         assert!(Instant::now() < deadline, "the shells never reported their folders");
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Beside a pane, in its folder; beside one whose folder is not here, or
-    // one there is not, in the folder named.
-    let (named, inside) = os!((r"C:\Windows", r"C:\Windows\System32"), ("/usr", "/usr/share"));
-    for (request, beside, wanted) in [(3, there, inside), (4, gone, named), (5, 999, named)] {
+    // In the folder named, whatever it is beside. With none named: beside
+    // a pane, in its folder; beside one whose folder is not here, or one
+    // there is not, or none, where this UI said its shells start.
+    let cases = [
+        (3, Some(named), Some(there), named),
+        (4, None, Some(there), inside),
+        (5, None, Some(gone), usual),
+        (6, None, Some(999), usual),
+        (7, None, None, usual),
+    ];
+    for (request, cwd, beside, wanted) in cases {
         let wanted = format!("in {wanted}");
         let command = os!("cmd.exe /d /q /k echo in %CD%", "echo in $(pwd); exec sleep 60");
-        let answer = ui.started(request, command, Some(named), Some(beside), size(80, 24));
+        let answer = ui.started(request, command, cwd, beside, size(80, 24));
         let info = answer.unwrap_or_else(|other| panic!("{other:?}"));
         let text = ui.until_shown(info.pane, "where the shell is", |text| text.lines().any(|line| line.starts_with("in ")));
         let line = text.lines().find(|line| line.starts_with("in ")).unwrap_or_default().trim_end();
-        assert!(line.eq_ignore_ascii_case(&wanted), "beside {beside}: {text}");
+        assert!(line.eq_ignore_ascii_case(&wanted), "in {cwd:?} beside {beside:?}: {text}");
     }
     ui.shutdown();
 }

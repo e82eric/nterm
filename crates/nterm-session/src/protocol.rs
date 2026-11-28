@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 32;
+pub const PROTOCOL_VERSION: u32 = 33;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -188,6 +188,9 @@ pub enum Control {
     /// `command` is what the UI has a shell run when nothing names a
     /// command, and empty for the machine's own shell: a pane the daemon
     /// adds for this UI without being told what it runs, runs that.
+    /// `directory` is where the UI has a shell start when nothing says
+    /// and no pane beside it is known to be anywhere: see
+    /// `layout::Change::AddFloat`. With none, the home folder.
     Hello {
         protocol: u32,
         ghostty: String,
@@ -195,6 +198,8 @@ pub enum Control {
         snapshot: u16,
         #[serde(default)]
         command: Option<String>,
+        #[serde(default)]
+        directory: Option<String>,
     },
     /// Applies to panes made afterwards and to every pane that exists.
     Settings { settings: TerminalSettings },
@@ -705,14 +710,20 @@ mod tests {
         round_trip(Control::Picker { picker: 4, said: PickerSaid::Submit { text: "fn \"main\"".into() } }.into());
         round_trip(Control::Picker { picker: 4, said: PickerSaid::Close { refused: None } }.into());
         round_trip(
-            Control::Hello { protocol: PROTOCOL_VERSION, ghostty: "abc".into(), snapshot: 1, command: Some("pwsh".into()) }
-                .into(),
+            Control::Hello {
+                protocol: PROTOCOL_VERSION,
+                ghostty: "abc".into(),
+                snapshot: 1,
+                command: Some("pwsh".into()),
+                directory: Some("~/work".into()),
+            }
+            .into(),
         );
 
         let mut layout = crate::layout::Workspace { panes: vec![1], ..Default::default() };
         // Sizes are kept by pane number, which a message has as text.
         layout.weights.insert(crate::layout::Mode::Grid, [(1, 2.0)].into_iter().collect());
-        let change = crate::layout::Change::AddFloat { command: None, cwd: None, beside: Some(1) };
+        let change = crate::layout::Change::AddFloat { command: None, args: Vec::new(), cwd: None, beside: Some(1) };
         let mut floated = layout.clone();
         floated.floats.push(crate::layout::Float { pane: 2, weights: layout.weights.clone(), ..Default::default() });
         let new = crate::layout::Change::New { layout: floated };
