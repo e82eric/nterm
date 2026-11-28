@@ -863,7 +863,15 @@ impl TerminalPane {
         let cwd = text(&options.cwd, "pane directory")?;
         let userdata: *mut c_void = (&mut *wake as *mut WakeState).cast();
         let place = options.place.clone().unwrap_or_else(crate::session::home);
-        let session = crate::session::Link::prepare(userdata, &options.start, &place, options.there.clone(), options.beside)
+        let session = crate::session::Link::prepare(
+            userdata,
+            &options.start,
+            &place,
+            options.command.clone(),
+            options.cwd.clone(),
+            options.there.clone(),
+            options.beside,
+        )
             .map_err(|e| FatalError::new("show a running shell", e))?;
         let backend = session.backend();
         let asked = ghostty_ffi::HostOptions {

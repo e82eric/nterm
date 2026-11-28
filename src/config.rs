@@ -1157,6 +1157,8 @@ pub(crate) fn prepare_with_reload(
         .take_while(|arg| *arg != "-e" && *arg != "--")
         .any(|arg| arg == "--font-size" || arg.starts_with("--font-size="));
     prepared.extend(remaining);
+    let (usual, first) = commands(&prepared);
+    crate::session::set_commands(usual, first);
     Ok((
         prepared,
         pickers,
@@ -1169,6 +1171,80 @@ pub(crate) fn prepare_with_reload(
             cli_font_size,
         },
     ))
+}
+
+/// The commands in `args`, which are the Lua configuration's and then
+/// nterm's own: what every shell is started with, which is the last
+/// `--command`, and what the first is, which is all that follows `-e` or
+/// `--`. See `session::SpawnSpec`.
+fn commands(args: &[String]) -> (Option<String>, Option<String>) {
+    let mut usual = None;
+    let mut args = args.iter().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "-e" || arg == "--" {
+            let rest: Vec<&str> = args.map(String::as_str).collect();
+            return (usual, (!rest.is_empty()).then(|| command_line(&rest)));
+        }
+        if arg == "--command" {
+            usual = args.next().cloned();
+        } else if let Some(value) = arg.strip_prefix("--command=") {
+            usual = Some(value.to_owned());
+        }
+    }
+    (usual.filter(|command| !command.trim().is_empty()), None)
+}
+
+/// One command line of a program and its arguments, as a program splits
+/// its own: one with a space or a quote in it is in quotes.
+fn command_line(args: &[&str]) -> String {
+    let mut line = String::new();
+    for arg in args {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+            line.push_str(arg);
+            continue;
+        }
+        line.push('"');
+        let mut slashes = 0;
+        for c in arg.chars() {
+            match c {
+                '\\' => slashes += 1,
+                // The backslashes before a quote are doubled, and it is escaped.
+                '"' => {
+                    line.extend(std::iter::repeat_n('\\', slashes + 1));
+                    slashes = 0;
+                }
+                _ => slashes = 0,
+            }
+            line.push(c);
+        }
+        // And those before the closing quote.
+        line.extend(std::iter::repeat_n('\\', slashes));
+        line.push('"');
+    }
+    line
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::{command_line, commands};
+
+    #[test]
+    fn the_commands_nterm_is_started_with_are_read_from_its_arguments() {
+        let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert_eq!(commands(&args(&["nterm"])), (None, None));
+        // The last `--command`, as the Lua configuration's comes first.
+        let both = args(&["nterm", "--command=pwsh.exe", "--font-size=12", "--command", "cmd.exe /k"]);
+        assert_eq!(commands(&both), (Some("cmd.exe /k".into()), None));
+        // All that follows `-e` or `--` is one command, for the first shell.
+        let first = args(&["nterm", "--command=pwsh.exe", "-e", "nvim", "my notes.txt", "--command=x"]);
+        assert_eq!(commands(&first), (Some("pwsh.exe".into()), Some(r#"nvim "my notes.txt" --command=x"#.into())));
+        assert_eq!(commands(&args(&["nterm", "--", "htop"])), (None, Some("htop".into())));
+        assert_eq!(commands(&args(&["nterm", "-e"])), (None, None));
+        assert_eq!(command_line(&["a", "", r#"say "hi""#, r"C:\dir with space\"]), r#"a "" "say \"hi\"" "C:\dir with space\\""#);
+    }
 }
 
 #[cfg(test)]

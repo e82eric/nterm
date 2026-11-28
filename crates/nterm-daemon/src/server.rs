@@ -442,8 +442,8 @@ impl Session {
             Change::AddFloat { command, cwd, beside } => {
                 let like = beside.and_then(|pane| self.pane(pane));
                 // What is said, which may be the machine's own shell, or
-                // else what the pane beside it runs.
-                let like = like.map(|pane| pane.command.clone()).filter(|command| !command.is_empty());
+                // else what the pane beside it runs: which may be that too.
+                let like = like.map(|pane| pane.command.clone());
                 let command = command.clone().or(like);
                 let command = command.ok_or("a float needs a command, or a pane whose command it runs")?;
                 (Some((command, folder(cwd.clone(), beside))), Change::AddFloat { command: None, cwd, beside })
@@ -720,6 +720,11 @@ impl Session {
             Ok(path) => path.to_string_lossy().into_owned(),
             Err(_) => cwd,
         });
+        // The machine's own shell is known by its name here, as a pane
+        // is listed by what it runs. A login shell is not run by its
+        // name, and stays the shell that is run with no command.
+        #[cfg(windows)]
+        let command = if command.trim().is_empty() { conpty::shell() } else { command };
         let spawned = conpty::spawn(&command, cwd.as_deref(), &env, size.cols, size.rows)
             .map_err(|error| error.to_string())?;
         let conpty::Spawned { console, output, input, process } = spawned;

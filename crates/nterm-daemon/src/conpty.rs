@@ -212,6 +212,11 @@ fn environment(env: &[(String, String)]) -> Option<Vec<u16>> {
 }
 
 /// Start `command` under a new pseudoconsole of the given size.
+/// This machine's own shell: what is run when no command is given.
+pub fn shell() -> String {
+    std::env::var("ComSpec").ok().filter(|shell| !shell.trim().is_empty()).unwrap_or_else(|| "cmd.exe".into())
+}
+
 pub fn spawn(
     command: &str,
     cwd: Option<&str>,
@@ -223,11 +228,11 @@ pub fn spawn(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "no command"));
     }
     // None is this machine's own shell, as a pseudoterminal's is the login
-    // shell: what the window asks for on a machine whose shell it does not know.
+    // shell: what a window asks for when nothing says what to run.
     let shell;
     let command = if command.trim().is_empty() {
-        shell = std::env::var("ComSpec").ok().filter(|shell| !shell.trim().is_empty());
-        shell.as_deref().unwrap_or("cmd.exe")
+        shell = self::shell();
+        shell.as_str()
     } else {
         command
     };
