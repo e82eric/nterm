@@ -4,7 +4,6 @@
 
 use crate::protocol::PaneId;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 /// Bumped when a layout stops meaning what it did. One of another version
 /// is not read: its panes are tiled.
@@ -38,54 +37,6 @@ impl Mode {
     }
 }
 
-/// Each mode's pane sizes within its groups, by pane; a missing pane weighs
-/// 1.0. Kept per mode because modes group panes differently.
-pub type Weights = BTreeMap<Mode, BTreeMap<PaneId, f32>>;
-
-/// Reads `Weights`. A message has a pane's number as text, being the name
-/// of a field, and inside a message that says its own kind serde hands
-/// that text over as it is: so a number is read from either.
-fn weights<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Weights, D::Error> {
-    struct Pane(PaneId);
-    impl<'de> Deserialize<'de> for Pane {
-        fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-            struct Number;
-            impl serde::de::Visitor<'_> for Number {
-                type Value = Pane;
-                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                    f.write_str("a pane's number")
-                }
-                fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Pane, E> {
-                    PaneId::try_from(number).map(Pane).map_err(E::custom)
-                }
-                fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Pane, E> {
-                    text.parse().map(Pane).map_err(E::custom)
-                }
-            }
-            from.deserialize_any(Number)
-        }
-    }
-    impl PartialEq for Pane {
-        fn eq(&self, other: &Self) -> bool {
-            self.0 == other.0
-        }
-    }
-    impl Eq for Pane {}
-    impl PartialOrd for Pane {
-        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-            Some(self.cmp(other))
-        }
-    }
-    impl Ord for Pane {
-        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-            self.0.cmp(&other.0)
-        }
-    }
-    let read: BTreeMap<Mode, BTreeMap<Pane, f32>> = Deserialize::deserialize(from)?;
-    let numbered = |panes: BTreeMap<Pane, f32>| panes.into_iter().map(|(pane, weight)| (pane.0, weight)).collect();
-    Ok(read.into_iter().map(|(mode, panes)| (mode, numbered(panes))).collect())
-}
-
 /// Where a UI shows a workspace, and how its terminals fit cells into a
 /// pane: with it the daemon that keeps the workspace knows the size of each
 /// pane's shell, and starts one it adds at the size it will be drawn at.
@@ -111,27 +62,21 @@ impl Space {
     }
 }
 
-/// One workspace.
+/// One workspace. One kept when panes could be resized also says sizes,
+/// which are read past: a layout gives its panes fixed shares.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workspace {
     pub version: u32,
     pub layout: Mode,
-    pub main_ratio: Option<f32>,
     /// The tiled panes, in order.
     pub panes: Vec<PaneId>,
     pub focused: Option<PaneId>,
-    #[serde(deserialize_with = "weights")]
-    pub weights: Weights,
     /// How a UI draws the workspace's frames and gaps, which only UIs read.
     pub appearance: Option<serde_json::Value>,
     pub floats: Vec<Float>,
     /// The float that shows, by the pane it is known by.
     pub visible_float: Option<PaneId>,
-    /// Where floats are shown, when they were moved or resized: the top,
-    /// bottom, left and right of the space left around them, as parts of
-    /// the workspace.
-    pub float_size: Option<[f32; 4]>,
     /// What the user called the workspace.
     pub name: Option<String>,
 }
@@ -146,9 +91,6 @@ pub struct Float {
     /// Every pane in order, `pane` among them. Empty for `pane` alone.
     pub panes: Vec<PaneId>,
     pub layout: Option<Mode>,
-    pub main_ratio: Option<f32>,
-    #[serde(deserialize_with = "weights")]
-    pub weights: Weights,
 }
 
 /// What goes from one workspace to another: see `Change::Move`.
@@ -275,12 +217,6 @@ pub enum Change {
         #[serde(default)]
         float: Option<PaneId>,
     },
-    /// Where floats are shown: see `Workspace::float_size`. Nothing for
-    /// where they are shown unless moved.
-    SetFloatSize {
-        #[serde(default)]
-        size: Option<[f32; 4]>,
-    },
     /// A change from a newer version.
     #[serde(other)]
     Unknown,
@@ -369,9 +305,6 @@ impl Workspace {
         let next = |panes: &[PaneId], at: usize| panes.get(at.min(panes.len().saturating_sub(1))).copied();
         if let Some(at) = self.panes.iter().position(|tiled| *tiled == pane) {
             self.panes.remove(at);
-            for weights in self.weights.values_mut() {
-                weights.remove(&pane);
-            }
             if self.focused == Some(pane) {
                 self.focused = next(&self.panes, at);
             }
@@ -380,9 +313,6 @@ impl Workspace {
             float.panes = float.all();
             let at = float.panes.iter().position(|inside| *inside == pane).unwrap_or(0);
             float.panes.remove(at);
-            for weights in float.weights.values_mut() {
-                weights.remove(&pane);
-            }
             let shown = self.visible_float == Some(float.pane);
             match next(&float.panes, at) {
                 Some(next) if float.pane == pane => {
@@ -417,8 +347,6 @@ impl Workspace {
             self.panes = float.all();
             self.focused = Some(float.pane);
             self.layout = float.layout.unwrap_or(self.layout);
-            self.main_ratio = float.main_ratio.or(self.main_ratio);
-            self.weights = float.weights;
         }
     }
 
@@ -516,12 +444,6 @@ impl Workspace {
             }
             Change::ShowFloat { float: None } => self.visible_float = None,
             Change::ShowFloat { float: Some(pane) } => self.visible_float = Some(self.float_of(*pane)?.pane),
-            Change::SetFloatSize { size } => {
-                if size.is_some_and(|size| size.iter().any(|side| !side.is_finite())) {
-                    return Err("where floats are shown is four numbers".into());
-                }
-                self.float_size = *size;
-            }
             Change::Close { pane } => {
                 if !self.remove(*pane) {
                     return Err(format!("the workspace has no pane {pane}"));
@@ -553,8 +475,6 @@ impl Workspace {
                 panes: self.panes.clone(),
                 focused: self.focused,
                 layout: self.layout,
-                main_ratio: self.main_ratio.unwrap_or(0.5),
-                pane_weights: self.weights.clone(),
             },
             Some(pane) => {
                 let float = self.float_of(pane)?;
@@ -562,8 +482,6 @@ impl Workspace {
                     panes: float.all(),
                     focused: Some(float.pane),
                     layout: float.layout.unwrap_or_default(),
-                    main_ratio: float.main_ratio.unwrap_or(0.5),
-                    pane_weights: float.weights.clone(),
                 }
             }
         })
@@ -588,8 +506,6 @@ impl Workspace {
                 panes: self.panes.clone(),
                 focused: self.focused,
                 layout: self.layout,
-                main_ratio: self.main_ratio.unwrap_or(0.5),
-                pane_weights: self.weights.clone(),
             };
             // One tiled pane has the whole space.
             let (outer, inner) = if self.panes.len() == 1 { (0.0, 0.0) } else { (space.outer_gap, space.inner_gap) };
@@ -600,8 +516,6 @@ impl Workspace {
                 panes: float.all(),
                 focused: Some(float.pane),
                 layout: float.layout.unwrap_or_default(),
-                main_ratio: float.main_ratio.unwrap_or(0.5),
-                pane_weights: float.weights.clone(),
             };
             // One pane is the whole float; several keep a gap from its
             // frame, which is around them all.
@@ -620,8 +534,6 @@ impl Workspace {
                 self.panes = group.panes;
                 self.focused = group.focused;
                 self.layout = group.layout;
-                self.main_ratio = Some(group.main_ratio);
-                self.weights = group.pane_weights;
             }
             Some(pane) => {
                 let float = self.float_of(pane)?;
@@ -630,8 +542,6 @@ impl Workspace {
                 float.pane = now;
                 float.panes = group.panes;
                 float.layout = Some(group.layout);
-                float.main_ratio = Some(group.main_ratio);
-                float.weights = group.pane_weights;
                 if self.visible_float == Some(was) {
                     self.visible_float = Some(now);
                 }
@@ -704,15 +614,11 @@ mod tests {
     #[test]
     fn a_layout_is_read_as_it_was_written_and_one_from_before_fills_in() {
         let float = Float { pane: 3, panes: vec![2, 3], layout: Some(Mode::Deck), ..Float::default() };
-        let mut weights = Weights::new();
-        weights.insert(Mode::Grid, [(1, 2.0)].into_iter().collect());
         let workspace = Workspace {
             version: VERSION,
             layout: Mode::HorizontalGrid,
-            main_ratio: Some(0.6),
             panes: vec![1, 4],
             focused: Some(4),
-            weights,
             floats: vec![float],
             visible_float: Some(3),
             name: Some("work".into()),
@@ -725,6 +631,13 @@ mod tests {
         // it, and a name it had for a mode is still read.
         let old: Workspace = serde_json::from_str(r#"{"panes":[1],"layout":"horizontal_deck"}"#).unwrap();
         assert_eq!((old.layout, old.version, old.floats.len()), (Mode::HorizontalGrid, 0, 0));
+        // One kept when panes could be resized says sizes, which are read
+        // past.
+        let sized = r#"{"panes":[1,2],"main_ratio":0.7,"weights":{"tile":{"2":1.5}},"float_size":[0.1,0.1,0.2,0.2],
+            "floats":[{"pane":3,"main_ratio":0.3,"weights":{"grid":{"3":2.0}}}]}"#;
+        let sized: Workspace = serde_json::from_str(sized).unwrap();
+        assert_eq!((sized.panes.clone(), sized.floats[0].pane), (vec![1, 2], 3));
+        assert!(!serde_json::to_string(&sized).unwrap().contains("ratio"));
     }
 
     #[test]
@@ -737,9 +650,8 @@ mod tests {
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         assert_eq!(serde_json::from_str::<Change>(r#"{"change":"swap","a":1}"#).unwrap(), Change::Unknown);
-        // A whole layout, with the sizes it keeps by pane number.
-        let mut layout = Workspace { panes: vec![1, 2], name: Some("n".into()), ..Workspace::default() };
-        layout.weights.insert(Mode::Tile, [(2, 1.5)].into_iter().collect());
+        // A whole layout.
+        let layout = Workspace { panes: vec![1, 2], name: Some("n".into()), ..Workspace::default() };
         let change = Change::New { layout };
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
@@ -796,11 +708,9 @@ mod tests {
             visible_float: Some(5),
             ..Workspace::default()
         };
-        workspace.weights.insert(Mode::Tile, [(2, 2.0), (3, 1.5)].into_iter().collect());
         // Focus goes to the pane that takes its place, or the last.
         assert!(workspace.remove(2));
         assert_eq!((workspace.panes.clone(), workspace.focused), (vec![1, 3], Some(3)));
-        assert_eq!(workspace.weights[&Mode::Tile].keys().copied().collect::<Vec<_>>(), [3]);
         assert!(workspace.remove(3));
         assert_eq!((workspace.panes.clone(), workspace.focused), (vec![1], Some(1)));
         // A float is known by the pane with focus, which may be the one.
@@ -863,16 +773,12 @@ mod tests {
     fn a_group_is_arranged_as_asked_and_what_cannot_be_is_refused() {
         let float = Float { pane: 3, panes: vec![2, 3], ..Float::default() };
         let mut workspace = Workspace { panes: vec![1, 4], floats: vec![float], ..Workspace::default() };
-        use crate::arrange::{Act, DividerId, Motion, Within};
+        use crate::arrange::{Act, Motion, Within};
         let within = Within { left: 0.0, top: 0.0, width: 1000.0, height: 800.0, outer_gap: 0.0, inner_gap: 0.0 };
-        let wider = Act::MoveDivider { divider: DividerId::Between(2, 3), to: 600.0, within };
         for change in [
             Change::Act { float: None, act: Act::SetMode { mode: Mode::Grid } },
-            Change::Act { float: Some(2), act: Act::SetMainRatio { ratio: 0.3 } },
-            Change::Act { float: None, act: Act::SetMainRatio { ratio: 0.7 } },
             Change::Act { float: None, act: Act::Navigate { motion: Motion::Right, moving: true, within } },
             Change::Act { float: Some(3), act: Act::SetMode { mode: Mode::Grid } },
-            Change::Act { float: Some(3), act: wider },
             Change::Act { float: Some(2), act: Act::Navigate { motion: Motion::Left, moving: false, within } },
         ] {
             assert_eq!(workspace.apply(&change), Ok(()), "{change:?}");
@@ -880,16 +786,16 @@ mod tests {
             assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         }
         // The pane with focus moved right; nothing had focus but the first.
-        assert_eq!((workspace.layout, workspace.main_ratio), (Mode::Grid, Some(0.7)));
+        assert_eq!(workspace.layout, Mode::Grid);
         assert_eq!((workspace.panes.clone(), workspace.focused), (vec![4, 1], None));
         // A float is known by the pane with focus, which went left.
         let float = &workspace.floats[0];
-        assert_eq!((float.layout, float.main_ratio, float.pane), (Some(Mode::Grid), Some(0.6), 2));
+        assert_eq!((float.layout, float.pane), (Some(Mode::Grid), 2));
         workspace.visible_float = Some(2);
         let back = Change::Act { float: Some(2), act: Act::Focus { pane: 3 } };
         assert_eq!(workspace.apply(&back), Ok(()));
         assert_eq!((workspace.floats[0].pane, workspace.visible_float), (3, Some(3)));
-        // Which float shows, and where floats are shown.
+        // Which float shows.
         for (change, shows) in [
             (Change::ShowFloat { float: Some(2) }, Some(3)),
             (Change::ShowFloat { float: None }, None),
@@ -897,19 +803,12 @@ mod tests {
             assert_eq!(workspace.apply(&change), Ok(()));
             assert_eq!(workspace.visible_float, shows);
         }
-        let size = Change::SetFloatSize { size: Some([0.1, 0.2, 0.3, 0.4]) };
-        assert_eq!(serde_json::from_str::<Change>(&serde_json::to_string(&size).unwrap()).unwrap(), size);
-        assert_eq!(workspace.apply(&size), Ok(()));
-        assert_eq!(workspace.float_size, Some([0.1, 0.2, 0.3, 0.4]));
-        assert_eq!(workspace.apply(&Change::SetFloatSize { size: None }), Ok(()));
-        assert_eq!(workspace.float_size, None);
         let before = workspace.clone();
         for refused in [
-            Change::Act { float: Some(9), act: Act::Reset },
-            Change::Act { float: None, act: Act::SetMainRatio { ratio: f32::NAN } },
+            Change::Act { float: Some(9), act: Act::MoveToMain },
+            Change::Act { float: None, act: Act::MoveFar { motion: Motion::Left, within: Within { width: f32::NAN, ..within } } },
             Change::Focus { pane: 9 },
             Change::ShowFloat { float: Some(1) },
-            Change::SetFloatSize { size: Some([0.1, f32::NAN, 0.3, 0.4]) },
             Change::Unknown,
         ] {
             assert!(workspace.apply(&refused).is_err(), "{refused:?}");

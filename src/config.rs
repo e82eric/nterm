@@ -627,12 +627,12 @@ impl AppConfig {
                 for pair in tables.pairs::<String, mlua::Table>() {
                     let (name, table) = pair.map_err(|e| format!("key_tables: {e}"))?;
                     // Besides its list of keys, a table may name its `far`
-                    // and `nudge` modifiers.
+                    // modifier.
                     for pair in table.clone().pairs::<mlua::Value, mlua::Value>() {
                         let (field, _) = pair.map_err(|e| format!("key_tables.{name}: {e}"))?;
                         if let mlua::Value::String(field) = field {
                             let field = field.to_str().unwrap_or_default();
-                            if field != "far" && field != "nudge" {
+                            if field != "far" {
                                 return Err(format!("key_tables.{name}: unknown field {field}"));
                             }
                         }
@@ -646,11 +646,9 @@ impl AppConfig {
                             .map_err(|e| format!("key_tables.{name}.{field}: {e}"))
                     };
                     let far = modifier("far")?;
-                    let nudge = modifier("nudge")?;
                     let keys = keybindings::parse_application_keys(&lua, table)
                         .map_err(|e| format!("key_tables.{name}: {e}"))?;
-                    parsed_tables
-                        .insert(name, crate::picker::config::KeyTable { keys, far, nudge });
+                    parsed_tables.insert(name, crate::picker::config::KeyTable { keys, far });
                 }
                 root.raw_set("key_tables", mlua::Value::Nil)
                     .map_err(|e| e.to_string())?;
@@ -1234,18 +1232,15 @@ fn prepare_args(args: Vec<String>) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn copied_workspace_configuration_keeps_the_default_resize_table() {
+    fn copied_workspace_configuration_keeps_the_default_move_table() {
         let config = AppConfig::parse(
             include_str!("../nterm.workspaces.lua"),
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/nterm.workspaces.lua")),
         )
         .unwrap();
         let bindings = try_compile(config).unwrap();
-        let resize = crate::actions::AppAction::EnterKeyTable("resize".into());
-        assert_eq!(
-            bindings.shortcut_for(&resize).as_deref(),
-            Some("Ctrl+Shift+R")
-        );
+        let enter = crate::actions::AppAction::EnterKeyTable("move".into());
+        assert_eq!(bindings.shortcut_for(&enter).as_deref(), Some("Ctrl+Shift+R"));
         let mut events = vec![egui::Event::Key {
             key: egui::Key::ArrowLeft,
             physical_key: None,
@@ -1254,8 +1249,8 @@ mod tests {
             repeat: false,
         }];
         assert_eq!(
-            bindings.consume_table("resize", &mut events).action,
-            crate::actions::AppAction::from_name("ResizeFarLeft")
+            bindings.consume_table("move", &mut events).action,
+            crate::actions::AppAction::from_name("MoveFarLeft")
         );
     }
 
@@ -2278,136 +2273,79 @@ mod tests {
     }
 
     #[test]
-    fn default_resize_table_merges_with_configured_tables() {
+    fn default_move_table_merges_with_configured_tables() {
         use egui::{Key, Modifiers};
         let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
-        let action = |b: &_, key, mods| table_action(b, "resize", key, mods);
-        // With no config, Ctrl+Shift+R enters the built-in resize table.
+        let action = |b: &_, key, mods| table_action(b, "move", key, mods);
+        // With no config, Ctrl+Shift+R enters the built-in move table.
         let defaults = try_compile(parse("return {}").unwrap()).unwrap();
-        assert_eq!(
-            defaults.key_table_names().collect::<Vec<_>>(),
-            ["move", "resize"]
-        );
+        assert_eq!(defaults.key_table_names().collect::<Vec<_>>(), ["move"]);
         let enter = |name: &str| crate::actions::AppAction::EnterKeyTable(name.into());
-        assert_eq!(
-            defaults.shortcut_for(&enter("resize")).as_deref(),
-            Some("Ctrl+Shift+R")
-        );
-        // The move table has no key of its own: `m` in resize switches to
-        // it, and a config can bind one.
-        assert_eq!(defaults.shortcut_for(&enter("move")), None);
+        assert_eq!(defaults.shortcut_for(&enter("move")).as_deref(), Some("Ctrl+Shift+R"));
         let alt = Modifiers::ALT;
         for (key, mods, expected) in [
-            (Key::H, none, "ResizeLeft"),
-            (Key::L, shift, "ResizeFarRight"),
-            (Key::ArrowDown, none, "ResizeDown"),
-            (Key::ArrowUp, shift, "ResizeFarUp"),
+            (Key::H, none, "MoveLeft"),
+            (Key::L, shift, "MoveFarRight"),
+            (Key::ArrowDown, none, "MoveDown"),
+            (Key::ArrowUp, shift, "MoveFarUp"),
             (Key::K, alt, "FocusUp"),
             (Key::Enter, none, "ExitKeyTable"),
-            (Key::M, none, "EnterKeyTable(\"move\")"),
         ] {
             assert_eq!(action(&defaults, key, mods).as_deref(), Some(expected));
         }
-        for (key, mods, expected) in [
-            (Key::H, none, "MoveLeft"),
-            (Key::ArrowRight, shift, "MoveFarRight"),
-            (Key::J, alt, "FocusDown"),
-            (Key::C, none, "CenterFloat"),
-            (Key::Enter, none, "ExitKeyTable"),
-            (Key::R, none, "EnterKeyTable(\"resize\")"),
-        ] {
-            let found = table_action(&defaults, "move", key, mods);
-            assert_eq!(found.as_deref(), Some(expected));
-        }
-        // Only the tables with move keys and no resize keys mark a pane to move.
         assert!(defaults.key_table_moves("move"));
-        assert!(!defaults.key_table_resizes("move"));
         // A configured table of the same name adds keys, replaces the
         // defaults it shares a key with, and `None` removes a default.
         let merged = try_compile(
             parse(
-                "return {key_tables={resize={
-                    {key='w', action='ResizeUp'},
-                    {key='h', action='ResizeRight'},
+                "return {key_tables={move={
+                    {key='w', action='MoveUp'},
+                    {key='h', action='MoveRight'},
                     {key='j', action='None'},
                 }}}",
             )
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(action(&merged, Key::W, none).as_deref(), Some("ResizeUp"));
-        assert_eq!(
-            action(&merged, Key::H, none).as_deref(),
-            Some("ResizeRight")
-        );
+        assert_eq!(action(&merged, Key::W, none).as_deref(), Some("MoveUp"));
+        assert_eq!(action(&merged, Key::H, none).as_deref(), Some("MoveRight"));
         assert_eq!(action(&merged, Key::J, none), None);
-        assert_eq!(action(&merged, Key::K, none).as_deref(), Some("ResizeUp"));
+        assert_eq!(action(&merged, Key::K, none).as_deref(), Some("MoveUp"));
         // The far modifier follows the key's own action, rebound or not.
-        assert_eq!(
-            action(&merged, Key::H, shift).as_deref(),
-            Some("ResizeFarRight")
-        );
-        // A table can set its far and nudge modifiers; unset ones keep the
-        // built-in table's, and NONE turns one off.
+        assert_eq!(action(&merged, Key::H, shift).as_deref(), Some("MoveFarRight"));
+        // A table can set its far modifier; unset keeps the built-in
+        // table's, and NONE turns it off.
         let ctrl = Modifiers::CTRL;
-        let rebound = try_compile(
-            parse(
-                "return {key_tables={move={far='CTRL|ALT', nudge='NONE'}, resize={nudge='ALT',
-                    {key='h', mods='ALT', action='None'}, {key='j', mods='ALT', action='None'},
-                    {key='k', mods='ALT', action='None'}, {key='l', mods='ALT', action='None'},
-                    {key='Left', mods='ALT', action='None'}, {key='Down', mods='ALT', action='None'},
-                    {key='Up', mods='ALT', action='None'}, {key='Right', mods='ALT', action='None'},
-                }}}",
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let modifiers = rebound.key_table_modifiers("resize");
-        assert_eq!(modifiers.far, Some(shift));
-        assert_eq!(modifiers.nudge, Some(alt));
-        let modifiers = rebound.key_table_modifiers("move");
-        assert_eq!(modifiers.far, Some(ctrl | alt));
-        assert_eq!(modifiers.nudge, None);
-        assert_eq!(
-            table_action(&rebound, "move", Key::H, ctrl | alt).as_deref(),
-            Some("MoveFarLeft")
-        );
-        assert_eq!(table_action(&rebound, "move", Key::H, ctrl), None);
-        assert_eq!(
-            table_action(&rebound, "move", Key::H, shift).as_deref(),
-            None
-        );
+        let rebound = try_compile(parse("return {key_tables={move={far='CTRL|SHIFT'}}}").unwrap()).unwrap();
+        assert_eq!(action(&rebound, Key::H, ctrl | shift).as_deref(), Some("MoveFarLeft"));
+        assert_eq!(action(&rebound, Key::H, ctrl), None);
+        assert_eq!(action(&rebound, Key::H, shift), None);
+        let off = try_compile(parse("return {key_tables={move={far='NONE'}}}").unwrap()).unwrap();
+        assert_eq!(action(&off, Key::H, shift), None);
         // Other names are new tables beside the default one.
         let added = try_compile(
             parse("return {key_tables={swap={{key='h', action='MoveLeft'}}}}").unwrap(),
         )
         .unwrap();
-        assert_eq!(
-            added.key_table_names().collect::<Vec<_>>(),
-            ["move", "resize", "swap"]
-        );
-        assert_eq!(
-            table_action(&added, "swap", Key::H, none).as_deref(),
-            Some("MoveLeft")
-        );
-        // Only tables with resize keys mark the edges those keys move.
-        assert!(added.key_table_resizes("resize"));
-        assert!(!added.key_table_resizes("swap"));
+        assert_eq!(added.key_table_names().collect::<Vec<_>>(), ["move", "swap"]);
+        assert_eq!(table_action(&added, "swap", Key::H, none).as_deref(), Some("MoveLeft"));
+        // Only tables with move keys mark the pane those keys move.
         assert!(added.key_table_moves("swap"));
-        assert!(!added.key_table_resizes("missing"));
+        assert!(!added.key_table_moves("missing"));
         // Without default keys there is no default table or shortcut.
         let bare = try_compile(parse("return {disable_default_keys=true}").unwrap()).unwrap();
         assert_eq!(bare.key_table_names().count(), 0);
         let only = try_compile(
             parse(
-                "return {disable_default_keys=true, key_tables={resize={{key='h', action='ResizeLeft'}}}}",
+                "return {disable_default_keys=true, key_tables={move={{key='h', action='MoveLeft'}}}}",
             )
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(action(&only, Key::H, none).as_deref(), Some("ResizeLeft"));
+        assert_eq!(action(&only, Key::H, none).as_deref(), Some("MoveLeft"));
         assert_eq!(action(&only, Key::L, none), None);
         // Tables are checked like keys: unknown names, actions, duplicates.
+        // An action that is no more is unknown: panes are not resized.
         for (source, message) in [
             (
                 "return {keys={{key='r',mods='CTRL',action='EnterKeyTable:missing'}}}",
@@ -2418,11 +2356,11 @@ mod tests {
                 "unknown key table \"other\"",
             ),
             (
-                "return {disable_default_keys=true, keys={{key='r',mods='CTRL',action='EnterKeyTable:resize'}}}",
-                "unknown key table \"resize\"",
+                "return {disable_default_keys=true, keys={{key='r',mods='CTRL',action='EnterKeyTable:move'}}}",
+                "unknown key table \"move\"",
             ),
             (
-                "return {key_tables={t={{key='h',action='ResizeLeft'},{key='H',action='ResizeRight'}}}}",
+                "return {key_tables={t={{key='h',action='MoveLeft'},{key='H',action='MoveRight'}}}}",
                 "duplicate binding H",
             ),
             (
@@ -2430,20 +2368,20 @@ mod tests {
                 "unknown action \"NoSuchAction\"",
             ),
             (
-                "return {key_tables={resize={far='ALT'}}}",
-                "\"resize\": H with ALT is bound, so far = \"ALT\" never applies",
+                "return {key_tables={t={{key='h',action='ResizeLeft'}}}}",
+                "unknown action \"ResizeLeft\"",
             ),
             (
-                "return {key_tables={resize={far='CTRL'}}}",
-                "far and nudge share a modifier (CTRL and CTRL)",
+                "return {key_tables={move={far='ALT'}}}",
+                "\"move\": H with ALT is bound, so far = \"ALT\" never applies",
             ),
             (
-                "return {key_tables={resize={fast='ALT'}}}",
-                "key_tables.resize: unknown field fast",
+                "return {key_tables={move={nudge='ALT'}}}",
+                "key_tables.move: unknown field nudge",
             ),
             (
-                "return {key_tables={resize={far='HYPER'}}}",
-                "key_tables.resize.far: unknown modifier HYPER",
+                "return {key_tables={move={far='HYPER'}}}",
+                "key_tables.move.far: unknown modifier HYPER",
             ),
         ] {
             let error = parse(source).and_then(try_compile).err().unwrap();

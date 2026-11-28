@@ -407,7 +407,7 @@ These ship with nterm or its samples and are built from the same parts:
       app:create_pane { workspace = ws.id, cwd = dir, command = "pwsh -NoExit -Command cargo build" }
       app:create_pane { workspace = ws.id, cwd = dir, command = "pwsh -NoExit -Command git status" }
       app:close_pane(first)
-      app:set_main_ratio(ws.id, 0.6)
+
       app:select_workspace(ws.id)
     end
 

@@ -96,8 +96,7 @@ floating panes, copy mode, and pickers remain available.
 | Ctrl+Alt+C | Create terminal pane (a float while a float is visible) |
 | Ctrl+Shift+W | Close the visible float, or else the focused terminal pane (`ClosePane`) |
 | Ctrl+Alt+H/J/K/L | Focus left/down/up/right |
-| Ctrl+Alt+Shift+H/J/K/L | Move pane left/down/up/right, or the visible float |
-| Ctrl+Alt+Shift+arrows | Resize panes by moving a shared divider |
+| Ctrl+Alt+Shift+H/J/K/L | Move pane left/down/up/right |
 | Ctrl+Alt+Enter | Promote focused pane to main |
 | Ctrl+Alt+F | Float the focused pane, or tile the visible floating pane |
 | Ctrl+Alt+T/M/Y/U | Tile / monocle / deck / grid |
@@ -137,132 +136,80 @@ action names in Lua: `RemoveWorkspace`, `CreateWorkspace`, `NextWorkspace`,
 `PreviousWorkspace`, `LastWorkspace`,
 `SetTileReversed`, and `SetHorizontalGrid`.
 
-`ResizeLeft`, `ResizeRight`, `ResizeUp`, and `ResizeDown` move a shared divider
-in that direction; hold the key to repeat. Left/right adjust the outer split in
-tile, reversed tile, deck, and grid. Up/down adjust rows beside the focused pane
-in tile and grid. Horizontal grid transposes these axes: up/down move the outer
-split, and left/right adjust panes within the focused row. When the focused pane
-is at an outer edge, its opposite shared divider moves instead. Deck has no
-vertical subdivision; monocle and single-pane workspaces do not resize.
-Sizes stay with the workspace and pane IDs through focus changes. The main
-split is shared by all layouts; individual pane sizes are kept per layout, so
-resizing the tile stack does not change grid rows. `ResetLayout` restores the
-default main ratio and equal pane sizes in the current layout, and the default
-floating pane size. The layout reserves a 48-pixel minimum per pane along each
-split when space permits.
-
-While a floating pane is shown, the resize commands resize it instead: each
-press moves one edge by 5% of the workspace in the key's direction.
-`ResizeLeft`/`ResizeRight` move its left edge and `ResizeUp`/`ResizeDown` its top
-edge; `ResizeFarLeft`, `ResizeFarRight`, `ResizeFarUp`, and `ResizeFarDown` move
-its right and bottom edges. Tiled panes work the same way: where the focused
-pane has dividers on both sides, as in the middle of a stack, the plain
-commands move the one above or to the left and the `ResizeFar` commands the one
-below or to the right. Where it has a divider on only one side, both move it.
-Dividers and floating pane edges can also be
-dragged with the mouse. Floating pane sizes are kept per workspace as a share
-of the window, and do not change the configured `floating.padding`.
-
-**Ctrl+Shift+R** enters the built-in resize key table (see
-[Key tables](#key-tables)), and the copied `nterm.workspaces.lua` also binds
-**Alt+Shift+arrows** to these commands. To use other keys or modifiers, add
-bindings such as:
-
-```lua
-{key="Left", mods="ALT|CTRL", action="ResizeLeft"},
-{key="Down", mods="ALT|CTRL", action="ResizeDown"},
-```
+Panes are not resized. Each layout gives its panes fixed shares of the
+workspace: the main pane, or the first half of a grid, has half of it, and the
+panes on each side share that side equally. The layout reserves a 48-pixel
+minimum per pane along each split when space permits. A floating pane has the
+size `floating.padding` gives it, in every workspace; it is not moved or
+resized.
 
 ### Key tables
 
 A key table is a named set of keys that becomes the only active keys until you
-leave it, like a resize mode. The action `EnterKeyTable:<name>` enters one.
+leave it, like a mode. The action `EnterKeyTable:<name>` enters one.
 
-nterm has two built-in tables. `resize`, entered with **Ctrl+Shift+R**:
-
-| Keys | Action |
-|---|---|
-| `h` `j` `k` `l`, or the arrows | `ResizeLeft`, `ResizeDown`, `ResizeUp`, `ResizeRight` |
-| the same with Shift (the table's `far` modifier) | `ResizeFarLeft`, `ResizeFarDown`, `ResizeFarUp`, `ResizeFarRight` |
-| any of these with Ctrl added (the `nudge` modifier) | the same, by a much smaller step (1% instead of 5%) |
-| the same with Alt | `FocusLeft`, `FocusDown`, `FocusUp`, `FocusRight`: pick another pane to resize, or with a float shown, cycle the floats |
-| `=` | `ResetLayout` |
-| `m` | switch to the `move` table |
-| `Enter` or `Escape` | leave the table |
-
-And `move`, entered with `m` from `resize`. It has no shortcut of its own;
-bind one with `action = "EnterKeyTable:move"`:
+nterm has one built-in table, `move`, entered with **Ctrl+Shift+R**:
 
 | Keys | Action |
 |---|---|
-| `h` `j` `k` `l`, or the arrows | `MoveLeft`, `MoveDown`, `MoveUp`, `MoveRight`: swap the focused pane with its neighbour that way, or move a shown float |
-| the same with Shift (`far`) | `MoveFarLeft`, `MoveFarDown`, `MoveFarUp`, `MoveFarRight`: move the pane as far as it goes, or a float against that edge of the window |
-| any of these with Ctrl added (`nudge`) | for a float, the same by a much smaller step |
-| the same with Alt | `FocusLeft`, `FocusDown`, `FocusUp`, `FocusRight` |
-| `c` | `CenterFloat`: centre a shown float, keeping its size |
-| `r` | switch to the `resize` table |
+| `h` `j` `k` `l`, or the arrows | `MoveLeft`, `MoveDown`, `MoveUp`, `MoveRight`: swap the focused pane with its neighbour that way |
+| the same with Shift (the table's `far` modifier) | `MoveFarLeft`, `MoveFarDown`, `MoveFarUp`, `MoveFarRight`: move the pane as far as it goes |
+| the same with Alt | `FocusLeft`, `FocusDown`, `FocusUp`, `FocusRight`: pick another pane, or with a float shown, cycle the floats |
 | `Enter` or `Escape` | leave the table |
 
-Moving a tiled pane swaps it with the neighbour the layout puts that way, as
-the `Move*` shortcuts always have, so it changes the pane's place in the layout
-rather than its size. Moving as far as it goes repeats that until nothing lies
-further; in Monocle it moves the pane to the start or end of the stack, and in
-Deck it is the same as one move. With a float shown, `Move*` and `MoveFar*`
-move the float instead, keeping its size, as `Resize*` resizes it.
+Moving a pane swaps it with the neighbour the layout puts that way, as the
+`Move*` shortcuts always have, so it changes the pane's place in the layout.
+Moving as far as it goes repeats that until nothing lies further; in Monocle
+it moves the pane to the start or end of the stack, and in Deck it is the same
+as one move. With a float of several panes shown, the keys move the panes
+inside it.
 
 Tables in `key_tables` use the same fields as `keys`, and merge with the
-built-in tables the same way: a table named `resize` adds its keys to the
+built-in table the same way: a table named `move` adds its keys to the
 built-in one, replaces any built-in key it also binds, and removes one with
 `action = "None"`. Other names make new tables. `disable_default_keys = true`
-leaves out the built-in tables and the Ctrl+Shift+R binding too.
+leaves out the built-in table and the Ctrl+Shift+R binding too.
 
 ```lua
 key_tables = {
-  -- Add w/a/s/d to the built-in resize table and drop Enter.
-  resize = {
-    {key="w", action="ResizeUp"},   {key="s", action="ResizeDown"},
-    {key="a", action="ResizeLeft"}, {key="d", action="ResizeRight"},
+  -- Add w/a/s/d to the built-in move table and drop Enter.
+  move = {
+    {key="w", action="MoveUp"},   {key="s", action="MoveDown"},
+    {key="a", action="MoveLeft"}, {key="d", action="MoveRight"},
     {key="Enter", action="None"},
   },
 },
 keys = {
-  -- Enter resize mode with Alt+R instead of Ctrl+Shift+R.
-  {key="r", mods="ALT", action="EnterKeyTable:resize"},
+  -- Enter move mode with Alt+R instead of Ctrl+Shift+R.
+  {key="r", mods="ALT", action="EnterKeyTable:move"},
   {key="r", mods="CTRL|SHIFT", action="None"},
 },
 ```
 
-A table can also name a `far` and a `nudge` modifier. Held with a key the
-table does not bind with that modifier, `far` runs the `Far` version of the
-key's `Resize*` or `Move*` action, and `nudge` runs a resize or move by the
-much smaller step; both can be held at once. Other actions are left alone.
-The built-in tables use `far = "SHIFT"` and `nudge = "CTRL"`, which is all
-their Shift and Ctrl keys are. A configured table of the same name keeps those
-unless it sets its own, and `"NONE"` turns one off. A key bound with the
+A table can also name a `far` modifier. Held with a key the table does not
+bind with that modifier, it runs the `Far` version of the key's `Move*`
+action. Other actions are left alone. The built-in table uses `far = "SHIFT"`,
+which is all its Shift keys are. A configured table of the same name keeps
+that unless it sets its own, and `"NONE"` turns it off. A key bound with the
 modifier itself is an error when the modifier would change that key's action,
 since it could never take effect: unbind the key, or pick another modifier.
 
 ```lua
 key_tables = {
-  -- Shift+Alt moves as far as it goes in the move table; no nudging.
-  move = { far = "SHIFT|ALT", nudge = "NONE" },
+  -- Shift+Alt moves as far as it goes in the move table.
+  move = { far = "SHIFT|ALT" },
 },
 ```
 
-While a table with resize or move keys is active, the focused pane, or a shown
-floating pane, is the only thing in focus: everything else is darkened, and the
-pane sits on a slightly larger backdrop tinted with the theme's warning colour.
-Its border is drawn in a dimmed warning colour, in place of the focus
-highlight. For resizing, a bright warning-coloured square sits on the corner
-whose edges the next key press moves. Holding the table's `far` modifier
-(Shift) switches a pane between two neighbours to its other edge, and a float
-from its left and top edges to its right and bottom ones. For moving, an arrow
-sits on each side the pane can move toward.
+While a table with move keys is active, the focused pane is the only thing in
+focus: everything else is darkened, and the pane sits on a slightly larger
+backdrop tinted with the theme's warning colour. Its border is drawn in a
+dimmed warning colour, in place of the focus highlight, and an arrow sits on
+each side the pane can move toward.
 
 While a table is active, the status bar's mode chip shows its name, followed by
-hints for its keys: what the keys move now, what the `far` modifier switches
-to, the `nudge` modifier, the keys that move focus, centring a float,
-switching to the other table, reset, and leaving. The hints use the table's
+hints for its keys: moving, moving as far as it goes, the keys that move
+focus, switching to another table, and leaving. The hints use the table's
 own keys and modifiers, so they follow any rebinding. The
 focused terminal's size in columns×rows is shown on the right. The table's keys run their
 actions (held keys repeat for actions that repeat), and every other key is
@@ -365,7 +312,7 @@ workspace and of workspaces created without an explicit `layout`, including
 | `app:select_workspace(id)` | Switch workspace |
 | `app:remove_workspace(id)` | Remove a workspace without tiled panes; its floating panes close |
 | `app:set_workspace_layout(id,layout)` | `tile`, `tile_reversed`, `monocle`, `deck`, `horizontal_grid`, `grid` |
-| `app:set_main_ratio(id,ratio)` | Main fraction from 0.1 to 0.9 |
+
 | `app:set_workspace_appearance(options)` | Change window defaults |
 | `app:set_workspace_style(id,options)` | Set per-workspace appearance; omitted fields use standard defaults |
 | `app:create_pane {workspace=?,command=?,cwd=?}` | `{id,workspace}`; focuses pane within destination workspace |
@@ -378,7 +325,7 @@ workspace and of workspaces created without an explicit `layout`, including
 | `app:tile_floating_pane(id?)` | Turn the current workspace's float (default: last focused) into a tiled pane after the focused pane; returns `{id,workspace}` |
 
 Workspace descriptions include `id`, `index`, ordered `panes`, `focused`, `layout`,
-`main_ratio`, optional `appearance`, ordered `floats`, and `visible_float`. IDs are window-local and valid for
+optional `appearance`, ordered `floats`, and `visible_float`. IDs are window-local and valid for
 that window's lifetime. Workspace indexes are positions that change when an
 earlier workspace is removed; Lua operations
 take IDs unless a method explicitly accepts an options table.

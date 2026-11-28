@@ -1054,25 +1054,21 @@ pub(crate) enum BindingTarget {
     Unbind,
 }
 
-/// A key table from `key_tables`: its keys, and the modifiers that make
-/// its resize and move keys go as far as they can or nudge.
+/// A key table from `key_tables`: its keys, and the modifier that makes
+/// its move keys go as far as they can.
 #[derive(Clone, Default)]
 pub(crate) struct KeyTable {
     pub(crate) keys: Vec<KeyBinding>,
     /// `far`: unset keeps the built-in table's, `NONE` turns it off.
     pub(crate) far: Option<egui::Modifiers>,
-    /// `nudge`: unset keeps the built-in table's, `NONE` turns it off.
-    pub(crate) nudge: Option<egui::Modifiers>,
 }
 
-/// The modifiers a key table adds to its keys' actions. Held with a key
-/// that is not bound with them, the key runs its own action changed:
-/// with `far`, a `Resize*` or `Move*` action becomes its `Far` version;
-/// with `nudge`, a resize or move goes a much smaller step.
+/// The modifier a key table adds to its keys' actions. Held with a key
+/// that is not bound with it, the key runs its own action changed: with
+/// `far`, a `Move*` action becomes its `Far` version.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct TableModifiers {
     pub(crate) far: Option<egui::Modifiers>,
-    pub(crate) nudge: Option<egui::Modifiers>,
 }
 
 /// A compiled key table.
@@ -1096,82 +1092,52 @@ impl CompiledTable {
         })
     }
 
-    /// What `key` with `mods` runs, and whether it nudges: its own binding,
-    /// or else the table's `far` and `nudge` modifiers applied to the
-    /// binding without them.
+    /// What `key` with `mods` runs: its own binding, or else the table's
+    /// `far` modifier applied to the binding without it.
     fn resolve(
         &self,
         key: egui::Key,
         physical: Option<egui::Key>,
         mods: egui::Modifiers,
-    ) -> Option<(crate::actions::AppAction, bool)> {
+    ) -> Option<crate::actions::AppAction> {
         match self.find(key, physical, mods) {
-            Some(binding) => Some((binding.action.clone(), false)),
+            Some(binding) => Some(binding.action.clone()),
             None => self.derived(key, physical, mods),
         }
     }
 
-    /// What the table's `far` and `nudge` modifiers in `mods` make of the
-    /// action `key` runs without them, and whether it nudges.
+    /// What the table's `far` modifier in `mods` makes of the action `key`
+    /// runs without it.
     fn derived(
         &self,
         key: egui::Key,
         physical: Option<egui::Key>,
         mods: egui::Modifiers,
-    ) -> Option<(crate::actions::AppAction, bool)> {
+    ) -> Option<crate::actions::AppAction> {
         use crate::config::keybindings::{holds, without};
-        let far = self.modifiers.far.filter(|far| holds(mods, *far));
-        let nudge = self.modifiers.nudge.filter(|nudge| holds(mods, *nudge));
-        if far.is_none() && nudge.is_none() {
-            return None;
-        }
-        let none = egui::Modifiers::NONE;
-        let base = without(without(mods, far.unwrap_or(none)), nudge.unwrap_or(none));
-        let crate::actions::AppAction::Workspace(action) = self.find(key, physical, base)?.action
+        let far = self.modifiers.far.filter(|far| holds(mods, *far))?;
+        let crate::actions::AppAction::Workspace(action) = self.find(key, physical, without(mods, far))?.action
         else {
             return None;
         };
-        let action = if far.is_some() { action.far()? } else { action };
-        if nudge.is_some() && !(action.is_resize() || action.is_move()) {
-            return None;
-        }
-        Some((
-            crate::actions::AppAction::Workspace(action),
-            nudge.is_some(),
-        ))
+        Some(crate::actions::AppAction::Workspace(action.far()?))
     }
 
-    /// Fails when a key bound with the table's `far` or `nudge` modifier
-    /// hides what that modifier would make of the key, so it is never
-    /// silently lost.
+    /// Fails when a key bound with the table's `far` modifier hides what
+    /// that modifier would make of the key, so it is never silently lost.
     fn check_modifiers(&self, name: &str) -> Result<(), String> {
         use crate::config::keybindings::modifiers_name;
-        let TableModifiers { far, nudge } = self.modifiers;
-        if let (Some(far), Some(nudge)) = (far, nudge)
-            && (far.ctrl && nudge.ctrl || far.shift && nudge.shift || far.alt && nudge.alt)
-        {
-            return Err(format!(
-                "key table {name:?}: far and nudge share a modifier ({} and {})",
-                modifiers_name(far),
-                modifiers_name(nudge)
-            ));
-        }
         for binding in &self.bindings {
             let BindingTrigger::Key(key) = binding.trigger else {
                 continue;
             };
-            if let Some((action, nudging)) = self.derived(key, None, binding.mods)
-                && (nudging || action != binding.action)
+            if let Some(action) = self.derived(key, None, binding.mods)
+                && action != binding.action
             {
-                let (field, mods) = if nudging {
-                    ("nudge", nudge)
-                } else {
-                    ("far", far)
-                };
                 return Err(format!(
-                    "key table {name:?}: {key:?} with {} is bound, so {field} = {:?} never applies to {key:?}; unbind it with action = \"None\" or pick another {field}",
+                    "key table {name:?}: {key:?} with {} is bound, so far = {:?} never applies to {key:?}; unbind it with action = \"None\" or pick another far",
                     modifiers_name(binding.mods),
-                    modifiers_name(mods.unwrap_or_default()),
+                    modifiers_name(self.modifiers.far.unwrap_or_default()),
                 ));
             }
         }
@@ -1206,9 +1172,6 @@ pub(crate) struct TableInput {
     pub(crate) action: Option<crate::actions::AppAction>,
     /// Escape was pressed without being bound in the table.
     pub(crate) exit: bool,
-    /// The action came from a key pressed with the table's `nudge`
-    /// modifier, so it moves by a much smaller step.
-    pub(crate) nudge: bool,
 }
 
 pub(crate) const BUILTIN_NAMES: [&str; 5] =
@@ -1745,7 +1708,6 @@ impl Bindings {
             let merged = KeyTable {
                 keys: merge(&table.keys, defaults.keys),
                 far: table.far.or(defaults.far),
-                nudge: table.nudge.or(defaults.nudge),
             };
             tables.insert(name.clone(), merged);
         }
@@ -1800,7 +1762,6 @@ impl Bindings {
                 bindings,
                 modifiers: TableModifiers {
                     far: set(table.far),
-                    nudge: set(table.nudge),
                 },
             };
             compiled_table.check_modifiers(name)?;
@@ -1988,15 +1949,6 @@ impl Bindings {
         self.key_tables.keys().map(String::as_str)
     }
 
-    /// Whether key table `name` has any resize keys, so its edges to move
-    /// are worth marking while it is active.
-    pub(crate) fn key_table_resizes(&self, name: &str) -> bool {
-        self.key_table_has(
-            name,
-            crate::terminal::workspace_ui::WorkspaceAction::is_resize,
-        )
-    }
-
     /// Whether key table `name` has any move keys, so the pane they move is
     /// worth marking while it is active.
     pub(crate) fn key_table_moves(&self, name: &str) -> bool {
@@ -2016,14 +1968,6 @@ impl Bindings {
                 matches!(binding.action, crate::actions::AppAction::Workspace(action) if kind(action))
             })
         })
-    }
-
-    /// Key table `name`'s `far` and `nudge` modifiers.
-    pub(crate) fn key_table_modifiers(&self, name: &str) -> TableModifiers {
-        self.key_tables
-            .get(name)
-            .map(|table| table.modifiers)
-            .unwrap_or_default()
     }
 
     /// The keys in key table `name` and the actions they run, for hints:
@@ -2050,7 +1994,7 @@ impl Bindings {
                 .filter_map(|(key, mods, _)| {
                     let mods = *mods | far;
                     let bound = table.find(*key, None, mods).is_some();
-                    let (action, _) = table.derived(*key, None, mods)?;
+                    let action = table.derived(*key, None, mods)?;
                     (!bound).then_some((*key, mods, action))
                 })
                 .collect();
@@ -2060,8 +2004,8 @@ impl Bindings {
     }
 
     /// Handles this frame's keys while key table `name` is active. Its keys
-    /// run their actions, changed by the table's `far` and `nudge`
-    /// modifiers when held; Escape, unless the table binds it, asks to
+    /// run their actions, changed by the table's `far` modifier when
+    /// held; Escape, unless the table binds it, asks to
     /// leave. Every key and typed text is consumed either way, so nothing
     /// reaches the terminal while the table is active. Pointer events are
     /// kept.
@@ -2079,11 +2023,8 @@ impl Bindings {
                 ..
             } => {
                 match table.resolve(*key, *physical_key, *modifiers) {
-                    Some((action, nudge))
-                        if *pressed && (!repeat || action.allows_key_repeat()) =>
-                    {
+                    Some(action) if *pressed && (!repeat || action.allows_key_repeat()) => {
                         input.action = Some(action);
-                        input.nudge = nudge;
                     }
                     None if *pressed && *key == egui::Key::Escape => input.exit = true,
                     _ => {}
@@ -2146,21 +2087,6 @@ mod tests {
         }
         let mut events = vec![key_event(egui::Key::J, mods, false, false)];
         assert_eq!(bindings.consume(&mut events), (None, true));
-        for (key, action) in [
-            (egui::Key::ArrowLeft, WorkspaceAction::ResizeLeft),
-            (egui::Key::ArrowRight, WorkspaceAction::ResizeRight),
-            (egui::Key::ArrowUp, WorkspaceAction::ResizeUp),
-            (egui::Key::ArrowDown, WorkspaceAction::ResizeDown),
-        ] {
-            for repeat in [false, true] {
-                let mut events = vec![key_event(key, mods | egui::Modifiers::SHIFT, true, repeat)];
-                assert_eq!(
-                    bindings.consume(&mut events),
-                    (Some(AppAction::Workspace(action)), true)
-                );
-                assert!(events.is_empty());
-            }
-        }
     }
 
     #[test]
@@ -3015,14 +2941,13 @@ mod tests {
             None,
             Keys {
                 tables: [(
-                    "resize".to_owned(),
+                    "move".to_owned(),
                     super::KeyTable {
                         keys: vec![
-                            binding(egui::Key::L, egui::Modifiers::NONE, "ResizeRight"),
+                            binding(egui::Key::L, egui::Modifiers::NONE, "MoveRight"),
                             binding(egui::Key::C, egui::Modifiers::NONE, "CreatePane"),
                         ],
                         far: Some(egui::Modifiers::SHIFT),
-                        nudge: Some(egui::Modifiers::CTRL),
                     },
                 )]
                 .into(),
@@ -3032,7 +2957,7 @@ mod tests {
         )
         .unwrap();
         let none = egui::Modifiers::NONE;
-        let resize = AppAction::Workspace(WorkspaceAction::ResizeRight);
+        let step = AppAction::Workspace(WorkspaceAction::MoveRight);
         // A table key runs its action and repeats if the action repeats; the
         // text it would have typed is swallowed too.
         for repeat in [false, true] {
@@ -3040,48 +2965,41 @@ mod tests {
                 key_event(egui::Key::L, none, true, repeat),
                 egui::Event::Text("l".into()),
             ];
-            let input = bindings.consume_table("resize", &mut events);
-            assert_eq!(input.action, Some(resize.clone()));
+            let input = bindings.consume_table("move", &mut events);
+            assert_eq!(input.action, Some(step.clone()));
             assert!(events.is_empty());
         }
         let mut events = vec![key_event(egui::Key::C, none, true, true)];
-        assert_eq!(bindings.consume_table("resize", &mut events).action, None);
+        assert_eq!(bindings.consume_table("move", &mut events).action, None);
         // Other keys and text never reach the terminal; pointer events do.
         let pointer = egui::Event::PointerMoved(egui::pos2(1.0, 2.0));
         let mut events = vec![
             key_event(egui::Key::X, none, true, false),
             egui::Event::Text("x".into()),
-            // The nudge modifier only changes resizes and moves.
-            key_event(egui::Key::C, egui::Modifiers::CTRL, true, false),
+            // The far modifier only changes moves.
+            key_event(egui::Key::C, egui::Modifiers::SHIFT, true, false),
             pointer.clone(),
         ];
-        let input = bindings.consume_table("resize", &mut events);
+        let input = bindings.consume_table("move", &mut events);
         assert_eq!(input, super::TableInput::default());
         assert_eq!(events, vec![pointer]);
-        // The table's far modifier makes a resize key its Far version, and
-        // its nudge modifier runs it with a small step; both can be held.
-        let far = AppAction::Workspace(WorkspaceAction::ResizeFarRight);
+        // The table's far modifier makes a move key its Far version.
+        let far = AppAction::Workspace(WorkspaceAction::MoveFarRight);
         let shift = egui::Modifiers::SHIFT;
         let ctrl = egui::Modifiers::CTRL;
-        for (mods, action, nudge) in [
-            (none, &resize, false),
-            (ctrl, &resize, true),
-            (shift, &far, false),
-            (ctrl | shift, &far, true),
-        ] {
+        for (mods, action) in [(none, Some(&step)), (shift, Some(&far)), (ctrl, None)] {
             let mut events = vec![key_event(egui::Key::L, mods, true, false)];
-            let input = bindings.consume_table("resize", &mut events);
-            assert_eq!(input.action.as_ref(), Some(action), "{mods:?}");
-            assert_eq!(input.nudge, nudge, "{mods:?}");
+            let input = bindings.consume_table("move", &mut events);
+            assert_eq!(input.action.as_ref(), action, "{mods:?}");
         }
-        // Without far and nudge modifiers, other modifiers do nothing.
+        // Without a far modifier, other modifiers do nothing.
         let plain = super::Bindings::compile(
             None,
             Keys {
                 tables: [(
-                    "resize".to_owned(),
+                    "move".to_owned(),
                     super::KeyTable {
-                        keys: vec![binding(egui::Key::L, none, "ResizeRight")],
+                        keys: vec![binding(egui::Key::L, none, "MoveRight")],
                         ..Default::default()
                     },
                 )]
@@ -3093,12 +3011,12 @@ mod tests {
         .unwrap();
         for mods in [ctrl, shift] {
             let mut events = vec![key_event(egui::Key::L, mods, true, false)];
-            assert_eq!(plain.consume_table("resize", &mut events).action, None);
+            assert_eq!(plain.consume_table("move", &mut events).action, None);
         }
         // Escape leaves unless the table binds it.
         let mut events = vec![key_event(egui::Key::Escape, none, true, false)];
-        assert!(bindings.consume_table("resize", &mut events).exit);
+        assert!(bindings.consume_table("move", &mut events).exit);
         let mut events = vec![key_event(egui::Key::Escape, none, false, false)];
-        assert!(!bindings.consume_table("resize", &mut events).exit);
+        assert!(!bindings.consume_table("move", &mut events).exit);
     }
 }

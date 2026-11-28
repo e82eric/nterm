@@ -462,10 +462,6 @@ local config = {
 -- Workspace shortcuts use Alt; Shift moves panes instead of selecting them.
 -- Keep Alt+Space for the existing quick-select shortcut.
 local workspace_keys = {
-  {key="Left",mods="ALT|SHIFT",action="ResizeLeft"},
-  {key="Right",mods="ALT|SHIFT",action="ResizeRight"},
-  {key="Up",mods="ALT|SHIFT",action="ResizeUp"},
-  {key="Down",mods="ALT|SHIFT",action="ResizeDown"},
   {key="h",mods="ALT",action="FocusLeft"},
   {key="j",mods="ALT",action="FocusDown"},
   {key="k",mods="ALT",action="FocusUp"},
@@ -485,7 +481,6 @@ local workspace_keys = {
   {key="w",mods="ALT|SHIFT",action="CreateWorkspace"},
   {key="Enter",mods="ALT",action="MoveToMain"},
   {key="f",mods="ALT",action="FloatOrTilePane"},
-  {key="n",mods="ALT",action="ResetLayout"},
 }
 for index=1,10 do
   workspace_keys[#workspace_keys+1]={key=tostring(index%10),mods="ALT",action="SelectWorkspace:"..index}

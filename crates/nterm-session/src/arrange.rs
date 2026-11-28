@@ -1,18 +1,18 @@
 //! How a group of panes is arranged, and what each thing a user does to
-//! one does to it: where the panes go, what resizing does, and how focus
-//! moves. The session daemon decides with this and a window draws with it,
-//! so they agree. Each layout is one type implementing `Arrange`.
+//! one does to it: where the panes go, and how focus moves. A layout
+//! gives its panes fixed shares of the space: nothing resizes one. The
+//! session daemon decides with this and a window draws with it, so they
+//! agree. Each layout is one type implementing `Arrange`.
 //!
 //! A group is of panes by whatever names them: a window's own numbers for
 //! its panes, or the daemon's.
 use crate::layout::Mode;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, ops::Range};
+use std::ops::Range;
 
-/// How far a resize key moves a divider, as a fraction of the space it
-/// splits, and how far it moves when nudged.
-pub const RESIZE_STEP: f32 = 0.05;
-pub const NUDGE_RESIZE_STEP: f32 = 0.01;
+/// The share of a group's space its first part has: the main pane's, or
+/// the first half of a grid.
+const FIRST_SHARE: f32 = 0.5;
 
 /// What names a pane.
 pub trait Id: Copy + Ord + std::fmt::Debug + 'static {}
@@ -27,9 +27,6 @@ pub struct Rect {
     pub bottom: f32,
 }
 impl Rect {
-    /// What every rectangle joined to gives that rectangle.
-    pub const NOTHING: Self =
-        Self { left: f32::INFINITY, top: f32::INFINITY, right: f32::NEG_INFINITY, bottom: f32::NEG_INFINITY };
     pub fn width(&self) -> f32 {
         self.right - self.left
     }
@@ -41,14 +38,6 @@ impl Rect {
     }
     fn shrink(&self, by: f32) -> Self {
         Self { left: self.left + by, top: self.top + by, right: self.right - by, bottom: self.bottom - by }
-    }
-    fn union(&self, other: Self) -> Self {
-        Self {
-            left: self.left.min(other.left),
-            top: self.top.min(other.top),
-            right: self.right.max(other.right),
-            bottom: self.bottom.max(other.bottom),
-        }
     }
 }
 
@@ -189,13 +178,6 @@ fn length(rect: Rect, axis: Axis) -> f32 {
         Axis::Y => rect.height(),
     }
 }
-/// The left (X) or top (Y) edge of `rect`.
-fn start(rect: Rect, axis: Axis) -> f32 {
-    match axis {
-        Axis::X => rect.left,
-        Axis::Y => rect.top,
-    }
-}
 
 /// The workspace area inside the outer gap, and the gap between panes.
 struct Area {
@@ -215,19 +197,19 @@ impl Area {
     fn split_space(&self, axis: Axis) -> f32 {
         (length(self.rect, axis) - self.gap).max(0.0)
     }
-    /// Splits along `axis`, giving the first part `ratio` (0.1 to 0.9) of the
+    /// Splits along `axis`, giving the first part `FIRST_SHARE` of the
     /// space, with at least `MINIMUM` pixels on each side when it fits.
-    fn split(&self, axis: Axis, ratio: f32) -> (Rect, Rect) {
+    fn split(&self, axis: Axis) -> (Rect, Rect) {
         let (b, gap) = (self.rect, self.gap);
         let available = self.split_space(axis);
         let minimum = MINIMUM.min(available / 2.0);
-        let first = (available * ratio.clamp(0.1, 0.9)).clamp(minimum, available - minimum);
+        let first = (available * FIRST_SHARE).clamp(minimum, available - minimum);
         match axis {
             Axis::X => (Rect { right: b.left + first, ..b }, Rect { left: b.left + first + gap, ..b }),
             Axis::Y => (Rect { bottom: b.top + first, ..b }, Rect { top: b.top + first + gap, ..b }),
         }
     }
-    /// Each pane's guaranteed minimum, and the space shared out by weight,
+    /// Each pane's guaranteed minimum, and the space shared out equally,
     /// when `partition` divides `rect` among `panes` along `axis`.
     fn partition_space(&self, rect: Rect, panes: usize, axis: Axis) -> (f32, f32) {
         let panes = panes.max(1);
@@ -235,12 +217,11 @@ impl Area {
         let minimum = MINIMUM.min(available / panes as f32);
         (minimum, (available - minimum * panes as f32).max(0.0))
     }
-    /// Divides `rect` among `ids` along `axis` in proportion to their weights,
-    /// keeping a `MINIMUM` per pane when it fits.
-    fn partition<P: Id>(&self, rect: Rect, ids: &[P], axis: Axis, weights: Option<&BTreeMap<P, f32>>) -> Vec<(P, Rect)> {
+    /// Divides `rect` equally among `ids` along `axis`.
+    fn partition<P: Id>(&self, rect: Rect, ids: &[P], axis: Axis) -> Vec<(P, Rect)> {
         let horizontal = axis == Axis::X;
         let (minimum, extra) = self.partition_space(rect, ids.len(), axis);
-        let total = total_weight(weights, ids);
+        let total = ids.len().max(1) as f32;
         let mut start = if horizontal { rect.left } else { rect.top };
         ids.iter()
             .enumerate()
@@ -248,7 +229,7 @@ impl Area {
                 let end = if i + 1 == ids.len() {
                     if horizontal { rect.right } else { rect.bottom }
                 } else {
-                    start + minimum + extra * weight(weights, *id) / total
+                    start + minimum + extra / total
                 };
                 let pane =
                     if horizontal { Rect { left: start, right: end, ..rect } } else { Rect { top: start, bottom: end, ..rect } };
@@ -259,147 +240,22 @@ impl Area {
     }
 }
 
-/// A pane's weight within its stack; panes without one weigh 1.
-fn weight<P: Id>(weights: Option<&BTreeMap<P, f32>>, id: P) -> f32 {
-    weights.and_then(|weights| weights.get(&id)).copied().unwrap_or(1.0)
-}
-fn total_weight<P: Id>(weights: Option<&BTreeMap<P, f32>>, ids: &[P]) -> f32 {
-    ids.iter().map(|id| weight(weights, *id)).sum()
-}
-
 /// How a layout divides space: one split along `axis`, then each side's
-/// panes stacked across it. Drawing, keyboard resizing and mouse resizing all
-/// follow this, so they agree on which panes share a divider.
+/// panes stacked across it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Splits {
     axis: Axis,
-    /// The side whose share `main_ratio` is.
-    main: Side,
     /// Positions in `panes` on each side, in screen order (left or top first).
     groups: [Range<usize>; 2],
 }
 
-/// A movable divider. Identified by the panes it separates rather than its
-/// position, so it stays the same divider while the window or other panes
-/// change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DividerId<P> {
-    /// The outer split.
-    Main,
-    /// Between two neighbors in a stack.
-    Between(P, P),
-}
-/// Where a divider is on screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DividerAt<P> {
-    pub id: DividerId<P>,
-    /// The direction it moves: `X` for a vertical line.
-    pub axis: Axis,
-    /// Its position along `axis`, in the middle of the gap.
-    pub at: f32,
-    /// The gap it sits in.
-    pub gap: f32,
-    /// The rectangle it runs across, end to end.
-    pub span: Rect,
-}
-
 impl Splits {
-    fn pair_group<P: Id>(&self, w: &Group<P>, a: P, b: P) -> Option<Range<usize>> {
-        self.groups.iter().find(|g| w.panes[(*g).clone()].windows(2).any(|p| p == [a, b])).cloned()
-    }
-    /// The dividers that can move: the outer split when there is space to
-    /// divide, and those between neighbors in a stack with room above the
-    /// minimum. `rects` are this layout's rectangles.
-    fn dividers<P: Id>(&self, w: &Group<P>, area: &Area, rects: &[(P, Rect)]) -> Vec<DividerAt<P>> {
-        let rect = |id| rects.iter().find(|(i, _)| *i == id).unwrap().1;
-        let span = |ids: &[P]| ids.iter().fold(Rect::NOTHING, |r, id| r.union(rect(*id)));
-        let end = |r: Rect, axis| start(r, axis) + length(r, axis) + area.gap / 2.0;
-        let mut result = Vec::new();
-        if area.split_space(self.axis) > 0.0 {
-            let first = span(&w.panes[self.groups[0].clone()]);
-            result.push(DividerAt {
-                id: DividerId::Main,
-                axis: self.axis,
-                at: end(first, self.axis),
-                gap: area.gap,
-                span: area.rect,
-            });
-        }
-        let across = self.axis.cross();
-        for group in &self.groups {
-            let ids = &w.panes[group.clone()];
-            let whole = span(ids);
-            if ids.len() < 2 || area.partition_space(whole, ids.len(), across).1 <= 0.0 {
-                continue;
-            }
-            for pair in ids.windows(2) {
-                result.push(DividerAt {
-                    id: DividerId::Between(pair[0], pair[1]),
-                    axis: across,
-                    at: end(rect(pair[0]), across),
-                    gap: area.gap,
-                    span: whole,
-                });
-            }
-        }
-        result
-    }
-    /// Moves a divider so its center is at `to`, as far as the limits allow.
-    /// Solves `split` or `partition` for the ratio or weights that put it
-    /// there. `rects` are this layout's rectangles before the move.
-    fn move_divider<P: Id>(&self, w: &mut Group<P>, area: &Area, rects: &[(P, Rect)], id: DividerId<P>, to: f32) {
-        let edge = to - area.gap / 2.0;
-        match id {
-            DividerId::Main => {
-                let available = area.split_space(self.axis);
-                if available <= 0.0 {
-                    return;
-                }
-                let first = (edge - start(area.rect, self.axis)) / available;
-                let ratio = match self.main {
-                    Side::First => first,
-                    Side::Second => 1.0 - first,
-                };
-                w.main_ratio = ratio.clamp(0.1, 0.9);
-            }
-            DividerId::Between(a, b) => {
-                let Some(group) = self.pair_group(w, a, b) else {
-                    return;
-                };
-                let rect = |id| rects.iter().find(|(i, _)| *i == id).map(|(_, rect)| *rect);
-                let (Some(ra), Some(rb)) = (rect(a), rect(b)) else { return };
-                let across = self.axis.cross();
-                let whole = w.panes[group.clone()]
-                    .iter()
-                    .filter_map(|id| rect(*id))
-                    .fold(Rect::NOTHING, |r, rect| r.union(rect));
-                // `partition` gives each pane the minimum plus a share of the
-                // rest by weight, so `a`'s share of the pair's room above the
-                // minimum is its share of their combined weight.
-                let (minimum, _) = area.partition_space(whole, group.len(), across);
-                let room = length(ra, across) + length(rb, across) - 2.0 * minimum;
-                if room <= 0.0 {
-                    return;
-                }
-                let share = ((edge - start(ra, across) - minimum) / room).clamp(0.05, 0.95);
-                let total = weight(w.sizes(), a) + weight(w.sizes(), b);
-                let weights = w.weights_mut();
-                weights.insert(a, total * share);
-                weights.insert(b, total * (1.0 - share));
-            }
-        }
-    }
     fn rectangles<P: Id>(&self, w: &Group<P>, area: &Area) -> Vec<(P, Rect)> {
-        let ratio = match self.main {
-            Side::First => w.main_ratio,
-            Side::Second => 1.0 - w.main_ratio,
-        };
-        let (first, second) = area.split(self.axis, ratio);
+        let (first, second) = area.split(self.axis);
         let across = self.axis.cross();
         let [a, b] = &self.groups;
-        let mut result = area.partition(first, &w.panes[a.clone()], across, w.sizes());
-        result.extend(area.partition(second, &w.panes[b.clone()], across, w.sizes()));
+        let mut result = area.partition(first, &w.panes[a.clone()], across);
+        result.extend(area.partition(second, &w.panes[b.clone()], across));
         result
     }
 }
@@ -409,7 +265,7 @@ impl Splits {
 /// position in `w.panes`.
 trait Arrange<P: Id> {
     /// How the layout divides space, or `None` when nothing is split. The
-    /// default `rectangles` and `resize` follow it.
+    /// default `rectangles` follows it.
     fn splits(&self, _w: &Group<P>) -> Option<Splits> {
         None
     }
@@ -423,20 +279,6 @@ trait Arrange<P: Id> {
     /// Reorders panes so the focused one is on screen, after focus, layout,
     /// or pane order changes. The default does nothing.
     fn reveal(&self, _w: &mut Group<P>) {}
-    /// Moves a divider on the focused pane's edge along `axis`: the outer
-    /// split, or within its side of `splits` the one before it, or with
-    /// `far` the one after it, by `step` of the space they share: positive
-    /// moves it right or down.
-    fn resize(&self, w: &mut Group<P>, index: usize, axis: Axis, far: bool, step: f32) {
-        let Some(splits) = self.splits(w) else {
-            return;
-        };
-        if axis == splits.axis {
-            resize_main(w, step, splits.main == Side::Second);
-        } else if let Some(group) = splits.groups.into_iter().find(|g| g.contains(&index)) {
-            resize_within(w, index, group, far, step);
-        }
-    }
     /// The pane a motion from the focused pane reaches. The default is the
     /// nearest visible pane in that direction.
     fn target(&self, w: &Group<P>, index: usize, motion: Motion, rects: &[(P, Rect)]) -> Option<usize> {
@@ -488,7 +330,6 @@ impl<P: Id> Arrange<P> for Tile {
         let (main, stack) = (0..1, 1..w.panes.len());
         Some(Splits {
             axis: Axis::X,
-            main: self.main,
             groups: match self.main {
                 Side::First => [main, stack],
                 Side::Second => [stack, main],
@@ -505,7 +346,7 @@ struct Grid {
 impl<P: Id> Arrange<P> for Grid {
     fn splits(&self, w: &Group<P>) -> Option<Splits> {
         let half = w.panes.len() / 2;
-        Some(Splits { axis: self.split, main: Side::First, groups: [0..half, half..w.panes.len()] })
+        Some(Splits { axis: self.split, groups: [0..half, half..w.panes.len()] })
     }
 }
 
@@ -556,9 +397,9 @@ impl Deck {
 }
 impl<P: Id> Arrange<P> for Deck {
     /// Only the main pane and the visible stack pane are laid out, one per
-    /// side, so only the outer split resizes.
+    /// side.
     fn splits(&self, _w: &Group<P>) -> Option<Splits> {
-        Some(Splits { axis: Axis::X, main: Side::First, groups: [0..1, 1..2] })
+        Some(Splits { axis: Axis::X, groups: [0..1, 1..2] })
     }
     /// Rotates the stack so a focused hidden pane comes to slot 1, as SWM
     /// does on arrange. Rotating keeps the stack's cyclic order.
@@ -641,47 +482,18 @@ fn spatial_target<P: Id>(w: &Group<P>, index: usize, motion: Motion, rects: &[(P
         })?;
     w.panes.iter().position(|p| p == id)
 }
-/// Moves the outer split. With the main pane on the second side, growing the
-/// first part shrinks the main pane.
-fn resize_main<P: Id>(w: &mut Group<P>, delta: f32, reversed: bool) {
-    let sign = if reversed { -1.0 } else { 1.0 };
-    w.main_ratio = (w.main_ratio + sign * delta).clamp(0.1, 0.9);
-}
-/// Moves the divider between the focused pane and a neighbor in `group`: the
-/// one before it, or with `far` the one after it, or whichever it has. Keeps
-/// each pane at least 5% of the pair's combined weight.
-fn resize_within<P: Id>(w: &mut Group<P>, index: usize, group: Range<usize>, far: bool, delta: f32) {
-    if !group.contains(&index) || group.len() < 2 {
-        return;
-    }
-    let i = index - group.start;
-    let boundary = if far { i.min(group.len() - 2) } else { i.saturating_sub(1) };
-    let (a, b) = (w.panes[group.start + boundary], w.panes[group.start + boundary + 1]);
-    let before = weight(w.sizes(), a);
-    let after = weight(w.sizes(), b);
-    let total = before + after;
-    let resized = (before + delta * total).clamp(total * 0.05, total * 0.95);
-    let weights = w.weights_mut();
-    weights.insert(a, resized);
-    weights.insert(b, total - resized);
-}
-
 /// Panes arranged by a layout: which they are and in what order, the one
-/// with focus, the layout and the sizes it gives them. A workspace has one
-/// for its tiled panes, and each of its floats is one.
+/// with focus, and the layout. A workspace has one for its tiled panes,
+/// and each of its floats is one.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Group<P: Ord> {
     pub panes: Vec<P>,
     pub focused: Option<P>,
     pub layout: Mode,
-    pub main_ratio: f32,
-    /// Each layout's pane sizes within its groups, by pane; a missing pane
-    /// weighs 1.0. Kept per layout because layouts group panes differently.
-    pub pane_weights: BTreeMap<Mode, BTreeMap<P, f32>>,
 }
 impl<P: Ord> Default for Group<P> {
     fn default() -> Self {
-        Self { panes: Vec::new(), focused: None, layout: Mode::Tile, main_ratio: 0.5, pane_weights: BTreeMap::new() }
+        Self { panes: Vec::new(), focused: None, layout: Mode::Tile }
     }
 }
 impl<P: Id> Group<P> {
@@ -703,20 +515,10 @@ impl<P: Id> Group<P> {
     pub fn remove(&mut self, id: P) {
         let position = self.panes.iter().position(|p| *p == id).unwrap_or(0);
         self.panes.retain(|p| *p != id);
-        for weights in self.pane_weights.values_mut() {
-            weights.remove(&id);
-        }
         if self.focused == Some(id) {
             self.focused = self.panes.get(position.min(self.panes.len().saturating_sub(1))).copied();
         }
         self.reveal();
-    }
-    /// The current layout's pane weights, when any pane has one.
-    fn sizes(&self) -> Option<&BTreeMap<P, f32>> {
-        self.pane_weights.get(&self.layout)
-    }
-    pub fn weights_mut(&mut self) -> &mut BTreeMap<P, f32> {
-        self.pane_weights.entry(self.layout).or_default()
     }
     fn focused_index(&self) -> Option<usize> {
         self.panes.iter().position(|id| Some(*id) == self.focused)
@@ -744,44 +546,6 @@ impl<P: Id> Group<P> {
             shown.reveal();
             of(&shown)
         })
-    }
-    /// The dividers the mouse can move, in screen order.
-    pub fn dividers_in(&self, within: &Within) -> Vec<DividerAt<P>> {
-        let Some(splits) = self.splits() else {
-            return Vec::new();
-        };
-        let area = Area::new(within, self.panes.len());
-        splits.dividers(self, &area, &self.rects(within))
-    }
-    /// Moves a divider so its center is at `to` along its axis, as far as
-    /// minimum sizes allow. Does nothing if the divider no longer exists.
-    pub fn drag(&mut self, within: &Within, id: DividerId<P>, to: f32) {
-        let Some(splits) = self.splits() else {
-            return;
-        };
-        let area = Area::new(within, self.panes.len());
-        let rects = self.rects(within);
-        splits.move_divider(self, &area, &rects, id, to);
-    }
-    fn splits(&self) -> Option<Splits> {
-        if self.panes.len() < 2 {
-            return None;
-        }
-        arrange::<P>(self.layout).splits(self)
-    }
-    /// Moves a divider on the focused pane's edge one step, `forward` meaning
-    /// right or down: its left or top one, or with `far` its right or bottom
-    /// one. A pane with a divider on only one side moves that one either way.
-    /// The step is `RESIZE_STEP`, or with `nudge` the much smaller
-    /// `NUDGE_RESIZE_STEP`.
-    pub fn resize_by(&mut self, horizontal: bool, far: bool, forward: bool, nudge: bool) {
-        let Some(index) = self.focused_index().filter(|_| self.panes.len() >= 2) else {
-            return;
-        };
-        let axis = if horizontal { Axis::X } else { Axis::Y };
-        let step = if nudge { NUDGE_RESIZE_STEP } else { RESIZE_STEP };
-        let step = if forward { step } else { -step };
-        arrange::<P>(self.layout).resize(self, index, axis, far, step);
     }
     /// Moves focus, or with `moving` moves the focused pane. `rects` are this
     /// group's current rectangles. Returns whether anything changed.
@@ -849,7 +613,6 @@ impl<P: Id> Group<P> {
                 }
             }
             Act::SetMode { mode } => self.set_layout(*mode),
-            Act::SetMainRatio { ratio } => self.main_ratio = ratio.clamp(0.1, 0.9),
             Act::Navigate { motion, moving, within } => {
                 let rects = self.rects(within);
                 self.step(*motion, *moving, &rects);
@@ -857,23 +620,13 @@ impl<P: Id> Group<P> {
             Act::MoveFar { motion, within } => {
                 self.far(*motion, within);
             }
-            Act::Resize { horizontal, far, forward, nudge } => self.resize_by(*horizontal, *far, *forward, *nudge),
             Act::MoveToMain => {
                 if let Some(index) = self.focused_index() {
                     let id = self.panes.remove(index);
                     self.panes.insert(0, id);
                 }
             }
-            Act::Reset => {
-                self.main_ratio = 0.5;
-                self.pane_weights.remove(&self.layout);
-            }
-            Act::MoveDivider { divider, to, within } => self.drag(within, *divider, *to),
         }
-        // Sizes that say nothing are not kept.
-        self.pane_weights.retain(|_, weights| !weights.is_empty());
-        let mut before = before;
-        before.pane_weights.retain(|_, weights| !weights.is_empty());
         *self != before
     }
 }
@@ -886,23 +639,13 @@ pub enum Act<P> {
     /// Focus goes to `pane`, which is in the group.
     Focus { pane: P },
     SetMode { mode: Mode },
-    /// The main pane's share of the group, 0.1 to 0.9.
-    SetMainRatio { ratio: f32 },
     /// Focus goes one pane in a direction, or with `moving` the pane with
     /// focus does, in the group as it is laid out `within`.
     Navigate { motion: Motion, moving: bool, within: Within },
     /// The pane with focus goes as far in a direction as the layout allows.
     MoveFar { motion: Motion, within: Within },
-    /// A divider on an edge of the pane with focus moves one step: see
-    /// `Group::resize_by`.
-    Resize { horizontal: bool, far: bool, forward: bool, nudge: bool },
     /// The pane with focus is the first.
     MoveToMain,
-    /// The layout's sizes are as they were at first.
-    Reset,
-    /// A divider is dragged: its middle goes to `to` along its axis, in the
-    /// group as it is laid out `within`.
-    MoveDivider { divider: DividerId<P>, to: f32, within: Within },
 }
 impl<P: Copy> Act<P> {
     /// The same of panes by other names, which `name` gives. `None` when
@@ -911,31 +654,17 @@ impl<P: Copy> Act<P> {
         Some(match self {
             Self::Focus { pane } => Act::Focus { pane: name(*pane)? },
             Self::SetMode { mode } => Act::SetMode { mode: *mode },
-            Self::SetMainRatio { ratio } => Act::SetMainRatio { ratio: *ratio },
             Self::Navigate { motion, moving, within } => {
                 Act::Navigate { motion: *motion, moving: *moving, within: *within }
             }
             Self::MoveFar { motion, within } => Act::MoveFar { motion: *motion, within: *within },
-            Self::Resize { horizontal, far, forward, nudge } => {
-                Act::Resize { horizontal: *horizontal, far: *far, forward: *forward, nudge: *nudge }
-            }
             Self::MoveToMain => Act::MoveToMain,
-            Self::Reset => Act::Reset,
-            Self::MoveDivider { divider, to, within } => {
-                let divider = match divider {
-                    DividerId::Main => DividerId::Main,
-                    DividerId::Between(a, b) => DividerId::Between(name(*a)?, name(*b)?),
-                };
-                Act::MoveDivider { divider, to: *to, within: *within }
-            }
         })
     }
     /// Whether its numbers are numbers.
     pub fn sound(&self) -> bool {
         match self {
-            Self::SetMainRatio { ratio } => ratio.is_finite(),
             Self::Navigate { within, .. } | Self::MoveFar { within, .. } => within.sound(),
-            Self::MoveDivider { to, within, .. } => to.is_finite() && within.sound(),
             _ => true,
         }
     }
@@ -991,15 +720,13 @@ mod tests {
         assert!(tiled.act(&Act::MoveToMain));
         assert_eq!(tiled.panes, vec![3, 2, 1]);
         assert!(!tiled.act(&Act::MoveToMain));
-        // Sizes, by the keys and by a divider that is dragged, and back.
-        assert!(tiled.act(&Act::Resize { horizontal: true, far: false, forward: true, nudge: false }));
-        assert!((tiled.main_ratio - 0.55).abs() < 1e-6);
-        let between = tiled.dividers_in(&SCREEN).into_iter().find(|d| d.id == DividerId::Between(2, 1)).unwrap();
-        assert!(tiled.act(&Act::MoveDivider { divider: between.id, to: between.at + 100.0, within: SCREEN }));
-        assert!(tiled.pane_weights[&Mode::Tile][&2] > tiled.pane_weights[&Mode::Tile][&1]);
-        assert!(tiled.act(&Act::Reset));
-        assert_eq!((tiled.main_ratio, tiled.pane_weights.is_empty()), (0.5, true));
-        assert!(!tiled.act(&Act::Reset));
+        // A layout gives its panes fixed shares: the main pane has half,
+        // and the others share the rest equally.
+        let rects = tiled.rects(&SCREEN);
+        let width = |pane: u32| rects.iter().find(|(id, _)| *id == pane).map(|(_, rect)| rect.width()).unwrap();
+        let height = |pane: u32| rects.iter().find(|(id, _)| *id == pane).map(|(_, rect)| rect.height()).unwrap();
+        assert_eq!(width(3), width(2));
+        assert_eq!((height(2), height(3)), (height(1), height(2) * 2.0 + 4.0));
         // A layout shows the pane with focus: a deck brings it forward.
         let mut deck = group(Mode::Tile, &[1, 2, 3, 4], 4);
         assert!(deck.act(&Act::SetMode { mode: Mode::Deck }));
@@ -1007,8 +734,6 @@ mod tests {
         assert!(deck.act(&Act::Focus { pane: 3 }));
         assert_eq!(deck.panes[1], 3);
         assert!(!deck.act(&Act::Focus { pane: 9 }));
-        assert!(deck.act(&Act::SetMainRatio { ratio: 2.0 }));
-        assert_eq!(deck.main_ratio, 0.9);
     }
 
     #[test]
@@ -1016,10 +741,7 @@ mod tests {
         let acts: Vec<Act<u64>> = vec![
             Act::Focus { pane: 10 },
             Act::Navigate { motion: Motion::Up, moving: true, within: SCREEN },
-            Act::MoveDivider { divider: DividerId::Between(10, 20), to: 12.5, within: SCREEN },
-            Act::MoveDivider { divider: DividerId::Main, to: 1.0, within: SCREEN },
-            Act::Resize { horizontal: false, far: true, forward: false, nudge: true },
-            Act::Reset,
+            Act::MoveToMain,
         ];
         let name = |pane: u64| u32::try_from(pane / 10).ok().filter(|number| *number < 3);
         for act in &acts {
@@ -1031,7 +753,6 @@ mod tests {
         assert_eq!(acts[0].of(name), Some(Act::Focus { pane: 1 }));
         // A pane with no name there, and numbers that are none.
         assert_eq!(Act::Focus { pane: 90u64 }.of(name), None);
-        assert!(!Act::<u32>::SetMainRatio { ratio: f32::NAN }.sound());
         let nowhere = Within { width: f32::INFINITY, ..SCREEN };
         assert!(!Act::<u32>::MoveFar { motion: Motion::Left, within: nowhere }.sound());
     }

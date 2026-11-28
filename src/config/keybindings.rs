@@ -299,8 +299,7 @@ pub(crate) fn parse_application_keys(
     )
 }
 
-/// The `far` or `nudge` modifiers of a key table: `NONE`, or no modifier,
-/// turns it off.
+/// The `far` modifier of a key table: `NONE`, or no modifier, turns it off.
 pub(crate) fn parse_table_modifier(value: &str) -> Result<egui::Modifiers, String> {
     if value.trim().eq_ignore_ascii_case("NONE") {
         return Ok(egui::Modifiers::NONE);

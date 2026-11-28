@@ -1,6 +1,6 @@
 use super::{
-    TerminalView, floating, pane_resize,
-    resize_keys::{self, KeyOverlay},
+    TerminalView, floating,
+    move_keys::{self, KeyOverlay},
     workspace::{self, Layout, Request, Workspace},
 };
 use super::layout::Laid as _;
@@ -113,8 +113,6 @@ pub(crate) enum WorkspaceAction {
     MoveFarRight,
     MoveFarUp,
     MoveFarDown,
-    /// Centres the shown float in the workspace, keeping its size.
-    CenterFloat,
     MoveToMain,
     /// Floats the focused tiled pane, or tiles the visible float.
     FloatOrTilePane,
@@ -124,17 +122,6 @@ pub(crate) enum WorkspaceAction {
     SetDeck,
     SetGrid,
     SetHorizontalGrid,
-    ResetLayout,
-    /// Moves a divider; with a float shown, its left or top edge.
-    ResizeLeft,
-    ResizeRight,
-    ResizeUp,
-    ResizeDown,
-    /// Like `Resize*`, but with a float shown, moves its right or bottom edge.
-    ResizeFarLeft,
-    ResizeFarRight,
-    ResizeFarUp,
-    ResizeFarDown,
 }
 impl WorkspaceAction {
     /// The actions without an index argument, in command palette order.
@@ -162,7 +149,6 @@ impl WorkspaceAction {
         Self::MoveFarRight,
         Self::MoveFarUp,
         Self::MoveFarDown,
-        Self::CenterFloat,
         Self::MoveToMain,
         Self::FloatOrTilePane,
         Self::SetTile,
@@ -171,15 +157,6 @@ impl WorkspaceAction {
         Self::SetDeck,
         Self::SetGrid,
         Self::SetHorizontalGrid,
-        Self::ResetLayout,
-        Self::ResizeLeft,
-        Self::ResizeRight,
-        Self::ResizeUp,
-        Self::ResizeDown,
-        Self::ResizeFarLeft,
-        Self::ResizeFarRight,
-        Self::ResizeFarUp,
-        Self::ResizeFarDown,
     ];
     /// Parses a config name, including `SelectWorkspace:N` with N >= 1,
     /// and the old `SetHorizontalDeck` name.
@@ -227,7 +204,6 @@ impl WorkspaceAction {
             MoveFarRight => "MoveFarRight".into(),
             MoveFarUp => "MoveFarUp".into(),
             MoveFarDown => "MoveFarDown".into(),
-            CenterFloat => "CenterFloat".into(),
             MoveToMain => "MoveToMain".into(),
             FloatOrTilePane => "FloatOrTilePane".into(),
             SetTile => "SetTile".into(),
@@ -236,15 +212,6 @@ impl WorkspaceAction {
             SetDeck => "SetDeck".into(),
             SetGrid => "SetGrid".into(),
             SetHorizontalGrid => "SetHorizontalGrid".into(),
-            ResetLayout => "ResetLayout".into(),
-            ResizeLeft => "ResizeLeft".into(),
-            ResizeRight => "ResizeRight".into(),
-            ResizeUp => "ResizeUp".into(),
-            ResizeDown => "ResizeDown".into(),
-            ResizeFarLeft => "ResizeFarLeft".into(),
-            ResizeFarRight => "ResizeFarRight".into(),
-            ResizeFarUp => "ResizeFarUp".into(),
-            ResizeFarDown => "ResizeFarDown".into(),
         }
     }
     /// The name in sentence case, matching the other palette entries, e.g.
@@ -263,36 +230,17 @@ impl WorkspaceAction {
         }
         label
     }
-    /// The `Far` version of a `Resize*` or `Move*` action, which a key
-    /// table's `far` modifier runs in its place.
+    /// The `Far` version of a `Move*` action, which a key table's `far`
+    /// modifier runs in its place.
     pub(crate) fn far(self) -> Option<Self> {
         use WorkspaceAction::*;
         Some(match self {
-            ResizeLeft => ResizeFarLeft,
-            ResizeRight => ResizeFarRight,
-            ResizeUp => ResizeFarUp,
-            ResizeDown => ResizeFarDown,
             MoveLeft => MoveFarLeft,
             MoveRight => MoveFarRight,
             MoveUp => MoveFarUp,
             MoveDown => MoveFarDown,
             _ => return None,
         })
-    }
-    /// Whether this is one of the `Resize*` or `ResizeFar*` actions.
-    pub(crate) fn is_resize(self) -> bool {
-        use WorkspaceAction::*;
-        matches!(
-            self,
-            ResizeLeft
-                | ResizeRight
-                | ResizeUp
-                | ResizeDown
-                | ResizeFarLeft
-                | ResizeFarRight
-                | ResizeFarUp
-                | ResizeFarDown
-        )
     }
     /// Whether this is one of the `Move*` or `MoveFar*` actions.
     pub(crate) fn is_move(self) -> bool {
@@ -310,15 +258,13 @@ impl WorkspaceAction {
         )
     }
     /// Whether holding the key runs the action again on each auto-repeat.
-    /// Navigation and resizing repeat; creating, closing and switching do
+    /// Navigation repeats; creating, closing and switching do
     /// not. Every variant is listed so a new action must choose.
     pub(crate) fn allows_key_repeat(self) -> bool {
         use WorkspaceAction::*;
         match self {
             FocusLeft | FocusRight | FocusUp | FocusDown | MoveLeft | MoveRight | MoveUp
-            | MoveDown | MoveFarLeft | MoveFarRight | MoveFarUp | MoveFarDown | ResizeLeft
-            | ResizeRight | ResizeUp | ResizeDown | ResizeFarLeft | ResizeFarRight
-            | ResizeFarUp | ResizeFarDown => true,
+            | MoveDown | MoveFarLeft | MoveFarRight | MoveFarUp | MoveFarDown => true,
             CreateWorkspace
             | RemoveWorkspace
             | RenameWorkspace
@@ -338,9 +284,7 @@ impl WorkspaceAction {
             | SetMonocle
             | SetDeck
             | SetGrid
-            | SetHorizontalGrid
-            | ResetLayout
-            | CenterFloat => false,
+            | SetHorizontalGrid => false,
         }
     }
 }
@@ -378,7 +322,6 @@ pub(crate) fn default_bindings() -> Vec<crate::picker::config::KeyBinding> {
         ("y", SetDeck),
         ("u", SetGrid),
         ("t", SetTile),
-        ("n", ResetLayout),
         ("w", WorkspacePicker),
         ("c", CreatePane),
     ] {
@@ -391,10 +334,6 @@ pub(crate) fn default_bindings() -> Vec<crate::picker::config::KeyBinding> {
         ("l", MoveRight),
         ("w", CreateWorkspace),
         ("y", SetHorizontalGrid),
-        ("Left", ResizeLeft),
-        ("Right", ResizeRight),
-        ("Up", ResizeUp),
-        ("Down", ResizeDown),
     ] {
         add(key, true, action);
     }
@@ -404,23 +343,15 @@ pub(crate) fn default_bindings() -> Vec<crate::picker::config::KeyBinding> {
     }
     keys
 }
-/// The default `key_tables`, `resize` and `move`. Each leaves on Enter or
-/// Escape, and a config's table of the same name merges over it.
+/// The default `key_tables`: `move`, entered with Ctrl+Shift+R, which
+/// leaves on Enter or Escape. A config's table of the same name merges
+/// over it.
 ///
-/// `resize`, entered with Ctrl+Shift+R: h/j/k/l or the arrows resize like
-/// `Resize*`, which with a float shown moves its left and top edges. Its
-/// `far` modifier is Shift, which makes them `ResizeFar*`, moving the right
-/// and bottom edges. `=` resets sizes like `ResetLayout`, and `m` switches
-/// to `move`.
-///
-/// `move`, entered with `m` from `resize`: the same keys move like `Move*`,
-/// swapping the focused pane with its neighbour or moving the shown float;
-/// with Shift, `MoveFar*` moves it as far as it goes. `c` centres a float
-/// like `CenterFloat`, and `r` switches to `resize`.
-///
-/// In both, Ctrl is the `nudge` modifier, for a much smaller step, and Alt
-/// with those keys moves focus like `Focus*`, to pick another pane, or with
-/// a float shown, cycles the floats.
+/// In it h/j/k/l or the arrows move like `Move*`, swapping the focused
+/// pane with its neighbour; with Shift, its `far` modifier, `MoveFar*`
+/// moves it as far as it goes. Alt with those keys moves focus like
+/// `Focus*`, to pick another pane, or with a float shown, cycles the
+/// floats.
 pub(crate) fn default_key_tables()
 -> std::collections::BTreeMap<String, crate::picker::config::KeyTable> {
     use crate::config::keybindings::{BindingTrigger, KeyBinding, parse_key};
@@ -434,41 +365,19 @@ pub(crate) fn default_key_tables()
     };
     let none = egui::Modifiers::NONE;
     let alt = egui::Modifiers::ALT;
-    let enter = |name: &str| AppAction::EnterKeyTable(name.to_owned());
-    let mut resize = vec![
-        binding("Enter", none, AppAction::ExitKeyTable),
-        binding("=", none, AppAction::Workspace(ResetLayout)),
-        binding("m", none, enter("move")),
-    ];
-    let mut moving = vec![
-        binding("Enter", none, AppAction::ExitKeyTable),
-        binding("c", none, AppAction::Workspace(CenterFloat)),
-        binding("r", none, enter("resize")),
-    ];
-    for (keys, focus, size, step) in [
-        (["h", "Left"], FocusLeft, ResizeLeft, MoveLeft),
-        (["j", "Down"], FocusDown, ResizeDown, MoveDown),
-        (["k", "Up"], FocusUp, ResizeUp, MoveUp),
-        (["l", "Right"], FocusRight, ResizeRight, MoveRight),
+    let mut moving = vec![binding("Enter", none, AppAction::ExitKeyTable)];
+    for (keys, focus, step) in [
+        (["h", "Left"], FocusLeft, MoveLeft),
+        (["j", "Down"], FocusDown, MoveDown),
+        (["k", "Up"], FocusUp, MoveUp),
+        (["l", "Right"], FocusRight, MoveRight),
     ] {
         for key in keys {
-            resize.push(binding(key, none, AppAction::Workspace(size)));
             moving.push(binding(key, none, AppAction::Workspace(step)));
-            for table in [&mut resize, &mut moving] {
-                table.push(binding(key, alt, AppAction::Workspace(focus)));
-            }
+            moving.push(binding(key, alt, AppAction::Workspace(focus)));
         }
     }
-    let table = |keys| KeyTable {
-        keys,
-        far: Some(egui::Modifiers::SHIFT),
-        nudge: Some(egui::Modifiers::CTRL),
-    };
-    [
-        ("resize".to_owned(), table(resize)),
-        ("move".to_owned(), table(moving)),
-    ]
-    .into()
+    [("move".to_owned(), KeyTable { keys: moving, far: Some(egui::Modifiers::SHIFT) })].into()
 }
 pub(crate) fn install_lua_helpers(lua: &mlua::Lua, nterm: &mlua::Table) -> mlua::Result<()> {
     nterm.set(
@@ -979,11 +888,6 @@ impl TerminalView {
             None => &self.workspace().group,
         }
     }
-    /// Whether a float is shown that is one pane. The move and resize keys
-    /// then act on the float itself, as there is nothing in it to move.
-    pub(super) fn float_is_whole(&self) -> bool {
-        self.visible_float().is_some_and(|float| float.panes.len() <= 1)
-    }
     /// Tell the daemon that keeps the current workspace where it is shown:
     /// its tiled panes in `content` with the gaps of `style`, a float in
     /// `float`, at `scale` pixels to a point. The daemon then starts a
@@ -1395,10 +1299,6 @@ impl TerminalView {
                 if after.visible() != before.visible() {
                     changes.push(Change::ShowFloat { float: shows.flatten() });
                 }
-                if after.size() != before.size() {
-                    let size = after.size().map(|size| [size.top, size.bottom, size.left, size.right]);
-                    changes.push(Change::SetFloatSize { size });
-                }
                 for change in changes {
                     crate::session::change_layout(&owner.place, session.id.clone(), change);
                 }
@@ -1742,14 +1642,6 @@ impl TerminalView {
                 crate::session::change_layout(&workspace.place, session.id.clone(), change).ok_or(NOT_ASKED)?;
                 Ok(Value::Null)
             }
-            Request::MainRatio(id, ratio) => {
-                if !ratio.is_finite() || !(0.1..=0.9).contains(&ratio) {
-                    return Err("main ratio must be 0.1..0.9".into());
-                }
-                self.change_group_of(id, None, Act::SetMainRatio { ratio })
-                    .ok_or("workspace does not exist")?;
-                Ok(Value::Null)
-            }
         }
     }
     pub(super) fn workspace_action(
@@ -1829,39 +1721,12 @@ impl TerminalView {
                 MoveToMain => {
                     self.change_group(Act::MoveToMain);
                 }
-                ResetLayout => {
-                    self.change_group(Act::Reset);
-                    self.change_floats(|floats| floats.set_size(None));
-                }
-                ResizeLeft | ResizeRight | ResizeUp | ResizeDown | ResizeFarLeft
-                | ResizeFarRight | ResizeFarUp | ResizeFarDown => {
-                    let horizontal = matches!(
-                        action,
-                        ResizeLeft | ResizeRight | ResizeFarLeft | ResizeFarRight
-                    );
-                    let forward = matches!(
-                        action,
-                        ResizeRight | ResizeDown | ResizeFarRight | ResizeFarDown
-                    );
-                    let far = matches!(
-                        action,
-                        ResizeFarLeft | ResizeFarRight | ResizeFarUp | ResizeFarDown
-                    );
-                    // A shown float of one pane has only its own edges to
-                    // move. A key table's nudge modifier makes a small step.
-                    let nudge = std::mem::take(&mut self.nudge_step);
-                    let whole = self.float_is_whole();
-                    if !(whole && self.resize_float_with_keys(horizontal, far, forward, nudge)) {
-                        self.change_group(Act::Resize { horizontal, far, forward, nudge });
-                    }
-                }
                 SetTile => drop(self.change_group(Act::SetMode { mode: Layout::Tile })),
                 SetTileReversed => drop(self.change_group(Act::SetMode { mode: Layout::TileReversed })),
                 SetMonocle => drop(self.change_group(Act::SetMode { mode: Layout::Monocle })),
                 SetDeck => drop(self.change_group(Act::SetMode { mode: Layout::Deck })),
                 SetGrid => drop(self.change_group(Act::SetMode { mode: Layout::Grid })),
                 SetHorizontalGrid => drop(self.change_group(Act::SetMode { mode: Layout::HorizontalGrid })),
-                CenterFloat => self.center_float(),
                 FocusLeft | FocusRight | FocusUp | FocusDown | MoveLeft | MoveRight | MoveUp
                 | MoveDown | MoveFarLeft | MoveFarRight | MoveFarUp | MoveFarDown => {
                     self.navigate(action, ctx)
@@ -1895,14 +1760,8 @@ impl TerminalView {
         let bounds = ctx.content_rect();
         let style = self.picker_bindings.workspace_appearance.clone();
         // While a float is shown the keys act in it. Focus with nowhere to
-        // go in it goes to the workspace's next float, and the move keys move
-        // a float of one pane, as the resize keys resize it.
+        // go in it goes to the workspace's next float.
         if self.floats().visible().is_some() {
-            if moving && self.float_is_whole() {
-                let nudge = std::mem::take(&mut self.nudge_step);
-                self.move_float_with_keys(motion, far, nudge);
-                return;
-            }
             let rect = self.floating_rect_for(bounds);
             let within = super::layout::within(rect, &Self::float_group_style(&style));
             if moving && far {
@@ -2155,10 +2014,8 @@ impl TerminalView {
             if input.exit {
                 self.key_table = None;
             }
-            self.nudge_step = input.nudge;
             (input.action, true)
         } else {
-            self.nudge_step = false;
             let mut context = self.active_pane_ref().action_context();
             // The window's picker takes the keys a pane's would.
             context.picker |= self.window_picker.is_some();
@@ -2206,23 +2063,12 @@ impl TerminalView {
         let floating_active = self.floats().visible().is_some();
         let focused_window = ui.input(|i| i.viewport().focused.unwrap_or(false));
         let picker_active = self.window_picker.is_some();
-        // A shown float covers the tiled panes, so only its edges resize.
-        let resizable = if floating_active {
-            let rect = self.floating_rect_for(content);
-            pane_resize::Resizable::Float {
-                rect,
-                inner: floating_style.content_rect(rect),
-            }
-        } else {
-            pane_resize::Resizable::Panes
-        };
-        let resizing = self.resize_with_mouse(ui, content, &style, resizable, !picker_active);
         let rects = self.workspace().rectangles(content, &style);
         let floating_rect = self.floating_rect_for(content);
         self.say_space(content, &floating_style, floating_rect, scale);
         // The shown float's panes, which are what a press can reach then.
         let float_rects = self.float_rects(floating_rect, &floating_style);
-        if !picker_active && !resizing {
+        if !picker_active {
             if let Some(pos) = ui.input(|i| {
                 if i.pointer.any_pressed() {
                     i.pointer.interact_pos()
@@ -2236,14 +2082,9 @@ impl TerminalView {
                 }
             }
         }
-        // A float of one pane is moved and resized whole; in one of several
-        // the keys act on its panes.
-        let float_whole = self.float_is_whole();
+        // The pane with focus in the shown float.
         let float_focus = self.visible_float().and_then(|float| float.focused);
-        let float_focused_rect = float_rects
-            .iter()
-            .find(|(id, _)| float_focus == Some(*id))
-            .copied();
+        let float_focused_rect = float_rects.iter().find(|(id, _)| float_focus == Some(*id)).copied();
         let focus = self.focused_id();
         // Activate the destination first: deactivating the old pane first can
         // briefly blur the shared native app and wake every terminal renderer.
@@ -2259,43 +2100,12 @@ impl TerminalView {
                 p.set_active(&ctx, false, focused_window);
             }
         }
-        // A key table that resizes or moves marks what its keys act on: the
-        // shown float, drawn with it, or else the focused pane. For resizing,
-        // the edges its keys move, the table's `far` modifier picking between
-        // two on the same axis; for moving, the sides it can move toward.
-        let modifiers = self
-            .key_table
-            .as_deref()
-            .map(|name| self.picker_bindings.key_table_modifiers(name))
-            .unwrap_or_default();
-        let held = ui.input(|i| i.modifiers);
-        let far = modifiers
-            .far
-            .is_some_and(|far| crate::config::keybindings::holds(held, far));
+        // A key table that moves marks what its keys act on, the focused
+        // pane of the shown float or of the tiled panes, with the sides it
+        // can move toward.
         let focused_rect = rects.iter().find(|(id, _)| focus == Some(*id));
-        let overlay = if self.key_table_resizes() {
-            let edges = if float_whole {
-                resize_keys::float_resize_edges(far)
-            } else if floating_active {
-                match float_focused_rect {
-                    Some((id, r)) => {
-                        let style = Self::float_group_style(&floating_style);
-                        let dividers = self.active_group().dividers(floating_rect, &style);
-                        resize_keys::tile_resize_edges(r, id, &dividers, far)
-                    }
-                    None => Vec::new(),
-                }
-            } else if let Some((id, r)) = focused_rect {
-                let dividers = self.workspace().dividers(content, &style);
-                resize_keys::tile_resize_edges(*r, *id, &dividers, far)
-            } else {
-                Vec::new()
-            };
-            KeyOverlay::Resize { edges, far }
-        } else if self.key_table_moves() {
-            let sides = if float_whole {
-                resize_keys::float_sides(floating_rect, content)
-            } else if floating_active {
+        let overlay = if self.key_table_moves() {
+            let sides = if floating_active {
                 self.active_group().move_sides(floating_rect, &Self::float_group_style(&floating_style))
             } else {
                 self.workspace().move_sides(content, &style)
@@ -2304,7 +2114,7 @@ impl TerminalView {
         } else {
             KeyOverlay::None
         };
-        // The resize and move overlay replaces the focus highlight, which is the same colour
+        // The move overlay replaces the focus highlight, which is the same colour
         // in some themes and would compete with them.
         let overlaid = !overlay.is_none();
         for (id, r) in &rects {
@@ -2339,12 +2149,11 @@ impl TerminalView {
         {
             // Everything else recedes behind the pane the keys act on.
             let others = rects.iter().filter(|(i, _)| i != id).map(|(_, r)| *r);
-            resize_keys::dim_others(ui.painter(), others, style.corner_radius);
+            move_keys::dim_others(ui.painter(), others, style.corner_radius);
             overlay.paint(ui.painter(), *r, style.corner_radius, style.border_width);
         }
         let key_hints = self.key_table.as_deref().map_or_else(Vec::new, |name| {
-            let table = self.picker_bindings.key_table_keys(name);
-            resize_keys::hints(&table, modifiers, overlay.edges(), far, float_whole)
+            move_keys::hints(&self.picker_bindings.key_table_keys(name))
         });
         // Layouts that hide panes show where the focused one sits among them.
         let w = self.workspace();

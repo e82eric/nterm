@@ -1,31 +1,15 @@
 //! A window's side of how panes are arranged. What each layout decides,
-//! where panes go, what resizing does and how focus moves, is
+//! where panes go and how focus moves, is
 //! `nterm_session::arrange`, which the session daemon decides with too.
 //! Here is what a window adds: its own rectangles and its gaps.
 use super::workspace::{Appearance, Group};
 use egui::Rect;
 use nterm_session::arrange;
-pub(super) use nterm_session::arrange::{Axis, Motion, Within};
+pub(super) use nterm_session::arrange::{Motion, Within};
 #[cfg(test)]
 pub(super) use nterm_session::arrange::Deck;
 #[cfg(test)]
 use super::workspace::Layout;
-
-/// A movable divider, by the panes it separates.
-pub(super) type DividerId = arrange::DividerId<u64>;
-/// Where a divider is on screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct DividerAt {
-    pub(super) id: DividerId,
-    /// The direction it moves: `X` for a vertical line.
-    pub(super) axis: Axis,
-    /// Its position along `axis`, in the middle of the gap.
-    pub(super) at: f32,
-    /// The gap it sits in.
-    pub(super) gap: f32,
-    /// The rectangle it runs across, end to end.
-    pub(super) span: Rect,
-}
 
 /// Where a group is laid out: in `bounds`, with the gaps of `style`.
 pub(super) fn within(bounds: Rect, style: &Appearance) -> Within {
@@ -52,34 +36,20 @@ fn told(rects: &[(u64, Rect)]) -> Vec<(u64, arrange::Rect)> {
 pub(super) trait Laid {
     /// Where each visible pane goes. A single pane fills the area.
     fn rectangles(&self, bounds: Rect, style: &Appearance) -> Vec<(u64, Rect)>;
-    /// The dividers the mouse can move, in screen order.
-    fn dividers(&self, bounds: Rect, style: &Appearance) -> Vec<DividerAt>;
     /// Which ways the move keys can move the focused pane: left, right, up
     /// and down.
     fn move_sides(&self, bounds: Rect, style: &Appearance) -> [bool; 4];
     #[cfg(test)]
-    fn move_divider(&mut self, bounds: Rect, style: &Appearance, id: DividerId, to: f32);
-    #[cfg(test)]
     fn navigate(&mut self, motion: Motion, moving: bool, rects: &[(u64, Rect)]) -> bool;
     #[cfg(test)]
     fn move_far(&mut self, motion: Motion, bounds: Rect, style: &Appearance) -> bool;
-    #[cfg(test)]
-    fn weights(&self) -> std::collections::BTreeMap<u64, f32>;
 }
 impl Laid for Group {
     fn rectangles(&self, bounds: Rect, style: &Appearance) -> Vec<(u64, Rect)> {
         self.rects(&within(bounds, style)).into_iter().map(|(id, rect)| (id, seen(rect))).collect()
     }
-    fn dividers(&self, bounds: Rect, style: &Appearance) -> Vec<DividerAt> {
-        let seen = |d: arrange::DividerAt<u64>| DividerAt { id: d.id, axis: d.axis, at: d.at, gap: d.gap, span: seen(d.span) };
-        self.dividers_in(&within(bounds, style)).into_iter().map(seen).collect()
-    }
     fn move_sides(&self, bounds: Rect, style: &Appearance) -> [bool; 4] {
         self.sides(&self.rects(&within(bounds, style)))
-    }
-    #[cfg(test)]
-    fn move_divider(&mut self, bounds: Rect, style: &Appearance, id: DividerId, to: f32) {
-        self.drag(&within(bounds, style), id, to);
     }
     #[cfg(test)]
     fn navigate(&mut self, motion: Motion, moving: bool, rects: &[(u64, Rect)]) -> bool {
@@ -88,10 +58,6 @@ impl Laid for Group {
     #[cfg(test)]
     fn move_far(&mut self, motion: Motion, bounds: Rect, style: &Appearance) -> bool {
         self.far(motion, &within(bounds, style))
-    }
-    #[cfg(test)]
-    fn weights(&self) -> std::collections::BTreeMap<u64, f32> {
-        self.pane_weights.get(&self.layout).cloned().unwrap_or_default()
     }
 }
 

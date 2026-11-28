@@ -16,7 +16,7 @@ use super::{
 use crate::{actions::AppAction, graphics as glow};
 use nterm_session::layout::{Float, VERSION, Workspace as Saved};
 use nterm_session::protocol::{PaneInfo, SessionInfo};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 /// A new session's name in the daemon. It only has to differ from the
 /// others there.
@@ -184,8 +184,6 @@ pub(super) struct Waiting {
     /// The float that was showing: how its panes are laid out, their ids
     /// the daemon's pane numbers too.
     pub(super) float: Option<workspace::Group>,
-    /// Where its floats are shown, if they were moved or resized.
-    pub(super) float_size: Option<crate::config::FloatingPadding>,
 }
 
 /// How a saved workspace's frames and gaps are drawn, if it says and what
@@ -195,36 +193,15 @@ fn appearance(saved: &Saved) -> Option<Appearance> {
     read.filter(|appearance| appearance.validate().is_ok())
 }
 
-/// Where a saved workspace shows its floats, if that is a size at all.
-fn float_size(saved: &Saved) -> Option<crate::config::FloatingPadding> {
-    let [top, bottom, left, right] = saved.float_size?;
-    let size = crate::config::FloatingPadding { top, bottom, left, right };
-    [top, bottom, left, right].iter().all(|side| side.is_finite()).then_some(size)
-}
-
 /// A session waiting in the daemon, as the daemon last described it. `None`
 /// when it is not waiting.
 pub(super) fn waiting_workspace(held: &crate::session::Held) -> Option<Waiting> {
     let listing = crate::session::sessions(&held.place)?;
     let saved = listing.sessions.iter().find(|session| session.id == held.id).and_then(arrangement)?;
     // A group as saved, its pane ids the daemon's pane numbers.
-    let group = |layout: Layout,
-                 ratio: Option<f32>,
-                 inside: &[u32],
-                 focused: Option<u32>,
-                 weights: &BTreeMap<Layout, BTreeMap<u32, f32>>| {
+    let group = |layout: Layout, inside: &[u32], focused: Option<u32>| {
         let mut group = workspace::Group { layout, ..Default::default() };
-        if let Some(ratio) = ratio.filter(|ratio| ratio.is_finite()) {
-            group.main_ratio = ratio.clamp(0.1, 0.9);
-        }
         group.panes = inside.iter().map(|pane| u64::from(*pane)).collect();
-        group.pane_weights = weights
-            .iter()
-            .map(|(layout, weights)| {
-                let weights = weights.iter().map(|(pane, weight)| (u64::from(*pane), *weight));
-                (*layout, weights.collect())
-            })
-            .collect();
         let focused = focused.filter(|pane| inside.contains(pane)).or(inside.first().copied());
         if let Some(pane) = focused {
             group.focus(u64::from(pane));
@@ -232,18 +209,15 @@ pub(super) fn waiting_workspace(held: &crate::session::Held) -> Option<Waiting> 
         group
     };
     let mut shown = workspace::Workspace::new(0, 0);
-    shown.group = group(saved.layout, saved.main_ratio, &saved.panes, saved.focused, &saved.weights);
+    shown.group = group(saved.layout, &saved.panes, saved.focused);
     shown.appearance = appearance(&saved);
     let float = saved
         .visible_float
         .and_then(|pane| saved.floats.iter().find(|float| float.pane == pane));
     let inside = float.map(Float::all).unwrap_or_default();
-    let float = float.map(|float| {
-        let layout = float.layout.unwrap_or_default();
-        group(layout, float.main_ratio, &inside, Some(float.pane), &float.weights)
-    });
+    let float = float.map(|float| group(float.layout.unwrap_or_default(), &inside, Some(float.pane)));
     let shells = saved.panes.iter().chain(&inside).filter_map(|pane| listing.adopt(*pane)).collect();
-    Some(Waiting { workspace: shown, shells, float, float_size: float_size(&saved) })
+    Some(Waiting { workspace: shown, shells, float })
 }
 
 /// What this window asked a daemon to make a workspace for: sent with
@@ -518,12 +492,6 @@ impl TerminalView {
         heard.extend(self.workspaces[at].session.iter().flat_map(|session| session.members.iter().copied()));
         let numbered: Vec<u64> = heard.iter().filter_map(|number| shown.get(number).copied()).collect();
         let here = |numbers: &[u32]| -> Vec<u64> { numbers.iter().filter_map(|number| shown.get(number).copied()).collect() };
-        let sizes = |weights: &nterm_session::layout::Weights| -> BTreeMap<Layout, BTreeMap<u64, f32>> {
-            let of = |panes: &BTreeMap<u32, f32>| {
-                panes.iter().filter_map(|(pane, weight)| Some((*shown.get(pane)?, *weight))).collect()
-            };
-            weights.iter().map(|(mode, panes)| (*mode, of(panes))).collect()
-        };
         // What a group keeps that the daemon has not heard of.
         let unheard = |group: &workspace::Group| -> Vec<u64> {
             group.panes.iter().copied().filter(|id| !numbered.contains(id)).collect()
@@ -559,10 +527,6 @@ impl TerminalView {
             if let Some(mode) = float.layout {
                 group.layout = mode;
             }
-            if let Some(ratio) = float.main_ratio.filter(|ratio| ratio.is_finite()) {
-                group.main_ratio = ratio.clamp(0.1, 0.9);
-            }
-            group.pane_weights = sizes(&float.weights);
             group.focused = shown.get(&float.pane).copied().or(Some(first));
             kept.push((float.pane, id));
         }
@@ -583,14 +547,10 @@ impl TerminalView {
         group.panes = here(&layout.panes);
         group.panes.extend(rest);
         group.layout = layout.layout;
-        if let Some(ratio) = layout.main_ratio.filter(|ratio| ratio.is_finite()) {
-            group.main_ratio = ratio.clamp(0.1, 0.9);
-        }
-        group.pane_weights = sizes(&layout.weights);
         let focused = layout.focused.and_then(|pane| shown.get(&pane)).copied();
         group.focused = focused.filter(|id| group.panes.contains(id)).or(group.panes.first().copied());
 
-        // Which float shows, and where floats are shown.
+        // Which float shows.
         let floats = &mut self.workspaces[at].floats;
         let visible = layout.visible_float.and_then(|pane| kept.iter().find(|(known, _)| *known == pane));
         match visible {
@@ -598,7 +558,6 @@ impl TerminalView {
             Some(_) => {}
             None => floats.hide(),
         }
-        floats.set_size(float_size(layout));
 
         // What it is called, and how it is drawn.
         let workspace = &mut self.workspaces[at];
@@ -926,15 +885,5 @@ mod tests {
         let saved = taken(&saved, &[2, 3]);
         assert_eq!(saved.panes, [2, 3]);
         assert!(saved.floats.is_empty());
-    }
-
-    #[test]
-    fn where_floats_are_shown_is_kept_unless_it_is_no_size() {
-        let kept = Saved { float_size: Some([0.1, 0.2, 0.3, 0.4]), ..Saved::default() };
-        let size = float_size(&kept).unwrap();
-        assert_eq!([size.top, size.bottom, size.left, size.right], [0.1, 0.2, 0.3, 0.4]);
-        let bad = Saved { float_size: Some([0.1, f32::NAN, 0.3, 0.4]), ..Saved::default() };
-        assert!(float_size(&bad).is_none());
-        assert!(float_size(&Saved::default()).is_none());
     }
 }

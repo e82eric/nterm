@@ -291,7 +291,6 @@ mod tests {
                 assert(#app:get_workspaces()==1)
                 app:select_workspace(w.id)
                 app:set_workspace_layout(w.id,'grid')
-                app:set_main_ratio(w.id,0.6)
                 app:set_workspace_style(w.id,{inner_gap=12})
                 local pane=app:create_pane {workspace=w.id,command='cmd.exe',cwd='C:/src'}
                 assert(pane.id==9)
@@ -336,14 +335,14 @@ mod tests {
                 || callback.call_action(String::new()),
             )
             .unwrap();
-        assert_eq!(calls.len(), 15);
+        assert_eq!(calls.len(), 14);
         use crate::terminal::workspace::Direction;
         assert!(matches!(
-            calls[10],
+            calls[9],
             Request::FocusDirection(Direction::Down)
         ));
         assert!(matches!(
-            calls[11],
+            calls[10],
             Request::MovePaneDirection(Direction::Left)
         ));
         let result = callback
@@ -909,7 +908,6 @@ impl UserData for App {
             ("remove_workspace", "Remove"),
             ("set_workspace_layout", "SetLayout"),
             ("set_workspace_style", "SetAppearance"),
-            ("set_main_ratio", "MainRatio"),
             ("create_pane", "CreatePane"),
             ("close_pane", "ClosePane"),
             ("focus_pane", "FocusPane"),
@@ -927,7 +925,7 @@ impl UserData for App {
                 let mut args: Vec<_> = args.into_iter().collect();
                 if matches!(
                     op,
-                    "SetLayout" | "SetAppearance" | "MainRatio"
+                    "SetLayout" | "SetAppearance"
                 ) {
                     request.set("args", lua.create_sequence_from(args)?)?;
                 } else if matches!(op, "Create" | "Ensure" | "CreatePane") {

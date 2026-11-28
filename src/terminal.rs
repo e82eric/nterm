@@ -12,8 +12,7 @@ mod later;
 mod pane;
 pub(crate) use pane::close_from_session as close_pane_from_session;
 pub(crate) use pane::wake_from_session as wake_pane_from_session;
-mod pane_resize;
-mod resize_keys;
+mod move_keys;
 mod restore;
 pub(crate) mod workspace;
 pub(crate) mod workspace_ui;
@@ -73,12 +72,8 @@ pub(crate) struct TerminalView {
     peek: Option<miniature::Peek>,
     /// Where the selection is among the waiting sessions, and since when.
     peek_rest: miniature::Rest,
-    pane_drag: Option<pane_resize::Drag>,
     /// The `key_tables` entry whose keys are active, if any.
     key_table: Option<String>,
-    /// The resize or move key pressed this frame was held with the key
-    /// table's `nudge` modifier, for a small step.
-    nudge_step: bool,
     /// Why the window has no terminal, while it has none and is to stay.
     empty: Option<empty::Empty>,
     /// The picker of workspaces and sessions, while it is open. It is the
@@ -275,9 +270,7 @@ impl TerminalView {
 
             peek: None,
             peek_rest: Default::default(),
-            pane_drag: None,
             key_table: None,
-            nudge_step: false,
             empty: None,
             window_picker: None,
             window_picker_rows: String::new(),
@@ -707,11 +700,10 @@ impl TerminalView {
         ctx.request_repaint();
     }
 
-    /// Where the current workspace's floating pane goes: the size the mouse
-    /// gave it, or else the configured padding or default size.
+    /// Where the current workspace's floating pane goes: the configured
+    /// padding, or else the default size.
     fn floating_rect_for(&self, content: egui::Rect) -> egui::Rect {
-        let w = self.workspace();
-        Self::floating_rect(content, w.floats.size().or(self.floating_padding))
+        Self::floating_rect(content, self.floating_padding)
     }
 
     fn floating_rect(
@@ -795,7 +787,7 @@ impl TerminalView {
         content: egui::Rect,
         rect: egui::Rect,
         style: &workspace::Appearance,
-        overlay: &resize_keys::KeyOverlay,
+        overlay: &move_keys::KeyOverlay,
         panes: &[(u64, egui::Rect)],
         focus: Option<u64>,
     ) {
@@ -820,11 +812,11 @@ impl TerminalView {
                 floating_ui.set_min_size(content.size());
                 let painter = floating_ui.painter();
                 let palette = crate::colors::palette();
-                // Resize and move modes darken what is behind the float further.
+                // Move mode darkens what is behind the float further.
                 let dim = if overlay.is_none() {
                     90.0 / 255.0
                 } else {
-                    resize_keys::DIM
+                    move_keys::DIM
                 };
                 painter.rect_filled(content, 0.0, palette.background.gamma_multiply(dim));
                 // The overlay replaces the focus highlight while shown. With
@@ -902,7 +894,7 @@ impl TerminalView {
         &mut self,
         ui: &mut egui::Ui,
         rect: egui::Rect,
-        hints: &[resize_keys::KeyHint],
+        hints: &[move_keys::KeyHint],
     ) {
         // Paint the background before the clickable status indicator.
         ui.painter()
@@ -1155,7 +1147,7 @@ impl TerminalView {
             }
         }
         if table.is_some() {
-            resize_keys::paint_hints(&painter, hints, label_rect, hints_right, scale);
+            move_keys::paint_hints(&painter, hints, label_rect, hints_right, scale);
         }
         if searching {
             let search_rect = egui::Rect::from_min_max(
