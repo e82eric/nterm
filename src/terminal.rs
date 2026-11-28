@@ -319,25 +319,18 @@ impl TerminalView {
         }
     }
 
-    /// Creates a tiled or floating pane's terminal in the window's app, with
-    /// the configured pipe policy applied.
+    /// Creates a tiled or floating pane's terminal in the window's app,
+    /// for a shell the daemon of `place` runs, with the configured pipe
+    /// policy applied.
     fn create_pane(
         &self,
         gl: &glow::Context,
-        options: &pane::SpawnOptions,
+        start: &crate::session::Start,
+        place: &crate::session::Place,
     ) -> Result<TerminalPane, String> {
-        // One that names no place is the current workspace's.
-        let mut options = options.clone();
-        options.place.get_or_insert_with(|| self.current_place());
-        let pane = TerminalPane::create(
-            &self.app,
-            &self.context,
-            gl,
-            self.proxy.clone(),
-            self.window,
-            &options,
-        )
-        .map_err(|e| e.to_string())?;
+        let pane =
+            TerminalPane::create(&self.app, &self.context, gl, self.proxy.clone(), self.window, start, place)
+                .map_err(|e| e.to_string())?;
         #[cfg(any(windows, unix))]
         pane.set_pipe_policy(&self.picker_bindings.pipe_policy);
         Ok(pane)

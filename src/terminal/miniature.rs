@@ -327,17 +327,8 @@ impl TerminalView {
         for shell in waiting.shells {
             let number = shell.info.pane;
             let grid = [shell.info.size.cols, shell.info.size.rows];
-            let options = super::pane::SpawnOptions {
-                start: crate::session::Start::Look(Box::new(shell)),
-                place: Some(held.place.clone()),
-                ..Default::default()
-            };
-            let Ok(pane) = self.create_pane(gl, &options) else { continue };
-            if !pane.looks() {
-                // Shells are not kept in a daemon, and it has one of its own.
-                self.closed_panes.push(pane);
-                continue;
-            }
+            let look = crate::session::Start::Look(Box::new(shell));
+            let Ok(pane) = self.create_pane(gl, &look, &held.place) else { continue };
             peek.panes.push(Looking { number, grid, pixels: None, pane });
         }
         peek

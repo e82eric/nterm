@@ -334,12 +334,8 @@ impl TerminalView {
             self.window_error(format!("Shell {number} is no longer waiting."));
             return None;
         };
-        let options = super::pane::SpawnOptions {
-            start: crate::session::Start::Adopt(Box::new(adopt)),
-            place: Some(listing.place.clone()),
-            ..Default::default()
-        };
-        let pane = self.create_pane(gl, &options);
+        let take = crate::session::Start::Adopt(Box::new(adopt));
+        let pane = self.create_pane(gl, &take, &listing.place);
         match pane {
             Ok(pane) => Some(pane),
             Err(error) => {
@@ -501,14 +497,7 @@ impl TerminalView {
         if let Some(info) = added.filter(new) {
             let added = info.pane;
             let made = match crate::session::added(&place, info) {
-                Some(adopt) => {
-                    let options = super::pane::SpawnOptions {
-                        start: crate::session::Start::Added(Box::new(adopt)),
-                        place: Some(place.clone()),
-                        ..Default::default()
-                    };
-                    self.create_pane(gl, &options).map_err(|error| error.to_string())
-                }
+                Some(adopt) => self.create_pane(gl, &crate::session::Start::Added(Box::new(adopt)), &place),
                 None => Err("the session daemon cannot be reached".to_string()),
             };
             match made {

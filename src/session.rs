@@ -349,15 +349,13 @@ unsafe extern "C" {
     fn nterm_pwd(userdata: *mut c_void, pwd: *const std::ffi::c_char);
 }
 
-/// What a pane being made does for a shell.
-#[derive(Clone, Debug, Default)]
+/// The shell a pane being made shows. A pane starts none: its daemon
+/// starts a shell as it adds the pane to a workspace, and a pane is made
+/// here for one that runs.
+#[derive(Clone, Debug)]
 pub(crate) enum Start {
-    /// Start one.
-    #[default]
-    Shell,
-    /// Take the one the daemon has added and started with no pane here
-    /// made for it: see `Control::LayoutChanged`. It is this pane's as one
-    /// it asked for is.
+    /// Take the one the daemon has added and started: see
+    /// `Control::LayoutChanged`.
     Added(Box<Adopt>),
     /// Take this one, which the daemon is running with nothing showing it.
     Adopt(Box<Adopt>),
@@ -2006,9 +2004,6 @@ pub(crate) fn spawn_request(
 
 /// What a link does once its surface has a size.
 enum Want {
-    /// Have the daemon start a shell: the window asks, with what `asks`
-    /// gives, and `running` says the shell runs.
-    Spawn(Option<SpawnSpec>),
     /// Take a shell the daemon is running.
     Adopt(PaneInfo),
     /// Only look at a shell the daemon is running.
@@ -2080,11 +2075,6 @@ pub(crate) struct Link {
     /// while the surface is fed, so it cannot be destroyed underneath.
     host: Mutex<usize>,
     state: Mutex<State>,
-    /// On a remote, the folder there a shell it starts starts in, as that
-    /// remote's daemon listed it.
-    there: Option<String>,
-    /// The daemon's pane in whose folder a shell it starts starts.
-    beside: Option<PaneId>,
 }
 
 impl Link {
@@ -2100,58 +2090,23 @@ impl Link {
         }
     }
 
-    /// A link for a pane whose shell is to run in the daemon. The pane's
-    /// surface is then created with the link's `backend`, which makes it a
-    /// mirror of the daemon's pane. `wake` is the pane's `WakeState`.
-    ///
-    /// `Ok(None)` when shells are not kept in a daemon: the surface runs
-    /// its own. `Err` when they are and the daemon cannot be reached, or
-    /// when the shell to be taken cannot be. A shell of the surface's own
-    /// in its place would not outlive the window, and nothing would say so.
-    ///
-    /// `place` is where the shell is to run. `command` and `cwd` are what
-    /// the pane was made with, and on a remote `there` is the folder there
-    /// it starts in: see `SpawnSpec`. `beside` is the daemon's pane whose
-    /// folder a shell it starts starts in, if it knows one.
-    pub(crate) fn prepare(
-        wake: *mut c_void,
-        start: &Start,
-        place: &Place,
-        command: Option<String>,
-        cwd: Option<String>,
-        there: Option<String>,
-        beside: Option<PaneId>,
-    ) -> Result<Arc<Link>, String> {
-        let daemon = daemon(place);
-
-        let want = match (start, &daemon) {
-            // With no daemon there is no link, and nothing is used up.
-            (Start::Shell, None) => Want::Spawn(None),
-            (Start::Shell, Some(daemon)) => {
-                let commands = COMMANDS.lock().unwrap();
-                let (spec, _) = spawn_spec(daemon.remote.clone(), command, cwd, there.clone(), &commands);
-                Want::Spawn(Some(spec))
-            }
-            (Start::Added(_) | Start::Adopt(_) | Start::Look(_), None) => {
-                return Err("the session daemon cannot be reached".into());
-            }
-            (Start::Added(adopt) | Start::Adopt(adopt), Some(daemon)) => {
-                if adopt.daemon != daemon.number {
-                    let pane = adopt.info.pane;
-                    return Err(format!("shell {pane} was in a daemon that has gone"));
-                }
-                Want::Adopt(adopt.info.clone())
-            }
-            (Start::Look(look), Some(daemon)) => {
-                if look.daemon != daemon.number {
-                    let pane = look.info.pane;
-                    return Err(format!("shell {pane} was in a daemon that has gone"));
-                }
-                Want::Look(look.info.clone())
-            }
-        };
-        let Some(daemon) = daemon else {
+    /// A link for a pane that shows a shell its daemon runs, at `place`.
+    /// The pane's surface is then created with the link's `backend`,
+    /// which makes it a mirror of the daemon's pane. `wake` is the pane's
+    /// `WakeState`. `Err` when the daemon cannot be reached, or is not
+    /// the one the shell was listed by.
+    pub(crate) fn prepare(wake: *mut c_void, start: &Start, place: &Place) -> Result<Arc<Link>, String> {
+        let Some(daemon) = daemon(place) else {
             return Err("the session daemon cannot be reached".into());
+        };
+        let (Start::Added(shell) | Start::Adopt(shell) | Start::Look(shell)) = start;
+        if shell.daemon != daemon.number {
+            let pane = shell.info.pane;
+            return Err(format!("shell {pane} was in a daemon that has gone"));
+        }
+        let want = match start {
+            Start::Added(_) | Start::Adopt(_) => Want::Adopt(shell.info.clone()),
+            Start::Look(_) => Want::Look(shell.info.clone()),
         };
         let link = Arc::new(Link {
             daemon,
@@ -2167,8 +2122,6 @@ impl Link {
                 size: None,
                 queued_input: Vec::new(),
             }),
-            there,
-            beside,
         });
         Ok(link)
     }
@@ -2190,28 +2143,6 @@ impl Link {
         }
     }
 
-    /// What this link is to have the daemon start, and the daemon's pane
-    /// it starts beside, while it has asked for nothing yet.
-    pub(crate) fn asks(&self) -> Option<(SpawnSpec, Option<PaneId>)> {
-        match &self.state.lock().unwrap().phase {
-            Phase::Sizing { want: Want::Spawn(Some(spec)), .. } => Some((spec.clone(), self.beside)),
-            _ => None,
-        }
-    }
-
-    /// The daemon has added a pane for what this link `asks`, and started
-    /// its shell: `info` is that pane, and the link takes the shell as it
-    /// takes any that runs. False when the link had gone on without it.
-    pub(crate) fn running(&self, info: PaneInfo) -> bool {
-        match &mut self.state.lock().unwrap().phase {
-            Phase::Sizing { want, .. } if matches!(&*want, Want::Spawn(_)) => {
-                *want = Want::Adopt(info);
-                true
-            }
-            _ => false,
-        }
-    }
-
     /// The surface exists.
     pub(crate) fn attach(&self, host: *mut Host) {
         *self.host.lock().unwrap() = host as usize;
@@ -2219,9 +2150,8 @@ impl Link {
 
     /// Called at every layout while `Sizing`. Once the grid has been the
     /// same for two layouts in a row, the daemon is asked to attach this
-    /// link to its shell at that size. A link whose shell the daemon has
-    /// yet to start waits to hear of it: see `running`. Returns true while
-    /// the size has not settled.
+    /// link to its shell at that size. Returns true while the size has
+    /// not settled.
     pub(crate) fn layout(self: &Arc<Self>, surface: SurfaceSize) -> bool {
         let mut state = self.state.lock().unwrap();
         let Phase::Sizing { want, grid } = &mut state.phase else {
@@ -2253,8 +2183,6 @@ impl Link {
             cell_width: surface.cell_width_px,
             cell_height: surface.cell_height_px,
         };
-        // The daemon starts the shell as it adds the pane to its
-        // workspace, which the window asks of it: see `asks`.
         let Want::Adopt(info) = want else { return false };
         let info = info.clone();
         state.size = Some(size);
@@ -2331,11 +2259,6 @@ impl Link {
             }
         }
         self.close_pane();
-    }
-
-    /// Whether this link only looks at a pane of the daemon.
-    pub(crate) fn looks(&self) -> bool {
-        self.looks
     }
 
     /// Ask for the screen of the pane looked at again. Does nothing before
@@ -2888,7 +2811,7 @@ mod tests {
         assert!(listed.adopt(pane + 1).is_none());
         // A link that is to take it knows its number, on this connection.
         let take = Start::Adopt(Box::new(listed.adopt(pane).unwrap()));
-        let link = Link::prepare(std::ptr::null_mut(), &take, here, None, None, None, None).unwrap();
+        let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
         assert_eq!((link.pane_id(), link.lost()), (Some(pane), false));
 
         // What is queued is written in order: the session is the shell's.
@@ -2940,7 +2863,7 @@ mod tests {
         assert!(link.lost());
         // Nor is the shell there for another to take as the old listing has it.
         let stale = Start::Adopt(Box::new(listed.adopt(pane).unwrap()));
-        assert!(Link::prepare(std::ptr::null_mut(), &stale, here, None, None, None, None).is_err());
+        assert!(Link::prepare(std::ptr::null_mut(), &stale, here).is_err());
 
         // Leaving waits for the queue to be written.
         daemon().unwrap().control(Control::Shutdown);

@@ -211,14 +211,12 @@ extern "C" fn nterm_write_clipboard(userdata: *mut c_void, bytes: *const u8, len
     });
 }
 
-/// How to start a pane's shell. Omitted fields use the terminal defaults.
+/// What a daemon is asked to start a shell with. Omitted fields use the
+/// terminal defaults.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SpawnOptions {
     pub command: Option<String>,
     pub cwd: Option<String>,
-    /// Whether the pane starts a shell or takes one the session daemon is
-    /// running.
-    pub start: crate::session::Start,
     /// Where the shell runs. `None` is the current workspace's place, which
     /// the window fills in.
     pub place: Option<crate::session::Place>,
@@ -532,11 +530,6 @@ impl TerminalPane {
             .then(|| (crate::painter::miniature(Arc::clone(&self.painter), size), size))
     }
 
-    /// Whether this pane only looks at a pane of the session daemon.
-    pub(super) fn looks(&self) -> bool {
-        self.session.looks()
-    }
-
     /// Ask the daemon for the screen of the pane looked at again.
     pub(super) fn look_again(&self) {
         self.session.look_again();
@@ -569,21 +562,6 @@ impl TerminalPane {
     /// place's next connection knows this pane by.
     pub(super) fn session_pane(&self) -> Option<u32> {
         self.session.pane_id().filter(|_| !self.session.lost())
-    }
-
-    /// The command and folder this pane's shell is to start with, and the
-    /// daemon's pane it starts beside: see `Link::asks`.
-    pub(super) fn asks(&self) -> Option<(String, Option<String>, Option<u32>)> {
-        self.session.asks().map(|(spec, beside)| (spec.command, spec.cwd, beside))
-    }
-
-    /// The daemon has made pane `pane` for this one: see `Link::placed`.
-
-
-    /// The daemon has started the pane it made for this one: see
-    /// `Link::running`.
-    pub(super) fn running(&self, info: nterm_session::protocol::PaneInfo) -> bool {
-        self.session.running(info)
     }
 
     /// The window is closing around this pane: leave its shell running in
@@ -823,7 +801,8 @@ pub(crate) fn wake_from_session(wake: *mut c_void) {
 }
 
 impl TerminalPane {
-    /// Creates a terminal of `app` in `window`. The window decides whether
+    /// Creates a terminal of `app` in `window`, for the shell `start`
+    /// says, which the daemon of `place` runs. The window decides whether
     /// it is tiled or floating.
     ///
     /// The link is made first, because the surface
@@ -835,7 +814,8 @@ impl TerminalPane {
         gl: &glow::Context,
         proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
         window: crate::graphics::PaneWindow,
-        options: &SpawnOptions,
+        start: &crate::session::Start,
+        place: &crate::session::Place,
     ) -> Result<Self, crate::native_error::FatalError> {
         use crate::native_error::FatalError;
         let mut wake = Box::new(WakeState {
@@ -846,24 +826,14 @@ impl TerminalPane {
             frame_ready_pending: AtomicBool::new(false),
             close: AtomicBool::new(false),
             title: std::sync::Mutex::new(String::new()),
-            // Until the shell reports its own, it is where it was started: a
-            // pane made beside this one before then starts there too.
-            pwd: std::sync::Mutex::new(options.cwd.clone()),
+            // Not known until the shell reports it.
+            pwd: std::sync::Mutex::new(None),
             runtime_issues: std::sync::Mutex::new(Vec::new()),
             clipboard_text: std::sync::Mutex::new(None),
         });
 
         let userdata: *mut c_void = (&mut *wake as *mut WakeState).cast();
-        let place = options.place.clone().unwrap_or_else(crate::session::home);
-        let session = crate::session::Link::prepare(
-            userdata,
-            &options.start,
-            &place,
-            options.command.clone(),
-            options.cwd.clone(),
-            options.there.clone(),
-            options.beside,
-        )
+        let session = crate::session::Link::prepare(userdata, start, place)
             .map_err(|e| FatalError::new("show a running shell", e))?;
         let backend = session.backend();
         let asked = ghostty_ffi::HostOptions {
@@ -918,12 +888,6 @@ impl TerminalPane {
     /// been lost: see `Link::lost`. The pane has nothing more to show.
     pub(super) fn lost(&self) -> bool {
         self.session.lost()
-    }
-    /// Whether the pane's command has been started. One in the session
-    /// daemon has once the daemon has numbered its pane, which it does on
-    /// starting the command; one that could not be started closes instead.
-    pub(super) fn shell_started(&self) -> bool {
-        self.session.pane_id().is_some()
     }
     pub(super) fn set_corner_radius(&self, radius: f32) {
         self.painter.lock().set_corner_radius(radius);
