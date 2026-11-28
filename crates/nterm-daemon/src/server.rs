@@ -1137,9 +1137,16 @@ fn converse(
             Err(error) => return Err(error),
         };
         let control = match frame {
-            Frame::Input { pane, bytes } => {
-                if let Some(pane) = session.pane(pane) {
-                    let _ = pane.input.send(bytes);
+            Frame::Input { pane: number, bytes } => {
+                // What is typed goes to a shell from the UI that shows its
+                // pane, and from no other.
+                if let Some(pane) = session.pane(number) {
+                    let shows = pane.state.lock().unwrap().shown.as_ref().map(|(shows, _)| *shows);
+                    if shows == Some(id) {
+                        let _ = pane.input.send(bytes);
+                    } else {
+                        log(format_args!("pane {number}: client {id} types {} bytes, and does not show it", bytes.len()));
+                    }
                 }
                 continue;
             }
