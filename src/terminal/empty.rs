@@ -17,7 +17,6 @@ pub(super) enum Empty {
     Choose,
     /// The daemon could not be reached, or was and has gone.
     Unavailable { lost: bool, reason: String },
-
 }
 
 impl Empty {
@@ -26,7 +25,6 @@ impl Empty {
             Self::Connecting => "CONNECTING",
             Self::Choose => "SESSIONS",
             Self::Unavailable { .. } => "NO DAEMON",
-
         }
     }
 }
@@ -42,7 +40,9 @@ impl TerminalView {
     pub(super) fn empty_status(&self) -> PaneStatus<'static> {
         let palette = crate::colors::palette();
         PaneStatus {
-            label: self.empty.as_ref().map_or("", Empty::label),
+            // A workspace asked for is what the window waits on, whatever
+            // it was doing when it asked: see `update_empty`.
+            label: if self.asked.is_empty() { self.empty.as_ref().map_or("", Empty::label) } else { "STARTING" },
             accent: palette.muted_text,
             separator: palette.panel_background,
             detail: None,
