@@ -5,7 +5,7 @@
 //! it is waiting for, asks which session to show, or says that the daemon
 //! cannot be reached and offers to try again.
 
-use super::{TerminalView, pane::PaneStatus, workspace::Request};
+use super::{TerminalView, pane::PaneStatus};
 use crate::{graphics as glow, session::Status};
 
 pub(super) enum Empty {
@@ -126,6 +126,14 @@ impl TerminalView {
             // While the picker is open the window waits. Once it has gone,
             // what was chosen is done.
             Empty::Choose => {
+                // There is nothing under the picker to go back to, so
+                // Escape on its first page does nothing: it does not
+                // close what is the whole of the window, nor start a
+                // shell nobody chose. On a remote's page it goes back
+                // to the first, as the picker closing there does.
+                if self.window_picker_page.is_none() {
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                }
                 let action = self.show_window_picker(&ctx, content);
                 // The selected session, small, in the picker's preview.
                 let style = self.picker_bindings.workspace_appearance.clone();
@@ -174,9 +182,8 @@ impl TerminalView {
         self.toasts.show(&ctx, content, egui::Id::new("window-toasts"), None, 0.0);
     }
 
-    /// The picker has gone. What was chosen is done as in any window;
-    /// with nothing chosen, by Escape, a shell is asked for. A window
-    /// still without a terminal after that asks again what to show: a
+    /// The picker has gone. What was chosen is done as in any window. A
+    /// window still without a terminal after that asks again what to show: a
     /// workspace or a shell its daemon was asked for is here when the
     /// daemon says so, which ends the asking. See `update_empty`.
     fn chosen(
@@ -185,7 +192,6 @@ impl TerminalView {
         ctx: &egui::Context,
         gl: &glow::Context,
     ) -> Option<Empty> {
-        let acted = matches!(action, Some(crate::picker::Action::Execute(_)));
         if let Some(crate::picker::Action::Execute(action)) = action {
             // A remote's page is the picker again, to choose from what the
             // remote holds: the window goes on asking.
@@ -204,11 +210,8 @@ impl TerminalView {
             }
             return None;
         }
-        if !acted {
-            if let Err(reason) = self.workspace_request(Request::CreatePane(Default::default()), gl) {
-                return Some(Empty::Unavailable { lost: false, reason });
-            }
-        }
+        // Nothing was chosen, or what was chosen is on its way from its
+        // daemon: the window asks again, on the picker's first page.
         Some(Empty::Connecting)
     }
 }
