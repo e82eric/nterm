@@ -409,6 +409,11 @@ impl TerminalView {
                         w.place == place && w.session.as_ref().is_some_and(|session| session.id == news.session)
                     })
                 };
+                // The daemon has answered what a window with no terminal
+                // waited on: the wait is over, whatever is shown of it.
+                if self.asked.is_some() && self.asked == news.request {
+                    self.asked = None;
+                }
                 // A workspace its daemon has made because this window asked.
                 let mut select = None;
                 if shown(&self.workspaces).is_none() {

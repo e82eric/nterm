@@ -99,9 +99,9 @@ impl TerminalView {
             return;
         }
         // A workspace was asked for, and its daemon has yet to answer:
-        // the window waits, and there is nothing for a key to do. What
-        // the daemon refuses ends the wait where the refusal is taken
-        // up, in `apply_layout_changes`; a lost connection ends it here.
+        // the window waits, and there is nothing for a key to do. Its
+        // answer or its refusal ends the wait where they are taken up,
+        // in `apply_layout_changes`; a lost connection ends it here.
         if let Some(asked) = self.asked {
             if asked.awaited() {
                 say(ui, content, "Starting the shell", "");
