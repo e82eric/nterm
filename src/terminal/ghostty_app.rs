@@ -27,20 +27,6 @@ pub(crate) struct GhosttyApp {
 /// than there are windows at scales of their own.
 const SCALES_KEPT: usize = 16;
 
-/// The keys the terminal library changes one terminal's font size with are
-/// bound to nothing: each is taken and does nothing. A session's daemon
-/// sizes every pane of a workspace by the cells of the configured font, so a pane with a font of another
-/// size would be given rows and columns it has no room to draw, or has
-/// room for more than. They are given after the library's own files are
-/// read, and so undo what those bind these keys to as well.
-const NO_FONT_SIZE_KEYS: [&str; 5] = [
-    "--keybind=ctrl+equal=ignore",
-    "--keybind=ctrl+plus=ignore",
-    "--keybind=ctrl+minus=ignore",
-    "--keybind=ctrl+zero=ignore",
-    "--keybind=ctrl+digit_0=ignore",
-];
-
 struct State {
     /// The UI every window draws with: a theme's colours are set on it.
     context: egui::Context,
@@ -53,8 +39,7 @@ struct State {
 impl GhosttyApp {
     /// `ctx` is the UI all windows share, which is told the theme's
     /// colours as the configuration loads and whenever they change.
-    pub(crate) fn new(ctx: &egui::Context, mut args: Vec<CString>) -> Result<Self, FatalError> {
-        args.extend(NO_FONT_SIZE_KEYS.iter().map(|arg| CString::new(*arg).expect("no NUL in it")));
+    pub(crate) fn new(ctx: &egui::Context, args: Vec<CString>) -> Result<Self, FatalError> {
         let state = Box::new(State {
             context: ctx.clone(),
             config_issues: Mutex::default(),
@@ -93,8 +78,10 @@ impl GhosttyApp {
     /// point and with `padding` points of frame around it: for a daemon to
     /// go by. Every terminal fits them alike, one there is and one that is
     /// yet to be made: each has the configured font, at the size
-    /// configured. The library is asked once for a scale, and again when
-    /// the settings have changed.
+    /// configured, and the library changes the size of no one terminal's
+    /// font for a host, whatever key asks it to. A window's own zoom is of
+    /// everything in it, and is its scale. The library is asked once for a
+    /// scale, and again when the settings have changed.
     pub(crate) fn cells(&self, scale: f32, padding: f32) -> Option<nterm_session::arrange::Cells> {
         let known = self.fits.borrow().iter().find(|(of, _)| *of == scale).map(|(_, fits)| *fits);
         let [cell_width, cell_height, edge_x, edge_y] = match known {
