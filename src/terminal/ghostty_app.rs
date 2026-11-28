@@ -17,10 +17,15 @@ pub(crate) struct GhosttyApp {
     /// and keeps pointers into.
     _args: Vec<CString>,
     _argv: Vec<*mut c_char>,
-    /// What `cells` last found, and the scale it found it for: the same
-    /// until the settings change.
-    fits: std::cell::Cell<Option<(f32, [u32; 4])>>,
+    /// What `cells` has found, by the scale it found it for: the same
+    /// until the settings change. Windows are not all at one scale, and
+    /// each asks every frame.
+    fits: std::cell::RefCell<Vec<(f32, [u32; 4])>>,
 }
+
+/// How many scales `GhosttyApp::cells` remembers what it found for: more
+/// than there are windows at scales of their own.
+const SCALES_KEPT: usize = 16;
 
 /// The keys the terminal library changes one terminal's font size with are
 /// bound to nothing: each is taken and does nothing. A session's daemon
@@ -91,16 +96,21 @@ impl GhosttyApp {
     /// configured. The library is asked once for a scale, and again when
     /// the settings have changed.
     pub(crate) fn cells(&self, scale: f32, padding: f32) -> Option<nterm_session::arrange::Cells> {
-        let [cell_width, cell_height, edge_x, edge_y] = match self.fits.get() {
-            Some((of, fits)) if of == scale => fits,
-            _ => {
+        let known = self.fits.borrow().iter().find(|(of, _)| *of == scale).map(|(_, fits)| *fits);
+        let [cell_width, cell_height, edge_x, edge_y] = match known {
+            Some(fits) => fits,
+            None => {
                 let mut has = ghostty_ffi::AppCells::default();
                 if !unsafe { ghostty_ffi::nterm_app_cells(self.raw(), scale.into(), &mut has) } {
                     return None;
                 }
                 let edges = has.edges;
                 let fits = [has.cell_width, has.cell_height, edges.left + edges.right, edges.top + edges.bottom];
-                self.fits.set(Some((scale, fits)));
+                let mut kept = self.fits.borrow_mut();
+                if kept.len() == SCALES_KEPT {
+                    kept.remove(0);
+                }
+                kept.push((scale, fits));
                 fits
             }
         };
@@ -147,7 +157,7 @@ impl GhosttyApp {
             .map_err(|_| "Font contains NUL")?;
         let mut error = [0u8; 4096];
         // A font of another size has cells of another.
-        self.fits.set(None);
+        self.fits.borrow_mut().clear();
         if unsafe {
             ghostty_ffi::nterm_app_apply_settings(
                 self.raw,
