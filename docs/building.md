@@ -105,11 +105,6 @@ checkout or machine-specific path override is required.
 
 ## Testing
 
-On Windows, run `python tests/multiwindow_smoke.py`
-after building to check the shortcut, multiple windows in one process, floating
-panes, resizing, shell exit, and closing the original window before the others.
-The check briefly opens and focuses test windows, then closes them.
-Add `--memory-report .zig-cache/shared-ui-memory.json` to record private working
-set, total working set, and private bytes for one window, four windows, and four
-windows with floating panes. Use `--executable <path>` to compare another build.
+Run `cargo test --workspace` after building. There is no scripted check of the
+windows themselves: open one and try it.
 
