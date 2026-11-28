@@ -1266,13 +1266,11 @@ impl TerminalView {
             return;
         }
         for id in lost {
-            // What it waited to hear will not be said.
-            let asked: Vec<_> = self.placing.iter().filter(|(_, pane)| **pane == id).map(|(asked, _)| *asked).collect();
-            for asked in asked {
-                self.placing.remove(&asked);
-                self.starts.remove(&asked);
-            }
-            self.closing.retain(|_, pane| *pane != id);
+            // What was asked of its daemon about it is not forgotten
+            // here: that it will not be answered is seen where what was
+            // asked is kept, which also lets go of a workspace that was
+            // to be made around it. See `apply_layout_changes`. A
+            // workspace whose daemon has yet to be asked is let go here.
             for workspace in &mut self.workspaces {
                 let first = |session: &workspace::Session| !session.made && session.starting == Some(id);
                 if workspace.session.as_ref().is_some_and(first) {
