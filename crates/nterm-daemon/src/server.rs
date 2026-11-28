@@ -328,28 +328,8 @@ impl Session {
         name: &str,
         change: nterm_session::layout::Change,
     ) -> Result<Vec<(String, u64, nterm_session::layout::Workspace, Option<PaneInfo>)>, String> {
-        use nterm_session::layout::{Change, Moved};
+        use nterm_session::layout::Change;
         let unknown = || format!("there is no workspace {name:?} here");
-        // Take `panes` from the sessions they are in, other than `name`.
-        // Gives each session that lost one, as it is after.
-        let take = |sessions: &mut BTreeMap<String, Saved>, panes: &[PaneId]| {
-            let mut left = Vec::new();
-            for (other, saved) in sessions.iter_mut().filter(|(other, _)| other.as_str() != name) {
-                let before = saved.panes.len();
-                for pane in panes {
-                    if saved.panes.contains(pane) {
-                        saved.layout.take_out(*pane, false);
-                        saved.panes.retain(|held| held != pane);
-                    }
-                }
-                if saved.panes.len() != before {
-                    saved.changes += 1;
-                    left.push((other.clone(), saved.changes, saved.layout.clone(), None));
-                }
-            }
-            sessions.retain(|_, saved| !saved.panes.is_empty());
-            left
-        };
         // A workspace is made as a UI says it is, once.
         if let Change::New { layout } = change {
             if name.is_empty() {
@@ -359,8 +339,27 @@ impl Session {
             if sessions.contains_key(name) {
                 return Err(format!("there is a workspace {name:?} here already"));
             }
+            // A pane stays in the workspace it is in: one is not taken
+            // from beside others. A shell started alone is a session of
+            // its own until a workspace is made of it, and that session
+            // goes: it is said first, as it is left.
             let panes = layout.members();
-            let mut changed = take(&mut *sessions, &panes);
+            let beside = |saved: &Saved| saved.panes.len() > 1 && saved.panes.iter().any(|held| panes.contains(held));
+            if sessions.values().any(beside) {
+                return Err("a pane of another workspace stays in it".into());
+            }
+            let mut changed = Vec::new();
+            for (other, saved) in sessions.iter_mut() {
+                if let [alone] = saved.panes[..]
+                    && panes.contains(&alone)
+                {
+                    saved.layout.remove(alone);
+                    saved.panes.clear();
+                    saved.changes += 1;
+                    changed.push((other.clone(), saved.changes, saved.layout.clone(), None));
+                }
+            }
+            sessions.retain(|_, saved| !saved.panes.is_empty());
             sessions.insert(name.to_string(), Saved { panes, layout: layout.clone(), changes: 0 });
             drop(sessions);
             self.sessions_changed();
@@ -399,26 +398,6 @@ impl Session {
         }
         if !self.sessions.lock().unwrap().contains_key(name) {
             return Err(unknown());
-        }
-        // A pane from another workspace.
-        if let Change::Take { pane } = change {
-            let known = self.pane(pane).is_some();
-            let mut sessions = self.sessions.lock().unwrap();
-            let held = sessions.get(name).ok_or_else(unknown)?.panes.contains(&pane);
-            if !known && !held {
-                return Err(format!("there is no pane {pane} here"));
-            }
-            let mut changed = if held { Vec::new() } else { take(&mut *sessions, &[pane]) };
-            let saved = sessions.get_mut(name).ok_or_else(unknown)?;
-            if !held {
-                saved.layout.take_in(Moved::Pane(pane));
-                saved.panes.push(pane);
-                saved.changes += 1;
-            }
-            changed.push((name.to_string(), saved.changes, saved.layout.clone(), None));
-            drop(sessions);
-            self.sessions_changed();
-            return Ok(changed);
         }
         // What is asked of the panes, before the sessions are held: the
         // shell of a pane the change adds, and where it starts.

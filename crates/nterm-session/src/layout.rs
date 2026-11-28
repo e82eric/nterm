@@ -93,13 +93,6 @@ pub struct Float {
     pub layout: Option<Mode>,
 }
 
-/// What goes from one workspace to another: see `Change::Move`.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Moved {
-    Pane(PaneId),
-    Float(Float),
-}
-
 /// A change to a workspace's layout that the daemon makes when asked: see
 /// `Control::LayoutChange`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -181,10 +174,6 @@ pub enum Change {
         #[serde(default)]
         appearance: Option<serde_json::Value>,
     },
-    /// `pane`, a pane of the daemon that is in another workspace or in
-    /// none, is this workspace's last tiled pane and has focus. Nothing
-    /// changes when the workspace has it.
-    Take { pane: PaneId },
     /// What the user calls the workspace.
     SetName {
         #[serde(default)]
@@ -376,41 +365,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Take out what `Change::Move` moves: `pane`, or with `float` the
-    /// whole float it is in. `None` when the workspace has no such pane.
-    pub fn take_out(&mut self, pane: PaneId, float: bool) -> Option<Moved> {
-        let index = self.floats.iter().position(|float| float.all().contains(&pane));
-        let moved = match index {
-            Some(index) if float => {
-                let float = self.floats.remove(index);
-                if self.visible_float == Some(float.pane) {
-                    self.visible_float = None;
-                }
-                Moved::Float(float)
-            }
-            _ if self.take(pane) => Moved::Pane(pane),
-            _ => return None,
-        };
-        self.settle();
-        Some(moved)
-    }
-
-    /// Take in what another workspace gave: a pane is the last tiled pane
-    /// and has focus, a float shows.
-    pub fn take_in(&mut self, moved: Moved) {
-        match moved {
-            Moved::Pane(pane) => {
-                self.panes.push(pane);
-                self.focused = Some(pane);
-            }
-            Moved::Float(float) => {
-                self.visible_float = Some(float.pane);
-                self.floats.push(float);
-            }
-        }
-        self.settle();
-    }
-
     /// Give `pane` focus. False when the workspace has no such pane.
     pub fn focus(&mut self, pane: PaneId) -> bool {
         if self.panes.contains(&pane) {
@@ -455,9 +409,6 @@ impl Workspace {
             Change::SetAppearance { appearance } => self.appearance = appearance.clone(),
             Change::New { .. } | Change::Make { .. } => {
                 return Err("a workspace is made by the daemon that keeps it".into());
-            }
-            Change::Take { .. } => {
-                return Err("a pane is taken by the daemon that keeps both workspaces".into());
             }
             Change::AddFloat { .. } | Change::AddPane { .. } => return Err("a pane is added with its shell".into()),
             Change::Unknown => return Err("this daemon does not know that change".into()),
@@ -659,7 +610,6 @@ mod tests {
         assert_eq!(workspace.apply(&Change::SetName { name: Some("called".into()) }), Ok(()));
         assert_eq!(workspace.name.as_deref(), Some("called"));
         assert!(workspace.apply(&change).is_err());
-        assert!(workspace.apply(&Change::Take { pane: 1 }).is_err());
     }
 
     #[test]
@@ -735,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_goes_between_the_tiled_panes_a_float_and_another_workspace() {
+    fn a_pane_goes_between_the_tiled_panes_and_a_float() {
         let mut workspace = Workspace { panes: vec![1, 2, 3], focused: Some(1), ..Workspace::default() };
         // A float of its own, which shows; focus goes on beside it.
         assert_eq!(workspace.apply(&Change::Float { pane: 1 }), Ok(()));
@@ -750,23 +700,6 @@ mod tests {
         assert_eq!(workspace.apply(&Change::Tile { pane: 1 }), Ok(()));
         assert_eq!((workspace.panes.clone(), workspace.focused), (vec![2, 1], Some(1)));
         assert_eq!((workspace.floats.len(), workspace.visible_float), (1, None));
-
-        // To another workspace: a pane is its last, with focus.
-        let mut other = Workspace { panes: vec![7], focused: Some(7), ..Workspace::default() };
-        other.take_in(workspace.take_out(2, false).unwrap());
-        assert_eq!((workspace.panes.clone(), other.panes.clone(), other.focused), (vec![1], vec![7, 2], Some(2)));
-        // A float goes whole, and shows there.
-        other.take_in(workspace.take_out(3, true).unwrap());
-        assert_eq!((workspace.floats.len(), other.floats[0].all(), other.visible_float), (0, vec![3], Some(3)));
-        assert_eq!(workspace.take_out(9, false), None);
-        // One pane of a float, and the float goes with its last.
-        workspace.take_in(other.take_out(3, false).unwrap());
-        assert_eq!((workspace.panes.clone(), other.floats.len(), other.visible_float), (vec![1, 3], 0, None));
-        // A float is the tiled panes of a workspace that has none.
-        other.apply(&Change::Float { pane: 2 }).unwrap();
-        let mut new = Workspace::default();
-        new.take_in(other.take_out(2, true).unwrap());
-        assert_eq!((new.panes.clone(), new.focused, new.floats.len(), new.visible_float), (vec![2], Some(2), 0, None));
     }
 
     #[test]

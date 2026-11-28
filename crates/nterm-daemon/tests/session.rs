@@ -1048,45 +1048,22 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     let Control::LayoutChanged { changes, layout, .. } = ask(&mut ui, 35, mode) else { panic!() };
     assert_eq!((changes, layout.floats[0].layout), (5, Some(nterm_session::layout::Mode::Grid)));
 
-    // A workspace made of the panes of another takes them from it, float
-    // and all: the one they leave is said first, and is not kept.
-    let mut all = layout.clone();
-    all.panes = vec![a, b];
-    ui.send(Control::LayoutChange { request: 36, session: "v".into(), change: Change::New { layout: all } });
-    let left = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
-    let Control::LayoutChanged { session: of, layout, .. } = left else { unreachable!() };
-    assert_eq!((of.as_str(), layout.panes.is_empty()), ("w", true));
-    let made = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
-    let Control::LayoutChanged { session: of, layout, .. } = made else { unreachable!() };
-    assert_eq!((of.as_str(), layout.panes.clone(), layout.visible_float), ("v", vec![a, b], Some(c)));
-    let refused = ask(&mut ui, 39, Change::Focus { pane: b });
-    assert!(matches!(refused, Control::Error { request: Some(39), .. }), "{refused:?}");
-    // A workspace takes a pane that is in another: that one is said
-    // first as it is left, and a pane it has changes nothing.
-    let stray = ui.shell();
+    // A workspace is not made of the panes of another: a pane stays in
+    // the workspace it is in. One is made of a shell started alone.
     let mut ask = |ui: &mut Ui, request: u32, session: &str, change: Change| {
         ui.send(Control::LayoutChange { request, session: session.into(), change });
         ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }))
     };
-    let Control::LayoutChanged { layout, .. } = ask(&mut ui, 50, "v", Change::Take { pane: stray }) else { panic!() };
-    assert_eq!((layout.panes.clone(), layout.focused), (vec![a, b, stray], Some(stray)));
+    let mut all = layout.clone();
+    all.panes = vec![a, b];
+    let refused = ask(&mut ui, 36, "v", Change::New { layout: all });
+    assert!(matches!(refused, Control::Error { request: Some(36), .. }), "{refused:?}");
+    let stray = ui.shell();
     let other = nterm_session::layout::Workspace { panes: vec![stray], ..Default::default() };
-    let Control::LayoutChanged { session: of, layout, .. } = ask(&mut ui, 51, "u", Change::New { layout: other }) else {
-        panic!()
-    };
-    assert_eq!((of.as_str(), layout.panes.clone()), ("v", vec![a, b]));
-    ui.control(|c| matches!(c, Control::LayoutChanged { session, .. } if session == "u"));
-    let Control::LayoutChanged { session: of, layout, .. } = ask(&mut ui, 52, "v", Change::Take { pane: stray }) else {
-        panic!()
-    };
-    assert_eq!((of.as_str(), layout.panes.is_empty()), ("u", true));
-    let Control::LayoutChanged { changes, layout, .. } = ui.control(|c| matches!(c, Control::LayoutChanged { .. })) else {
-        unreachable!()
-    };
-    let again = ask(&mut ui, 53, "v", Change::Take { pane: stray });
-    assert!(matches!(&again, Control::LayoutChanged { changes: same, .. } if *same == changes), "{again:?}");
-    assert_eq!(layout.panes, vec![a, b, stray]);
-    assert!(matches!(ask(&mut ui, 54, "v", Change::Take { pane: 999 }), Control::Error { request: Some(54), .. }));
+    ui.send(Control::LayoutChange { request: 51, session: "v".into(), change: Change::New { layout: other } });
+    let made = ui.control(|c| matches!(c, Control::LayoutChanged { session, .. } if session == "v"));
+    let Control::LayoutChanged { layout, .. } = made else { unreachable!() };
+    assert_eq!(layout.panes, vec![stray]);
     // What is refused is said with whose it was: the workspace it was
     // asked of, and the note the asker sent with it.
     let noted = Change::Make {
@@ -1107,15 +1084,11 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     let named = Change::SetName { name: Some("called".into()) };
     let Control::LayoutChanged { layout, .. } = ask(&mut ui, 55, "v", named) else { panic!() };
     assert_eq!(layout.name.as_deref(), Some("called"));
-    // Out of the float and into one, in the workspace that has them now.
-    let mut ask = |ui: &mut Ui, request: u32, change: Change| {
-        ui.send(Control::LayoutChange { request, session: "v".into(), change });
-        ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }))
-    };
-    let Control::LayoutChanged { layout, .. } = ask(&mut ui, 40, Change::Tile { pane: c }) else { panic!() };
-    assert_eq!((layout.panes.clone(), layout.focused, layout.floats.len()), (vec![a, b, stray, c], Some(c), 0));
-    let Control::LayoutChanged { layout, .. } = ask(&mut ui, 41, Change::Float { pane: a }) else { panic!() };
-    assert_eq!((layout.panes.clone(), layout.visible_float), (vec![b, stray, c], Some(a)));
+    // Out of the float and into one, in the workspace they were made in.
+    let Control::LayoutChanged { layout, .. } = ask(&mut ui, 40, "w", Change::Tile { pane: c }) else { panic!() };
+    assert_eq!((layout.panes.len(), layout.focused, layout.floats.len()), (3, Some(c), 0));
+    let Control::LayoutChanged { layout, .. } = ask(&mut ui, 41, "w", Change::Float { pane: a }) else { panic!() };
+    assert_eq!((layout.panes.contains(&a), layout.visible_float), (false, Some(a)));
     ui.shutdown();
 }
 
