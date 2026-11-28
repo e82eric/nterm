@@ -249,32 +249,25 @@ pub(super) fn waiting_workspace(held: &crate::session::Held) -> Option<Waiting> 
 /// What this window asked a daemon to make a workspace for: sent with
 /// `Change::Make` as its note, with which window asked, and read from the
 /// answer. The window keeps nothing of what it asked.
-pub(super) enum Asked {
-    /// To be a workspace of the window: the one at `index` that waits
-    /// with nothing in it, or a new one there. Gone to when `select`.
-    Workspace { index: usize, select: bool },
-    /// For another window to be opened on.
-    Window,
+/// It is to be a workspace of the window: the one at `index` that waits
+/// with nothing in it, or a new one there. Gone to when `select`.
+pub(super) struct Asked {
+    pub(super) index: usize,
+    pub(super) select: bool,
 }
 
 impl Asked {
     /// The note for window `view`.
     pub(super) fn note(&self, view: u64) -> String {
-        match self {
-            Self::Workspace { index, select } => format!("{view}:{index}:{}", u8::from(*select)),
-            Self::Window => format!("{view}:w"),
-        }
+        format!("{view}:{}:{}", self.index, u8::from(self.select))
     }
 
     /// The window a note names, and what it asked.
     fn of(note: &str) -> Option<(u64, Self)> {
         let mut parts = note.split(':');
         let view = parts.next()?.parse().ok()?;
-        let asked = match parts.next()? {
-            "w" => Self::Window,
-            index => Self::Workspace { index: index.parse().ok()?, select: parts.next()? == "1" },
-        };
-        Some((view, asked))
+        let index = parts.next()?.parse().ok()?;
+        Some((view, Self { index, select: parts.next()? == "1" }))
     }
 }
 
@@ -419,18 +412,11 @@ impl TerminalView {
                     workspace.place = place.clone();
                     workspace.session = Some(workspace::Session::kept(id, Vec::new()));
                 }
-                // A workspace its daemon has made because this window
-                // asked: for another window, which is opened on it, or
-                // to be one of this window's.
+                // A workspace its daemon has made because this window asked.
                 let mut select = None;
                 if shown(&self.workspaces).is_none() {
                     match for_me(&news) {
-                        Some(Asked::Window) => {
-                            self.requests.push(super::WindowRequest::NewWindow(Box::new((place.clone(), news))));
-                            self.context.request_repaint();
-                            continue;
-                        }
-                        Some(Asked::Workspace { index, select: go }) => {
+                        Some(Asked { index, select: go }) => {
                             let kept = workspace::Session::kept(news.session.clone(), Vec::new());
                             // The one this window keeps with nothing in
                             // it, which the pane was asked for in; or a
@@ -490,7 +476,7 @@ impl TerminalView {
     /// here. A pane here that its daemon has not heard is in the workspace
     /// is left where it is: one it has given no number yet, or one it has
     /// not said was in the workspace before.
-    pub(super) fn follow(
+    fn follow(
         &mut self,
         at: usize,
         layout: &Saved,

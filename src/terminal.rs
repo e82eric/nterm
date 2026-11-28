@@ -109,9 +109,9 @@ pub(crate) struct MovedPane(TerminalPane, Option<String>);
 /// Something a window's frame asks of the app. A frame cannot do these
 /// itself: they need the event loop or other windows, which the app holds.
 pub(crate) enum WindowRequest {
-    /// Open another window, on the workspace a daemon has made for it:
-    /// where that is, and what the daemon said of it.
-    NewWindow(Box<(crate::session::Place, crate::session::LayoutNews)>),
+    /// Open another window, with no terminal: it asks what to show, as a
+    /// window just started does.
+    NewWindow,
     /// Open a new window whose first pane is this one, moved out of the
     /// requesting window.
     MovePaneToNewWindow(MovedPane),
@@ -203,21 +203,12 @@ impl TerminalView {
         egui_ctx: &egui::Context,
         gl: &glow::Context,
         window: crate::graphics::PaneWindow,
-        made: (crate::session::Place, crate::session::LayoutNews),
     ) -> Result<Self, crate::native_error::FatalError> {
-        let _ = egui_ctx;
-        let (place, news) = made;
+        let _ = (egui_ctx, gl);
+        // As a window just started: it has no terminal, and asks what
+        // to show. See `empty`.
         let mut view = self.sibling(None, window);
-        // Its one workspace is the one its daemon made, and is laid out
-        // as the daemon says: the pane the daemon started is made here.
-        let workspace = &mut view.workspaces[0];
-        workspace.place = place;
-        workspace.session = Some(workspace::Session::kept(news.session.clone(), Vec::new()));
-        workspace.set_layout(news.layout.layout);
-        view.follow(0, &news.layout, news.added, gl);
-        if let Some(session) = &mut view.workspaces[0].session {
-            session.members = news.layout.members();
-        }
+        view.empty = Some(empty::Empty::Connecting);
         Ok(view)
     }
 
@@ -668,16 +659,8 @@ impl TerminalView {
                 Err(error) => self.show_error("Could not apply theme", error),
             },
             AppAction::ShowMessages | AppAction::OpenErrorLog => self.show_messages(ctx),
-            // Its daemon is asked for a workspace with a shell, where
-            // this program was started for: the window is opened on it
-            // when the daemon says it is there. See `apply_layout_changes`.
             AppAction::NewWindow => {
-                let place = crate::session::home();
-                let spawn = pane::SpawnOptions { place: Some(place.clone()), ..Default::default() };
-                let mode = self.picker_bindings.default_layout;
-                if let Err(error) = self.ask_for_workspace(&place, &spawn, mode, None, None, restore::Asked::Window) {
-                    self.show_error("Could not open a window", error);
-                }
+                self.requests.push(WindowRequest::NewWindow);
             }
             AppAction::RestoreFloatingPane(id) => {
                 if self.floats().contains(id) {

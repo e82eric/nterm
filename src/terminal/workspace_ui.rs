@@ -854,7 +854,7 @@ impl TerminalView {
         let spawn = self.beside_active(spawn);
         let mode = options.layout.unwrap_or(self.picker_bindings.default_layout);
         // It is here, and gone to, when its daemon says it is there.
-        let asked = super::restore::Asked::Workspace { index: self.free_index(), select: true };
+        let asked = super::restore::Asked { index: self.free_index(), select: true };
         self.ask_for_workspace(&place, &spawn, mode, name, None, asked)
     }
     /// Ask what to call a workspace, starting from what it is called now.
@@ -1180,7 +1180,7 @@ impl TerminalView {
         if float.is_none() && owner.panes.is_empty() && owner.session.is_none() {
             let (place, index, mode) = (owner.place.clone(), owner.index, owner.layout);
             let (name, appearance) = (owner.name.clone(), owner.appearance.clone());
-            let asked = super::restore::Asked::Workspace { index, select: false };
+            let asked = super::restore::Asked { index, select: false };
             return self.ask_for_workspace(&place, &spawn, mode, name, appearance.as_ref(), asked);
         }
         Err(NOT_ASKED.into())
@@ -1188,8 +1188,7 @@ impl TerminalView {
     /// Ask the daemon of `place` to make a workspace around one new pane,
     /// made with `spawn`: arranged by `mode`, and called and drawn as
     /// said. `asked` is what it is for, which the daemon says back: the
-    /// workspace is here, or a window is opened on it, when the daemon
-    /// says it is there.
+    /// workspace is here when the daemon says it is there.
     pub(super) fn ask_for_workspace(
         &mut self,
         place: &crate::session::Place,
@@ -1795,7 +1794,7 @@ impl TerminalView {
                 let mode = o.layout.unwrap_or(self.picker_bindings.default_layout);
                 // It is here when its daemon says it is there: there is
                 // nothing of it to give back yet.
-                let asked = super::restore::Asked::Workspace { index, select: false };
+                let asked = super::restore::Asked { index, select: false };
                 self.ask_for_workspace(&place, &spawn, mode, None, None, asked)?;
                 Ok(Value::Null)
             }
