@@ -164,8 +164,15 @@ pub enum Moved {
 #[serde(tag = "change", rename_all = "snake_case")]
 pub enum Change {
     /// A float of one new pane, which shows. The pane runs `command`, or
-    /// what `beside` runs, in `cwd`, or in the folder `beside`'s shell is
-    /// in when it is known.
+    /// what `beside` runs.
+    ///
+    /// Where a new pane's shell starts is the same for every change that
+    /// adds one, this, `AddPane` and `Make`: in the folder the shell of
+    /// pane `beside` is in, when a pane is named and its folder is known;
+    /// or else in `cwd`; or else in the home folder. So a folder that is
+    /// to be gone by whatever is beside the pane is asked for with no
+    /// `beside`, and a `cwd` sent with one is where the shell starts when
+    /// that pane's folder is not known.
     AddFloat {
         #[serde(default)]
         command: Option<String>,

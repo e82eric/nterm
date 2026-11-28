@@ -350,7 +350,7 @@ impl Session {
             if name.is_empty() {
                 return Err("a workspace needs a name".into());
             }
-            // As `AddPane`: where the pane beside it is, when that is known.
+            // Where the pane beside it is, when that is known: see `Change::AddFloat`.
             let folder = beside.and_then(|pane| self.folder_of(pane)).or(cwd);
             let space = self.space_of(name)?;
             let mut sessions = self.sessions.lock().unwrap();
@@ -432,9 +432,10 @@ impl Session {
             self.sessions_changed();
             return Ok(vec![into, from]);
         }
-        // A pane's folder, unless it is said: where `beside`'s shell is.
+        // Where a new pane's shell starts: where `beside`'s is, when that
+        // is known, or else where is said. See `Change::AddFloat`.
         let folder = |cwd: Option<String>, beside: Option<PaneId>| {
-            cwd.or_else(|| beside.and_then(|pane| self.folder_of(pane)))
+            beside.and_then(|pane| self.folder_of(pane)).or(cwd)
         };
         // What is asked of the panes, before the sessions are held: the
         // shell of a pane the change adds, and where it starts.
@@ -449,8 +450,7 @@ impl Session {
                 (Some((command, folder(cwd.clone(), beside))), Change::AddFloat { command: None, cwd, beside })
             }
             Change::AddPane { command, cwd, beside, float, after, focus } => {
-                // Where the pane beside it is, when that is known.
-                let folder = beside.and_then(|pane| self.folder_of(pane)).or_else(|| cwd.clone());
+                let folder = folder(cwd.clone(), beside);
                 (Some((command.clone(), folder)), Change::AddPane { command, cwd, beside, float, after, focus })
             }
             change => (None, change),
@@ -598,7 +598,14 @@ impl Session {
         let held = |(_, saved): &(&String, &Saved)| saved.panes.contains(&beside);
         let name = self.sessions.lock().unwrap().iter().find(held).map(|(name, _)| name.clone());
         let Some(name) = name else { return false };
-        let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
+        // A picker that says where its float starts is gone by, whatever
+        // the pane it is over: the float is then beside no pane, and runs
+        // what that pane runs by being told to.
+        let (command, named) = match cwd {
+            Some(_) => (command.or_else(|| self.pane(beside).map(|pane| pane.command.clone())), None),
+            None => (command, Some(beside)),
+        };
+        let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: named };
         log(format_args!("workspace {name}: a picker over pane {beside} asks for {change:?}"));
         let changed = match self.change_layout(client, &name, change.clone()) {
             Ok(changed) => changed,
