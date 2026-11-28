@@ -1002,7 +1002,10 @@ impl TerminalView {
     /// the place of the one told.
     fn say_space(&mut self, content: egui::Rect, style: &workspace::Appearance, float: egui::Rect, scale: f32) {
         use nterm_session::arrange::Rect;
-        let Some(cells) = self.tiled.iter().find_map(|(_, pane)| pane.cells(scale, style.padding)) else { return };
+        // As a terminal here fits cells; with none yet, as one made now
+        // would, which is the same until a terminal's font size is changed.
+        let shown = self.tiled.iter().find_map(|(_, pane)| pane.cells(scale, style.padding));
+        let Some(cells) = shown.or_else(|| self.app.cells(scale, style.padding)) else { return };
         let rect = |of: egui::Rect| Rect { left: of.left(), top: of.top(), right: of.right(), bottom: of.bottom() };
         let space = nterm_session::layout::Space {
             cells,

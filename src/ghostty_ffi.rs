@@ -9,6 +9,7 @@ unsafe extern "C" {
         error_capacity: usize,
     ) -> *mut App;
     pub(crate) fn nterm_app_destroy(app: *mut App);
+    pub(crate) fn nterm_app_cells(app: *mut App, scale: f64, result: *mut AppCells) -> bool;
     pub(crate) fn nterm_app_tick(app: *mut App);
     pub(crate) fn nterm_app_apply_settings(
         app: *mut App,
@@ -146,6 +147,16 @@ pub(crate) struct Edges {
     pub(crate) right: u32,
     pub(crate) top: u32,
     pub(crate) bottom: u32,
+}
+
+/// The pixels of a cell and the edges of a terminal the app would make
+/// now, as `ghostty_app_host_cells` gives them.
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct AppCells {
+    pub(crate) cell_width: u32,
+    pub(crate) cell_height: u32,
+    pub(crate) edges: Edges,
 }
 
 /// A finished terminal frame. `texture` is an exported frame of our own
