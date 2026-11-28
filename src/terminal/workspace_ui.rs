@@ -1218,9 +1218,7 @@ impl TerminalView {
         crate::session::show_space(place, session.clone(), space).ok_or(UNREACHED)?;
         let ticket = crate::session::change_layout(place, session, change).ok_or(UNREACHED)?;
         // A window with nothing to show waits for this, and says so.
-        if !self.has_panes() {
-            self.asked = Some(ticket);
-        }
+        self.asked.push(ticket);
         if first {
             crate::session::first_shell_started();
         }

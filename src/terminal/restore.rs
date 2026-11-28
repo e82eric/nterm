@@ -364,6 +364,12 @@ impl TerminalView {
                 self.close_refused(pane);
             }
         }
+        // Nor is a workspace asked for over one made.
+        let before = self.asked.len();
+        self.asked.retain(|asked| asked.awaited());
+        if self.asked.len() != before {
+            self.show_error("The workspace was not made", "The connection to its session daemon was lost.".into());
+        }
         // A workspace asked for where this window shows none yet is
         // heard of from its place all the same.
         let mut places = crate::session::places();
@@ -383,10 +389,10 @@ impl TerminalView {
             // known by what was asked where an answer is waited for, and
             // else by the workspace or the note the daemon says it with.
             let closing: Vec<_> = self.closing.keys().copied().collect();
-            let asked = self.asked;
+            let asked = self.asked.clone();
             let refused = |refused: &crate::session::Refused| {
                 closing.contains(&refused.ticket)
-                    || asked == Some(refused.ticket)
+                    || asked.contains(&refused.ticket)
                     || refused.session.as_ref().is_some_and(|session| mine.contains(session))
                     || for_me(refused.note.as_deref()).is_some()
             };
@@ -396,9 +402,7 @@ impl TerminalView {
                     self.close_refused(pane);
                     continue;
                 }
-                if self.asked == Some(refused.ticket) {
-                    self.asked = None;
-                }
+                self.asked.retain(|asked| *asked != refused.ticket);
                 self.show_error("The session daemon would not do that", refused.message);
             }
             let wanted = |news: &crate::session::LayoutNews| mine.contains(&news.session) || for_me(news.note.as_deref()).is_some();
@@ -411,9 +415,7 @@ impl TerminalView {
                 };
                 // The daemon has answered what a window with no terminal
                 // waited on: the wait is over, whatever is shown of it.
-                if self.asked.is_some() && self.asked == news.request {
-                    self.asked = None;
-                }
+                self.asked.retain(|asked| Some(*asked) != news.request);
                 // A workspace its daemon has made because this window asked.
                 let mut select = None;
                 if shown(&self.workspaces).is_none() {
@@ -712,21 +714,25 @@ impl TerminalView {
     }
 
     /// A window whose last terminal has just gone stays when sessions wait
-    /// in the daemon, or when a workspace was closed by its command: it
-    /// asks what to show next, as a window just opened does. Otherwise it
-    /// closes, as `should_close` then says.
+    /// in the daemon, when a workspace was closed by its command, or when
+    /// a workspace it asked for is yet to come: it is then as a window
+    /// just opened, which asks what to show next or waits for what it
+    /// asked. Otherwise it closes, as `should_close` then says.
     pub(super) fn stay_for_sessions(&mut self) {
         let stay = std::mem::take(&mut self.stay_open);
         if self.empty.is_some() || self.close_requested || self.has_panes() {
             return;
         }
-        if crate::session::status(&crate::session::home()) != crate::session::Status::Connected {
-            return;
-        }
-        let waiting = crate::session::sessions(&crate::session::home())
-            .is_some_and(|listing| !session_rows(&listing).is_empty());
-        if !(stay || waiting) {
-            return;
+        let asked = self.asked.iter().any(|asked| asked.awaited());
+        if !asked {
+            if crate::session::status(&crate::session::home()) != crate::session::Status::Connected {
+                return;
+            }
+            let waiting = crate::session::sessions(&crate::session::home())
+                .is_some_and(|listing| !session_rows(&listing).is_empty());
+            if !(stay || waiting) {
+                return;
+            }
         }
         // The workspace kept for the window to stand on is no session's
         // any more, and its floats go as those of any emptied workspace.
