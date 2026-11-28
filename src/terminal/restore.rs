@@ -641,8 +641,8 @@ impl TerminalView {
                         entry.panes.iter().all(|pane| kept(self.tiled_ref(*pane)))
                     })
                 });
-        // One the daemon has not been told of could not be shown again.
-        let told = workspace.session.as_ref().is_some_and(|session| session.made);
+        // One no daemon keeps could not be shown again.
+        let told = workspace.session.is_some();
         if !(told && all_kept) {
             return Err("This workspace's shells are not in the session daemon, \
                         so they cannot be left running."

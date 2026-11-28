@@ -893,7 +893,7 @@ impl TerminalView {
         // One no daemon keeps yet is made with the name.
         if workspace.session.is_none() {
             workspace.name = name;
-        } else if let Some(session) = workspace.session.as_ref().filter(|session| session.made) {
+        } else if let Some(session) = workspace.session.as_ref() {
             let change = nterm_session::layout::Change::SetName { name };
             crate::session::change_layout(&workspace.place, session.id.clone(), change);
         }
@@ -1021,7 +1021,7 @@ impl TerminalView {
         };
         self.space = Some(space);
         let workspace = self.workspace();
-        let Some(session) = workspace.session.as_ref().filter(|session| session.made) else { return };
+        let Some(session) = workspace.session.as_ref() else { return };
         let (place, id) = (workspace.place.clone(), session.id.clone());
         let told = self.spaces.get(&id).copied();
         if told.is_some_and(|(daemon, told)| told == space && crate::session::daemon_number(&place) == Some(daemon)) {
@@ -1125,13 +1125,12 @@ impl TerminalView {
         }
     }
     /// Ask the daemon that keeps workspace `workspace` to do `act` to a
-    /// group of it: its float `float`, or its tiled panes. False when that
-    /// is for the window to do: the daemon does not keep the workspace
-    /// yet, or does not know one of the panes.
+    /// group of it: its float `float`, or its tiled panes. False when it
+    /// is not asked: no daemon keeps the workspace, or the connection to
+    /// the one that does is lost.
     fn ask_for_act(&mut self, workspace: u64, float: Option<u64>, act: &Act<u64>) -> bool {
-        // So that the daemon knows the workspace as it is here.
         let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
-        let Some(session) = owner.session.as_ref().filter(|session| session.made) else {
+        let Some(session) = owner.session.as_ref() else {
             return false;
         };
         let number = |id: u64| self.tiled_ref(id).and_then(|pane| pane.session_pane());
@@ -1226,11 +1225,11 @@ impl TerminalView {
     }
     /// Ask the daemon that keeps the current workspace for a float of one
     /// new pane, made with `spawn`. The float is here once the daemon
-    /// says. False when the daemon does not keep the workspace yet, or is
+    /// says. False when no daemon keeps the workspace, or its daemon is
     /// not reached.
     pub(super) fn ask_for_new_float(&mut self, spawn: &super::pane::SpawnOptions) -> bool {
         let owner = self.workspace();
-        let Some(session) = owner.session.as_ref().filter(|session| session.made).map(|session| session.id.clone()) else {
+        let Some(session) = owner.session.as_ref().map(|session| session.id.clone()) else {
             return false;
         };
         let place = owner.place.clone();
@@ -1259,7 +1258,7 @@ impl TerminalView {
         focus: bool,
     ) -> bool {
         let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
-        let Some(session) = owner.session.as_ref().filter(|session| session.made) else {
+        let Some(session) = owner.session.as_ref() else {
             return false;
         };
         let number = |id: u64| self.tiled_ref(id).and_then(|pane| pane.session_pane());
@@ -1294,9 +1293,9 @@ impl TerminalView {
     }
     /// Ask the daemon that keeps the workspace of pane `id` to close that
     /// pane: it goes from the workspace there and its shell is ended, and
-    /// it goes from here when the daemon says. False when that is for the
-    /// window to do: the daemon does not keep the workspace yet, or has
-    /// given the pane no number, or was asked and would not. It is asked
+    /// it goes from here when the daemon says. False when it is not
+    /// asked: no daemon keeps the workspace, the connection to the one
+    /// that does is lost, or it was asked and would not. It is asked
     /// once: a pane whose shell has ended is closed again every frame
     /// until it has gone.
     fn ask_to_close(&mut self, id: u64) -> bool {
@@ -1326,7 +1325,7 @@ impl TerminalView {
             w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
         });
         let Some(owner) = owner else { return false };
-        let held = owner.session.as_ref().is_some_and(|session| session.made && session.members.contains(&number));
+        let held = owner.session.as_ref().is_some_and(|session| session.members.contains(&number));
         held && matches!(crate::session::status(&owner.place), crate::session::Status::Connected)
     }
     /// Close every pane here whose connection to its daemon has been
@@ -1364,10 +1363,9 @@ impl TerminalView {
         }
         self.unclosed.remove(&id);
     }
-    /// The session of workspace `id`, when its daemon has been told of it.
+    /// The session of workspace `id`, when a daemon keeps it.
     fn told_session(&mut self, id: u64) -> Option<String> {
-        let session = self.workspaces.iter().find(|w| w.id == id)?.session.as_ref()?;
-        session.made.then(|| session.id.clone())
+        Some(self.workspaces.iter().find(|w| w.id == id)?.session.as_ref()?.id.clone())
     }
     /// The float that shows when `float` goes, if `float` is the one that
     /// shows in the current workspace: the one that last did.
@@ -1381,22 +1379,20 @@ impl TerminalView {
     }
     /// Ask the daemon that keeps the workspace of pane `id` for the change
     /// `change` gives for the pane's number there. The request and the
-    /// daemon's place, or `None` when the change is for the window to
-    /// make: the daemon does not keep the workspace yet, or has given the
-    /// pane no number.
+    /// daemon's place, or `None` when it is not asked: no daemon keeps
+    /// the workspace, or the connection to the one that does is lost.
     fn ask_about(
         &mut self,
         id: u64,
         change: impl FnOnce(u32) -> nterm_session::layout::Change,
     ) -> Option<(crate::session::Ticket, crate::session::Place)> {
-        // So that the daemon knows the workspace as it is here.
         let owner = self.workspaces.iter().find(|w| {
             let in_float = |float: &u64| {
                 self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id))
             };
             w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
         });
-        let session = owner.and_then(|w| w.session.as_ref().filter(|session| session.made));
+        let session = owner.and_then(|w| w.session.as_ref());
         let pane = self.tiled_ref(id).and_then(|pane| pane.session_pane());
         let (Some(owner), Some(session), Some(pane)) = (owner, session, pane) else {
             return None;
@@ -1413,14 +1409,13 @@ impl TerminalView {
         let before = self.floats().clone();
         let mut after = before.clone();
         edit(&mut after);
-        // So that the daemon knows the workspace as it is here.
         // A float is known to the daemon by any pane of it.
         let known = |float: u64| {
             let pane = self.floating.get(float)?.panes.first().copied()?;
             self.tiled_ref(pane)?.session_pane()
         };
         let owner = self.workspace();
-        let session = owner.session.as_ref().filter(|session| session.made);
+        let session = owner.session.as_ref();
         let shows = after.visible().map(known);
         let asked = match (session, shows) {
             // Floats that come and go are not only shown or put away, and
@@ -1964,7 +1959,7 @@ impl TerminalView {
                     workspace.appearance = Some(a);
                     return Ok(Value::Null);
                 }
-                let session = workspace.session.as_ref().filter(|session| session.made).ok_or(NOT_ASKED)?;
+                let session = workspace.session.as_ref().ok_or(NOT_ASKED)?;
                 let change = nterm_session::layout::Change::SetAppearance { appearance: serde_json::to_value(&a).ok() };
                 crate::session::change_layout(&workspace.place, session.id.clone(), change).ok_or(NOT_ASKED)?;
                 Ok(Value::Null)

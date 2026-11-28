@@ -234,8 +234,8 @@ pub(crate) struct SpawnOptions {
 /// started by its pane's number, and that daemon looks the folder up: a
 /// window names no folder for a shell on another machine, and has not seen
 /// one a shell it has just taken over reports until it next does. A pane
-/// whose shell has not started yet has no number, and the new shell starts in
-/// what that pane last reported, on this machine.
+/// whose connection to its daemon is lost has no number there, and the new
+/// shell starts in what that pane last reported, on this machine.
 pub(super) fn beside(
     pane: Option<&TerminalPane>,
     spawn: SpawnOptions,
