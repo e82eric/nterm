@@ -326,6 +326,7 @@ impl NativeApp {
         &mut self,
         event_loop: &winit::event_loop::ActiveEventLoop,
         parent_id: winit::window::WindowId,
+        made: (crate::session::Place, crate::session::LayoutNews),
     ) -> Result<(), FatalError> {
         let Some(parent) = self.windows.get(&parent_id) else {
             return Ok(());
@@ -339,6 +340,7 @@ impl NativeApp {
             &window.egui.egui_ctx,
             &window.gl,
             window.surface.pane_window(),
+            made,
         )?;
         window.shell = Some(ShellApp {
             terminal,
@@ -406,7 +408,7 @@ impl NativeApp {
             .take_requests();
         for request in requests {
             let (returned, error) = match request {
-                WindowRequest::NewWindow => match self.open_window(event_loop, id) {
+                WindowRequest::NewWindow(made) => match self.open_window(event_loop, id, *made) {
                     Ok(()) => continue,
                     Err(error) => (None, error),
                 },

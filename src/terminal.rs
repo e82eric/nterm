@@ -19,36 +19,15 @@ pub(crate) mod workspace;
 pub(crate) mod workspace_ui;
 use pane::TerminalPane;
 
-/// A pane made for a client of a pane's pipe, until its command is seen to
-/// start or to have failed to.
-#[cfg(any(windows, unix))]
-struct Starting {
-    pane: u64,
-    /// What was asked to run, for saying what could not be.
-    command: Option<String>,
-    session: std::sync::Arc<crate::picker::pipe::Session>,
-    since: std::time::Instant,
-}
-
 pub(crate) struct TerminalView {
     /// Tiled terminals across all workspaces, by tiled ID. Which workspace
     /// each belongs to is in `Workspace::panes`.
     tiled: Vec<(u64, TerminalPane)>,
     closed_panes: Vec<TerminalPane>,
-    /// Panes asked for over a pane's pipe whose commands have yet to be seen
-    /// to start, and so whose askers have yet to be answered.
-    #[cfg(any(windows, unix))]
-    pipe_panes_starting: Vec<Starting>,
     workspaces: Vec<workspace::Workspace>,
-    /// The panes a daemon has been asked to add to a workspace, by what
-    /// `change_layout` gave: the number each is to have here. There is no
-    /// pane of that number until the daemon says it has started its
-    /// shell: see `apply_layout_changes`.
-    placing: std::collections::HashMap<crate::session::Ticket, u64>,
-    /// What each first pane of a workspace no daemon has been asked to
-    /// make yet is to be made with, by the number it is to have here: see
-    /// `save_sessions`.
-    wanted: std::collections::HashMap<u64, pane::SpawnOptions>,
+    /// What this window is to a daemon it asks to make a workspace: sent
+    /// with what it asks, and sent back with the answer. See `restore::Asked`.
+    asks_as: u64,
     /// The workspaces a daemon was asked to make for a pane moved out of
     /// another, each shown here when the daemon says it is there: what
     /// `change_layout` gave for the move, its session and the index it is
@@ -61,9 +40,6 @@ pub(crate) struct TerminalView {
     /// The panes a daemon has been asked to close, by what `change_layout`
     /// gave: each is asked for once, and goes when the daemon says.
     closing: std::collections::HashMap<crate::session::Ticket, u64>,
-    /// The workspaces a daemon has been asked to make around a pane made
-    /// here, by what `change_layout` gave.
-    starts: std::collections::HashMap<crate::session::Ticket, u64>,
     /// The panes a daemon would not close, which the window closes: their
     /// workspace is one the daemon keeps no more.
     unclosed: std::collections::HashSet<u64>,
@@ -133,8 +109,9 @@ pub(crate) struct MovedPane(TerminalPane, Option<String>);
 /// Something a window's frame asks of the app. A frame cannot do these
 /// itself: they need the event loop or other windows, which the app holds.
 pub(crate) enum WindowRequest {
-    /// Open another window with a new terminal.
-    NewWindow,
+    /// Open another window, on the workspace a daemon has made for it:
+    /// where that is, and what the daemon said of it.
+    NewWindow(Box<(crate::session::Place, crate::session::LayoutNews)>),
     /// Open a new window whose first pane is this one, moved out of the
     /// requesting window.
     MovePaneToNewWindow(MovedPane),
@@ -226,23 +203,21 @@ impl TerminalView {
         egui_ctx: &egui::Context,
         gl: &glow::Context,
         window: crate::graphics::PaneWindow,
+        made: (crate::session::Place, crate::session::LayoutNews),
     ) -> Result<Self, crate::native_error::FatalError> {
-        let _ = (egui_ctx, gl);
+        let _ = egui_ctx;
+        let (place, news) = made;
         let mut view = self.sibling(None, window);
-        // With its daemon not reached, it is a window that has yet to
-        // reach it: it says so, offers to try again, and asks what to show.
-        if crate::session::status(&view.current_place()) != crate::session::Status::Connected {
-            view.empty = Some(empty::Empty::Connecting);
-            return Ok(view);
+        // Its one workspace is the one its daemon made, and is laid out
+        // as the daemon says: the pane the daemon started is made here.
+        let workspace = &mut view.workspaces[0];
+        workspace.place = place;
+        workspace.session = Some(workspace::Session::kept(news.session.clone(), Vec::new()));
+        workspace.set_layout(news.layout.layout);
+        view.follow(0, &news.layout, news.added, gl);
+        if let Some(session) = &mut view.workspaces[0].session {
+            session.members = news.layout.members();
         }
-        // Its first shell is asked for, in a workspace made around it:
-        // the pane is here when its daemon says the shell runs.
-        let id = view.reserve();
-        let place = view.current_place();
-        view.wanted.insert(id, pane::SpawnOptions { place: Some(place), ..Default::default() });
-        let session = workspace::Session { id: restore::new_id(), starting: Some(id), ..Default::default() };
-        view.workspaces[0].session = Some(session);
-        view.empty = Some(empty::Empty::Starting);
         Ok(view)
     }
 
@@ -303,15 +278,15 @@ impl TerminalView {
             context: context.clone(),
             tiled: pane.into_iter().map(|pane| (0, pane)).collect(),
             closed_panes: Vec::new(),
-            #[cfg(any(windows, unix))]
-            pipe_panes_starting: Vec::new(),
-            placing: Default::default(),
-            wanted: Default::default(),
+            asks_as: {
+                static VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
             making: Vec::new(),
             spaces: Default::default(),
             space: None,
             closing: Default::default(),
-            starts: Default::default(),
+
             unclosed: Default::default(),
             workspaces: vec![{
                 let mut w = workspace::Workspace::new(1, 1);
@@ -693,8 +668,16 @@ impl TerminalView {
                 Err(error) => self.show_error("Could not apply theme", error),
             },
             AppAction::ShowMessages | AppAction::OpenErrorLog => self.show_messages(ctx),
+            // Its daemon is asked for a workspace with a shell, where
+            // this program was started for: the window is opened on it
+            // when the daemon says it is there. See `apply_layout_changes`.
             AppAction::NewWindow => {
-                self.requests.push(WindowRequest::NewWindow);
+                let place = crate::session::home();
+                let spawn = pane::SpawnOptions { place: Some(place.clone()), ..Default::default() };
+                let mode = self.picker_bindings.default_layout;
+                if let Err(error) = self.ask_for_workspace(&place, &spawn, mode, None, None, restore::Asked::Window) {
+                    self.show_error("Could not open a window", error);
+                }
             }
             AppAction::RestoreFloatingPane(id) => {
                 if self.floats().contains(id) {
@@ -1231,7 +1214,6 @@ impl TerminalView {
     /// usual; the ones still open keep theirs when the session daemon runs
     /// them.
     pub(crate) fn destroy(&mut self) {
-        self.save_sessions();
         self.drop_peek();
         self.floating.entries.clear();
         for mut pane in self.closed_panes.drain(..) {

@@ -218,10 +218,16 @@ pub enum Change {
     /// The workspace is made, with one new pane: there was none of its
     /// name. What the pane runs and where are as `AddFloat` says. The
     /// workspace is arranged by `mode`, and called and drawn as said.
+    /// `note` is the asker's own, which the daemon does not read: it is
+    /// sent back with the change, in `Control::LayoutChanged`, and so the
+    /// asker need keep nothing of what it asked to know what the
+    /// workspace it is told of was for.
     Make {
         command: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
         #[serde(default)]
         cwd: Option<String>,
         #[serde(default)]

@@ -843,12 +843,19 @@ impl TerminalView {
             Some((place, cwd)) => workspace::CreateOptions::in_folder(place, cwd),
             None => workspace::CreateOptions::default(),
         };
-        let w = self.workspace_request(Request::Create(options), gl)?;
-        let id = w["id"].as_u64().unwrap();
-        if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) {
-            workspace.name = name;
-        }
-        self.select_workspace(id)
+        let _ = gl;
+        let place = options.place.clone().unwrap_or_else(|| self.current_place());
+        let spawn = super::pane::SpawnOptions {
+            cwd: options.cwd.clone(),
+            there: options.there.clone(),
+            place: Some(place.clone()),
+            ..Default::default()
+        };
+        let spawn = self.beside_active(spawn);
+        let mode = options.layout.unwrap_or(self.picker_bindings.default_layout);
+        // It is here, and gone to, when its daemon says it is there.
+        let asked = super::restore::Asked::Workspace { index: self.free_index(), select: true };
+        self.ask_for_workspace(&place, &spawn, mode, name, None, asked)
     }
     /// Ask what to call a workspace, starting from what it is called now.
     /// Nothing typed takes its name away.
@@ -883,7 +890,8 @@ impl TerminalView {
     pub(super) fn rename_workspace(&mut self, id: u64, name: &str) {
         let name = workspace::named(name);
         let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) else { return };
-        if workspace.awaited() {
+        // One no daemon keeps yet is made with the name.
+        if workspace.session.is_none() {
             workspace.name = name;
         } else if let Some(session) = workspace.session.as_ref().filter(|session| session.made) {
             let change = nterm_session::layout::Change::SetName { name };
@@ -975,14 +983,6 @@ impl TerminalView {
         self.tiled.push((id, pane));
         id
     }
-    /// The number a pane this window is to have will have here: one a
-    /// daemon is asked for, which is here once the daemon says its shell
-    /// runs.
-    pub(super) fn reserve(&mut self) -> u64 {
-        let id = self.next_pane;
-        self.next_pane += 1;
-        id
-    }
     /// Takes a terminal out of this window. Its group is for the caller to
     /// take it out of.
     pub(super) fn take_terminal(&mut self, id: u64) -> Option<super::TerminalPane> {
@@ -1064,15 +1064,15 @@ impl TerminalView {
     }
     /// A new pane in the group pane `from` is in, a float's or a workspace's
     /// tiled panes, wherever that is shown or not. It starts where `from`
-    /// is unless `spawn` says. Returns the id the new pane is to have: it
-    /// is here once its daemon says its shell runs.
+    /// is unless `spawn` says. The pane is here once its daemon says its
+    /// shell runs.
     pub(super) fn create_pane_beside(
         &mut self,
         from: u64,
         mut spawn: super::pane::SpawnOptions,
         focus: bool,
         gl: &glow::Context,
-    ) -> Result<u64, String> {
+    ) -> Result<(), String> {
         spawn.validate()?;
         // In the place of the workspace `from` is in, tiled or in a float.
         let owner = self.workspaces.iter().find(|w| {
@@ -1095,10 +1095,8 @@ impl TerminalView {
             return Err("the pane that asked has gone".into());
         }
         let _ = gl;
-        let id = self.reserve();
         let workspace = owner_id.expect("the workspace just found");
-        self.place_pane(id, spawn, workspace, float, None, focus);
-        Ok(id)
+        self.place_pane(spawn, workspace, float, None, focus)
     }
     /// Do `act` to a group of panes: the tiled panes of workspace
     /// `workspace`, or those of its float `float`. The daemon that keeps
@@ -1132,7 +1130,6 @@ impl TerminalView {
     /// yet, or does not know one of the panes.
     fn ask_for_act(&mut self, workspace: u64, float: Option<u64>, act: &Act<u64>) -> bool {
         // So that the daemon knows the workspace as it is here.
-        self.save_sessions();
         let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
         let Some(session) = owner.session.as_ref().filter(|session| session.made) else {
             return false;
@@ -1159,45 +1156,78 @@ impl TerminalView {
         let change = nterm_session::layout::Change::Act { float, act };
         crate::session::change_layout(&owner.place, session.id.clone(), change).is_some()
     }
-    /// Have a pane made with `spawn`, which is to be `id` here, in a group
-    /// of workspace `workspace`: its float `float`, or its tiled panes.
-    /// After pane `after`, or last, with focus if `focus` or nothing in
-    /// the group has it. The daemon that keeps the workspace is asked for
-    /// it, and starts its shell: the pane is here, in the group, once the
-    /// daemon says so. See `apply_layout_changes`.
+    /// Have a pane made with `spawn` in a group of workspace `workspace`:
+    /// its float `float`, or its tiled panes. After pane `after`, or last,
+    /// with focus if `focus` or nothing in the group has it. The daemon
+    /// that keeps the workspace is asked for it, and starts its shell;
+    /// for the first pane of a workspace no daemon keeps, the daemon of
+    /// its place is asked to make the workspace around it. Nothing is
+    /// kept of what was asked: the pane is here, in its group, when the
+    /// daemon says so, and what it refuses it says. See
+    /// `apply_layout_changes`.
     pub(super) fn place_pane(
         &mut self,
-        id: u64,
         spawn: super::pane::SpawnOptions,
         workspace: u64,
         float: Option<u64>,
         after: Option<u64>,
         focus: bool,
-    ) {
-        if self.ask_for_pane(id, &spawn, workspace, float, after, focus) {
-            return;
+    ) -> Result<(), String> {
+        if self.ask_for_pane(&spawn, workspace, float, after, focus) {
+            return Ok(());
         }
-        // The first pane of a workspace no daemon has: its daemon is
-        // asked to make the workspace around it. See `save_sessions`.
-        if let Some(owner) = self.workspaces.iter_mut().find(|w| w.id == workspace) {
-            let made = owner.session.as_ref().is_some_and(|session| session.made);
-            if float.is_none() && owner.panes.is_empty() && !made && !owner.awaited() {
-                let session = workspace::Session { id: super::restore::new_id(), starting: Some(id), ..Default::default() };
-                owner.session = Some(session);
-                let place = owner.place.clone();
-                self.wanted.insert(id, super::pane::SpawnOptions { place: Some(place), ..spawn });
-                return;
-            }
+        let owner = self.workspaces.iter().find(|w| w.id == workspace).ok_or("workspace does not exist")?;
+        if float.is_none() && owner.panes.is_empty() && owner.session.is_none() {
+            let (place, index, mode) = (owner.place.clone(), owner.index, owner.layout);
+            let (name, appearance) = (owner.name.clone(), owner.appearance.clone());
+            let asked = super::restore::Asked::Workspace { index, select: false };
+            return self.ask_for_workspace(&place, &spawn, mode, name, appearance.as_ref(), asked);
         }
-        // Its daemon cannot be asked: there is nowhere for it to be.
-        self.window_error(format!("A pane could not be added. {NOT_ASKED}"));
+        Err(NOT_ASKED.into())
+    }
+    /// Ask the daemon of `place` to make a workspace around one new pane,
+    /// made with `spawn`: arranged by `mode`, and called and drawn as
+    /// said. `asked` is what it is for, which the daemon says back: the
+    /// workspace is here, or a window is opened on it, when the daemon
+    /// says it is there.
+    pub(super) fn ask_for_workspace(
+        &mut self,
+        place: &crate::session::Place,
+        spawn: &super::pane::SpawnOptions,
+        mode: workspace::Layout,
+        name: Option<String>,
+        appearance: Option<&workspace::Appearance>,
+        asked: super::restore::Asked,
+    ) -> Result<(), String> {
+        const UNREACHED: &str = "the session daemon cannot be reached";
+        // The daemon starts the pane as it makes the workspace, at the
+        // size it has where this window shows one.
+        let space = self.space.ok_or("the window has not been drawn yet")?;
+        let asks = crate::session::spawn_request(place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
+        let (spec, first) = asks.ok_or(UNREACHED)?;
+        let change = nterm_session::layout::Change::Make {
+            command: spec.command,
+            args: spec.args,
+            note: Some(asked.note(self.asks_as)),
+            cwd: spec.cwd,
+            beside: spawn.beside,
+            mode,
+            name,
+            appearance: appearance.and_then(|appearance| serde_json::to_value(appearance).ok()),
+        };
+        let session = super::restore::new_id();
+        crate::session::show_space(place, session.clone(), space).ok_or(UNREACHED)?;
+        crate::session::change_layout(place, session, change).ok_or(UNREACHED)?;
+        if first {
+            crate::session::first_shell_started();
+        }
+        Ok(())
     }
     /// Ask the daemon that keeps the current workspace for a float of one
     /// new pane, made with `spawn`. The float is here once the daemon
     /// says. False when the daemon does not keep the workspace yet, or is
     /// not reached.
     pub(super) fn ask_for_new_float(&mut self, spawn: &super::pane::SpawnOptions) -> bool {
-        self.save_sessions();
         let owner = self.workspace();
         let Some(session) = owner.session.as_ref().filter(|session| session.made).map(|session| session.id.clone()) else {
             return false;
@@ -1211,27 +1241,22 @@ impl TerminalView {
             cwd: spec.cwd,
             beside: spawn.beside,
         };
-        let Some(request) = crate::session::change_layout(&place, session, change) else {
+        if crate::session::change_layout(&place, session, change).is_none() {
             return false;
-        };
+        }
         if first {
             crate::session::first_shell_started();
         }
-        let id = self.reserve();
-        self.placing.insert(request, id);
         true
     }
     fn ask_for_pane(
         &mut self,
-        id: u64,
         spawn: &super::pane::SpawnOptions,
         workspace: u64,
         float: Option<u64>,
         after: Option<u64>,
         focus: bool,
     ) -> bool {
-        // So that the daemon knows the workspace as it is here.
-        self.save_sessions();
         let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
         let Some(session) = owner.session.as_ref().filter(|session| session.made) else {
             return false;
@@ -1258,13 +1283,12 @@ impl TerminalView {
             after,
             focus,
         };
-        let Some(request) = crate::session::change_layout(&owner.place, session.id.clone(), change) else {
+        if crate::session::change_layout(&owner.place, session.id.clone(), change).is_none() {
             return false;
-        };
+        }
         if first {
             crate::session::first_shell_started();
         }
-        self.placing.insert(request, id);
         true
     }
     /// Ask the daemon that keeps the workspace of pane `id` to close that
@@ -1315,17 +1339,7 @@ impl TerminalView {
             return;
         }
         for id in lost {
-            // What was asked of its daemon about it is not forgotten
-            // here: that it will not be answered is seen where what was
-            // asked is kept, which also lets go of a workspace that was
-            // to be made around it. See `apply_layout_changes`. A
-            // workspace whose daemon has yet to be asked is let go here.
-            for workspace in &mut self.workspaces {
-                let first = |session: &workspace::Session| !session.made && session.starting == Some(id);
-                if workspace.session.as_ref().is_some_and(first) {
-                    workspace.session = None;
-                }
-            }
+
             // From its group, as when its daemon keeps its workspace no
             // more; one in no group only goes.
             self.close_refused(id);
@@ -1351,7 +1365,6 @@ impl TerminalView {
     }
     /// The session of workspace `id`, when its daemon has been told of it.
     fn told_session(&mut self, id: u64) -> Option<String> {
-        self.save_sessions();
         let session = self.workspaces.iter().find(|w| w.id == id)?.session.as_ref()?;
         session.made.then(|| session.id.clone())
     }
@@ -1376,7 +1389,6 @@ impl TerminalView {
         change: impl FnOnce(u32) -> nterm_session::layout::Change,
     ) -> Option<(crate::session::Ticket, crate::session::Place)> {
         // So that the daemon knows the workspace as it is here.
-        self.save_sessions();
         let owner = self.workspaces.iter().find(|w| {
             let in_float = |float: &u64| {
                 self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id))
@@ -1401,7 +1413,6 @@ impl TerminalView {
         let mut after = before.clone();
         edit(&mut after);
         // So that the daemon knows the workspace as it is here.
-        self.save_sessions();
         // A float is known to the daemon by any pane of it.
         let known = |float: u64| {
             let pane = self.floating.get(float)?.panes.first().copied()?;
@@ -1438,59 +1449,6 @@ impl TerminalView {
             self.change_group(Act::Focus { pane: id });
         }
     }
-    /// Answers those who asked for a pane over the pipe, once it is known
-    /// whether its command started. A command that could not be started
-    /// leaves a pane that never has a process: one in the session daemon
-    /// closes, and one here stays to say that it is of no use. Either is an
-    /// error to whoever asked, not a pane, and the pane goes. Called before
-    /// the panes that are to close are closed, while they can still say.
-    #[cfg(any(windows, unix))]
-    fn answer_pipe_panes(&mut self) {
-        /// How long a command has to start. Starting one takes far less, so
-        /// one with no process by then is taken not to have started.
-        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
-        let waiting = std::mem::take(&mut self.pipe_panes_starting);
-        for starting in waiting {
-            let id = starting.pane;
-            // Its daemon has yet to say: there is no pane to go by.
-            if self.placing.values().any(|asked| *asked == id) || self.wanted.contains_key(&id) {
-                self.pipe_panes_starting.push(starting);
-                continue;
-            }
-            let pane = self.tiled_ref(id);
-            let started = pane.is_some_and(|pane| pane.shell_started());
-            let gone = pane.is_none_or(|pane| pane.should_close());
-            if started {
-                starting.session.finish(
-                    "accepted",
-                    serde_json::json!({"selected":[{"id":id.to_string(),"text":"","value":id}]}),
-                );
-            } else if gone || starting.since.elapsed() >= PATIENCE {
-                if !gone {
-                    let float = self.floating.entries.iter().find(|float| float.panes.contains(&id));
-                    match float.map(|float| float.id) {
-                        Some(float) => self.close_float_pane(float, id),
-                        None => drop(self.close_tiled(id)),
-                    }
-                }
-                let what = starting.command.as_deref().unwrap_or("the shell");
-                starting.session.finish(
-                    "error",
-                    serde_json::json!({
-                        "code":"pane_failed",
-                        "message":format!("could not start {what:?}; the error log may say why"),
-                    }),
-                );
-            } else {
-                self.pipe_panes_starting.push(starting);
-            }
-        }
-        if !self.pipe_panes_starting.is_empty() {
-            self.context.request_repaint_after(std::time::Duration::from_millis(20));
-        }
-    }
-    #[cfg(not(any(windows, unix)))]
-    fn answer_pipe_panes(&mut self) {}
     /// A new float around a pane this window already has. Which workspace
     /// it belongs to is for the caller to say.
     pub(super) fn float_around(&mut self, pane: u64) -> u64 {
@@ -1833,22 +1791,13 @@ impl TerminalView {
                     place: Some(place.clone()),
                     ..Default::default()
                 };
-                // One whose daemon is not there to be asked is not made.
-                if crate::session::status(&place) != crate::session::Status::Connected {
-                    return Err("the session daemon cannot be reached".into());
-                }
                 let spawn = self.beside_active(spawn);
-                let pane_id = self.reserve();
-                self.wanted.insert(pane_id, spawn);
-                // Its daemon is asked to make it around the pane, which
-                // is in it when the daemon says: see `save_sessions`.
-                let w = self.push_workspace(index, o.layout);
-                w.place = place;
-                let id = super::restore::new_id();
-                w.session = Some(workspace::Session { id, starting: Some(pane_id), ..Default::default() });
-                let result = json!(w);
-                self.prune_workspaces();
-                Ok(result)
+                let mode = o.layout.unwrap_or(self.picker_bindings.default_layout);
+                // It is here when its daemon says it is there: there is
+                // nothing of it to give back yet.
+                let asked = super::restore::Asked::Workspace { index, select: false };
+                self.ask_for_workspace(&place, &spawn, mode, None, None, asked)?;
+                Ok(Value::Null)
             }
             Request::List => Ok(json!(self.workspaces)),
             Request::Get(id) => Ok(json!(
@@ -1899,9 +1848,9 @@ impl TerminalView {
                 }
                 spawn.place = Some(self.place_of(target));
                 let spawn = self.beside_active(spawn);
-                let id = self.reserve();
-                self.place_pane(id, spawn, target, None, None, true);
-                Ok(json!({"id":id,"workspace":target}))
+                // It is here when its daemon says its shell runs.
+                self.place_pane(spawn, target, None, None, true)?;
+                Ok(Value::Null)
             }
             Request::MovePane(id, target) => {
                 if !self.workspaces.iter().any(|w| w.id == target) {
@@ -2007,7 +1956,7 @@ impl TerminalView {
                 a.validate()?;
                 // As a name: see `rename_workspace`.
                 let workspace = self.workspaces.iter_mut().find(|w| w.id == id).ok_or("workspace does not exist")?;
-                if workspace.awaited() {
+                if workspace.session.is_none() {
                     workspace.appearance = Some(a);
                     return Ok(Value::Null);
                 }
@@ -2094,9 +2043,8 @@ impl TerminalView {
                 CreatePane => {
                     if self.floats().visible().is_some() {
                         let spawn = self.beside_active(Default::default());
-                        let id = self.reserve();
                         let float = self.floats().visible();
-                        self.place_pane(id, spawn, self.current, float, None, true);
+                        self.place_pane(spawn, self.current, float, None, true)?;
                     } else {
                         self.workspace_request(Request::CreatePane(Default::default()), gl)?;
                     }
@@ -2401,8 +2349,6 @@ impl TerminalView {
             p.destroy();
         }
         self.close_lost();
-        self.save_sessions();
-        self.answer_pipe_panes();
         let exited: Vec<_> = self
             .workspaces
             .iter()
@@ -2433,10 +2379,6 @@ impl TerminalView {
         let ctx = ui.ctx().clone();
         if self.should_close() {
             return;
-        }
-        // With no terminal at all, and a shell asked for: see `Empty::Starting`.
-        if self.empty.is_none() && self.tiled.is_empty() {
-            self.empty = Some(super::empty::Empty::Starting);
         }
         if self.empty.is_some() {
             self.update_empty(ui, gl);
@@ -2704,15 +2646,11 @@ impl TerminalView {
 
             }
             for (from, (spawn, focus, session)) in asked {
-                let command = spawn.command.clone();
+                // Asked of the daemon, and no more is known here: the
+                // pane is there when the daemon says, and what it will
+                // not do it says in this window.
                 match self.create_pane_beside(from, spawn, focus, gl) {
-                    // Answered once the command is seen to start, or not to.
-                    Ok(id) => self.pipe_panes_starting.push(super::Starting {
-                        pane: id,
-                        command,
-                        session,
-                        since: std::time::Instant::now(),
-                    }),
+                    Ok(()) => session.finish("accepted", serde_json::json!({"selected":[]})),
                     Err(message) => session.finish(
                         "error",
                         serde_json::json!({"code":"pane_failed","message":message}),

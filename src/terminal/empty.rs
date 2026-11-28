@@ -17,9 +17,7 @@ pub(super) enum Empty {
     Choose,
     /// The daemon could not be reached, or was and has gone.
     Unavailable { lost: bool, reason: String },
-    /// A daemon has been asked for the window's first shell, or is about
-    /// to be, and has yet to say it runs: there is no pane until it does.
-    Starting,
+
 }
 
 impl Empty {
@@ -28,7 +26,7 @@ impl Empty {
             Self::Connecting => "CONNECTING",
             Self::Choose => "SESSIONS",
             Self::Unavailable { .. } => "NO DAEMON",
-            Self::Starting => "STARTING",
+
         }
     }
 }
@@ -86,6 +84,19 @@ impl TerminalView {
         let content = egui::Rect::from_min_max(available.min, status.right_top());
         ui.painter().rect_filled(content, 0.0, crate::colors::palette().background);
 
+        // Where a workspace would be shown, which a daemon asked to make
+        // one is told; and what the daemons have made is taken up. A
+        // window that has a terminal by that is no longer this.
+        let style = self.workspace().appearance.as_ref().unwrap_or(&self.picker_bindings.workspace_appearance).clone();
+        let float = self.floating_rect_for(content);
+        self.say_space(content, &style, float, ctx.pixels_per_point());
+        self.apply_layout_changes(gl);
+        if self.has_panes() {
+            self.close_window_picker();
+            self.empty = None;
+            ctx.request_repaint();
+            return;
+        }
         let now = crate::session::status(&crate::session::home());
         let Some(empty) = self.empty.take() else { return };
         let before = std::mem::discriminant(&empty);
@@ -123,30 +134,6 @@ impl TerminalView {
                     Some(Empty::Choose)
                 } else {
                     self.chosen(action, &ctx, gl)
-                }
-            }
-            // The pane is here: the window is one with a terminal.
-            Empty::Starting if !self.tiled.is_empty() => None,
-            // What was asked for was refused, or its daemon has gone:
-            // which is said, and the window asks again what to show.
-            Empty::Starting if !self.has_panes() => Some(Empty::Connecting),
-            Empty::Starting => {
-                // Its daemon starts the shell at the size its pane will
-                // have here, which it is told; and what it answers is
-                // taken up, as in a window with terminals.
-                let style = self.workspace().appearance.as_ref().unwrap_or(&self.picker_bindings.workspace_appearance).clone();
-                let float = self.floating_rect_for(content);
-                self.say_space(content, &style, float, ctx.pixels_per_point());
-                self.save_sessions();
-                self.apply_layout_changes(gl);
-                if self.tiled.is_empty() {
-                    // Without it the daemon cannot be asked: it is said.
-                    let waits = if self.space.is_none() { "The size of the terminal's cells is not known yet." } else { "" };
-                    say(ui, content, "Starting the shell", waits);
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                    Some(Empty::Starting)
-                } else {
-                    None
                 }
             }
             // Another window asked again, and it is under way or done.
@@ -187,15 +174,18 @@ impl TerminalView {
         self.toasts.show(&ctx, content, egui::Id::new("window-toasts"), None, 0.0);
     }
 
-    /// The picker has gone. What was chosen is done as in any window; a
-    /// window still without a terminal after that, by Escape or because the
-    /// session could not be shown, starts a shell.
+    /// The picker has gone. What was chosen is done as in any window;
+    /// with nothing chosen, by Escape, a shell is asked for. A window
+    /// still without a terminal after that asks again what to show: a
+    /// workspace or a shell its daemon was asked for is here when the
+    /// daemon says so, which ends the asking. See `update_empty`.
     fn chosen(
         &mut self,
         action: Option<crate::picker::Action>,
         ctx: &egui::Context,
         gl: &glow::Context,
     ) -> Option<Empty> {
+        let acted = matches!(action, Some(crate::picker::Action::Execute(_)));
         if let Some(crate::picker::Action::Execute(action)) = action {
             // A remote's page is the picker again, to choose from what the
             // remote holds: the window goes on asking.
@@ -205,29 +195,21 @@ impl TerminalView {
                 return Some(Empty::Choose);
             }
         }
-        if !self.has_panes() {
-            return self.first_shell(gl);
+        if self.has_panes() {
+            // A session that was waiting is shown, and no shell is started:
+            // what nterm was started to run is not run, here or later.
+            if let Some(first) = crate::session::first_command() {
+                crate::session::first_shell_started();
+                self.show_notice("Not run", format!("{first}: a session that was waiting was opened instead."));
+            }
+            return None;
         }
-        // A workspace was asked for, in a folder: its shell is yet to run.
-        if self.tiled.is_empty() {
-            return Some(Empty::Starting);
+        if !acted {
+            if let Err(reason) = self.workspace_request(Request::CreatePane(Default::default()), gl) {
+                return Some(Empty::Unavailable { lost: false, reason });
+            }
         }
-        // A session that was waiting is shown, and no shell is started:
-        // what nterm was started to run is not run, here or later.
-        if let Some(first) = crate::session::first_command() {
-            crate::session::first_shell_started();
-            self.show_notice("Not run", format!("{first}: a session that was waiting was opened instead."));
-        }
-        None
-    }
-
-    /// The window's first terminal, on a new shell. On failure the window
-    /// stays empty and says why.
-    fn first_shell(&mut self, gl: &glow::Context) -> Option<Empty> {
-        match self.workspace_request(Request::CreatePane(Default::default()), gl) {
-            Ok(_) => self.tiled.is_empty().then_some(Empty::Starting),
-            Err(reason) => Some(Empty::Unavailable { lost: false, reason }),
-        }
+        Some(Empty::Connecting)
     }
 }
 

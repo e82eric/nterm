@@ -379,7 +379,7 @@ impl Ui {
         self.send(Control::Space { session: name.clone(), space: space(size) });
         let change = nterm_session::layout::Change::Make {
             command: command.into(),
-            args: Vec::new(),
+            args: Vec::new(), note: None,
             cwd: cwd.map(Into::into),
             beside,
             mode: Default::default(),
@@ -756,7 +756,7 @@ fn errors_are_reported_and_the_daemon_carries_on() {
     // added to a workspace no UI has said that of.
     let make = nterm_session::layout::Change::Make {
         command: SHELL.into(),
-        args: Vec::new(),
+        args: Vec::new(), note: None,
         cwd: None,
         beside: None,
         mode: Default::default(),
@@ -863,7 +863,7 @@ fn a_workspace_is_made_around_a_new_pane_and_one_with_no_shell_goes_with_it() {
     let mut ui = Ui::connect(&session);
     let make = |command: &str| Change::Make {
         command: command.into(),
-        args: Vec::new(),
+        args: Vec::new(), note: None,
         cwd: None,
         beside: None,
         mode: Mode::Grid,
@@ -923,7 +923,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     use nterm_session::layout::{Change, Mode, Space};
     let session = session("space");
     let mut ui = Ui::connect(&session);
-    let make = |mode: Mode| Change::Make { command: SHELL.into(), args: Vec::new(), cwd: None, beside: None, mode, name: None, appearance: None };
+    let make = |mode: Mode| Change::Make { command: SHELL.into(), args: Vec::new(), note: None, cwd: None, beside: None, mode, name: None, appearance: None };
     let changed = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. });
     // The answer to a change that is to be made: why not, if it is not.
     let answered = |c: &Control| match c {

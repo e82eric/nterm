@@ -246,6 +246,38 @@ pub(super) fn waiting_workspace(held: &crate::session::Held) -> Option<Waiting> 
     Some(Waiting { workspace: shown, shells, float, float_size: float_size(&saved) })
 }
 
+/// What this window asked a daemon to make a workspace for: sent with
+/// `Change::Make` as its note, with which window asked, and read from the
+/// answer. The window keeps nothing of what it asked.
+pub(super) enum Asked {
+    /// To be a workspace of the window: the one at `index` that waits
+    /// with nothing in it, or a new one there. Gone to when `select`.
+    Workspace { index: usize, select: bool },
+    /// For another window to be opened on.
+    Window,
+}
+
+impl Asked {
+    /// The note for window `view`.
+    pub(super) fn note(&self, view: u64) -> String {
+        match self {
+            Self::Workspace { index, select } => format!("{view}:{index}:{}", u8::from(*select)),
+            Self::Window => format!("{view}:w"),
+        }
+    }
+
+    /// The window a note names, and what it asked.
+    fn of(note: &str) -> Option<(u64, Self)> {
+        let mut parts = note.split(':');
+        let view = parts.next()?.parse().ok()?;
+        let asked = match parts.next()? {
+            "w" => Self::Window,
+            index => Self::Workspace { index: index.parse().ok()?, select: parts.next()? == "1" },
+        };
+        Some((view, asked))
+    }
+}
+
 impl TerminalView {
     /// Show a waiting session as a new workspace of this window, and go to
     /// it. In a window that had no terminal it is the only workspace.
@@ -276,7 +308,7 @@ impl TerminalView {
         }
         // And the workspace is as its daemon says: see `follow`.
         let at = self.workspaces.iter().position(|w| w.id == workspace_id).expect("the workspace just made");
-        self.follow(at, &saved, None, None, gl);
+        self.follow(at, &saved, None, gl);
         if self.workspaces[at].panes.is_empty() {
             let floats = self.workspaces[at].floats.ids().to_vec();
             self.workspaces.retain(|workspace| workspace.id != workspace_id);
@@ -325,17 +357,14 @@ impl TerminalView {
     }
 
     /// Take up what the daemons have changed in the layouts of the
-    /// workspaces shown here. A float the daemon added has a pane made for
-    /// it here, whose shell starts once that pane has a size. Called every
-    /// frame, before the daemon is told how the workspaces are laid out.
+    /// workspaces shown here, and the workspaces they have made for this
+    /// window. A pane a daemon added has a pane made for it here: this
+    /// window keeps nothing of a pane or a workspace it asked for, and
+    /// has one when its daemon says there is one. Called every frame.
     pub(super) fn apply_layout_changes(&mut self, gl: &glow::Context) {
         // What was asked over a connection that has been lost is never
         // answered: it is as if its daemon had refused it.
         let lost = |asked: &crate::session::Ticket| !asked.awaited();
-        let unanswered: Vec<_> = self.placing.keys().chain(self.starts.keys()).copied().filter(lost).collect();
-        for asked in unanswered {
-            self.not_placed(asked);
-        }
         let unanswered: Vec<_> = self.closing.keys().copied().filter(lost).collect();
         for asked in unanswered {
             if let Some(pane) = self.closing.remove(&asked) {
@@ -345,18 +374,19 @@ impl TerminalView {
         // And a workspace that was to be made for a pane moved out of
         // another is not made.
         self.making.retain(|(asked, ..)| asked.awaited());
-        let mut places: Vec<crate::session::Place> = Vec::new();
+        // A workspace asked for where this window shows none yet is
+        // heard of from its place all the same.
+        let mut places = crate::session::places();
         for workspace in &self.workspaces {
             if !places.contains(&workspace.place) {
                 places.push(workspace.place.clone());
             }
         }
+        let me = self.asks_as;
+        let for_me = |news: &crate::session::LayoutNews| {
+            news.note.as_deref().and_then(Asked::of).filter(|(view, _)| *view == me).map(|(_, asked)| asked)
+        };
         for place in places {
-            // A pane made here for a change its daemon refused goes.
-            let placing: Vec<_> = self.placing.keys().copied().collect();
-            for refused in crate::session::refusals(&place, |request| placing.contains(&request)) {
-                self.not_placed(refused);
-            }
             // A pane its daemon would not move is not shown in a new
             // workspace.
             let making: Vec<_> = self.making.iter().map(|(asked, ..)| *asked).collect();
@@ -374,10 +404,13 @@ impl TerminalView {
             let mut mine: Vec<String> = self.making.iter().map(|(_, session, _)| session.clone()).collect();
             let here = self.workspaces.iter().filter(|w| w.place == place);
             mine.extend(here.filter_map(|w| Some(w.session.as_ref()?.id.clone())));
+            let wanted = |news: &crate::session::LayoutNews| mine.iter().any(|id| *id == news.session) || for_me(news).is_some();
             let mut emptied = false;
-            for news in crate::session::layout_changes(&place, |session| mine.iter().any(|id| id == session)) {
-                let shown = |w: &workspace::Workspace| {
-                    w.place == place && w.session.as_ref().is_some_and(|session| session.id == news.session)
+            for news in crate::session::layout_changes(&place, wanted) {
+                let shown = |workspaces: &[workspace::Workspace]| {
+                    workspaces.iter().position(|w| {
+                        w.place == place && w.session.as_ref().is_some_and(|session| session.id == news.session)
+                    })
                 };
                 // A workspace made for a pane moved out of another.
                 if let Some(made) = self.making.iter().position(|(_, session, _)| *session == news.session) {
@@ -386,23 +419,61 @@ impl TerminalView {
                     workspace.place = place.clone();
                     workspace.session = Some(workspace::Session::kept(id, Vec::new()));
                 }
+                // A workspace its daemon has made because this window
+                // asked: for another window, which is opened on it, or
+                // to be one of this window's.
+                let mut select = None;
+                if shown(&self.workspaces).is_none() {
+                    match for_me(&news) {
+                        Some(Asked::Window) => {
+                            self.requests.push(super::WindowRequest::NewWindow(Box::new((place.clone(), news))));
+                            self.context.request_repaint();
+                            continue;
+                        }
+                        Some(Asked::Workspace { index, select: go }) => {
+                            let kept = workspace::Session::kept(news.session.clone(), Vec::new());
+                            // The one this window keeps with nothing in
+                            // it, which the pane was asked for in; or a
+                            // new one, where it was to be if that is free.
+                            let waits = |w: &workspace::Workspace| w.index == index && w.session.is_none() && w.panes.is_empty();
+                            let id = match self.workspaces.iter().position(waits) {
+                                Some(at) => {
+                                    let workspace = &mut self.workspaces[at];
+                                    workspace.set_layout(news.layout.layout);
+                                    workspace.place = place.clone();
+                                    workspace.session = Some(kept);
+                                    workspace.id
+                                }
+                                None => {
+                                    let taken = self.workspaces.iter().any(|w| w.index == index);
+                                    let index = if taken { self.free_index() } else { index };
+                                    let workspace = self.push_workspace(index, Some(news.layout.layout));
+                                    workspace.place = place.clone();
+                                    workspace.session = Some(kept);
+                                    workspace.id
+                                }
+                            };
+                            select = go.then_some(id);
+                            // And the one kept with nothing in it, if it was not
+                            // that one, goes: see below.
+                            emptied = true;
+                        }
+                        None => {}
+                    }
+                }
                 // A session that has gone from here is another window's now.
-                let Some(at) = self.workspaces.iter().position(shown) else { continue };
-
-                // The pane made here for the one the change added shows it.
+                let Some(at) = shown(&self.workspaces) else { continue };
                 if let Some(request) = news.request {
                     self.closing.remove(&request);
-                    self.starts.remove(&request);
                 }
-                // The pane this window asked for has the number it was to
-                // have here: its daemon has started the shell.
-                let mine = news.request.and_then(|request| self.placing.remove(&request));
-                self.follow(at, &news.layout, news.added, mine, gl);
+                self.follow(at, &news.layout, news.added, gl);
                 if let Some(session) = &mut self.workspaces[at].session {
-                    session.starting = None;
                     session.members = news.layout.members();
                 }
                 emptied |= self.workspaces[at].panes.is_empty();
+                if let Some(id) = select.filter(|_| !self.workspaces[at].panes.is_empty()) {
+                    let _ = self.select_workspace(id);
+                }
                 self.context.request_repaint();
             }
             // A workspace its daemon has left no pane in goes.
@@ -412,36 +483,18 @@ impl TerminalView {
         }
     }
 
-    /// The change `asked` for, which was to add a pane to a workspace, is
-    /// not made: there is no such pane, nor a workspace that was to be
-    /// made around it.
-    fn not_placed(&mut self, asked: crate::session::Ticket) {
-        if let Some(id) = self.placing.remove(&asked) {
-            self.wanted.remove(&id);
-        }
-        if let Some(id) = self.starts.remove(&asked) {
-            if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) {
-                workspace.session = None;
-            }
-            self.prune_workspaces();
-            self.window_error("A workspace could not be made.".to_owned());
-        }
-    }
-
     /// Make the workspace at `at` what its daemon says it is: `layout`,
     /// in which `added` is a pane whose shell it has just started. A pane the
     /// layout has and this window does not is made here if it is that one,
-    /// as `reserved` when this window asked for it and said what it would
-    /// be here, and a pane of the workspace that the layout does not have is closed
+    /// and a pane of the workspace that the layout does not have is closed
     /// here. A pane here that its daemon has not heard is in the workspace
     /// is left where it is: one it has given no number yet, or one it has
     /// not said was in the workspace before.
-    fn follow(
+    pub(super) fn follow(
         &mut self,
         at: usize,
         layout: &Saved,
         added: Option<nterm_session::protocol::PaneInfo>,
-        reserved: Option<u64>,
         gl: &glow::Context,
     ) {
         let place = self.workspaces[at].place.clone();
@@ -470,9 +523,7 @@ impl TerminalView {
             };
             match made {
                 Ok(pane) => {
-                    let id = reserved.unwrap_or_else(|| self.reserve());
-                    self.tiled.push((id, pane));
-                    shown.insert(added, id);
+                    shown.insert(added, self.add_terminal(pane));
                 }
                 Err(error) => {
                     crate::session::close_pane(&place, added);
@@ -589,76 +640,9 @@ impl TerminalView {
         }
     }
 
-    /// Keep the daemon's copy of each workspace up to date. Called every
-    /// frame; the daemon hears only of changes. A workspace that goes is
-    /// not taken from the daemon: when its shells end, or another
-    /// workspace takes them, the daemon forgets it, and one that was
-    /// detached is meant to stay.
-    pub(super) fn save_sessions(&mut self) {
-        use nterm_session::layout::Change;
-        let mut unreached = false;
-        for at in 0..self.workspaces.len() {
-            // One that waits for its first pane: its daemon is asked, once,
-            // to make it around the shell that pane is to start.
-            let waits = self.workspaces[at].session.as_ref().filter(|session| !session.made);
-            if let Some(pane) = waits.and_then(|session| session.starting) {
-                let workspace = &mut self.workspaces[at];
-                // What it was to be made with has gone: so has the workspace.
-                let Some(spawn) = self.wanted.get(&pane).cloned() else {
-                    workspace.session = None;
-                    continue;
-                };
-                let asks = crate::session::spawn_request(&workspace.place, spawn.command, spawn.cwd, spawn.there);
-                let Some((spec, first)) = asks else {
-                    // Its daemon is being reached: asked when it is. One
-                    // that is not, or has gone, is not waited for: there
-                    // is no workspace, which is said.
-                    if crate::session::status(&workspace.place) != crate::session::Status::Connecting {
-                        workspace.session = None;
-                        self.wanted.remove(&pane);
-                        unreached = true;
-                    }
-                    continue;
-                };
-                // Its daemon is told where the window shows a workspace,
-                // and so starts the pane as it makes the workspace: that
-                // is known once a frame has been drawn.
-                let Some(space) = self.space else { continue };
-                let appearance = workspace.appearance.as_ref().and_then(|appearance| serde_json::to_value(appearance).ok());
-                let change = Change::Make {
-                    command: spec.command,
-                    args: spec.args,
-                    cwd: spec.cwd,
-                    beside: spawn.beside,
-                    mode: workspace.layout,
-                    name: workspace.name.clone(),
-                    appearance,
-                };
-                let session = workspace.session.as_mut().expect("the session that waits");
-                if let Some(daemon) = crate::session::show_space(&workspace.place, session.id.clone(), space) {
-                    self.spaces.insert(session.id.clone(), (daemon, space));
-                }
-                if let Some(request) = crate::session::change_layout(&workspace.place, session.id.clone(), change) {
-                    session.made = true;
-                    self.wanted.remove(&pane);
-                    self.placing.insert(request, pane);
-                    self.starts.insert(request, workspace.id);
-                    if first {
-                        crate::session::first_shell_started();
-                    }
-                }
-            }
-        }
-        if unreached {
-            self.prune_workspaces();
-            self.window_error("A workspace could not be made: the session daemon cannot be reached.".to_owned());
-        }
-    }
-
     /// Take a workspace out of this window and leave its session
     /// waiting in the daemon. The last workspace takes the window with it.
     pub(super) fn detach_workspace(&mut self, id: u64) -> Result<(), String> {
-        self.save_sessions();
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else {
             return Err("workspace does not exist".into());
         };

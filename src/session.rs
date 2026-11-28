@@ -489,16 +489,25 @@ pub(crate) struct LayoutNews {
     pub(crate) request: Option<Ticket>,
     /// The pane the change added, whose shell the daemon has started.
     pub(crate) added: Option<PaneInfo>,
+    /// What was sent with a `Change::Make` that asked for the session,
+    /// as its daemon sent it back.
+    pub(crate) note: Option<String>,
+}
+
+/// Every place this program has had to do with: a window takes up what
+/// each one's daemon has to say.
+pub(crate) fn places() -> Vec<Place> {
+    CLIENTS.lock().unwrap().iter().map(|client| client.place.clone()).collect()
 }
 
 /// The layouts a place's daemon has changed since this was last asked, in
-/// the order it changed them: those of the sessions that are `mine`. The
-/// others are left for the window that shows them.
-pub(crate) fn layout_changes(place: &Place, mine: impl Fn(&str) -> bool) -> Vec<LayoutNews> {
+/// the order it changed them: those that are `mine`. The others are left
+/// for the window they are for.
+pub(crate) fn layout_changes(place: &Place, mine: impl Fn(&LayoutNews) -> bool) -> Vec<LayoutNews> {
     let Some(daemon) = daemon(place) else { return Vec::new() };
     let mut layouts = daemon.layouts.lock().unwrap();
     let (taken, mut left): (Vec<LayoutNews>, Vec<LayoutNews>) =
-        std::mem::take(&mut *layouts).into_iter().partition(|news| mine(&news.session));
+        std::mem::take(&mut *layouts).into_iter().partition(|news| mine(news));
     let over = left.len().saturating_sub(UNCLAIMED);
     left.drain(..over);
     *layouts = left;
@@ -1570,9 +1579,13 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     wake_ui();
                 }
             }
-            Frame::Control(Control::LayoutChanged { session, layout, request, added, .. }) => {
+            Frame::Control(Control::LayoutChanged { session, layout, request, added, change, .. }) => {
                 let request = request.map(|request| Ticket { connection: daemon.number, request });
-                let news = LayoutNews { session, layout, request, added };
+                let note = match change {
+                    Some(nterm_session::layout::Change::Make { note, .. }) => note,
+                    _ => None,
+                };
+                let news = LayoutNews { session, layout, request, added, note };
                 daemon.layouts.lock().unwrap().push(news);
                 wake_ui();
             }
@@ -2843,6 +2856,7 @@ mod tests {
         let make = nterm_session::layout::Change::Make {
             command: "cmd.exe /d /q /k".into(),
             args: Vec::new(),
+            note: None,
             cwd: None,
             beside: None,
             mode: Default::default(),

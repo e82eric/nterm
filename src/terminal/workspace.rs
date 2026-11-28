@@ -178,11 +178,6 @@ pub(crate) struct Session {
     pub made: bool,
     /// The panes the daemon last said are in it.
     pub members: Vec<u32>,
-    /// The pane this window made to be the workspace's first, while the
-    /// daemon has not said the workspace is there: it is asked to make
-    /// the workspace around that pane's shell, and until it says the
-    /// workspace has no pane.
-    pub starting: Option<u64>,
 }
 impl Session {
     /// One the daemon has, which holds `members`.
@@ -332,14 +327,9 @@ pub(super) fn renumber(workspaces: &mut [Workspace]) {
 /// workspace as a teardown sentinel until the host closes the native window;
 /// callbacks in the current frame may still inspect it.
 impl Workspace {
-    /// Whether its daemon has yet to say it is there: see
-    /// `Session::starting`.
-    pub(super) fn awaited(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| session.starting.is_some())
-    }
-    /// Whether it has no tiled pane and none is on its way.
+    /// Whether it has no tiled pane.
     pub(super) fn gone(&self) -> bool {
-        self.panes.is_empty() && !self.awaited()
+        self.panes.is_empty()
     }
 }
 #[must_use = "floats of removed workspaces must be closed"]

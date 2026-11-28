@@ -368,7 +368,7 @@ impl Session {
             return Ok(changed);
         }
         // A workspace is made around one new pane.
-        if let Change::Make { command, args, cwd, beside, mode, name: called, appearance } = change {
+        if let Change::Make { command, args, note: _, cwd, beside, mode, name: called, appearance } = change {
             if name.is_empty() {
                 return Err("a workspace needs a name".into());
             }
