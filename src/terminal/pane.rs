@@ -938,6 +938,11 @@ impl TerminalPane {
     pub(super) fn should_close(&self) -> bool {
         self.wake.close.load(Ordering::Acquire)
     }
+    /// Whether the connection to the daemon this pane's shell is in has
+    /// been lost: see `Link::lost`. The pane has nothing more to show.
+    pub(super) fn lost(&self) -> bool {
+        self.session.lost()
+    }
     /// Whether the pane's command has been started. One in the session
     /// daemon has once the daemon has numbered its pane, which it does on
     /// starting the command; one that could not be started closes instead.

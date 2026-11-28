@@ -45,9 +45,10 @@ pub(crate) struct TerminalView {
     /// it says.
     placing: std::collections::HashMap<crate::session::Ticket, u64>,
     /// The workspaces a daemon was asked to make for a pane moved out of
-    /// another, each shown here when the daemon says it is there: its
-    /// session and the index it is to have.
-    making: Vec<(String, usize)>,
+    /// another, each shown here when the daemon says it is there: what
+    /// `change_layout` gave for the move, its session and the index it is
+    /// to have.
+    making: Vec<(crate::session::Ticket, String, usize)>,
     /// Where each session was last said to be shown, and the daemon it was
     /// said to: see `say_space`. And where the workspace last drawn is.
     spaces: std::collections::HashMap<String, (u64, nterm_session::layout::Space)>,

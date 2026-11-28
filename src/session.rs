@@ -1790,8 +1790,18 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             _ => {}
         }
     };
-    // The daemon is gone and its shells with it. Closing the queue ends
-    // the writer thread.
+    // The daemon is gone and its shells with it. Its place has this
+    // connection no more, from before the connection's links say they are
+    // lost: nothing is asked of it or taken from it for a pane that has
+    // no number now. Only if this is still the connection in use: a later
+    // one is not lost.
+    {
+        let mut state = daemon.client.state.lock().unwrap();
+        if matches!(&*state, Conn::Connected(current) if current.number == daemon.number) {
+            *state = Conn::Lost;
+        }
+    }
+    // Closing the queue ends the writer thread.
     daemon.gone.store(true, Ordering::Release);
     *daemon.outbox.lock().unwrap() = None;
     daemon.connection.close();
@@ -1848,13 +1858,6 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             None => {
                 report("The session daemon went away", &format!("{error}\n\nIts panes are closed."))
             }
-        }
-    }
-    // Only if this is still the connection in use: a later one is not lost.
-    {
-        let mut state = daemon.client.state.lock().unwrap();
-        if matches!(&*state, Conn::Connected(current) if current.number == daemon.number) {
-            *state = Conn::Lost;
         }
     }
     daemon.client.changed.notify_all();
@@ -2223,6 +2226,14 @@ impl Link {
     /// pane's number then means nothing: the connection its place has
     /// next is another's, to a daemon that may have given the number to
     /// another shell.
+    ///
+    /// A link stays with the connection it was made on, and what a window
+    /// asks about a pane is asked over the connection the pane's place has
+    /// then. The two are the same connection for as long as this is false:
+    /// a place has another only after the one before is lost, and that
+    /// one's links say so from then on. So a pane whose link is not lost
+    /// can be asked about by its number, and one whose link is lost has
+    /// nothing more to show and is closed.
     pub(crate) fn lost(&self) -> bool {
         self.daemon.gone.load(Ordering::Acquire)
     }
@@ -2709,6 +2720,10 @@ mod tests {
         // Nothing shows it, so it is there to take; no other shell is.
         assert!(listed.adopt(pane).is_some());
         assert!(listed.adopt(pane + 1).is_none());
+        // A link that is to take it knows its number, on this connection.
+        let take = Start::Adopt(Box::new(listed.adopt(pane).unwrap()));
+        let link = Link::prepare(std::ptr::null_mut(), &take, here, None, None).unwrap();
+        assert_eq!((link.pane_id(), link.lost()), (Some(pane), false));
 
         // What is queued is written in order: the session is the shell's.
         let called = |name: &str| nterm_session::layout::Workspace {
@@ -2732,7 +2747,12 @@ mod tests {
         // The daemon goes away: the connection is lost, and nothing is
         // known of its sessions.
         daemon_now.control(Control::Shutdown);
+        // What is asked after that is asked of nobody.
+        let unanswered = change_layout(here, "two".into(), nterm_session::layout::Change::SetName { name: None });
         until("the loss", || (status(here) == Status::Lost).then_some(()));
+        assert!(unanswered.is_some_and(|asked| !asked.awaited()));
+        // The link was that connection's, and is lost with it.
+        until("the link to hear", || link.lost().then_some(()));
         assert!(daemon().is_none());
         assert!(sessions().is_none());
         // And what was asked of it will not be answered.
@@ -2750,6 +2770,11 @@ mod tests {
         assert_eq!(again.request, asked.request);
         assert_ne!(again, asked);
         assert!(again.awaited() && !asked.awaited());
+        // The link is no more this connection's than it was.
+        assert!(link.lost());
+        // Nor is the shell there for another to take as the old listing has it.
+        let stale = Start::Adopt(Box::new(listed.adopt(pane).unwrap()));
+        assert!(Link::prepare(std::ptr::null_mut(), &stale, here, None, None).is_err());
 
         // Leaving waits for the queue to be written.
         daemon().unwrap().control(Control::Shutdown);

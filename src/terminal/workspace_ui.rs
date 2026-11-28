@@ -1255,6 +1255,40 @@ impl TerminalView {
         let held = owner.session.as_ref().is_some_and(|session| session.made && session.members.contains(&number));
         held && matches!(crate::session::status(&owner.place), crate::session::Status::Connected)
     }
+    /// Close every pane here whose connection to its daemon has been
+    /// lost, wherever it is: in a group, shown or in a workspace not yet
+    /// looked at; waiting to be put in one; or the first of a workspace
+    /// that waits to be made. None of them has anything more to show, and
+    /// the connection its place has next knows none of them.
+    fn close_lost(&mut self) {
+        let lost: Vec<u64> = self.tiled.iter().filter(|(_, pane)| pane.lost()).map(|(id, _)| *id).collect();
+        if lost.is_empty() {
+            return;
+        }
+        for id in lost {
+            // What it waited to hear will not be said.
+            let asked: Vec<_> = self.placing.iter().filter(|(_, pane)| **pane == id).map(|(asked, _)| *asked).collect();
+            for asked in asked {
+                self.placing.remove(&asked);
+                self.starts.remove(&asked);
+            }
+            self.closing.retain(|_, pane| *pane != id);
+            for workspace in &mut self.workspaces {
+                let first = |session: &workspace::Session| !session.made && session.starting == Some(id);
+                if workspace.session.as_ref().is_some_and(first) {
+                    workspace.session = None;
+                }
+            }
+            // From its group, as when its daemon keeps its workspace no
+            // more; one in no group only goes.
+            self.close_refused(id);
+            if let Some(pane) = self.take_terminal(id) {
+                self.closed_panes.push(pane);
+            }
+        }
+        self.prune_workspaces();
+        self.context.request_repaint();
+    }
     /// Close pane `id` here, its daemon having refused to: it keeps the
     /// pane's workspace no more, as when the last shell of it has ended.
     pub(super) fn close_refused(&mut self, id: u64) {
@@ -1602,13 +1636,13 @@ impl TerminalView {
             let to = super::restore::new_id();
             let next = float.and_then(|float| self.float_shown_after(float));
             let change = |pane| Change::Move { pane, to: to.clone(), float: float.is_some() };
-            if let Some((_, place)) = self.ask_about(moved, change) {
+            if let Some((asked, place)) = self.ask_about(moved, change) {
                 if float.is_none() {
                     let mode = self.picker_bindings.default_layout;
                     let act = Act::SetMode { mode };
                     crate::session::change_layout(&place, to.clone(), Change::Act { float: None, act });
                 }
-                self.making.push((to, index));
+                self.making.push((asked, to, index));
                 if let Some(next) = next {
                     self.change_floats(|floats| floats.show(next));
                 }
@@ -2313,6 +2347,7 @@ impl TerminalView {
         for mut p in self.closed_panes.drain(..) {
             p.destroy();
         }
+        self.close_lost();
         self.save_sessions();
         self.answer_pipe_panes();
         let exited: Vec<_> = self

@@ -342,6 +342,9 @@ impl TerminalView {
                 self.close_refused(pane);
             }
         }
+        // And a workspace that was to be made for a pane moved out of
+        // another is not made.
+        self.making.retain(|(asked, ..)| asked.awaited());
         let mut places: Vec<crate::session::Place> = Vec::new();
         for workspace in &self.workspaces {
             if !places.contains(&workspace.place) {
@@ -354,6 +357,12 @@ impl TerminalView {
             for refused in crate::session::refusals(&place, |request| placing.contains(&request)) {
                 self.not_placed(refused);
             }
+            // A pane its daemon would not move is not shown in a new
+            // workspace.
+            let making: Vec<_> = self.making.iter().map(|(asked, ..)| *asked).collect();
+            for refused in crate::session::refusals(&place, |request| making.contains(&request)) {
+                self.making.retain(|(asked, ..)| *asked != refused);
+            }
             // A pane its daemon would not close is closed here.
             let closing: Vec<_> = self.closing.keys().copied().collect();
             for refused in crate::session::refusals(&place, |request| closing.contains(&request)) {
@@ -362,7 +371,7 @@ impl TerminalView {
                 }
             }
             // What is shown here, or was asked to be made to show here.
-            let mut mine: Vec<String> = self.making.iter().map(|(session, _)| session.clone()).collect();
+            let mut mine: Vec<String> = self.making.iter().map(|(_, session, _)| session.clone()).collect();
             let here = self.workspaces.iter().filter(|w| w.place == place);
             mine.extend(here.filter_map(|w| Some(w.session.as_ref()?.id.clone())));
             let mut emptied = false;
@@ -371,8 +380,8 @@ impl TerminalView {
                     w.place == place && w.session.as_ref().is_some_and(|session| session.id == news.session)
                 };
                 // A workspace made for a pane moved out of another.
-                if let Some(made) = self.making.iter().position(|(session, _)| *session == news.session) {
-                    let (id, index) = self.making.remove(made);
+                if let Some(made) = self.making.iter().position(|(_, session, _)| *session == news.session) {
+                    let (_, id, index) = self.making.remove(made);
                     let workspace = self.push_workspace(index, None);
                     workspace.place = place.clone();
                     workspace.session = Some(workspace::Session::kept(id, Vec::new()));
