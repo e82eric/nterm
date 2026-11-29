@@ -2854,7 +2854,7 @@ mod tests {
         .unwrap();
         for (key, expected) in [
             (egui::Key::F, "builtin.lines"),
-            (egui::Key::Space, "builtin.command_palette"),
+            (egui::Key::P, "builtin.command_palette"),
         ] {
             let mut events = vec![egui::Event::Key {
                 key,
@@ -4249,10 +4249,12 @@ mod tests {
         }
         // After `-e` it is the command's own. With a configuration of the
         // test's own: the one in the home folder is not this test's.
-        let config = std::env::temp_dir().join(format!("nterm-session-name-{}.lua", std::process::id()));
-        std::fs::write(&config, "return {}").unwrap();
-        let config = format!("--lua-config={}", config.display());
-        let args = passed_on(&["app", &config, "-e", "child", "--session=x"]).unwrap();
+        let path = std::env::temp_dir().join(format!("nterm-session-name-{}.lua", std::process::id()));
+        std::fs::write(&path, "return {}").unwrap();
+        let config = format!("--lua-config={}", path.display());
+        let args = passed_on(&["app", &config, "-e", "child", "--session=x"]);
+        let _ = std::fs::remove_file(&path);
+        let args = args.unwrap();
         assert!(!args.iter().any(|arg| arg == "-e" || arg == "child" || arg == "--session=x"), "{args:?}");
     }
 

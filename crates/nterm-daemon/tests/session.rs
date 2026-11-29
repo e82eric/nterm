@@ -1366,7 +1366,6 @@ fn a_workspace_is_changed_by_the_ui_that_shows_it_and_no_other() {
     // And where the one that shows it says after.
     first.send(Control::Space { session: "w".into(), space: space(size(80, 24)) });
     assert_eq!(fitted(&mut first), size(80, 24));
-
     // Another changes nothing of it: not its layout, nor its panes, nor
     // where it is shown, which is the first's to say.
     let refused = |answer: Control| matches!(answer, Control::Error { request: Some(901), .. });

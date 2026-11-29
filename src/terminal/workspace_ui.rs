@@ -1609,8 +1609,7 @@ impl TerminalView {
                     (Up, true) => MoveUp,
                     (Down, true) => MoveDown,
                 };
-                let ctx = self.context.clone();
-                self.navigate(action, &ctx);
+                self.navigate(action);
                 Ok(Value::Null)
             }
             Request::ListPanes => Ok(json!(
@@ -1726,7 +1725,7 @@ impl TerminalView {
                 SetHorizontalGrid => drop(self.change_group(Act::SetMode { mode: Layout::HorizontalGrid })),
                 FocusLeft | FocusRight | FocusUp | FocusDown | MoveLeft | MoveRight | MoveUp
                 | MoveDown | MoveFarLeft | MoveFarRight | MoveFarUp | MoveFarDown => {
-                    self.navigate(action, ctx)
+                    self.navigate(action)
                 }
             }
             Ok(())
@@ -1736,7 +1735,7 @@ impl TerminalView {
         }
         ctx.request_repaint();
     }
-    fn navigate(&mut self, action: WorkspaceAction, ctx: &egui::Context) {
+    fn navigate(&mut self, action: WorkspaceAction) {
         use super::layout::Motion;
         use WorkspaceAction::*;
         let (motion, moving, far) = match action {

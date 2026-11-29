@@ -51,7 +51,6 @@ const CLOSE: &[u8] = &[];
 struct Session {
     name: String,
     panes: Mutex<HashMap<PaneId, Arc<Pane>>>,
-
     next_pane: AtomicU32,
     next_client: AtomicU64,
     /// What the UI last sent; new panes start from it.
@@ -894,7 +893,6 @@ pub fn run(options: Options) -> io::Result<()> {
         sessions_changed,
         name: options.session,
         panes: Mutex::default(),
-
 
         defaults: Mutex::default(),
         next_pane: AtomicU32::new(1),

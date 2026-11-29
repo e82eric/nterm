@@ -613,7 +613,8 @@ impl<P: Id> Group<P> {
 }
 
 /// One thing a user does to a group of panes. A window asks its session
-/// daemon to do it, and does it itself to a group the daemon does not keep.
+/// daemon to do it, having tried it on the group as it has it to know
+/// whether it would change anything.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "act", rename_all = "snake_case")]
 pub enum Act<P> {
