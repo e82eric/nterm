@@ -630,11 +630,11 @@ impl TerminalView {
 
     /// End every shell of a session nothing shows. Whether anything does
     /// is its daemon's to say, which is asked: one a window has taken
-    /// since this one heard of it is left alone. The daemon forgets a
-    /// session once none of its shells runs, and says so, which takes its
-    /// row out of the picker.
+    /// since this one heard of it is left alone, and the daemon says so:
+    /// see `apply_layout_changes`. The daemon forgets a session it ends,
+    /// and says so, which takes its row out of the picker.
     pub(super) fn end_session(&self, held: &crate::session::Held) {
-        crate::session::end_session(&held.place, held.id.clone());
+        crate::session::end_session(&held.place, self.asks_as, held.id.clone());
     }
 
     /// A window whose last terminal has just gone stays: it is then as a

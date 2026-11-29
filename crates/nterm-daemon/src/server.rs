@@ -198,6 +198,12 @@ impl State {
         let frame = Frame::Screen { pane, bytes: self.terminal.screen(pictures) }.encode();
         to.send(frame).is_ok()
     }
+
+    /// Send the screen to one that only looks, as its look `look`. It
+    /// asks again and again, so it is not sent pixels.
+    fn send_look(&mut self, look: u32, to: &Outbox) {
+        let _ = to.send(Frame::Looked { look, bytes: self.terminal.screen(false) }.encode());
+    }
 }
 
 impl Session {
@@ -679,20 +685,28 @@ impl Session {
     }
 
     /// End every shell of session `name`, which client `client` asks for,
-    /// if nothing shows the session: see `Control::EndSession`.
-    fn end(&self, client: u64, name: &str) {
-        let panes = match self.sessions.lock().unwrap().get(name) {
-            Some(saved) if saved.shown.is_none() => saved.panes.clone(),
-            Some(_) => {
-                log(format_args!("workspace {name}: client {client} asks to end it, and a window shows it"));
-                return;
+    /// if nothing shows the session: see `Control::EndSession`. Why not,
+    /// when a window does. It is no session from then on, so that none
+    /// takes it while its shells end.
+    fn end(&self, client: u64, name: &str) -> Result<(), String> {
+        let panes = {
+            let mut sessions = self.sessions.lock().unwrap();
+            match sessions.get(name) {
+                Some(saved) if saved.shown.is_some() => {
+                    return Err(format!("workspace {name:?} is shown by a window, which is the one to end it"));
+                }
+                // One that has gone already is ended.
+                None => return Ok(()),
+                Some(_) => {}
             }
-            None => return,
+            sessions.remove(name).map(|saved| saved.panes).unwrap_or_default()
         };
         log(format_args!("workspace {name}: client {client} asks to end it"));
         for pane in panes {
             self.close(client, pane);
         }
+        self.sessions_changed();
+        Ok(())
     }
 
     /// End the shell of pane `pane_id` for client `client`: not one of a
@@ -1254,6 +1268,7 @@ fn converse(
             }
             Frame::Output { .. }
             | Frame::Screen { .. }
+            | Frame::Looked { .. }
             | Frame::Resized { .. }
             | Frame::Previewed { .. }
             | Frame::Snapshot { .. } => continue,
@@ -1321,11 +1336,10 @@ fn converse(
                 }
                 session.sessions_changed();
             }
-            Control::Peek { pane: pane_id } => {
+            Control::Peek { pane: pane_id, look } => {
                 // A pane that has gone is not an error to one only looking.
-                // It asks again and again, so it is not sent pixels.
                 if let Some(pane) = session.pane(pane_id) {
-                    pane.state.lock().unwrap().send_screen(pane_id, outbox, false);
+                    pane.state.lock().unwrap().send_look(look, outbox);
                 }
             }
             Control::Detach { pane: pane_id } => {
@@ -1389,7 +1403,12 @@ fn converse(
                 let _ = outbox.send(Frame::Snapshot { request, bytes }.encode());
             }
             Control::Close { pane } => session.close(id, pane),
-            Control::EndSession { session: name } => session.end(id, &name),
+            Control::EndSession { request, session: name, window } => {
+                if let Err(message) = session.end(id, &name) {
+                    log(format_args!("workspace {name}: window {window} of client {id} asks to end it: {message}"));
+                    send(Control::Error { request: Some(request), message, session: Some(name), note: None, window: Some(window) })
+                }
+            }
             Control::List { request } => {
                 let mut panes: Vec<_> =
                     session.panes.lock().unwrap().values().cloned().collect();

@@ -559,9 +559,10 @@ pub(crate) fn layout_changes(place: &Place, window: u64) -> Vec<LayoutNews> {
 /// Ask a place's daemon to end a session that waits there, with every
 /// shell of it. It does if nothing shows the session, which is its to
 /// say: see `Control::EndSession`.
-pub(crate) fn end_session(place: &Place, session: String) {
+pub(crate) fn end_session(place: &Place, window: u64, session: String) {
     if let Some(daemon) = daemon(place) {
-        daemon.control(Control::EndSession { session });
+        let request = daemon.next_request.fetch_add(1, Ordering::Relaxed);
+        daemon.control(Control::EndSession { request, session, window });
     }
 }
 
@@ -905,8 +906,9 @@ struct Daemon {
     /// The writer thread's queue; `None` once the connection is gone.
     outbox: Mutex<Option<mpsc::Sender<Out>>>,
     panes: Mutex<HashMap<PaneId, Arc<Link>>>,
-    /// Links that only look at a pane, by the pane looked at.
-    looking: Mutex<HashMap<PaneId, Arc<Link>>>,
+    /// Links that only look at a pane, each by the number it asks for the
+    /// pane's screen as: several may look at one pane, a window each.
+    looking: Mutex<HashMap<u32, Arc<Link>>>,
     /// The layouts the daemon has changed, until the window takes them.
     layouts: Mutex<Vec<LayoutNews>>,
     /// The requests the daemon refused that nothing waited on.
@@ -1617,10 +1619,16 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 }
             }
             Frame::Screen { pane, bytes } => {
-                // A pane shown here, or else one that only looks at it.
-                let link = daemon
-                    .pane(pane)
-                    .or_else(|| daemon.looking.lock().unwrap().get(&pane).cloned());
+                if let Some(link) = daemon.pane(pane) {
+                    link.with_host(|host| unsafe {
+                        ghostty_ffi::nterm_host_resync(host, bytes.as_ptr(), bytes.len());
+                    });
+                }
+            }
+            Frame::Looked { look, bytes } => {
+                // For the one that asked to look, and nothing that shows
+                // the pane: that has its own screen, and what follows it.
+                let link = daemon.looking.lock().unwrap().get(&look).cloned();
                 if let Some(link) = link.filter(|link| link.fresh(&bytes)) {
                     link.with_host(|host| unsafe {
                         ghostty_ffi::nterm_host_resync(host, bytes.as_ptr(), bytes.len());
@@ -2097,7 +2105,7 @@ enum Phase {
     Attached { pane: PaneId },
     /// This link only looks at `pane`, whose screen it has asked for. It
     /// is not attached: nothing follows the screen, and nothing is sent.
-    Looking { pane: PaneId },
+    Looking { pane: PaneId, look: u32 },
     /// Over: the pane was closed, or the daemon refused or went away.
     Closed,
 }
@@ -2242,10 +2250,11 @@ impl Link {
                 *grid = Some(now);
                 return changed;
             }
-            state.phase = Phase::Looking { pane };
+            let look = self.daemon.next_request.fetch_add(1, Ordering::Relaxed);
+            state.phase = Phase::Looking { pane, look };
             drop(state);
-            self.daemon.looking.lock().unwrap().insert(pane, self.clone());
-            self.daemon.control(Control::Peek { pane });
+            self.daemon.looking.lock().unwrap().insert(look, self.clone());
+            self.daemon.control(Control::Peek { pane, look });
             return false;
         }
         if now.0 == 0 || now.1 == 0 || *grid != Some(now) {
@@ -2339,8 +2348,8 @@ impl Link {
     /// Ask for the screen of the pane looked at again. Does nothing before
     /// the first was asked for, or for a link that does not only look.
     pub(crate) fn look_again(&self) {
-        if let Phase::Looking { pane } = self.state.lock().unwrap().phase {
-            self.daemon.control(Control::Peek { pane });
+        if let Phase::Looking { pane, look } = self.state.lock().unwrap().phase {
+            self.daemon.control(Control::Peek { pane, look });
         }
     }
 
@@ -2477,12 +2486,9 @@ impl Link {
     pub(crate) fn detach(&self, end: End) {
         *self.host.lock().unwrap() = 0;
         let phase = std::mem::replace(&mut self.state.lock().unwrap().phase, Phase::Closed);
-        if let Phase::Looking { pane } = phase {
-            // The daemon was never told of this link.
-            let mut looking = self.daemon.looking.lock().unwrap();
-            if looking.get(&pane).is_some_and(|link| std::ptr::eq(Arc::as_ptr(link), self)) {
-                looking.remove(&pane);
-            }
+        if let Phase::Looking { look, .. } = phase {
+            // The daemon keeps nothing of one that looks.
+            self.daemon.looking.lock().unwrap().remove(&look);
             return;
         }
         let (pane, ours) = match phase {
@@ -2497,13 +2503,7 @@ impl Link {
         // window took the pane's session as this one's window gave it
         // back: the daemon is told nothing then, which would take the
         // pane from that one.
-        {
-            let mut panes = self.daemon.panes.lock().unwrap();
-            if !panes.get(&pane).is_some_and(|link| std::ptr::eq(Arc::as_ptr(link), self)) {
-                return;
-            }
-            panes.remove(&pane);
-        }
+        // What programs had under way with this link is over either way.
         // The daemon ends its side of these when the pane is let go.
         let programs: Vec<u32> = {
             let programs = self.daemon.programs.lock().unwrap();
@@ -2512,6 +2512,13 @@ impl Link {
         };
         for channel in programs {
             self.daemon.end_program(channel, false);
+        }
+        {
+            let mut panes = self.daemon.panes.lock().unwrap();
+            if !panes.get(&pane).is_some_and(|link| std::ptr::eq(Arc::as_ptr(link), self)) {
+                return;
+            }
+            panes.remove(&pane);
         }
         self.daemon.control(if end == End::Close && ours {
             Control::Close { pane }

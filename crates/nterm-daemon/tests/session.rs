@@ -1493,12 +1493,20 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
 
     // A session is ended whole only while nothing shows it, whoever
     // asks: the daemon knows, and a UI may have heard otherwise.
+    // The window that asked is told it was not.
     for asker in [&mut ui, &mut other] {
-        asker.send(Control::EndSession { session: "w".into() });
-        asker.panes();
+        asker.send(Control::EndSession { request: 905, session: "w".into(), window: 3 });
+        let refused = asker.control(|c| matches!(c, Control::Error { request: Some(905), .. }));
+        assert!(matches!(refused, Control::Error { window: Some(3), .. }), "{refused:?}");
     }
     assert!(ui.panes().iter().any(|pane| pane.pane == a && pane.exited.is_none()));
-    other.send(Control::EndSession { session: "made".into() });
+    // One that is ended is no session at once, with its shell ending
+    // yet: nothing takes it.
+    other.send(Control::EndSession { request: 906, session: "made".into(), window: 3 });
+    let take = Change::Show { note: None, space: space(size(80, 24)) };
+    other.send(Control::LayoutChange { request: 907, session: "made".into(), change: take, window: 3 });
+    let refused = other.control(|c| matches!(c, Control::LayoutChanged { request: Some(907), .. } | Control::Error { request: Some(907), .. }));
+    assert!(matches!(refused, Control::Error { .. }), "{refused:?}");
     other.sessions("a session that waited, ended", |told| !told.iter().any(|told| told.id == "made"));
     assert!(ui.panes().iter().any(|pane| pane.pane == a && pane.exited.is_none()));
     ui.shutdown();
@@ -1512,9 +1520,13 @@ fn a_look_is_sent_the_screen_and_takes_nothing() {
     let pane = first.spawn(SHELL, size(80, 24));
 
     // The screen comes, and again when asked again.
-    for _ in 0..2 {
-        second.send(Control::Peek { pane: pane.pane });
-        second.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    // It comes as what looks asked for it, and not as the pane's own
+    // screen: the UI that shows the pane, asking to look at it too, is
+    // sent nothing that would start its copy of the pane again.
+    for look in [5, 6] {
+        second.send(Control::Peek { pane: pane.pane, look });
+        let sent = second.frame(|frame| matches!(frame, Frame::Looked { .. } | Frame::Screen { .. }));
+        assert!(matches!(sent, Frame::Looked { look: of, .. } if of == look), "not what was asked for");
     }
     // The pane is as it was: its size, and nothing showing it.
     let listed = second.panes();
@@ -1526,7 +1538,7 @@ fn a_look_is_sent_the_screen_and_takes_nothing() {
     assert!(matches!(answer, Control::Attached { request: 21, .. }));
 
     // A pane that is not there is nothing to one only looking.
-    second.send(Control::Peek { pane: pane.pane + 100 });
+    second.send(Control::Peek { pane: pane.pane + 100, look: 7 });
     second.panes();
     second.shutdown();
 }

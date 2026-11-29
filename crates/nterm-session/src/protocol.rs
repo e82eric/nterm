@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 42;
+pub const PROTOCOL_VERSION: u32 = 43;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -218,9 +218,16 @@ pub enum Control {
         size: Size,
     },
     Detach { pane: PaneId },
-    /// Send the pane's screen once, as it is. The pane is not resized, its
-    /// output does not follow, and the asker does not count as showing it.
-    Peek { pane: PaneId },
+    /// Send the pane's screen once, as it is, in `Frame::Looked` with
+    /// this `look`: the asker's own number for what looks, which may be
+    /// one of several that look at the pane, and is not what shows it.
+    /// The pane is not resized, its output does not follow, and the asker
+    /// does not count as showing it.
+    Peek {
+        pane: PaneId,
+        #[serde(default)]
+        look: u32,
+    },
 
     /// Ask for the whole terminal, history included.
     Snapshot { request: u32, pane: PaneId },
@@ -232,8 +239,15 @@ pub enum Control {
     /// End every shell of session `session`, and so the session, if
     /// nothing shows it. It is the daemon that knows whether anything
     /// does: one a window has taken since the asker last heard is left as
-    /// it is.
-    EndSession { session: String },
+    /// it is, and the asker's window `window` is told so with `Error`.
+    /// One that is ended is no session from then on, whatever of its
+    /// shells is still ending: nothing takes it.
+    EndSession {
+        request: u32,
+        session: String,
+        #[serde(default)]
+        window: u64,
+    },
     List { request: u32 },
     /// Ask the daemon to change the layout of session `session`: one
     /// workspace of a UI, which the daemon keeps so that it can be shown
@@ -564,6 +578,10 @@ pub enum Frame {
     Resized { pane: PaneId, cols: u16, rows: u16 },
     /// A whole ghostty snapshot, answering `Control::Snapshot`.
     Snapshot { request: u32, bytes: Vec<u8> },
+    /// A pane's screen as `Screen` has it, answering `Control::Peek` with
+    /// its `look`. It is for what looks, and nothing of the pane's own:
+    /// no output follows it.
+    Looked { look: u32, bytes: Vec<u8> },
     /// To a UI: what shows for the row it asked of with `request`, where
     /// that is not text: see `Control::PickerPreviewed`. It is content,
     /// and nothing for the UI to open or run.
@@ -606,6 +624,7 @@ const KIND_RESIZED: u8 = 6;
 const KIND_SHELL: u8 = 5;
 const KIND_PREVIEWED: u8 = 7;
 const KIND_FILE: u8 = 8;
+const KIND_LOOKED: u8 = 9;
 
 impl Frame {
     /// The frame as it travels, length first.
@@ -637,6 +656,7 @@ impl Frame {
             Self::Snapshot { request, bytes } => {
                 (KIND_SNAPSHOT, Some(*request), bytes.as_slice().into())
             }
+            Self::Looked { look, bytes } => (KIND_LOOKED, Some(*look), bytes.as_slice().into()),
             Self::File { request, extension, bytes } => {
                 // The extension's length, the extension, the bytes. One
                 // longer than a byte can say is cut: the daemon refuses it.
@@ -687,6 +707,7 @@ impl Frame {
             KIND_INPUT => Ok(Self::Input { pane: id, bytes }),
             KIND_SCREEN => Ok(Self::Screen { pane: id, bytes }),
             KIND_SNAPSHOT => Ok(Self::Snapshot { request: id, bytes }),
+            KIND_LOOKED => Ok(Self::Looked { look: id, bytes }),
             KIND_RESIZED => match bytes.as_slice() {
                 [c0, c1, r0, r1] => Ok(Self::Resized {
                     pane: id,
@@ -760,6 +781,7 @@ mod tests {
         round_trip(Frame::Output { pane: 7, bytes: b"\x1b[31mred".to_vec() });
         round_trip(Frame::Input { pane: 7, bytes: vec![] });
         round_trip(Frame::Screen { pane: 1, bytes: vec![0, 1, 2] });
+        round_trip(Frame::Looked { look: 7, bytes: vec![0, 1, 2] });
         round_trip(Frame::Snapshot { request: 9, bytes: vec![255; 300] });
         round_trip(Frame::Previewed { picker: 4, request: u64::MAX - 1, kind: PreviewKind::Image, line: None, bytes: vec![0, 137, 80] });
         round_trip(Frame::Previewed { picker: 4, request: 2, kind: PreviewKind::Ansi, line: Some(70_000), bytes: vec![] });
@@ -783,7 +805,8 @@ mod tests {
         let change = crate::layout::Change::AddFloat { command: None, args: Vec::new(), cwd: None, beside: Some(1) };
         round_trip(Control::LayoutChange { request: 3, session: "a".into(), change: change.clone(), window: 2 }.into());
         round_trip(Control::WindowClosed { window: 2 }.into());
-        round_trip(Control::EndSession { session: "a".into() }.into());
+        round_trip(Control::EndSession { request: 5, session: "a".into(), window: 2 }.into());
+        round_trip(Control::Peek { pane: 1, look: 9 }.into());
         let changed = Control::LayoutChanged {
             session: "a".into(),
             window: 2,
