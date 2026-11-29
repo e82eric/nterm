@@ -305,7 +305,7 @@ mod tests {
         let source = format!(
             "local keys=nterm.workspace_keys('ALT'); assert(#keys>0); \
              local root = {quoted}; \
-             local function mark(kind) local f = assert(io.open(root .. '/' .. kind .. '-' .. tostring({{}}):gsub('[^%w]', ''), 'w')); f:close() end; \
+             local kept = {{}}; local function mark(kind) local made = {{}}; kept[#kept + 1] = made; local f = assert(io.open(root .. '/' .. kind .. '-' .. tostring(made):gsub('[^%w]', ''), 'w')); f:close() end; \
              mark('config'); \
              local function picker(name) return {{preview={{resolve=function() mark(name); return nil end}}}} end; \
              return {{pickers={{a=picker('a'), b=picker('b')}}, builtin_pickers={{c=picker('c')}}}}"
