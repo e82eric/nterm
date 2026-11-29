@@ -461,7 +461,7 @@ fn spatial_target<P: Id>(w: &Group<P>, index: usize, motion: Motion, rects: &[(P
 /// Panes arranged by a layout: which they are and in what order, the one
 /// with focus, and the layout. A workspace has one for its tiled panes,
 /// and each of its floats is one.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Group<P: Ord> {
     pub panes: Vec<P>,
     pub focused: Option<P>,
