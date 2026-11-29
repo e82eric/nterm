@@ -29,7 +29,7 @@ use nterm_session::{
     protocol::{
         Control, CursorStyle, Frame, Identity, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid,
         SessionInfo,
-        Size, TerminalSettings,
+        TerminalSettings,
     },
 };
 use std::{
@@ -94,8 +94,6 @@ fn said_shown(said: &str) -> Option<String> {
 /// How long leaving nterm waits for what was queued to be written.
 const FLUSH_WAIT: Duration = Duration::from_secs(2);
 
-/// Input typed before the shell exists is kept, up to this much.
-const QUEUED_INPUT_MAX: usize = 1 << 16;
 
 /// The daemon session named on the command line, if one was.
 static CHOSEN: Mutex<Option<String>> = Mutex::new(None);
@@ -2095,8 +2093,9 @@ enum Want {
 
 /// Where a link is. It moves down this list, or from anywhere to `Closed`.
 enum Phase {
-    /// The surface is being made and laid out. `grid` is its grid at the
-    /// last layout, to tell when it has settled.
+    /// The surface is being made, or for a link that only looks, laid
+    /// out. `grid` is its grid at the last layout, to tell when it has
+    /// settled.
     Sizing { want: Want, grid: Option<(u16, u16)> },
 
     /// The daemon has been asked to attach this link to `pane`.
@@ -2112,10 +2111,7 @@ enum Phase {
 
 struct State {
     phase: Phase,
-    /// The size the surface has now, for the daemon to match.
-    size: Option<Size>,
-    /// Input typed before the shell is this link's.
-    queued_input: Vec<u8>,
+
     /// The screen a link that only looks was last given.
     looked: Vec<u8>,
 }
@@ -2202,8 +2198,7 @@ impl Link {
             state: Mutex::new(State {
                 phase: Phase::Sizing { want, grid: None },
                 looked: Vec::new(),
-                size: None,
-                queued_input: Vec::new(),
+
             }),
         });
         Ok(link)
@@ -2226,15 +2221,24 @@ impl Link {
         }
     }
 
-    /// The surface exists.
-    pub(crate) fn attach(&self, host: *mut Host) {
+    /// The surface exists. A link that takes a shell asks its daemon for
+    /// it now, whether or not the pane has been drawn: the terminal is
+    /// the size the daemon's is, which the daemon says with the screen
+    /// and from then on, and a pane that is not drawn hears what its
+    /// shell writes as one that is.
+    pub(crate) fn attach(self: &Arc<Self>, host: *mut Host) {
         *self.host.lock().unwrap() = host as usize;
+        let state = self.state.lock().unwrap();
+        if let Phase::Sizing { want: Want::Adopt(info), .. } = &state.phase {
+            let info = info.clone();
+            self.ask_attach(state, &info);
+        }
     }
 
-    /// Called at every layout while `Sizing`. Once the grid has been the
-    /// same for two layouts in a row, the daemon is asked to attach this
-    /// link to its shell at that size. Returns true while the size has
-    /// not settled.
+    /// Called at every layout. A link that only looks asks for the screen
+    /// once its terminal has the grid the shell's has, and this returns
+    /// true while its grid is still changing. One that takes its shell
+    /// waits for nothing here.
     pub(crate) fn layout(self: &Arc<Self>, surface: SurfaceSize) -> bool {
         let mut state = self.state.lock().unwrap();
         let Phase::Sizing { want, grid } = &mut state.phase else {
@@ -2257,20 +2261,6 @@ impl Link {
             self.daemon.control(Control::Peek { pane, look });
             return false;
         }
-        if now.0 == 0 || now.1 == 0 || *grid != Some(now) {
-            *grid = Some(now);
-            return true;
-        }
-        let size = Size {
-            cols: surface.columns,
-            rows: surface.rows,
-            cell_width: surface.cell_width_px,
-            cell_height: surface.cell_height_px,
-        };
-        let Want::Adopt(info) = want else { return false };
-        let info = info.clone();
-        state.size = Some(size);
-        self.ask_attach(state, &info);
         false
     }
 
@@ -2294,7 +2284,8 @@ impl Link {
     /// size wanted now.
     fn ask_attach(self: &Arc<Self>, mut state: std::sync::MutexGuard<'_, State>, info: &PaneInfo) {
         let pane = info.pane;
-        let size = state.size.unwrap_or(info.size);
+        // The size is the daemon's own: it is the daemon that sizes a pane.
+        let size = info.size;
         state.phase = Phase::Attaching { pane };
         drop(state);
         // What the shell told the terminal before this UI was there.
@@ -2323,11 +2314,6 @@ impl Link {
             return;
         };
         state.phase = Phase::Attached { pane };
-        let queued = std::mem::take(&mut state.queued_input);
-        drop(state);
-        if !queued.is_empty() {
-            self.daemon.send(Frame::Input { pane, bytes: queued });
-        }
     }
 
     /// The daemon would not start or attach the shell, or cannot. The pane
@@ -2537,17 +2523,12 @@ extern "C" fn on_write(userdata: *mut c_void, bytes: *const u8, len: usize) {
     crate::native_error::ffi_boundary("send input to the session daemon", || {
         let link = link(userdata);
         let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
-        let mut state = link.state.lock().unwrap();
-        match state.phase {
-            Phase::Attached { pane, .. } => {
-                drop(state);
-                link.daemon.send(Frame::Input { pane, bytes: bytes.to_vec() });
-            }
-            Phase::Closed | Phase::Looking { .. } => {}
-            _ if state.queued_input.len() + bytes.len() <= QUEUED_INPUT_MAX => {
-                state.queued_input.extend_from_slice(bytes);
-            }
-            _ => {}
+        let state = link.state.lock().unwrap();
+        // The daemon was asked for the shell as the terminal was made,
+        // so what is typed reaches it after that, answered yet or not.
+        if let Phase::Attaching { pane } | Phase::Attached { pane } = state.phase {
+            drop(state);
+            link.daemon.send(Frame::Input { pane, bytes: bytes.to_vec() });
         }
     });
 }
@@ -2556,26 +2537,7 @@ extern "C" fn on_write(userdata: *mut c_void, bytes: *const u8, len: usize) {
 /// daemon says where in the output the size changed: the daemon knows
 /// where the window shows the pane's workspace (see `show_space`), and
 /// resizes the shell itself. Nothing is asked of it here.
-extern "C" fn on_resize(userdata: *mut c_void, cols: u16, rows: u16, width: u32, height: u32) {
-    crate::native_error::ffi_boundary("note the size of a terminal", || {
-        if cols == 0 || rows == 0 {
-            return;
-        }
-        let link = link(userdata);
-        let size = Size {
-            cols,
-            rows,
-            cell_width: width / cols as u32,
-            cell_height: height / rows as u32,
-        };
-        let mut state = link.state.lock().unwrap();
-        // While sizing, the layout decides the size the shell starts at.
-        if matches!(state.phase, Phase::Sizing { .. } | Phase::Closed) {
-            return;
-        }
-        state.size = Some(size);
-    });
-}
+extern "C" fn on_resize(_userdata: *mut c_void, _cols: u16, _rows: u16, _width: u32, _height: u32) {}
 
 pub(crate) use nterm_session::url_path;
 
