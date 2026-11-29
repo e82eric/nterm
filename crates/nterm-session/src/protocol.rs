@@ -278,9 +278,9 @@ pub enum Control {
     WindowClosed { window: u64 },
     /// The first message of a program running in pane `pane`'s shell, in
     /// place of `Hello`. What it sends from then on, in `Frame::Shell`, is
-    /// passed to the UI attached to the pane, and what that UI answers is
-    /// passed back. Refused with `Error` when there is no such pane or no UI is
-    /// attached to it. Any program of the user may name any pane.
+    /// passed to the UI that shows the pane, and what that UI answers is
+    /// passed back. Refused with `Error` when there is no such pane or no UI
+    /// shows it. Any program of the user may name any pane.
     Shell { pane: PaneId },
     /// To a UI: a program in `pane`'s shell has connected, and `channel`
     /// is its conversation.
@@ -292,8 +292,8 @@ pub enum Control {
     /// The first message of a program running in pane `pane`'s shell that
     /// wants the daemon to run a picker for it, in place of `Hello`. What
     /// it sends from then on, in `Frame::Shell`, is for the daemon: which
-    /// picker, and with what. The daemon finds the rows, and the UI attached
-    /// to the pane shows them; see `PickerOpen`. Refused with `Error` as
+    /// picker, and with what. The daemon finds the rows, and the UI that
+    /// shows the pane shows them; see `PickerOpen`. Refused with `Error` as
     /// `Shell` is.
     Pick { pane: PaneId },
     /// From a UI showing picker `picker`: what it says of it. Nothing is
@@ -414,7 +414,7 @@ pub enum Control {
     /// `path` on the daemon's machine. Refused with `Error` instead.
     FileKept { request: u32, path: String },
 
-    /// To the UI attached to `pane`: show a picker over it, whose rows the
+    /// To the UI that shows `pane`: show a picker over it, whose rows the
     /// daemon finds. The UI asks for them with `PickerSaid::Query`, first
     /// for `query`, and ends the picker with `PickerSaid::Accept` or
     /// `PickerSaid::Close`.

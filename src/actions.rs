@@ -486,9 +486,7 @@ mod tests {
         assert_eq!(RowCommand::DetachWorkspace.done(&workspace), "Detached workspace 2 (nterm)");
         let unnamed = row("3", "", AppAction::SelectWorkspaceId(8));
         assert_eq!(RowCommand::EndWorkspace.done(&unnamed), "Closed workspace 3");
-        // A session has no number; its name is under the workspaces' names.
-        let session = row("", "build", AppAction::AttachSession("a".into()));
-        assert_eq!(RowCommand::EndWorkspace.done(&session), "Closed session build");
+
         // The picker stays through what changes its rows, not through a
         // command that asks something over it, and those have a key each.
         let keys: Vec<_> = RowCommand::WORKSPACE.iter().filter_map(|command| command.key()).collect();

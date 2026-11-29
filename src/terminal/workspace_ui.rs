@@ -511,11 +511,22 @@ impl TerminalView {
             }
         }
         // The first page has a row for each remote, which goes to its page.
+        // And the page of a remote that is not connected has the remote's
+        // own row: it has no session to list and no daemon to find it
+        // folders, and with no row it would say nothing of why. Its row
+        // says how the remote is, and asks for it again.
         let mut starts = Vec::new();
-        if page.is_none() {
+        {
             for remote in remotes {
                 let place = Place::Remote(remote.name.clone());
                 let status = crate::session::status(&place);
+                let listed = match &page {
+                    None => true,
+                    Some(page) => *page == place && status != Status::Connected,
+                };
+                if !listed {
+                    continue;
+                }
                 of.push_str(&format!("{}{status:?}", remote.name));
                 let (state, why) = remote_state(&status);
                 starts.push(crate::actions::Entry {

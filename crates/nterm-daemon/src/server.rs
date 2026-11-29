@@ -256,7 +256,7 @@ impl Session {
     fn sessions(&self) -> Vec<SessionInfo> {
         // The sessions are held before the panes are looked at: a workspace
         // made meanwhile, whose pane was not yet there to see, would be
-        // taken for one with no shell and forgotten.
+        // taken for one with no shell and left out of the list.
         let sessions = self.sessions.lock().unwrap();
         let mut panes: Vec<Arc<Pane>> = self.panes.lock().unwrap().values().cloned().collect();
         panes.sort_by_key(|pane| pane.id);
@@ -1349,7 +1349,11 @@ fn converse(
                 // ends. Who shows the workspace was looked at before,
                 // under another lock: that holds, as a client shows a
                 // workspace no more only by what it says itself, on this
-                // thread, or by going, which ends this thread.
+                // thread, or by going, which ends this thread. The
+                // workspace itself can go meanwhile, as its last shell
+                // ends: the pane is then one that has ended, its screen
+                // is sent all the same, and the news that the pane has
+                // left follows it.
                 let mut state = pane.state.lock().unwrap();
                 log(format_args!(
                     "pane {pane_id}: client {id} is ready for it, at {}x{} of {}x{}",
