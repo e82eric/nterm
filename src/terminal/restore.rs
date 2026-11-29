@@ -409,6 +409,12 @@ impl TerminalView {
                     let leave = nterm_session::layout::Change::Leave;
                     crate::session::change_layout(&place, news.session.clone(), leave);
                     self.workspaces[at].session = None;
+                    // Its floats go with their panes: none is left for the
+                    // workspace to be made of.
+                    for float in self.workspaces[at].floats.ids().to_vec() {
+                        self.workspaces[at].floats.remove(float);
+                        self.floating.remove(float);
+                    }
                     for pane in adopted {
                         if let Some(mut pane) = self.take_terminal(pane) {
                             pane.keep_shell();
