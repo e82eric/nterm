@@ -444,9 +444,16 @@ impl Ui {
         let has = |told: &SessionInfo| told.panes.iter().any(|info| info.pane == pane);
         let told = self.sessions("the pane's workspace", |told| told.iter().any(has));
         let of = told.iter().find(|told| has(told)).expect("the workspace");
-        let name = of.id.clone();
         // Where its one pane is the size the pane is.
         let size = of.panes.iter().find(|info| info.pane == pane).expect("the pane").size;
+        self.take_at(pane, size)
+    }
+    /// Ask to show the workspace pane `pane` is in, where its one pane
+    /// is `size`: a pane is the size its workspace is shown at.
+    fn take_at(&mut self, pane: PaneId, size: Size) -> bool {
+        let has = |told: &SessionInfo| told.panes.iter().any(|info| info.pane == pane);
+        let told = self.sessions("the pane's workspace", |told| told.iter().any(has));
+        let name = told.iter().find(|told| has(told)).expect("the workspace").id.clone();
         self.own.insert(pane, name.clone());
         let show = nterm_session::layout::Change::Show { note: None, space: space(size) };
         matches!(self.asked(&name, show), Control::LayoutChanged { .. })
@@ -602,8 +609,9 @@ fn lifecycle(session: &str) {
     assert!(text.contains("\nwhile-away-1\n"), "{text}");
 
     // Its workspace waits, with nothing showing it, and is taken.
-    // Reattach at another size: screen first, then live output.
-    assert!(ui.take(pane.pane));
+    // Shown at another size, which its pane is then: screen first, then
+    // live output.
+    assert!(ui.take_at(pane.pane, size(90, 20)));
     ui.send(Control::Attach { request: 0, pane: pane.pane, size: size(90, 20) });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     assert_eq!(ui.mirror.as_mut().unwrap().grid(), (90, 20));
@@ -1312,11 +1320,13 @@ fn an_attach_is_answered_and_refused_when_the_pane_is_shown() {
     assert!(!first.take(pane.pane));
     attach(&mut first, 15, pane.pane, size(80, 24));
     assert!(matches!(answer(&mut first), Control::Error { request: Some(15), .. }));
+    // A pane is the size its workspace is shown at, whatever the attach
+    // says of one.
     attach(&mut second, 14, pane.pane, size(40, 10));
     let Control::Attached { request: 14, info } = answer(&mut second) else {
         panic!("the attach was not answered");
     };
-    assert_eq!((info.size, info.attached), (size(40, 10), true));
+    assert_eq!((info.size, info.attached), (size(80, 24), true));
     second.frame(|frame| matches!(frame, Frame::Screen { .. }));
     second.shutdown();
 }

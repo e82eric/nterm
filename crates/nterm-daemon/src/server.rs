@@ -1317,15 +1317,25 @@ fn converse(
                     fail(Some(request), format!("pane {pane_id} is of a workspace the window that asks does not show"));
                     continue;
                 }
-                // The resize, the screen and the subscription under one
-                // lock: the output that follows starts exactly where the
-                // screen ends.
+                // The screen and the subscription under one lock: the
+                // output that follows starts exactly where the screen
+                // ends. The pane is the size its workspace is shown at,
+                // and stays it: what the UI says of a size is only looked
+                // at, and one that is another is said, as the two having
+                // reckoned differently.
                 let mut state = pane.state.lock().unwrap();
+                let differs = if size == state.size {
+                    String::new()
+                } else {
+                    format!(
+                        ", and says {}x{} of {}x{}, which is not what the pane is",
+                        size.cols, size.rows, size.cell_width, size.cell_height
+                    )
+                };
                 log(format_args!(
-                    "pane {pane_id}: client {id} attaches at {}x{}, was {}x{}",
-                    size.cols, size.rows, state.size.cols, state.size.rows
+                    "pane {pane_id}: client {id} attaches, at {}x{} of {}x{}{differs}",
+                    state.size.cols, state.size.rows, state.size.cell_width, state.size.cell_height
                 ));
-                state.resize(&pane, size);
                 let mut info = pane.info_of(&mut state);
                 info.attached = true;
                 send(Control::Attached { request, info });
