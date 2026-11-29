@@ -265,7 +265,7 @@ pub fn connect(command: &mut Command) -> io::Result<crate::pipe::Connection> {
         // The child is gone or going; hear it out.
         child.close();
         let said = child.said(LEAVING + HEARD_OUT, false);
-        io::Error::other(if said.is_empty() { why } else { format!("{why}: {said}") })
+        io::Error::other(if said.is_empty() { why } else { format!("{why}:\n{said}") })
     };
     loop {
         match line(&mut output) {
