@@ -2956,6 +2956,54 @@ mod tests {
             })
             .collect();
         until("both looks", || looks.iter().all(|look| !look.state.lock().unwrap().looked.is_empty()).then_some(()));
+
+        // A pane of a workspace this window was granted is taken by its
+        // number alone, whatever the list has of it. Its link is where
+        // the pane's news comes from the moment its terminal is made, and
+        // the daemon is told it is ready then: the screen comes.
+        let ready = |pane: PaneId| {
+            let take = Start::Adopt(Box::new(granted(here, pane).unwrap()));
+            let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
+            assert_eq!(link.pane_id(), Some(pane));
+            link.attach(std::ptr::null_mut());
+            link
+        };
+        let held = |link: &Arc<Link>| {
+            daemon_now.panes.lock().unwrap().get(&pane).is_some_and(|held| Arc::ptr_eq(held, link))
+        };
+        let shown = ready(pane);
+        assert!(held(&shown));
+        until("its screen", || shown.screened.load(Ordering::Acquire).then_some(()));
+        // A pane's screen is its link's, and none of what only looks at
+        // the pane: a look is sent what it asked for, by its number.
+        for look in &looks {
+            look.state.lock().unwrap().looked.clear();
+        }
+        let after = ready(pane);
+        assert!(held(&after) && !held(&shown));
+        until("the screen of the link that has it now", || after.screened.load(Ordering::Acquire).then_some(()));
+        assert!(looks.iter().all(|look| look.state.lock().unwrap().looked.is_empty()));
+        // A link another has taken the place of takes nothing from that
+        // one as it goes. And a link that goes says nothing to the
+        // daemon: the pane's shell runs, and the pane is sent here still.
+        shown.detach();
+        assert!(held(&after));
+        after.detach();
+        assert!(daemon_now.panes.lock().unwrap().is_empty());
+        change_layout(here, maker, "made".into(), nterm_session::layout::Change::SetName { name: Some("after the links".into()) });
+        let listed_after = until("the list after", || {
+            sessions().filter(|held| {
+                let layout = held.sessions.first().and_then(|session| session.layout.as_ref());
+                layout.and_then(|layout| layout.name.as_deref()) == Some("after the links")
+            })
+        });
+        let info = listed_after.sessions[0].panes.iter().find(|info| info.pane == pane).expect("the pane");
+        assert!(info.attached && info.exited.is_none());
+        let _ = layout_changes(here, maker);
+        for look in &looks {
+            look.look_again();
+        }
+        until("both looks again", || looks.iter().all(|look| !look.state.lock().unwrap().looked.is_empty()).then_some(()));
         // And one that has gone is sent no more, with the other still.
         looks[0].detach();
         let seen = std::mem::take(&mut looks[1].state.lock().unwrap().looked);
