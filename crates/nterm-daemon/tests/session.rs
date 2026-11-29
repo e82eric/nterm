@@ -2897,6 +2897,7 @@ fn the_pickers_of_the_machines_file_are_opened_by_name_as_the_daemons_own_are() 
           Fixed = { type = "Items", position = "Cursor", initial_query = "t",
                     items = { { text = "One", value = "1" }, { text = "Two", value = "2" } } },
           Here = { type = "FileSystem", files_only = true, relative = true, preview_visible = false },
+          Under = { type = "FileSystem", directories_only = true, preview_visible = false },
           items = { type = "Items" },
         } }"#),
     );
@@ -2964,6 +2965,16 @@ fn the_pickers_of_the_machines_file_are_opened_by_name_as_the_daemons_own_are() 
     let shown = ui.preview(picker, 1, found.serial, found.rows[0].0);
     let Control::PickerPreviewed { text, .. } = shown else { unreachable!() };
     assert_eq!(text, "b/gamma.rs");
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+
+    // Folders under where it is opened, and not that folder: a picker of
+    // a program's own lists what is in the folders it names.
+    let opened = ask(&mut ui, "Under", params(&[("cwd", &cwd)]));
+    let Control::PickerOpen { picker, .. } = opened else { panic!("{opened:?}") };
+    let found = ui.query(picker, 0, "");
+    let under = found.texts();
+    assert!(under.iter().any(|folder| std::path::Path::new(folder).ends_with("b")), "{under:?}");
+    assert!(under.iter().all(|folder| std::path::Path::new(folder) != std::path::Path::new(&cwd)), "{under:?}");
     ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
 
     // A program in the shell opens them as it does the daemon's own.
@@ -3494,12 +3505,15 @@ fn a_ui_is_given_a_search_of_folders_over_no_pane() {
     let opened = ask(&mut ui, 7, vec![root.clone()], 1);
     let Control::PickerOpen { picker, pane, ask: said, .. } = opened else { panic!("{opened:?}") };
     assert_eq!((pane, said), (None, Some(7)));
-    // The folders one level down, each as its whole path, and no files.
+    // The folder that was given and the folders one level down, each as
+    // its whole path, and no files.
     let found = ui.query(picker, 0, "");
     let mut folders = found.texts();
     folders.sort();
     let whole = |name: &str| std::path::Path::new(&root).join(name).to_string_lossy().into_owned();
-    assert_eq!(folders, [whole("one"), whole("three-of-them"), whole("two")]);
+    assert_eq!(folders, [root.as_str(), &whole("one"), &whole("three-of-them"), &whole("two")]);
+    // With nothing typed the folder that was given is the first.
+    assert_eq!(found.rows[0].1, root);
     // What is typed finds among them, and what a folder holds shows for it.
     let found = ui.query(picker, 1, "thr");
     assert_eq!(found.texts(), [whole("three-of-them")]);

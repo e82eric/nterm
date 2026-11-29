@@ -163,7 +163,8 @@ struct Definition {
 /// What a picker's rows are.
 enum Lists {
     /// The files or the folders a walk finds.
-    Walk(ScanOptions),
+    /// And whether the folders it is given are rows too: see `Inside`.
+    Walk(ScanOptions, bool),
     /// The lines of a file: of what was typed at a shell, the newest first.
     File(FileSourceOptions),
     /// The lines a command prints, as a search of files does.
@@ -316,10 +317,10 @@ fn define(name: &str, params: &BTreeMap<String, String>) -> Result<Definition, S
     })
 }
 
-/// The folders under `roots`, no more than `depth` levels down or all of
-/// them with 0, each as its whole path: what a UI asks for to start a
-/// workspace in (see `Control::FoldersAsk`). A root that starts with `~` is
-/// in this machine's home folder.
+/// The folders `roots` and those under them, no more than `depth` levels
+/// down or all of them with 0, each as its whole path: what a UI asks for
+/// to start a workspace in (see `Control::FoldersAsk`). A root that starts
+/// with `~` is in this machine's home folder.
 fn search_of_folders(roots: &[String], depth: i32) -> Result<Definition, String> {
     if roots.is_empty() {
         return Err("no folders to look under were given".into());
@@ -334,13 +335,17 @@ fn search_of_folders(roots: &[String], depth: i32) -> Result<Definition, String>
     }
     Ok(Definition {
         label: "Directories".into(),
-        lists: Lists::Walk(ScanOptions {
-            roots: whole,
-            max_depth: depth.max(0),
-            directories_only: true,
-            files_only: false,
-            relative: false,
-        }),
+        // A workspace can be started in a root as in a folder of it.
+        lists: Lists::Walk(
+            ScanOptions {
+                roots: whole,
+                max_depth: depth.max(0),
+                directories_only: true,
+                files_only: false,
+                relative: false,
+            },
+            true,
+        ),
         query: String::new(),
         sort: SearchSortMode::Score,
         preview: Some(false),
@@ -465,13 +470,17 @@ fn configured(
             // Whether it opens showing them is the file's to say, as of
             // any picker of the file.
             preview = Some(presentation.preview_visible);
-            Lists::Walk(ScanOptions {
-                roots,
-                max_depth: max_depth.unwrap_or(i32::MAX),
-                directories_only,
-                files_only,
-                relative,
-            })
+            // What is in the folders it names, and not those folders.
+            Lists::Walk(
+                ScanOptions {
+                    roots,
+                    max_depth: max_depth.unwrap_or(i32::MAX),
+                    directories_only,
+                    files_only,
+                    relative,
+                },
+                false,
+            )
         }
     };
     // Where the file says what shows for a row, every row has a preview,
@@ -509,9 +518,9 @@ type Table = nfm_picker_sources::structured::StructuredStreamingSnapshot;
 
 /// What a picker lists so far, as it is searched.
 enum Listed {
-    /// What a walk has found: all but the folders the walk was given, which
-    /// are entries of it too.
-    Files(Arc<PublishedSnapshot>),
+    /// What a walk has found. The folders the walk was given are entries
+    /// of it too, and are rows when this says so.
+    Files(Arc<PublishedSnapshot>, bool),
     Lines(Arc<Lines>),
     /// Lines split into columns, which show lined up under their names.
     Table(Arc<Table>),
@@ -520,14 +529,14 @@ impl ItemsSource for Listed {
     type Item = String;
     fn version(&self) -> u64 {
         match self {
-            Self::Files(found) => found.version(),
+            Self::Files(found, _) => found.version(),
             Self::Lines(lines) => lines.version(),
             Self::Table(table) => table.version(),
         }
     }
     fn len(&self) -> usize {
         match self {
-            Self::Files(found) => found.len(),
+            Self::Files(found, _) => found.len(),
             Self::Lines(lines) => lines.len(),
             Self::Table(table) => table.len(),
         }
@@ -542,14 +551,14 @@ impl ItemsSource for Listed {
         heap_buffer: &'a mut Vec<u8>,
     ) -> &'a [u8] {
         match self {
-            Self::Files(found) => found.get_string(index, stack_buffer, heap_buffer),
+            Self::Files(found, _) => found.get_string(index, stack_buffer, heap_buffer),
             Self::Lines(lines) => lines.get_string(index, stack_buffer, heap_buffer),
             Self::Table(table) => table.get_string(index, stack_buffer, heap_buffer),
         }
     }
     fn get_string_lossy(&self, node_index: usize, out: &mut Vec<u8>) -> String {
         match self {
-            Self::Files(found) => found.get_string_lossy(node_index, out),
+            Self::Files(found, _) => found.get_string_lossy(node_index, out),
             Self::Lines(lines) => lines.get_string_lossy(node_index, out),
             Self::Table(table) => table.get_string_lossy(node_index, out),
         }
@@ -558,7 +567,7 @@ impl ItemsSource for Listed {
     /// shows.
     fn item(&self, node_index: usize) -> Option<String> {
         match self {
-            Self::Files(found) => Some(found.absolute_path(node_index)?.to_string_lossy().into_owned()),
+            Self::Files(found, _) => Some(found.absolute_path(node_index)?.to_string_lossy().into_owned()),
             Self::Lines(lines) => {
                 (node_index < lines.len()).then(|| lines.get_string_lossy(node_index, &mut Vec::new()))
             }
@@ -581,22 +590,25 @@ impl ItemsSource for Listed {
     }
     fn effective_query(&self, input: &str) -> String {
         match self {
-            Self::Files(found) => found.effective_query(input),
+            Self::Files(found, _) => found.effective_query(input),
             Self::Lines(lines) => lines.effective_query(input),
             Self::Table(table) => table.effective_query(input),
         }
     }
     fn create_search_plan(&self, query: &str) -> Box<dyn SearchPlan + '_> {
         match self {
-            Self::Files(found) => Box::new(Inside { plan: found.create_search_plan(query), found }),
+            Self::Files(found, roots) => Box::new(Inside { plan: found.create_search_plan(query), found, roots: *roots }),
             Self::Lines(lines) => lines.create_search_plan(query),
             Self::Table(table) => table.create_search_plan(query),
         }
     }
 }
+/// A search of what a walk found: without the folders the walk was given,
+/// unless they are `roots` to list.
 struct Inside<'a> {
     plan: Box<dyn SearchPlan + 'a>,
     found: &'a PublishedSnapshot,
+    roots: bool,
 }
 impl SearchPlan for Inside<'_> {
     fn fuzzy_query(&self) -> &str {
@@ -606,7 +618,7 @@ impl SearchPlan for Inside<'_> {
         true
     }
     fn includes(&self, index: usize) -> bool {
-        !self.found.is_root(index) && self.plan.includes(index)
+        (self.roots || !self.found.is_root(index)) && self.plan.includes(index)
     }
     fn compare(&self, left: usize, right: usize) -> std::cmp::Ordering {
         self.plan.compare(left, right)
@@ -621,42 +633,42 @@ impl SearchPlan for Inside<'_> {
 /// Where what a picker lists is added to, as what a search of `Listed`
 /// reads.
 enum Found {
-    Walk(Arc<FileSystemSearchStore>),
+    Walk(Arc<FileSystemSearchStore>, bool),
     Lines(Arc<SnapshotStore<Lines>>),
     Table(Arc<SnapshotStore<Table>>),
 }
 impl SearchSnapshotProvider<Listed> for Found {
     fn snapshot(&self) -> Option<Arc<Listed>> {
         Some(Arc::new(match self {
-            Self::Walk(store) => Listed::Files(SearchSnapshotProvider::snapshot(&**store)?),
+            Self::Walk(store, roots) => Listed::Files(SearchSnapshotProvider::snapshot(&**store)?, *roots),
             Self::Lines(store) => Listed::Lines(SearchSnapshotProvider::snapshot(&**store)?),
             Self::Table(store) => Listed::Table(SearchSnapshotProvider::snapshot(&**store)?),
         }))
     }
     fn snapshot_version(&self) -> u64 {
         match self {
-            Self::Walk(store) => SearchSnapshotProvider::snapshot_version(&**store),
+            Self::Walk(store, _) => SearchSnapshotProvider::snapshot_version(&**store),
             Self::Lines(store) => SearchSnapshotProvider::snapshot_version(&**store),
             Self::Table(store) => SearchSnapshotProvider::snapshot_version(&**store),
         }
     }
     fn is_done(&self) -> bool {
         match self {
-            Self::Walk(store) => SearchSnapshotProvider::is_done(&**store),
+            Self::Walk(store, _) => SearchSnapshotProvider::is_done(&**store),
             Self::Lines(store) => SearchSnapshotProvider::is_done(&**store),
             Self::Table(store) => SearchSnapshotProvider::is_done(&**store),
         }
     }
     fn subscribe_updates(&self, wake: crossbeam_channel::Sender<()>) -> bool {
         match self {
-            Self::Walk(store) => store.subscribe_updates(wake),
+            Self::Walk(store, _) => store.subscribe_updates(wake),
             Self::Lines(store) => store.subscribe_updates(wake),
             Self::Table(store) => store.subscribe_updates(wake),
         }
     }
     fn skipped_items(&self) -> usize {
         match self {
-            Self::Walk(store) => store.skipped_items(),
+            Self::Walk(store, _) => store.skipped_items(),
             Self::Lines(store) => store.skipped_items(),
             Self::Table(store) => store.skipped_items(),
         }
@@ -728,7 +740,7 @@ struct Answer {
 
 /// What a picker lists, and how that is added to and stopped.
 enum Source {
-    Walk { store: Arc<FileSystemSearchStore>, scan: FileWalkerScan },
+    Walk { store: Arc<FileSystemSearchStore>, scan: FileWalkerScan, roots: bool },
     /// Lines read as they come, of a file or of what a command prints, on
     /// a thread that stops when `cancelled`.
     /// `whole` has, by row, what a row is where that is not what it shows:
@@ -804,7 +816,7 @@ pub(crate) enum Opening {
 impl Source {
     fn found(&self) -> Found {
         match self {
-            Self::Walk { store, .. } => Found::Walk(store.clone()),
+            Self::Walk { store, roots, .. } => Found::Walk(store.clone(), *roots),
             Self::Read { store, .. } => Found::Lines(store.clone()),
             Self::Given(feed) => Found::Lines(feed.store.clone()),
             Self::Table { store, .. } => Found::Table(store.clone()),
@@ -1133,7 +1145,7 @@ impl Pickers {
         limit_search_threads();
         let number = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let of = match &definition.lists {
-            Lists::Walk(scan) => format!("under {:?}", scan.roots),
+            Lists::Walk(scan, _) => format!("under {:?}", scan.roots),
             Lists::File(file) => format!("of {}", file.path.display()),
             Lists::Command(command) | Lists::Table { command, .. } => format!(
                 "of what {} prints in {}",
@@ -1159,10 +1171,10 @@ impl Pickers {
                     prompt = Some(asks);
                     break 'listed None;
                 }
-                Lists::Walk(scan) => {
+                Lists::Walk(scan, roots) => {
                     let store = Arc::new(FileSystemSearchStore::new_append_only());
                     let scan = start_scan(scan, store.clone());
-                    Source::Walk { store, scan }
+                    Source::Walk { store, scan, roots }
                 }
                 Lists::File(options) => {
                     let (source, sink, control) = self.read(number);
@@ -2026,7 +2038,7 @@ mod tests {
         let here = std::env::temp_dir();
         let root = here.to_string_lossy().into_owned();
         let folders = search_of_folders(&[root.clone(), "~".into()], 2).unwrap();
-        let Lists::Walk(scan) = &folders.lists else { panic!("not a walk") };
+        let Lists::Walk(scan, true) = &folders.lists else { panic!("not a walk that lists its roots") };
         let home = in_home(PathBuf::from("~")).unwrap();
         assert_eq!(scan.roots, [here.clone(), home]);
         assert_eq!((scan.max_depth, scan.directories_only, scan.files_only, scan.relative), (2, true, false, false));

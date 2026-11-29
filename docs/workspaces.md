@@ -42,7 +42,7 @@ this machine's daemon and in each remote's; Remotes, a row for each of
 
 ```lua
 workspaces = {
-  new_roots = { "C:/src", "D:/work" },  -- the folders inside these; { "~" } without it
+  new_roots = { "C:/src", "D:/work" },  -- these folders and those inside them; { "~" } without it
   new_depth = 1,                        -- to this many levels; 1 without it
 }
 ```
