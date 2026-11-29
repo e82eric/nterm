@@ -1339,7 +1339,7 @@ mod tests {
         );
     }
     #[test]
-    fn reload_fonts_respect_cli_options_but_ignore_shell_arguments() {
+    fn reload_fonts_respect_cli_options() {
         let directory = std::env::temp_dir().join(format!(
             "ghostty-reload-font-{}-{}",
             std::process::id(),
@@ -4232,6 +4232,11 @@ mod tests {
             let said = passed_on(&["app", arg, "child"]).unwrap_err();
             assert!(said.starts_with(arg) && said.contains("not started with a command"), "{said}");
         }
+        // After an option nterm passes on it is refused too: nterm reads
+        // no value for one. As the value of one of its own it is that.
+        assert!(passed_on(&["app", "--command", "-e"]).unwrap_err().contains("not started with a command"));
+        let named = passed_on(&["app", "--lua-config", "-e"]);
+        assert!(!named.is_err_and(|said| said.contains("not started with a command")));
     }
 
     #[test]

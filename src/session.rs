@@ -2049,8 +2049,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
 /// The command is, first, the one the pane was made with: by the Lua API,
 /// a pipe, or a step of a picker. Else, on another machine, its remote's
 /// `command`; on this one, `--command` or the Lua `terminal.command`.
-/// Else none, which a daemon takes as its machine's own shell. nterm is
-/// not started with a command for one shell.
+/// Else none, which a daemon takes as its machine's own shell.
 ///
 /// The folder is the one the pane was made with: on another machine, the
 /// folder there it was listed with, before that. With none, the daemon
