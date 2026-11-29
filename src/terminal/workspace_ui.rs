@@ -450,7 +450,6 @@ fn remote_state(status: &crate::session::Status) -> (String, String) {
     (state.to_owned(), why)
 }
 
-/// Why a pane stays in its workspace: its shell is where it is.
 
 impl TerminalView {
     /// The rows of the picker of workspaces and sessions: this window's
@@ -645,7 +644,6 @@ impl TerminalView {
             .map(|pane| pane.picker_typography(ctx));
         let (rows, of) = self.workspace_picker_rows();
         let folders = self.page_folders();
-
         let builtin = self.picker_bindings.builtin_pickers;
         let padding = self.picker_bindings.cursor_scroll_padding;
         let picker = self.window_picker.as_mut()?;
@@ -679,7 +677,6 @@ impl TerminalView {
             {
                 picker.notify(ctx, said.clone());
             }
-
         }
         let action = picker.show_scoped(ctx, content, None, true)?;
         // Its rows run no Lua.

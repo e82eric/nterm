@@ -824,7 +824,6 @@ impl Session {
                 fed: None,
                 exited: None,
                 silent: false,
-
             }),
         });
         self.panes.lock().unwrap().insert(id, pane.clone());
