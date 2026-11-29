@@ -18,10 +18,14 @@ return {
       action = function(app)
         local first = app:get_workspace()
         app:create_pane {workspace=first.id}
+        -- A workspace that had to be made appears, with one terminal pane,
+        -- once its daemon has made it: `servers` is nil until then, and is
+        -- the workspace when it was there already.
         local servers = app:ensure_workspace {index=2, layout="deck"}
-        -- Newly created workspaces already contain one terminal pane.
         -- command is a command-line string; cwd is an optional directory.
-        -- app:create_pane {workspace=servers.id, command="pwsh.exe -NoLogo", cwd="C:/src"}
+        -- if servers then
+        --   app:create_pane {workspace=servers.id, command="pwsh.exe -NoLogo", cwd="C:/src"}
+        -- end
         app:select_workspace(first.id)
       end,
     },

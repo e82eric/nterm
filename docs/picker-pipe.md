@@ -342,7 +342,7 @@ duration_ms)` or `app:show_toast { header, message, duration_ms }`,
 of the daemon's pickers in place of this one. The floating pane is added by
 the daemon to the workspace the pane is in, and shown there: it runs
 `command` in `cwd`, or what the pane runs, in the folder the pane's shell is
-in, without them. Unlike a window's it gives nothing back, being made after
+in, without them. As a window's, it gives nothing back, being made after
 the function has returned. The picker is over when a row
 is chosen, so `app:close_picker()` changes nothing. Anything else a window's
 `app` has is refused, saying so. An `action` that fails does nothing to the

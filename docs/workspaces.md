@@ -280,9 +280,13 @@ return {
     OpenServers = {
       label = "Open the servers workspace",
       action = function(app)
+        -- A workspace that had to be made is not here yet: it appears
+        -- once its daemon has made it, and `ws` is nil until then.
         local ws = app:ensure_workspace {index=2, layout="tile"}
-        app:create_pane {workspace=ws.id, cwd="C:/src", command="pwsh.exe -NoLogo"}
-        app:select_workspace(ws.id)
+        if ws then
+          app:create_pane {workspace=ws.id, cwd="C:/src", command="pwsh.exe -NoLogo"}
+          app:select_workspace(ws.id)
+        end
       end,
     },
   },
@@ -303,8 +307,8 @@ workspace and of workspaces created without an explicit `layout`, including
 
 | Method | Result / behavior |
 | --- | --- |
-| `app:create_workspace {index=?,layout=?}` | Workspace description; starts with one focused pane |
-| `app:ensure_workspace {...}` | Existing workspace matching index, otherwise creates it |
+| `app:create_workspace {index=?,layout=?}` | Nothing; the workspace is asked of its daemon and appears, with one pane, when it answers |
+| `app:ensure_workspace {...}` | The existing workspace with that index; otherwise as `create_workspace` (nil) |
 | `app:get_workspaces()` | Workspace descriptions in index order |
 | `app:get_workspace(id?)` | Description, current by default; nil for missing ID |
 | `app:select_workspace(id)` | Switch workspace |
@@ -312,13 +316,13 @@ workspace and of workspaces created without an explicit `layout`, including
 | `app:set_workspace_layout(id,layout)` | `tile`, `tile_reversed`, `monocle`, `deck`, `horizontal_grid`, `grid` |
 | `app:set_workspace_appearance(options)` | Change window defaults |
 | `app:set_workspace_style(id,options)` | Set per-workspace appearance; omitted fields use standard defaults |
-| `app:create_pane {workspace=?,command=?,cwd=?}` | `{id,workspace}`; focuses pane within destination workspace |
+| `app:create_pane {workspace=?,command=?,cwd=?}` | Nothing; the pane appears, focused, when its shell runs |
 | `app:get_panes()` | Pane IDs, workspace IDs, and remembered focus flags |
 | `app:focus_pane(id)` | Switch workspace and focus pane |
 | `app:focus_direction(dir)` | Same as `FocusLeft`/`Right`/`Up`/`Down`; `dir` is `"left"`, `"right"`, `"up"`, or `"down"` |
 | `app:move_pane_direction(dir)` | Same as `MoveLeft`/`Right`/`Up`/`Down` |
 | `app:close_pane(id)` | Close terminal; remove empty workspace. The window stays open after its final pane |
-| `app:float_pane(id)` | Turn a tiled pane into a floating pane in its workspace; returns the float's description |
+| `app:float_pane(id)` | Turn a tiled pane into a floating pane in its workspace. Nothing; the float appears when its daemon answers |
 | `app:tile_floating_pane(id?)` | Turn the current workspace's float (default: last focused) into a tiled pane after the focused pane; returns `{id,workspace}` |
 
 Workspace descriptions include `id`, `index`, ordered `panes`, `focused`, `layout`,
@@ -384,21 +388,17 @@ unchanged. A shell exiting removes its pane in the same way.
 Named actions and picker selection callbacks support:
 
 ```lua
--- A float has only its ID, so a script that wants the same one again keeps
--- the ID. It lasts as long as the configuration is loaded.
-local tools
-
+-- Show the float last used in this workspace, or make one if there is none.
+-- A new float is not here yet when `create_floating_pane` returns.
 actions = {
   ToolsPane = {
     label = "Tools pane",
     action = function(app)
-      local pane = tools and app:get_floating_pane(tools)
+      local pane = app:get_floating_pane()
       if pane then
         app:restore_floating_pane(pane.id)
       else
-        pane = app:create_floating_pane({ command = "pwsh.exe", cwd = "C:\src" })
-        tools = pane.id
-        app:show_toast("Floating pane", "Created " .. pane.id)
+        app:create_floating_pane { command = "pwsh.exe", cwd = "C:/src" }
       end
     end,
   },
@@ -408,8 +408,8 @@ keys = {
 },
 ```
 
-`app:create_floating_pane(options)` returns `{id, workspace, visible, focused}` after
-native creation succeeds. All options are optional; omitted command and working
+`app:create_floating_pane(options)` returns nothing; the float appears when its
+daemon has started its shell. All options are optional; omitted command and working
 directory use the normal terminal defaults. `command` is a Ghostty command
 string.
 IDs are stable, monotonically increasing within a window, and never reused.
@@ -429,7 +429,8 @@ move terminals between floating and tiled; see
 [Lua automation and appearance](#lua-automation-and-appearance).
 Close without a target closes the last focused pane, including when hidden.
 Restore or explicit close of a missing pane raises a Lua error; lookup returns
-`nil`. Creation errors are synchronous and can be handled with `pcall`.
+`nil`. Option errors are raised at once (`pcall`); a refusal by the daemon is
+shown as an error later.
 Pane operations already performed remain in effect if a callback subsequently
 fails. Queued paste/send-text commands still apply to the originating pane and
 are discarded if that pane was closed by the callback. Retained app handles

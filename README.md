@@ -396,19 +396,14 @@ These ship with nterm or its samples and are built from the same parts:
   - **[Lua automation](docs/workspaces.md#lua-automation-and-appearance):**
     named actions run Lua from a key or the command palette. Through `app` they
     create workspaces and panes with a command and working directory, set layouts,
-    and reorder, float, or close panes. This one opens a
-    project with an editor as the main pane and a build and a shell beside it:
+    and reorder, float, or close panes. This one adds an editor, a build and
+    a shell to the current workspace:
 
     ```lua
     local function open_project(app, dir)
-      local ws = app:create_workspace { layout = "tile" }
-      local first = ws.focused -- a new workspace starts with one default shell
-      app:create_pane { workspace = ws.id, cwd = dir, command = "nvim README.md" }
-      app:create_pane { workspace = ws.id, cwd = dir, command = "pwsh -NoExit -Command cargo build" }
-      app:create_pane { workspace = ws.id, cwd = dir, command = "pwsh -NoExit -Command git status" }
-      app:close_pane(first)
-
-      app:select_workspace(ws.id)
+      app:create_pane { cwd = dir, command = "nvim README.md" }
+      app:create_pane { cwd = dir, command = "pwsh -NoExit -Command cargo build" }
+      app:create_pane { cwd = dir, command = "pwsh -NoExit -Command git status" }
     end
 
     return {
