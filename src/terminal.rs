@@ -299,7 +299,7 @@ impl TerminalView {
     }
 
     /// Asks the app, by a posted event, to handle this window's requests, and
-    /// to close the window once it has no panes left. Called after a frame or
+    /// to close the window once it has been asked to close. Called after a frame or
     /// a Lua callback; the app handles the event after the current one, so
     /// never in the middle of a frame.
     fn post_requests(&mut self) {
