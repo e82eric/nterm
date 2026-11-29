@@ -1129,6 +1129,26 @@ fn a_session_is_listed_with_its_panes_as_they_are_laid_out_and_a_hidden_floats_p
     ui.shutdown();
 }
 
+/// A pane whose shell has ended is gone from its workspace when the
+/// daemon says so, and a close asked for it after that is refused: the
+/// window that asked has been told already what became of the workspace.
+#[test]
+fn a_close_asked_for_a_pane_the_daemon_said_had_gone_is_refused() {
+    use nterm_session::layout::Change;
+    let session = session("late-close");
+    let mut ui = Ui::connect(&session);
+    let a = ui.workspace("w", size(80, 24));
+    let f = ui.added("w", Change::AddFloat { command: Some(SHELL.into()), args: Vec::new(), cwd: None, beside: Some(a) });
+    // The tiled pane's shell ends: the float's pane is the tiled one.
+    ui.input(a, "exit\r");
+    let gone = ui.control(|c| matches!(c, Control::LayoutChanged { request: None, change: Some(Change::Close { pane }), .. } if *pane == a));
+    let Control::LayoutChanged { layout, .. } = gone else { unreachable!() };
+    assert_eq!((layout.panes.clone(), layout.floats.len()), (vec![f], 0));
+    let answer = ui.asked("w", Change::Close { pane: a });
+    assert!(matches!(answer, Control::Error { .. }), "{answer:?}");
+    ui.shutdown();
+}
+
 #[test]
 fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     use nterm_session::layout::Change;

@@ -589,8 +589,10 @@ mod tests {
     #[test]
     fn a_float_of_one_pane_is_the_whole_float_and_one_of_two_keeps_its_gaps() {
         use crate::arrange::{Cells, Rect};
+        // Cells of one point each way, so that every point of a gap is a
+        // column or a row and none is lost to rounding.
         let space = Space {
-            cells: Cells { scale: 1.0, cell_width: 10, cell_height: 20, edge_x: 0, edge_y: 0, padding: 2.0 },
+            cells: Cells { scale: 1.0, cell_width: 1, cell_height: 1, edge_x: 0, edge_y: 0, padding: 2.0 },
             bounds: Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 600.0 },
             outer_gap: 6.0,
             inner_gap: 4.0,
@@ -602,10 +604,14 @@ mod tests {
             let workspace = Workspace { panes: vec![1], focused: Some(1), floats: vec![float], ..Default::default() };
             assert_eq!(workspace.grid_of(4, &space), Some(space.cells.fit(space.float)), "{layout:?}");
         }
-        // Two keep a gap from the float's frame and from each other.
+        // Two keep a gap from the float's frame and from each other. The
+        // numbers are what the code gave before a float of one pane was
+        // given its whole space here (the commit before 4275596), run
+        // with this space: they are to stay as they were.
         let float = Float { pane: 4, panes: vec![4, 5], layout: Some(Mode::Tile) };
         let workspace = Workspace { panes: vec![1], focused: Some(1), floats: vec![float], ..Default::default() };
-        assert_eq!((space.cells.fit(space.float), workspace.grid_of(4, &space), workspace.grid_of(5, &space)), ((39, 14), Some((19, 14)), Some((19, 14))));
+        assert_eq!(space.cells.fit(space.float), (396, 296));
+        assert_eq!((workspace.grid_of(4, &space), workspace.grid_of(5, &space)), (Some((190, 288)), Some((190, 288))));
     }
 
     #[test]

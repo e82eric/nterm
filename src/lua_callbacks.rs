@@ -543,7 +543,7 @@ mod tests {
             "return function(app) local ok,err=pcall(function() app:create_floating_pane({command='bad'}) end); assert(not ok and string.find(tostring(err),'cannot be asked')); app:show_toast('Error handled','yes') end",
         );
         let commands = failing
-            .with_floating(&mut |_| Err("The workspace's session daemon cannot be asked just now.".into()), || {
+            .with_floating(&mut |_| Err(crate::terminal::workspace_ui::NOT_ASKED.into()), || {
                 failing.call_action(String::new())
             })
             .unwrap();

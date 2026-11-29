@@ -2425,5 +2425,5 @@ mod tests {
 /// `focus` or nothing in the group has it.
 /// Why nothing was done: what a workspace holds and how it is laid out is
 /// its session daemon's to change, and that daemon could not be asked.
-pub(super) const NOT_ASKED: &str = "The workspace's session daemon cannot be asked just now.";
+pub(crate) const NOT_ASKED: &str = "The workspace's session daemon cannot be asked just now.";
 

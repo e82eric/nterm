@@ -321,8 +321,15 @@ impl TerminalView {
                 // more: its shell had ended, or its workspace is not
                 // this window's. The daemon says what became of the
                 // workspace, and that is what is taken up here: nothing
-                // is closed here for the refusal, and nothing is said.
-                if self.closing.remove(&refused.ticket).is_some() {
+                // is closed here for the refusal, and nothing is said but
+                // in the log.
+                if let Some(pane) = self.closing.remove(&refused.ticket) {
+                    crate::session::window_log(format_args!(
+                        "window {}: the daemon of {} would not close pane {pane}: {}",
+                        self.asks_as,
+                        crate::session::place_logged(&place),
+                        refused.message
+                    ));
                     continue;
                 }
                 self.asked.retain(|asked| *asked != refused.ticket);

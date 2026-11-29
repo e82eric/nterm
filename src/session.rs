@@ -70,7 +70,7 @@ pub(crate) fn window_log(message: std::fmt::Arguments<'_>) {
 }
 
 /// What a log line calls `place`: this machine, or a remote and where it is.
-fn place_logged(place: &Place) -> String {
+pub(crate) fn place_logged(place: &Place) -> String {
     match place.remote() {
         Some(remote) => format!("{} ({})", remote.name, remote.address),
         None => place.name().map_or("this machine".to_owned(), str::to_owned),

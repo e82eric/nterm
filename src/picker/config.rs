@@ -1772,7 +1772,9 @@ impl Bindings {
             key_tables,
             workspace_appearance: Default::default(),
             default_layout: Default::default(),
-            new_workspace_roots: Vec::new(),
+            // As a configuration that says nothing of them has: see
+            // `terminal::workspace::Config`.
+            new_workspace_roots: vec![crate::session::HOME_ROOT.into()],
             new_workspace_depth: 1,
             pipe_policy: super::pipe::Policy::default(),
             model,
@@ -2049,6 +2051,13 @@ impl Default for Bindings {
 #[cfg(test)]
 mod tests {
     use crate::actions::{ActionContext, AppAction};
+
+    /// With no configuration found, or one that does not load, a new
+    /// workspace can be started in the home folder all the same.
+    #[test]
+    fn with_no_configuration_a_workspace_can_be_started_in_the_home_folder() {
+        assert_eq!(super::Bindings::default().new_workspace_roots, [std::path::PathBuf::from(crate::session::HOME_ROOT)]);
+    }
     use crate::terminal::workspace_ui::WorkspaceAction;
 
     #[test]
