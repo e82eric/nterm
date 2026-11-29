@@ -361,9 +361,6 @@ impl TerminalView {
                                     workspace.set_layout(news.layout.layout);
                                     workspace.place = place.clone();
                                     workspace.session = Some(kept);
-                                    // Its daemon has been told nothing
-                                    // of where it is shown since.
-                                    workspace.told = None;
                                     workspace.id
                                 }
                                 None => {
@@ -549,7 +546,6 @@ impl TerminalView {
         if let Some(session) = workspace.session.take() {
             crate::session::change_layout(&workspace.place, self.asks_as, session, nterm_session::layout::Change::Leave);
         }
-        workspace.told = None;
         let mut panes = std::mem::take(&mut workspace.group.panes);
         workspace.group.focused = None;
         for float in workspace.floats.ids().to_vec() {
@@ -660,7 +656,6 @@ impl TerminalView {
         self.close_floats(floats);
         for workspace in &mut self.workspaces {
             workspace.session = None;
-            workspace.told = None;
             workspace.name = None;
             workspace.appearance = None;
             workspace.place = crate::session::home();

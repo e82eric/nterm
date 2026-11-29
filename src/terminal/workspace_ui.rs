@@ -893,7 +893,7 @@ impl TerminalView {
     /// until the window has been drawn.
     pub(super) fn space_of(&self, appearance: Option<&workspace::Appearance>) -> Option<nterm_session::layout::Space> {
         use nterm_session::arrange::Rect;
-        let (content, float, scale) = self.drawn?;
+        let workspace::Drawn { content, float, scale } = self.drawn?;
         let style = appearance.unwrap_or(&self.picker_bindings.workspace_appearance);
         let cells = self.app.cells(scale, style.padding)?;
         let rect = |of: egui::Rect| Rect { left: of.left(), top: of.top(), right: of.right(), bottom: of.bottom() };
@@ -906,25 +906,31 @@ impl TerminalView {
         })
     }
     /// The window draws a workspace's tiled panes in `content` and a float
-    /// in `float`, at `scale` pixels to a point: the daemon that keeps
-    /// each of its workspaces is told where that one is shown, the one
-    /// drawn now and those behind it, which are shown there when they are
-    /// gone to. The daemon then starts a pane it adds at the size the pane
-    /// has here, with nothing more asked of it. Said when it changes, and
-    /// again to a daemon that has taken the place of the one told.
+    /// in `float`, at `scale` pixels to a point, and its daemons are told:
+    /// see `tell_spaces`.
     pub(super) fn say_space(&mut self, content: egui::Rect, float: egui::Rect, scale: f32) {
-        self.drawn = Some((content, float, scale));
+        self.drawn = Some(workspace::Drawn { content, float, scale });
+        self.tell_spaces();
+    }
+    /// Tell the daemon that keeps each workspace where this window shows
+    /// it: the one drawn now and those behind it, which are shown there
+    /// when they are gone to. The daemon then starts a pane it adds at the
+    /// size the pane has here, with nothing more asked of it. Said when
+    /// it changes, and to a daemon that has not been told of the session.
+    fn tell_spaces(&mut self) {
         for at in 0..self.workspaces.len() {
             let workspace = &self.workspaces[at];
             let Some(session) = workspace.session.clone() else { continue };
             let Some(space) = self.space_of(workspace.appearance.as_ref()) else { continue };
-            let place = workspace.place.clone();
-            let told = |(daemon, told): (u64, _)| told == space && crate::session::daemon_number(&place) == Some(daemon);
-            if workspace.told.is_some_and(told) {
+            let Some(daemon) = crate::session::daemon_number(&workspace.place) else { continue };
+            let now = workspace::Told { daemon, session, space };
+            if workspace.told.as_ref() == Some(&now) {
                 continue;
             }
-            if let Some(daemon) = crate::session::show_space(&place, self.asks_as, session, space) {
-                self.workspaces[at].told = Some((daemon, space));
+            // Over the connection of the daemon it is: one that takes
+            // its place meanwhile is told when this is next gone through.
+            if crate::session::show_space(&workspace.place, self.asks_as, now.session.clone(), space) == Some(daemon) {
+                self.workspaces[at].told = Some(now);
             }
         }
     }

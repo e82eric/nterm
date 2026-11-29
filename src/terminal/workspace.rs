@@ -195,11 +195,27 @@ pub(crate) struct Workspace {
     /// there, and that place's daemon keeps its session.
     #[serde(skip)]
     pub place: crate::session::Place,
-    /// Where its daemon was last told it is shown, and the daemon told,
-    /// by its number here: see `say_space`. None when none has been since
-    /// a daemon let this window show it.
+    /// What a daemon was last told of where it is shown: see `Told`.
     #[serde(skip)]
-    pub told: Option<(u64, nterm_session::layout::Space)>,
+    pub told: Option<Told>,
+}
+/// Where a daemon was last told this window shows a session: which
+/// daemon, by its number here, of which session, and where. A workspace
+/// that is another session's since, or whose place has another daemon,
+/// has been told nothing by it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Told {
+    pub daemon: u64,
+    pub session: String,
+    pub space: nterm_session::layout::Space,
+}
+/// Where the window last drew a workspace: the space for its tiled panes
+/// and that for a float, in points, and the pixels to a point.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Drawn {
+    pub content: egui::Rect,
+    pub float: egui::Rect,
+    pub scale: f32,
 }
 /// The longest name a workspace keeps.
 const NAME_LENGTH: usize = 64;
