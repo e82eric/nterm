@@ -254,16 +254,22 @@ impl TerminalView {
         place: &crate::session::Place,
         layout: &Saved,
         gl: &glow::Context,
-    ) -> Vec<u64> {
-        let Some(listing) = crate::session::sessions(place) else { return Vec::new() };
+    ) -> (Vec<u64>, bool) {
+        let Some(listing) = crate::session::sessions(place) else { return (Vec::new(), false) };
         let mut made = Vec::new();
+        // Whether every pane of the layout has one here.
+        let mut whole = true;
         for number in layout.members() {
             let here = self.tiled.iter().any(|(_, pane)| pane.session_pane() == Some(number) && pane.place() == *place);
-            if !here && let Some(pane) = self.adopt(number, &listing, gl) {
-                made.push(self.add_terminal(pane));
+            if here {
+                continue;
+            }
+            match self.adopt(number, &listing, gl) {
+                Some(pane) => made.push(self.add_terminal(pane)),
+                None => whole = false,
             }
         }
-        made
+        (made, whole)
     }
 
     /// A pane on a shell the daemon is running. `None`, with the error
@@ -391,10 +397,15 @@ impl TerminalView {
                     self.closing.remove(&request);
                 }
                 // A session taken has its shells running: a pane for each.
-                let adopted = if news.taken { self.adopt_all(&place, &news.layout, gl) } else { Vec::new() };
+                let (adopted, whole) =
+                    if news.taken { self.adopt_all(&place, &news.layout, gl) } else { (Vec::new(), true) };
                 self.follow(at, &news.layout, news.added, gl);
-                // One none of whose shells could be shown is left to wait.
-                if news.taken && self.workspaces[at].panes.is_empty() {
+                // One not all of whose shells could be shown is left to
+                // wait, whole: its daemon lays out every pane of it, so
+                // one shown without a pane would have its other panes
+                // the wrong size, and a shell running that nothing here
+                // shows or can close.
+                if news.taken && (!whole || self.workspaces[at].panes.is_empty()) {
                     // Its floats go with their panes: none is left for the
                     // workspace to be made of. And the panes made for it
                     // that the layout put nowhere.
@@ -404,7 +415,7 @@ impl TerminalView {
                             self.closed_panes.push(pane);
                         }
                     }
-                    self.show_error("Session could not be shown", "None of the session's shells could be shown.".into());
+                    self.show_error("Session could not be shown", "Not all of the session's shells could be shown. It is left as it was.".into());
                 }
                 emptied |= self.workspaces[at].panes.is_empty();
                 if let Some(id) = select.filter(|_| !self.workspaces[at].panes.is_empty()) {

@@ -35,6 +35,10 @@ pub(crate) struct TerminalView {
     /// Where the window last drew a workspace. Where any workspace would
     /// be shown is worked out from it: see `space_of`.
     drawn: Option<workspace::Drawn>,
+    /// The size of a cell a pane has and the one its daemon was told a
+    /// cell is, where they are not the same, as last written to the log:
+    /// see `check_cells`.
+    cells_differ: Option<[u32; 4]>,
     /// The panes a daemon has been asked to close, by what `change_layout`
     /// gave: each is asked for once, and goes when the daemon says.
     closing: std::collections::HashMap<crate::session::Ticket, u64>,
@@ -216,6 +220,7 @@ impl TerminalView {
             asks_as: crate::session::window_opened(),
             asked: Vec::new(),
             drawn: None,
+            cells_differ: None,
             closing: Default::default(),
             unclosed: Default::default(),
             workspaces: vec![{

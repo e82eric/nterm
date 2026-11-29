@@ -729,6 +729,10 @@ impl Session {
             self.panes.lock().unwrap().remove(&pane_id);
         } else {
             state.closing = true;
+            // It is in no workspace from now: what its shell writes as it
+            // ends is sent to no UI, and no program in it is shown a
+            // picker.
+            state.fed = None;
             pane.process.terminate();
         }
     }
@@ -1326,7 +1330,10 @@ fn converse(
                 }
                 // The screen and the subscription under one lock: the
                 // output that follows starts exactly where the screen
-                // ends.
+                // ends. Who shows the workspace was looked at before,
+                // under another lock: that holds, as a client shows a
+                // workspace no more only by what it says itself, on this
+                // thread, or by going, which ends this thread.
                 let mut state = pane.state.lock().unwrap();
                 log(format_args!(
                     "pane {pane_id}: client {id} is ready for it, at {}x{} of {}x{}",

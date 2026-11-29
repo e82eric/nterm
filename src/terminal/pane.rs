@@ -593,6 +593,13 @@ impl TerminalPane {
         }
     }
 
+    /// The size of one of the terminal's cells in pixels: across, then
+    /// down. Nothing before it has a font.
+    pub(super) fn cells(&self) -> (u32, u32) {
+        let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
+        (size.cell_width_px, size.cell_height_px)
+    }
+
     /// The terminal's size in cells: columns, then rows.
     pub(super) fn grid_size(&self) -> (u16, u16) {
         let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };

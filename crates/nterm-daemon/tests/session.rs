@@ -1325,6 +1325,11 @@ fn a_ready_is_answered_with_the_screen_for_the_ui_that_shows_the_pane() {
     assert!(!screened(&mut second));
     first.input(pane.pane, "echo still-the-firsts\r");
     first.until_text("what follows the screen", |text| text.contains("\nstill-the-firsts"));
+    // Once, for having been ready twice: the second took the place of
+    // the first, and what the shell writes is not sent for each.
+    first.input(pane.pane, "echo and-once\r");
+    let text = first.until_text("what follows that", |text| text.contains("\nand-once"));
+    assert_eq!(text.matches("\nstill-the-firsts").count(), 1, "{text}");
 
     // Nor is it given the pane's workspace, which the first shows.
     assert!(!second.take(pane.pane));

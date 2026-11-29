@@ -701,6 +701,7 @@ impl TerminalView {
         // Done to a row with the picker left open. Its rows change as the
         // window and the daemon do, and it says what was done.
         if let crate::picker::Action::Stay { action, said } = action {
+            let asks_daemon = matches!(action, AppAction::EndSession(_));
             let done = match action {
                 AppAction::DetachWorkspaceId(id) => self.detach_workspace(id),
                 AppAction::EndWorkspaceId(id) => Ok(self.end_workspace(id)),
@@ -708,6 +709,10 @@ impl TerminalView {
                 _ => Ok(()),
             };
             match done {
+                // A session that waits is ended by its daemon, if nothing
+                // shows it by then: it has only been asked. Its row going
+                // says it was, and the daemon says when it was not.
+                Ok(()) if asks_daemon => {}
                 Ok(()) => {
                     if let Some(picker) = self.window_picker.as_mut() {
                         picker.notify(ctx, said.clone());
@@ -911,12 +916,51 @@ impl TerminalView {
     pub(super) fn say_space(&mut self, content: egui::Rect, float: egui::Rect, scale: f32) {
         self.drawn = Some(workspace::Drawn { content, float, scale });
         self.tell_spaces();
+        self.check_cells();
+    }
+    /// A daemon sizes a pane by what this window says a cell is, and the
+    /// pane's terminal draws cells of the size its own font has. The two
+    /// are the same but for a moment as a font changes. While they are
+    /// not, a pane is drawn in a space a cell too small or too large,
+    /// and nothing else would say why: it is written to the window's log,
+    /// once for each way they differ.
+    fn check_cells(&mut self) {
+        let mut differs = None;
+        for workspace in &self.workspaces {
+            let Some(space) = self.space_of(workspace.appearance.as_ref()) else { continue };
+            let told = (space.cells.cell_width, space.cells.cell_height);
+            let panes = workspace.panes.iter().filter_map(|id| self.tiled.iter().find(|(of, _)| of == id));
+            let own = panes.map(|(_, pane)| pane.cells()).find(|own| own.0 != 0 && *own != told);
+            if let Some(own) = own {
+                differs = Some([own.0, own.1, told.0, told.1]);
+                break;
+            }
+        }
+        if differs != self.cells_differ {
+            match differs {
+                Some([width, height, told_width, told_height]) => crate::session::window_log(format_args!(
+                    "window {}: a pane's cells are {width}x{height}, and its daemon was told {told_width}x{told_height}",
+                    self.asks_as
+                )),
+                None => crate::session::window_log(format_args!(
+                    "window {}: its panes' cells are what its daemons were told again",
+                    self.asks_as
+                )),
+            }
+            self.cells_differ = differs;
+        }
     }
     /// Tell the daemon that keeps each workspace where this window shows
     /// it: the one drawn now and those behind it, which are shown there
     /// when they are gone to. The daemon then starts a pane it adds at the
     /// size the pane has here, with nothing more asked of it. Said when
     /// it changes, and to a daemon that has not been told of the session.
+    ///
+    /// TODO: as the window's edge is dragged this is said for every
+    /// workspace at every frame, and its daemon resizes every shell of
+    /// each. Measured on this machine that was nothing to notice (six
+    /// shells, five steps, a quarter of a second). Over ssh, or with many
+    /// workspaces, it may be: then say only the last of a run of frames.
     fn tell_spaces(&mut self) {
         for at in 0..self.workspaces.len() {
             let workspace = &self.workspaces[at];

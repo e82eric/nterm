@@ -64,6 +64,11 @@ fn log(message: std::fmt::Arguments<'_>) {
     nterm_session::log::append(&format!("window-{session}.log"), LOG_LIMIT, message);
 }
 
+/// A line for `window-SESSION.log` from the window itself.
+pub(crate) fn window_log(message: std::fmt::Arguments<'_>) {
+    log(message);
+}
+
 /// What a log line calls `place`: this machine, or a remote and where it is.
 fn place_logged(place: &Place) -> String {
     match place.remote() {
@@ -2259,6 +2264,14 @@ impl Link {
                 unsafe { tell(wake, text.as_ptr()) };
             }
         }
+        // TODO: every pane is sent what its shell writes, and its
+        // terminal here reads and draws it, whether or not the pane is
+        // seen: one in a deck behind another, a hidden float, one of a
+        // workspace not gone to. A take is sent every pane's screen at
+        // once, pictures and all. If that proves heavy, the terminal can
+        // be told which panes are hidden, which needs a guard in the
+        // ghostty fork first (src/termio/Termio.zig, where a surface
+        // that is not visible still wakes its renderer).
         // Registered before the daemon is told, so its screen finds us.
         self.daemon.panes.lock().unwrap().insert(pane, self.clone());
         self.daemon.control(Control::Ready { pane });
@@ -2855,6 +2868,35 @@ mod tests {
         let take = Start::Adopt(Box::new(listed.adopt(pane).unwrap()));
         let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
         assert_eq!((link.pane_id(), link.lost()), (Some(pane), false));
+        // Two that only look at the pane, as two windows' pickers do,
+        // are each sent its screen: a look is answered to the one that
+        // asked, and one does not take the other's place.
+        let looks: Vec<Arc<Link>> = (0..2)
+            .map(|_| {
+                let shell = listed.adopt(pane).unwrap();
+                let size = shell.info.size;
+                let look = Link::prepare(std::ptr::null_mut(), &Start::Look(Box::new(shell)), here).unwrap();
+                let surface = SurfaceSize {
+                    columns: size.cols,
+                    rows: size.rows,
+                    width_px: 0,
+                    height_px: 0,
+                    cell_width_px: 0,
+                    cell_height_px: 0,
+                };
+                assert!(!look.layout(surface));
+                look
+            })
+            .collect();
+        until("both looks", || looks.iter().all(|look| !look.state.lock().unwrap().looked.is_empty()).then_some(()));
+        // And one that has gone is sent no more, with the other still.
+        looks[0].detach();
+        let seen = std::mem::take(&mut looks[1].state.lock().unwrap().looked);
+        looks[1].look_again();
+        until("the look that is left", || (looks[1].state.lock().unwrap().looked == seen).then_some(()));
+        assert!(daemon_now.looking.lock().unwrap().len() == 1);
+        looks[1].detach();
+        assert!(daemon_now.looking.lock().unwrap().is_empty() && daemon_now.panes.lock().unwrap().is_empty());
 
         // What is asked of the session is done to it, and heard of.
         let name = |name: &str| nterm_session::layout::Change::SetName { name: Some(name.into()) };
