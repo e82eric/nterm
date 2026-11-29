@@ -57,14 +57,14 @@ this directory unless one is given.
 
 Options:
   -q, --query TEXT       initial query
-      --position POS     Top, Center, Bottom, FullPane or Cursor
-      --rows N           result rows (1-256)
+      --position POS     Top, Center, Bottom, FullPane or Cursor (no NAME)
+      --rows N           result rows (1-256) (no NAME)
   -d, --delimiter TEXT   field separator for --display/--value (default: tab)
       --display N        show field N (1-based) instead of the whole line
       --value N          return field N instead of the whole line
       --json             each line is {\"text\": ..., \"value\": ...}
       --stdin            stream stdin into the named picker NAME
-      --preview TEXT     show a text preview; {item} is the item's value
+      --preview TEXT     show a text preview; {item} is the item's value (no NAME)
       --pane             run COMMAND in a new pane instead of picking
       --focus            with --pane, give the new pane focus
       --cwd DIR          with --pane, where COMMAND starts (default: here)
@@ -167,7 +167,9 @@ Exit status: 0 selected, 130 cancelled, 2 error.";
         if !parsed.pane && (parsed.focus || parsed.cwd.is_some()) {
             return Err("--focus and --cwd go with --pane".into());
         }
-        if parsed.pane && (parsed.stdin || parsed.json || parsed.query.is_some()) {
+        let rows_read = parsed.json || parsed.delimiter.is_some() || parsed.display.is_some() || parsed.value.is_some();
+        let shaped = parsed.position.is_some() || parsed.rows.is_some() || parsed.preview.is_some();
+        if parsed.pane && (parsed.stdin || parsed.query.is_some() || parsed.name.is_some() || rows_read || shaped) {
             return Err("--pane takes only --focus, --cwd and a command".into());
         }
         if parsed.daemon && (parsed.pane || parsed.name.is_none()) {
@@ -176,11 +178,10 @@ Exit status: 0 selected, 130 cancelled, 2 error.";
         // What a picker asked for by NAME is not asked with is refused,
         // not left out without a word: it is as configured, and has rows
         // to read only with --stdin.
-        let named = parsed.name.is_some() && !parsed.pane;
-        if named && (parsed.position.is_some() || parsed.rows.is_some() || parsed.preview.is_some()) {
+        let named = parsed.name.is_some();
+        if named && shaped {
             return Err("--position, --rows and --preview go only with rows on stdin and no NAME".into());
         }
-        let rows_read = parsed.json || parsed.delimiter.is_some() || parsed.display.is_some() || parsed.value.is_some();
         if named && !parsed.stdin && rows_read {
             return Err("--json, --delimiter, --display and --value say how rows on stdin are read: with a NAME they need --stdin".into());
         }
@@ -430,7 +431,17 @@ Exit status: 0 selected, 130 cancelled, 2 error.";
             assert_eq!(line["cwd"], "/tmp");
             assert!(request_of(&["--pane"]).get("command").is_none());
 
-            for list in [&["--focus", "files"][..], &["--pane", "--stdin", "x"]] {
+            for list in [
+                &["--focus", "files"][..],
+                &["--pane", "--stdin", "x"],
+                &["--pane", "--rows", "5", "x"],
+                &["--pane", "--position", "top", "x"],
+                &["--pane", "--preview", "p", "x"],
+                &["--pane", "-d", ",", "x"],
+                &["--pane", "--display", "1", "x"],
+                &["--pane", "--value", "1", "x"],
+                &["Files", "--pane", "x"],
+            ] {
                 assert!(parse(list.iter().map(|s| s.to_string()).collect()).is_err());
             }
         }

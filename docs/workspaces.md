@@ -430,8 +430,9 @@ move terminals between floating and tiled; see
 [Lua automation and appearance](#lua-automation-and-appearance).
 Close without a target closes the last focused pane, including when hidden.
 Restore or explicit close of a missing pane raises a Lua error; lookup returns
-`nil`. Option errors, and a daemon that cannot be asked, are raised at once
-(`pcall`); a refusal by the daemon is shown later.
+`nil`. For creation, option errors and a daemon that cannot be asked are raised
+at once (`pcall`); a refusal by the daemon is shown later. Showing and toggling
+do nothing when the daemon cannot be asked.
 Pane operations already performed remain in effect if a callback subsequently
 fails. Queued paste/send-text commands still apply to the originating pane and
 are discarded if that pane was closed by the callback. Retained app handles

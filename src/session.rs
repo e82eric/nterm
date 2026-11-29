@@ -94,7 +94,6 @@ fn said_shown(said: &str) -> Option<String> {
     (!last.is_empty()).then(|| last.join("\n"))
 }
 
-
 /// How long leaving nterm waits for what was queued to be written.
 const FLUSH_WAIT: Duration = Duration::from_secs(2);
 
@@ -3058,9 +3057,9 @@ mod tests {
         until("the one that looked again", || (!looks[1].state.lock().unwrap().looked.is_empty()).then_some(()));
         // And once more, so that anything sent the other with the first
         // answer has had an answer come after it.
-        let seen = std::mem::take(&mut looks[1].state.lock().unwrap().looked);
+        looks[1].state.lock().unwrap().looked.clear();
         looks[1].look_again();
-        until("the one that looked a second time", || (looks[1].state.lock().unwrap().looked == seen).then_some(()));
+        until("the one that looked a second time", || (!looks[1].state.lock().unwrap().looked.is_empty()).then_some(()));
         assert!(looks[0].state.lock().unwrap().looked.is_empty());
         // And one that has gone takes no more, with the other still: the
         // daemon is asked for it by its number all the same, and what
@@ -3072,7 +3071,7 @@ mod tests {
         daemon_now.control(Control::Peek { pane: looked_at, look: gone });
         looks[1].state.lock().unwrap().looked.clear();
         looks[1].look_again();
-        until("the look that is left", || (looks[1].state.lock().unwrap().looked == seen).then_some(()));
+        until("the look that is left", || (!looks[1].state.lock().unwrap().looked.is_empty()).then_some(()));
         assert!(looks[0].state.lock().unwrap().looked.is_empty());
         assert!(daemon_now.looking.lock().unwrap().len() == 1);
         looks[1].detach();

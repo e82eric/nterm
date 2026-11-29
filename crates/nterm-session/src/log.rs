@@ -28,10 +28,12 @@ pub fn directory() -> PathBuf {
     state.unwrap_or_else(std::env::temp_dir).join("nterm")
 }
 
-/// A line as it is written, with its end.
+/// A line as it is written, with its end. What is said over several
+/// lines has those after the first set in, so that it reads as one entry.
 pub fn line(message: Arguments<'_>) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let pid = std::process::id();
+    let message = message.to_string().replace('\n', "\n    ");
     format!("{}.{:03} {pid} {message}\n", now.as_secs(), now.subsec_millis())
 }
 

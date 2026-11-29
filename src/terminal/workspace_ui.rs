@@ -450,7 +450,6 @@ fn remote_state(status: &crate::session::Status) -> (String, String) {
     (state.to_owned(), why)
 }
 
-
 impl TerminalView {
     /// The rows of the picker of workspaces and sessions: this window's
     /// workspaces, the sessions the daemon holds that no window shows, and
