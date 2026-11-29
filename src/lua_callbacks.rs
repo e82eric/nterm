@@ -284,21 +284,25 @@ mod tests {
             return function(app)
                 if saved then saved:get_workspaces(); return end
                 saved=app
-                local w=app:create_workspace {index=4,layout='deck'}
+                -- A workspace asked for is not here to describe.
+                assert(app:create_workspace {index=4,layout='deck'} == nil)
+                local w=app:ensure_workspace {index=4}
                 assert(w.id==42)
-                assert(app:ensure_workspace {index=4}.id==42)
                 assert(app:get_workspace().id==42)
                 assert(#app:get_workspaces()==1)
                 app:select_workspace(w.id)
                 app:set_workspace_layout(w.id,'grid')
                 app:set_workspace_style(w.id,{inner_gap=12})
-                local pane=app:create_pane {workspace=w.id,command='cmd.exe',cwd='C:/src'}
+                -- Nor is a pane asked for.
+                assert(app:create_pane {workspace=w.id,command='cmd.exe',cwd='C:/src'} == nil)
+                local panes=app:get_panes()
+                assert(#panes==1)
+                local pane=panes[1]
                 assert(pane.id==9)
                 app:focus_pane(pane.id)
                 app:focus_direction("down")
                 app:move_pane_direction("left")
                 assert(not pcall(function() app:focus_direction("sideways") end))
-                assert(#app:get_panes()==1)
                 app:close_pane(pane.id)
                 app:remove_workspace(w.id)
                 assert(not pcall(function() app:create_workspace {unknown=true} end))
@@ -317,14 +321,13 @@ mod tests {
                         panic!("wrong dispatcher")
                     };
                     let result = match &request {
-                        Request::Create(_) | Request::Ensure(_) | Request::Get(_) => {
-                            serde_json::json!({"id":42})
-                        }
+                        Request::Create(_) => serde_json::Value::Null,
+                        Request::Ensure(_) | Request::Get(_) => serde_json::json!({"id":42}),
                         Request::List => serde_json::json!([{"id":42}]),
                         Request::CreatePane(options) => {
                             assert_eq!(options.workspace, Some(42));
                             assert_eq!(options.cwd.as_deref(), Some("C:/src"));
-                            serde_json::json!({"id":9})
+                            serde_json::Value::Null
                         }
                         Request::ListPanes => serde_json::json!([{"id":9}]),
                         _ => serde_json::Value::Null,
@@ -338,11 +341,11 @@ mod tests {
         assert_eq!(calls.len(), 14);
         use crate::terminal::workspace::Direction;
         assert!(matches!(
-            calls[9],
+            calls[10],
             Request::FocusDirection(Direction::Down)
         ));
         assert!(matches!(
-            calls[10],
+            calls[11],
             Request::MovePaneDirection(Direction::Left)
         ));
         let result = callback
@@ -428,11 +431,14 @@ mod tests {
             if saved then saved:get_floating_panes(); return end
             saved=app
             assert(app:get_floating_pane(99) == nil)
-            local a=app:create_floating_pane({command='pwsh.exe',cwd='C:\\src'})
-            local b=app:create_floating_pane()
-            assert(a.id == 1 and a.workspace == 1 and a.visible and a.focused)
-            assert(b.id == 2)
-            assert(#app:get_floating_panes() == 2)
+            -- A float asked for is not here to describe: it is listed.
+            assert(app:create_floating_pane({command='pwsh.exe',cwd='C:\\src'}) == nil)
+            assert(app:create_floating_pane() == nil)
+            local all=app:get_floating_panes()
+            assert(#all == 2)
+            local a,b=all[1],all[2]
+            assert(a.id == 1 and a.workspace == 1)
+            assert(b.id == 2 and b.visible and b.focused)
             assert(#app:get_floating_panes(1) == 2)
             assert(app:get_floating_pane(a.id).id == a.id)
             assert(app:get_floating_pane(a.id, 1).id == a.id)
@@ -447,7 +453,8 @@ mod tests {
             assert(app:get_floating_pane().id == b.id)
             local tiled=app:tile_floating_pane()
             assert(tiled.id == 50 and tiled.workspace == 1)
-            local floated=app:float_pane(tiled.id)
+            assert(app:float_pane(tiled.id) == nil)
+            local floated=app:get_floating_pane()
             assert(floated.id == 3 and floated.visible)
             app:close_floating_pane()
             assert(#app:get_floating_panes() == 0)
@@ -464,7 +471,7 @@ mod tests {
                     panes.validate_create(&options)?;
                     let id = panes.insert(());
                     floats.add(id);
-                    serde_json::to_value(panes.description(id, 1, &floats, true)).unwrap()
+                    serde_json::Value::Null
                 }
                 Request::Get { target, workspace } => {
                     let id = (workspace.unwrap_or(1) == 1)
@@ -507,7 +514,7 @@ mod tests {
                     assert_eq!(pane, 50);
                     let id = panes.insert(());
                     floats.add(id);
-                    serde_json::to_value(panes.description(id, 1, &floats, true)).unwrap()
+                    serde_json::Value::Null
                 }
             };
             Ok(result)
