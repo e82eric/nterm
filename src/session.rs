@@ -1204,6 +1204,9 @@ enum Said {
     Picker,
     /// One it may not send: the conversation is ended.
     Broken,
+    /// A picker asked for by a program on another machine, which this
+    /// window does not run: it is told so, and the conversation is ended.
+    Elsewhere,
 }
 
 /// What `bytes` is, from a program that is `relayed` or not, that has asked
@@ -1220,7 +1223,7 @@ fn what_was_said(bytes: &[u8], relayed: bool, reading: bool, asked: bool) -> Sai
         return if fits { Said::Clipboard { request_id } } else { Said::Broken };
     }
     // A picker it asked for would run here, on this machine's files.
-    if relayed { Said::Broken } else { Said::Picker }
+    if relayed { Said::Elsewhere } else { Said::Picker }
 }
 
 /// A message from a program in a shell.
@@ -1234,6 +1237,17 @@ fn said(daemon: &Arc<Daemon>, channel: u32, bytes: &[u8]) {
             return read_clipboard(daemon.clone(), channel, request_id);
         }
         Said::Broken => Err(relay::Broken),
+        Said::Elsewhere => {
+            drop(programs);
+            let asked: Option<serde_json::Value> = serde_json::from_slice(bytes).ok();
+            let id = asked.as_ref().and_then(|asked| asked.get("request_id")?.as_str()).unwrap_or_default();
+            let message = "a picker asked for from another machine is not run by the window, which would read this machine's files: ask that machine's daemon, with npick --daemon NAME";
+            let reply = serde_json::json!({"type":"result","request_id":id,"status":"error","code":"remote","message":message});
+            if let Ok(bytes) = serde_json::to_vec(&reply) {
+                daemon.send(Frame::Shell { channel, bytes });
+            }
+            return daemon.end_program(channel, true);
+        }
         Said::Picker => match &mut program.request {
             Some(request) => request.accept(bytes),
             None => Request::open(bytes).map(|(request, event, replies)| {
@@ -2595,7 +2609,7 @@ mod tests {
         assert_eq!(what_was_said(clipboard, true, false, false), asked);
         // A picker, from here only.
         assert_eq!(what_was_said(picker, false, false, false), Said::Picker);
-        assert_eq!(what_was_said(picker, true, false, false), Said::Broken);
+        assert_eq!(what_was_said(picker, true, false, false), Said::Elsewhere);
         // Nothing after the clipboard, and no clipboard partway through a
         // picker: what the picker makes of it is its own.
         assert_eq!(what_was_said(clipboard, false, true, false), Said::Broken);

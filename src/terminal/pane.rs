@@ -600,6 +600,19 @@ impl TerminalPane {
         (size.cell_width_px, size.cell_height_px)
     }
 
+    /// Why a picker a program asks for is not shown over this pane now,
+    /// if it is not: the pane is not the one in use (`interactive`), or
+    /// something else is shown over it.
+    fn refuses_picker(&self, interactive: bool) -> Option<&'static str> {
+        if !interactive {
+            Some("the pane is not the one in use: a picker is shown over the pane that is")
+        } else if !self.pages.is_empty() || self.search.active || self.quick_select.is_some() {
+            Some("another overlay is active")
+        } else {
+            None
+        }
+    }
+
     /// The terminal's size in cells: columns, then rows.
     pub(super) fn grid_size(&self) -> (u16, u16) {
         let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
@@ -1755,12 +1768,8 @@ impl TerminalPane {
                         ctx.request_repaint();
                         continue;
                     }
-                    if !interactive
-                        || !self.pages.is_empty()
-                        || self.search.active
-                        || self.quick_select.is_some()
-                    {
-                        session.finish("error",serde_json::json!({"code":"busy","message":"another overlay is active"}));
+                    if let Some(why) = self.refuses_picker(interactive) {
+                        session.finish("error", serde_json::json!({"code":"busy","message":why}));
                         continue;
                     }
                     if let Err(message) = bindings.pipe_policy.authorize(&request) {
@@ -1781,8 +1790,8 @@ impl TerminalPane {
                 // by now or goes first.
                 Event::Shown(shown) if shown.follows => {
                     self.end_closed_picker(ctx);
-                    let fits = interactive && self.pages.is_empty() && !self.search.active && self.quick_select.is_none();
-                    if fits {
+                    let refused = self.refuses_picker(interactive);
+                    if refused.is_none() {
                         let at_cursor = shown.at_cursor;
                         let mut page = crate::picker::Fed::start(ctx.clone(), shown);
                         if at_cursor {
@@ -1791,7 +1800,7 @@ impl TerminalPane {
                         self.place_page(true, page);
                         ctx.request_repaint();
                     } else {
-                        shown.close(Some("another overlay is active".into()));
+                        shown.close(refused.map(Into::into));
                     }
                 }
                 Event::Note { title, message, duration_ms, error } => {
@@ -1838,12 +1847,8 @@ impl TerminalPane {
                 Event::Shown(shown) => {
                     let refused = if !bindings.pipe_policy.enabled {
                         Some("picker pipe is disabled in Lua configuration")
-                    } else if !interactive {
-                        Some("the pane is not the one in use: a picker is shown over the pane that is")
-                    } else if !self.pages.is_empty() || self.search.active || self.quick_select.is_some() {
-                        Some("another overlay is active")
                     } else {
-                        None
+                        self.refuses_picker(interactive)
                     };
                     match refused {
                         Some(why) => shown.close(Some(why.into())),

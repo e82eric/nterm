@@ -57,6 +57,15 @@ struct Session {
     settings: Mutex<TerminalSettings>,
     /// The UIs' sessions, by the names the UIs gave them.
     sessions: Mutex<BTreeMap<String, Saved>>,
+    /// Held from before a workspace is changed until its window has been
+    /// sent the news of that, by whatever changes one: so the news comes
+    /// in the order the changes were made. Without it a window that took
+    /// a workspace as one of its shells ended heard that the pane had
+    /// gone before it heard the workspace was its, and then of the
+    /// workspace as it was before, pane and all. Taken before `sessions`,
+    /// never with it held.
+    news: Mutex<()>,
+
     /// Sent to when the sessions, or anything a UI is told of them, may have
     /// changed: the thread `run` starts tells them.
     sessions_changed: Sender<()>,
@@ -626,6 +635,7 @@ impl Session {
     /// workspace is laid out then. False when no workspace has the pane,
     /// or the float could not be added: it is the client's to make.
     fn add_float_beside(self: &Arc<Self>, client: u64, beside: PaneId, command: Option<String>, cwd: Option<String>) -> bool {
+        let _in_order = self.news.lock().unwrap();
         // For the window that shows the pane's workspace, which the
         // picker is in: one of this client's.
         let held = {
@@ -660,6 +670,7 @@ impl Session {
     /// workspace it is in, and the UI that shows the workspace is told
     /// how it is then. False when it is in none.
     fn left(&self, pane: PaneId) -> bool {
+        let _in_order = self.news.lock().unwrap();
         let mut sessions = self.sessions.lock().unwrap();
         let Some(name) = holding(&sessions, pane).cloned() else { return false };
         let saved = sessions.get_mut(&name).expect("the session just found");
@@ -979,6 +990,7 @@ pub fn run(options: Options) -> io::Result<()> {
     let (sessions_changed, changes) = mpsc::channel();
     let session = Arc::new(Session {
         sessions: Mutex::default(),
+        news: Mutex::default(),
         sessions_changed,
         name: options.session,
         panes: Mutex::default(),
@@ -1357,6 +1369,7 @@ fn converse(
             Control::LayoutChange { request, session: name, change, window } => {
                 let who = Who { client: id, window };
                 log(format_args!("workspace {name}: window {window} of client {id} asks for {change:?}"));
+                let _in_order = session.news.lock().unwrap();
                 match session.change_layout(who, &name, change.clone()) {
                     Ok((changes, layout, added)) => {
                         let told = Control::LayoutChanged {
