@@ -1089,6 +1089,46 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     ui.shutdown();
 }
 
+/// A session's panes are those of its layout, and are listed as it has
+/// them: the tiled ones in their order, then each float's. And a pane of
+/// a float that does not show is the workspace's as any other is.
+#[test]
+fn a_session_is_listed_with_its_panes_as_they_are_laid_out_and_a_hidden_floats_pane_is_its() {
+    use nterm_session::arrange::Act;
+    use nterm_session::layout::Change;
+    let session = session("order");
+    let mut ui = Ui::connect(&session);
+    // A tiled pane, then a float, then another tiled pane, which is made
+    // the main one: made in the order a, f, b and laid out b, a, and f.
+    let a = ui.workspace("w", size(80, 24));
+    let f = ui.added("w", Change::AddFloat { command: Some(SHELL.into()), args: Vec::new(), cwd: None, beside: Some(a) });
+    let hidden = ui.asked("w", Change::ShowFloat { float: None });
+    assert!(matches!(hidden, Control::LayoutChanged { .. }), "{hidden:?}");
+    let b = ui.added("w", Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: Some(a), float: None, after: None, focus: true });
+    let Control::LayoutChanged { layout, .. } = ui.asked("w", Change::Act { float: None, act: Act::MoveToMain }) else {
+        panic!("not moved")
+    };
+    assert_eq!((layout.panes.clone(), layout.visible_float), (vec![b, a], None));
+    let told = ui.sessions("the three panes", |told| told.iter().any(|session| session.panes.len() == 3 && session.panes[0].pane == b));
+    let listed: Vec<PaneId> = told[0].panes.iter().map(|info| info.pane).collect();
+    assert_eq!(listed, vec![b, a, f]);
+
+    // The float does not show, and its pane is the workspace's: a ready
+    // for it is answered with its screen, and what is typed reaches it.
+    ui.send(Control::Ready { pane: f });
+    ui.frame(|frame| matches!(frame, Frame::Screen { pane, .. } if *pane == f));
+    ui.input(f, "echo hidden-float\r");
+    ui.until_shown(f, "what was typed into the float", |text| text.contains("hidden-float"));
+
+    // The last tiled panes go and the float is left: the workspace is
+    // kept, and listed with it.
+    ui.change(a, Change::Close { pane: a });
+    ui.change(b, Change::Close { pane: b });
+    let told = ui.sessions("the float alone", |told| told.iter().any(|session| session.panes.len() == 1));
+    assert_eq!(told[0].panes[0].pane, f);
+    ui.shutdown();
+}
+
 #[test]
 fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     use nterm_session::layout::Change;

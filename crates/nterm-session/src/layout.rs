@@ -268,6 +268,16 @@ impl Workspace {
         self.panes.iter().copied().chain(self.floats.iter().flat_map(Float::all)).collect()
     }
 
+    /// Whether `pane` is one of the workspace's, tiled or a float's.
+    pub fn contains(&self, pane: PaneId) -> bool {
+        self.panes.contains(&pane) || self.floats.iter().any(|float| float.pane == pane || float.panes.contains(&pane))
+    }
+
+    /// Whether the workspace has no pane at all, tiled or a float's.
+    pub fn is_empty(&self) -> bool {
+        self.panes.is_empty() && self.floats.is_empty()
+    }
+
     /// A float of `pane` alone, which shows.
     pub fn add_float(&mut self, pane: PaneId) {
         self.floats.push(Float { pane, panes: vec![pane], ..Float::default() });

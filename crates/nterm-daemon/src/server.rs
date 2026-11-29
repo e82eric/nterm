@@ -96,14 +96,13 @@ struct Channel {
     shell: Outbox,
 }
 
-/// One workspace: the panes in it, how they are laid out, and which UI
-/// shows it.
+/// One workspace: how it is laid out, which says the panes in it, and
+/// which UI shows it.
 struct Saved {
     /// The window that shows the workspace, and where: none when nothing
     /// shows it, and it waits. Only that window changes it, and its
     /// client is told how it is laid out.
     shown: Option<Shown>,
-    panes: Vec<PaneId>,
     layout: nterm_session::layout::Workspace,
     /// How many changes the daemon itself has made to the layout.
     changes: u64,
@@ -267,7 +266,7 @@ impl Session {
         let mut listed = Vec::new();
         for (id, saved) in sessions.iter() {
             let panes: Vec<PaneInfo> =
-                saved.panes.iter().filter_map(|pane| running.get(pane).cloned()).collect();
+                saved.layout.members().iter().filter_map(|pane| running.get(pane).cloned()).collect();
             if !panes.is_empty() {
                 listed.push(SessionInfo { id: id.clone(), panes, layout: Some(saved.layout.clone()), shown: saved.shown.is_some() });
             }
@@ -311,7 +310,7 @@ impl Session {
         for (name, saved) in self.sessions.lock().unwrap().iter_mut() {
             if let Some(shown) = saved.shown.take_if(|shown| owned(name, shown.who)) {
                 log(format_args!("workspace {name}: window {} of client {} shows it no more", shown.who.window, shown.who.client));
-                left.push((shown.who.client, saved.panes.clone()));
+                left.push((shown.who.client, saved.layout.members()));
             }
         }
         if left.is_empty() {
@@ -446,7 +445,7 @@ impl Session {
             };
             // Its shell first: a workspace is kept while a shell of it runs.
             let info = self.start_in(&layout, added, &space, command, folder)?;
-            let saved = Saved { shown: Some(Shown { who, space }), panes: vec![added], layout: layout.clone(), changes: 0 };
+            let saved = Saved { shown: Some(Shown { who, space }), layout: layout.clone(), changes: 0 };
             sessions.insert(name.to_string(), saved);
             drop(sessions);
             self.sessions_changed();
@@ -531,12 +530,11 @@ impl Session {
         };
         match made {
             Ok((saved, added)) => {
-                saved.panes.extend(added.as_ref().map(|info| info.pane));
-                saved.panes.retain(|pane| Some(*pane) != closed);
                 saved.changes += 1;
                 let answer = (saved.changes, saved.layout.clone(), added);
-                // A workspace with no pane left is not kept.
-                if saved.panes.is_empty() {
+                // A workspace with no pane left, tiled or a float's, is
+                // not kept.
+                if saved.layout.is_empty() {
                     sessions.remove(name);
                 }
                 drop(sessions);
@@ -677,7 +675,6 @@ impl Session {
         let Some(name) = holding(&sessions, pane).cloned() else { return false };
         let saved = sessions.get_mut(&name).expect("the session just found");
         saved.layout.remove(pane);
-        saved.panes.retain(|held| *held != pane);
         saved.changes += 1;
         let shows = saved.shows();
         let told = Control::LayoutChanged {
@@ -689,8 +686,8 @@ impl Session {
             change: Some(nterm_session::layout::Change::Close { pane }),
             added: None,
         };
-        // A workspace with no pane left is not kept.
-        if saved.panes.is_empty() {
+        // A workspace with no pane left, tiled or a float's, is not kept.
+        if saved.layout.is_empty() {
             sessions.remove(&name);
         }
         drop(sessions);
@@ -715,7 +712,7 @@ impl Session {
                 None => return Ok(()),
                 Some(_) => {}
             }
-            sessions.remove(name).map(|saved| saved.panes).unwrap_or_default()
+            sessions.remove(name).map(|saved| saved.layout.members()).unwrap_or_default()
         };
         log(format_args!("workspace {name}: client {client} asks to end it"));
         for pane in panes {
@@ -940,7 +937,7 @@ fn unsound(name: &str, space: &nterm_session::layout::Space) -> String {
 
 /// The name of the session that has pane `pane`, if one has.
 fn holding(sessions: &BTreeMap<String, Saved>, pane: PaneId) -> Option<&String> {
-    sessions.iter().find(|(_, saved)| saved.panes.contains(&pane)).map(|(name, _)| name)
+    sessions.iter().find(|(_, saved)| saved.layout.contains(pane)).map(|(name, _)| name)
 }
 
 /// Whether two environment variable names are one: regardless of case on
