@@ -4247,8 +4247,12 @@ mod tests {
         for bad in [vec!["app", "--session"], vec!["app", "--session=two words"], vec!["app", "--session", ""]] {
             assert!(passed_on(&bad).unwrap_err().contains("--session"), "{bad:?}");
         }
-        // After `-e` it is the command's own.
-        let args = passed_on(&["app", "-e", "child", "--session=x"]).unwrap();
+        // After `-e` it is the command's own. With a configuration of the
+        // test's own: the one in the home folder is not this test's.
+        let config = std::env::temp_dir().join(format!("nterm-session-name-{}.lua", std::process::id()));
+        std::fs::write(&config, "return {}").unwrap();
+        let config = format!("--lua-config={}", config.display());
+        let args = passed_on(&["app", &config, "-e", "child", "--session=x"]).unwrap();
         assert!(!args.iter().any(|arg| arg == "-e" || arg == "child" || arg == "--session=x"), "{args:?}");
     }
 

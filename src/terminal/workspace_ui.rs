@@ -906,23 +906,25 @@ impl TerminalView {
         })
     }
     /// The window draws a workspace's tiled panes in `content` and a float
-    /// in `float`, at `scale` pixels to a point: the daemon that keeps the
-    /// current workspace is told where it is shown. The daemon then starts
-    /// a pane it adds at the size the pane has here, with nothing more
-    /// asked of it. Said when it changes, and again to a daemon that has
-    /// taken the place of the one told.
+    /// in `float`, at `scale` pixels to a point: the daemon that keeps
+    /// each of its workspaces is told where that one is shown, the one
+    /// drawn now and those behind it, which are shown there when they are
+    /// gone to. The daemon then starts a pane it adds at the size the pane
+    /// has here, with nothing more asked of it. Said when it changes, and
+    /// again to a daemon that has taken the place of the one told.
     pub(super) fn say_space(&mut self, content: egui::Rect, float: egui::Rect, scale: f32) {
         self.drawn = Some((content, float, scale));
-        let workspace = self.workspace();
-        let Some(space) = self.space_of(workspace.appearance.as_ref()) else { return };
-        let Some(session) = workspace.session.clone() else { return };
-        let (id, place, told) = (workspace.id, workspace.place.clone(), workspace.told);
-        if told.is_some_and(|(daemon, told)| told == space && crate::session::daemon_number(&place) == Some(daemon)) {
-            return;
-        }
-        if let Some(daemon) = crate::session::show_space(&place, session, space) {
-            if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) {
-                workspace.told = Some((daemon, space));
+        for at in 0..self.workspaces.len() {
+            let workspace = &self.workspaces[at];
+            let Some(session) = workspace.session.clone() else { continue };
+            let Some(space) = self.space_of(workspace.appearance.as_ref()) else { continue };
+            let place = workspace.place.clone();
+            let told = |(daemon, told): (u64, _)| told == space && crate::session::daemon_number(&place) == Some(daemon);
+            if workspace.told.is_some_and(told) {
+                continue;
+            }
+            if let Some(daemon) = crate::session::show_space(&place, session, space) {
+                self.workspaces[at].told = Some((daemon, space));
             }
         }
     }
@@ -1752,12 +1754,14 @@ impl TerminalView {
             MoveFarDown => (Motion::Down, true, true),
             _ => return,
         };
-        let bounds = ctx.content_rect();
-        let style = self.picker_bindings.workspace_appearance.clone();
+        // Where the workspace is drawn, and as it is: what a key reaches
+        // is what is seen beside the pane, and what its daemon reckons.
+        let Some((bounds, rect, _)) = self.drawn else { return };
+        let appearance = self.workspace().appearance.as_ref();
+        let style = appearance.unwrap_or(&self.picker_bindings.workspace_appearance).clone();
         // While a float is shown the keys act in it. Focus with nowhere to
         // go in it goes to the workspace's next float.
         if self.floats().visible().is_some() {
-            let rect = self.floating_rect_for(bounds);
             let within = super::layout::within(rect, &Self::float_group_style(&style));
             if moving && far {
                 self.change_group(Act::MoveFar { motion, within });

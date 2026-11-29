@@ -712,7 +712,7 @@ mod tests {
     #[test]
     fn a_group_is_arranged_as_asked_and_what_cannot_be_is_refused() {
         let float = Float { pane: 3, panes: vec![2, 3], ..Float::default() };
-        let mut workspace = Workspace { panes: vec![1, 4], floats: vec![float], ..Workspace::default() };
+        let mut workspace = Workspace { panes: vec![1, 4], focused: Some(1), floats: vec![float], ..Workspace::default() };
         use crate::arrange::{Act, Motion, Within};
         let within = Within { left: 0.0, top: 0.0, width: 1000.0, height: 800.0, outer_gap: 0.0, inner_gap: 0.0 };
         for change in [
@@ -725,9 +725,9 @@ mod tests {
             let text = serde_json::to_string(&change).unwrap();
             assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         }
-        // The pane with focus moved right; nothing had focus but the first.
+        // The pane with focus moved right, and has it still.
         assert_eq!(workspace.layout, Mode::Grid);
-        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![4, 1], None));
+        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![4, 1], Some(1)));
         // A float is known by the pane with focus, which went left.
         let float = &workspace.floats[0];
         assert_eq!((float.layout, float.pane), (Some(Mode::Grid), 2));
