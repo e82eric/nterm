@@ -769,7 +769,6 @@ mod tests {
         let before = workspace.clone();
         for refused in [
             Change::Act { float: Some(9), act: Act::MoveToMain },
-
             Change::Focus { pane: 9 },
             Change::ShowFloat { float: Some(1) },
             Change::Unknown,
@@ -778,5 +777,4 @@ mod tests {
             assert_eq!(workspace, before);
         }
     }
-
 }

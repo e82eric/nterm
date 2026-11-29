@@ -516,29 +516,27 @@ impl TerminalView {
         // folders, and with no row it would say nothing of why. Its row
         // says how the remote is, and asks for it again.
         let mut starts = Vec::new();
-        {
-            for remote in remotes {
-                let place = Place::Remote(remote.name.clone());
-                let status = crate::session::status(&place);
-                let listed = match &page {
-                    None => true,
-                    Some(page) => *page == place && status != Status::Connected,
-                };
-                if !listed {
-                    continue;
-                }
-                of.push_str(&format!("{}{status:?}", remote.name));
-                let (state, why) = remote_state(&status);
-                starts.push(crate::actions::Entry {
-                    id: format!("place.{}", remote.name),
-                    label: String::new(),
-                    shortcut: None,
-                    // Why is in the last column, under what runs: however
-                    // long, it makes no column before it wider.
-                    cells: vec![remote.name, state, String::new(), String::new(), why],
-                    action: AppAction::PlacePage(place),
-                });
+        for remote in remotes {
+            let place = Place::Remote(remote.name.clone());
+            let status = crate::session::status(&place);
+            let listed = match &page {
+                None => true,
+                Some(page) => *page == place && status != Status::Connected,
+            };
+            if !listed {
+                continue;
             }
+            of.push_str(&format!("{}{status:?}", remote.name));
+            let (state, why) = remote_state(&status);
+            starts.push(crate::actions::Entry {
+                id: format!("place.{}", remote.name),
+                label: String::new(),
+                shortcut: None,
+                // Why is in the last column, under what runs: however
+                // long, it makes no column before it wider.
+                cells: vec![remote.name, state, String::new(), String::new(), why],
+                action: AppAction::PlacePage(place),
+            });
         }
         // After them the picker lists the folders a new workspace can be
         // started in, which the daemon of the page's place finds: see

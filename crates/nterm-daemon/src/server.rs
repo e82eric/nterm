@@ -58,15 +58,15 @@ struct Session {
     /// The UIs' sessions, by the names the UIs gave them.
     sessions: Mutex<BTreeMap<String, Saved>>,
     /// Held from before a workspace is changed until its window has been
-    /// sent the news of that, by whatever changes one: so the news comes
-    /// in the order the changes were made: those made by a request, by a
-    /// shell ending, and by a picker's float. Without it a window that took
-    /// a workspace as one of its shells ended heard that the pane had
-    /// gone before it heard the workspace was its, and then of the
-    /// workspace as it was before, pane and all. It is the changes to a
-    /// workspace's layout and who shows it that are in order: where it
-    /// is shown (`Control::Space`) and a client going are not under it.
-    /// Taken before `sessions`, never with it held.
+    /// sent the news of that, so the news comes in the order the changes
+    /// were made: those made by a request, by a shell ending, and by a
+    /// picker's float. Without it a window that took a workspace as one
+    /// of its shells ended heard that the pane had gone before it heard
+    /// the workspace was its, and then of the workspace as it was
+    /// before, pane and all. Not under it: where a workspace is shown
+    /// (`Control::Space`), a window or a client going, and the ending of
+    /// a workspace that waits. Taken before `sessions`, never with it
+    /// held.
     news: Mutex<()>,
 
     /// Sent to when the sessions, or anything a UI is told of them, may have
@@ -294,7 +294,6 @@ impl Session {
             }
         }
     }
-
 
     /// The client that shows the session pane `pane` is in: none when
     /// nothing shows it. A pane in no session is nobody's.

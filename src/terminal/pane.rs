@@ -555,7 +555,6 @@ impl TerminalPane {
         self.session.pane_id().filter(|_| !self.session.lost())
     }
 
-
     pub(super) fn destroy(&mut self) {
         self.pages.apply(Outcome::Close);
         self.cancel_quick_select();

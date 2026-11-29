@@ -471,7 +471,8 @@ are the same.
 
 The request is `{"kind":"pane","command":"less -R notes.txt","cwd":"/src","focus":false}`,
 each field optional, and the result is `accepted` with the pane's id as its
-value, or an error with code `capability_denied` or `pane_failed`. The pane
+value, or an error with code `capability_denied`, `pane_failed`, or `remote`
+when the window showing the shell is on another machine. The pane
 that asked does not need focus, and an open overlay does not make it `busy`.
 
 ## Picker pipe, protocol version 1

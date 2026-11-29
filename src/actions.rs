@@ -79,12 +79,11 @@ impl RowCommand {
     /// shows it by then, and has only been asked. Its row going says it
     /// was, and the daemon says when it was not.
     pub(crate) fn done(self, row: &Entry) -> Option<String> {
-        let what = match self {
-            Self::RenameWorkspace => "Renamed",
-            Self::DetachWorkspace => "Detached",
-            Self::EndWorkspace => "Closed",
+        let what = match (self, &row.action) {
+            (Self::DetachWorkspace, AppAction::SelectWorkspaceId(_)) => "Detached",
+            (Self::EndWorkspace, AppAction::SelectWorkspaceId(_)) => "Closed",
+            _ => return None,
         };
-        let AppAction::SelectWorkspaceId(_) = row.action else { return None };
         let name = row.cells.first().map_or("", String::as_str);
         Some(match name.is_empty() {
             true => format!("{what} workspace {}", row.label),
@@ -481,7 +480,7 @@ mod tests {
         assert_eq!(RowCommand::EndWorkspace.done(&unnamed).as_deref(), Some("Closed workspace 3"));
         // A session that waits is ended by its daemon, which has only been
         // asked: nothing is said of it.
-        let session = row("", "build", AppAction::EndSession("a".into()));
+        let session = row("", "build", AppAction::AttachSession("a".into()));
         assert_eq!(RowCommand::EndWorkspace.done(&session), None);
 
         // The picker stays through what changes its rows, not through a
