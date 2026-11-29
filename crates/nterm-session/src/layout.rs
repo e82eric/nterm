@@ -54,10 +54,12 @@ pub struct Space {
 }
 impl Space {
     /// Where a group of `panes` panes is laid out in it: a float's, or
-    /// the tiled panes. One tiled pane has the whole space; a float's
-    /// panes keep a gap from its frame, which is around them all.
+    /// the tiled panes. One pane has the whole space, tiled or a float's;
+    /// a float's several panes keep a gap from its frame, which is around
+    /// them all.
     pub fn within(&self, float: bool, panes: usize) -> crate::arrange::Within {
         let (rect, outer_gap) = match (float, panes) {
+            (true, 1) => (self.float, 0.0),
             (true, _) => (self.float, self.inner_gap),
             (false, 1) => (self.bounds, 0.0),
             (false, _) => (self.bounds, self.outer_gap),
@@ -492,10 +494,6 @@ impl Workspace {
                 focused: Some(float.pane),
                 layout: float.layout.unwrap_or_default(),
             };
-            // One pane is the whole float.
-            if group.panes.len() == 1 {
-                return Some(space.cells.fit(space.float));
-            }
             let within = space.within(true, group.panes.len());
             (group, within)
         };
@@ -576,6 +574,28 @@ mod tests {
         // A float has the space of a float, shown or not.
         assert_eq!((workspace.visible_float, workspace.grid_of(4, &space)), (None, Some((40, 15))));
         assert_eq!(workspace.grid_of(9, &space), None);
+    }
+
+    #[test]
+    fn a_float_of_one_pane_is_the_whole_float_and_one_of_two_keeps_its_gaps() {
+        use crate::arrange::{Cells, Rect};
+        let space = Space {
+            cells: Cells { scale: 1.0, cell_width: 10, cell_height: 20, edge_x: 0, edge_y: 0, padding: 2.0 },
+            bounds: Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 600.0 },
+            outer_gap: 6.0,
+            inner_gap: 4.0,
+            float: Rect { left: 0.0, top: 0.0, right: 400.0, bottom: 300.0 },
+        };
+        // One pane has the float's whole space, whatever its layout.
+        for layout in [Mode::Tile, Mode::TileReversed, Mode::Monocle, Mode::Deck, Mode::HorizontalGrid, Mode::Grid] {
+            let float = Float { pane: 4, panes: vec![4], layout: Some(layout) };
+            let workspace = Workspace { panes: vec![1], focused: Some(1), floats: vec![float], ..Default::default() };
+            assert_eq!(workspace.grid_of(4, &space), Some(space.cells.fit(space.float)), "{layout:?}");
+        }
+        // Two keep a gap from the float's frame and from each other.
+        let float = Float { pane: 4, panes: vec![4, 5], layout: Some(Mode::Tile) };
+        let workspace = Workspace { panes: vec![1], focused: Some(1), floats: vec![float], ..Default::default() };
+        assert_eq!((space.cells.fit(space.float), workspace.grid_of(4, &space), workspace.grid_of(5, &space)), ((39, 14), Some((19, 14)), Some((19, 14))));
     }
 
     #[test]
