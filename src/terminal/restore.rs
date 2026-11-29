@@ -337,6 +337,11 @@ impl TerminalView {
                 // The daemon has answered what a window with no terminal
                 // waited on: the wait is over, whatever is shown of it.
                 self.asked.retain(|asked| Some(*asked) != news.request);
+                // And a close it was asked for: answered, whether or not
+                // the workspace is shown here still.
+                if let Some(request) = news.request {
+                    self.closing.remove(&request);
+                }
                 // A workspace its daemon has made because this window asked.
                 let mut select = None;
                 if shown(&self.workspaces).is_none() {
@@ -379,9 +384,6 @@ impl TerminalView {
                 }
                 // A session that is not shown here is not taken up here.
                 let Some(at) = shown(&self.workspaces) else { continue };
-                if let Some(request) = news.request {
-                    self.closing.remove(&request);
-                }
                 // A session taken has its shells running: a pane for each.
                 let (adopted, failed) =
                     if news.taken { self.adopt_all(&place, &news.layout, gl) } else { (Vec::new(), None) };
