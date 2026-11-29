@@ -423,14 +423,15 @@ means the pane is the window's terminal input target, even if the OS window
 itself is unfocused.
 
 `app:restore_floating_pane(id)`, `app:toggle_floating_pane()`, and
-`app:close_floating_pane(id)` change pane state immediately and act on
+`app:close_floating_pane(id)` ask the daemon that keeps the workspace, and the
+change is here when it answers; they act on
 the current workspace's floats. `app:tile_floating_pane` and `app:float_pane`
 move terminals between floating and tiled; see
 [Lua automation and appearance](#lua-automation-and-appearance).
 Close without a target closes the last focused pane, including when hidden.
 Restore or explicit close of a missing pane raises a Lua error; lookup returns
-`nil`. Option errors are raised at once (`pcall`); a refusal by the daemon is
-shown as an error later.
+`nil`. Option errors, and a daemon that cannot be asked, are raised at once
+(`pcall`); a refusal by the daemon is shown later.
 Pane operations already performed remain in effect if a callback subsequently
 fails. Queued paste/send-text commands still apply to the originating pane and
 are discarded if that pane was closed by the callback. Retained app handles
