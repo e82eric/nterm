@@ -2051,14 +2051,14 @@ impl Default for Bindings {
 #[cfg(test)]
 mod tests {
     use crate::actions::{ActionContext, AppAction};
+    use crate::terminal::workspace_ui::WorkspaceAction;
 
-    /// With no configuration found, or one that does not load, a new
-    /// workspace can be started in the home folder all the same.
+    /// With no configuration found, or one that does not load, the home
+    /// folder is where a new workspace's folder is looked for.
     #[test]
-    fn with_no_configuration_a_workspace_can_be_started_in_the_home_folder() {
+    fn with_no_configuration_the_home_folder_is_the_root_of_new_workspaces() {
         assert_eq!(super::Bindings::default().new_workspace_roots, [std::path::PathBuf::from(crate::session::HOME_ROOT)]);
     }
-    use crate::terminal::workspace_ui::WorkspaceAction;
 
     #[test]
     fn held_workspace_navigation_repeats_but_creation_does_not() {

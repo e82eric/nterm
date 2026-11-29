@@ -1146,6 +1146,9 @@ fn a_close_asked_for_a_pane_the_daemon_said_had_gone_is_refused() {
     assert_eq!((layout.panes.clone(), layout.floats.len()), (vec![f], 0));
     let answer = ui.asked("w", Change::Close { pane: a });
     assert!(matches!(answer, Control::Error { .. }), "{answer:?}");
+    // And the workspace is as it was said to be: the float's pane, tiled.
+    let told = ui.sessions("the float's pane alone", |told| told.iter().any(|session| session.panes.len() == 1));
+    assert_eq!(told[0].panes[0].pane, f);
     ui.shutdown();
 }
 
