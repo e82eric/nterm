@@ -53,6 +53,26 @@ pub struct Space {
     pub float: crate::arrange::Rect,
 }
 impl Space {
+    /// Where a group of `panes` panes is laid out in it: a float's, or
+    /// the tiled panes. One tiled pane has the whole space; a float's
+    /// panes keep a gap from its frame, which is around them all.
+    pub fn within(&self, float: bool, panes: usize) -> crate::arrange::Within {
+        let (rect, outer_gap) = match (float, panes) {
+            (true, _) => (self.float, self.inner_gap),
+            (false, 1) => (self.bounds, 0.0),
+            (false, _) => (self.bounds, self.outer_gap),
+        };
+        let inner_gap = if !float && panes == 1 { 0.0 } else { self.inner_gap };
+        crate::arrange::Within {
+            left: rect.left,
+            top: rect.top,
+            width: rect.right - rect.left,
+            height: rect.bottom - rect.top,
+            outer_gap,
+            inner_gap,
+        }
+    }
+
     /// Whether a shell can be started by it: see `Cells::sound`.
     pub fn sound(&self) -> bool {
         let fits = |rect: crate::arrange::Rect| {
@@ -392,7 +412,7 @@ impl Workspace {
 
     /// Make a change that needs nothing but the layout. Says why not
     /// otherwise, and the layout is as it was.
-    pub fn apply(&mut self, change: &Change) -> Result<(), String> {
+    pub fn apply(&mut self, change: &Change, space: &Space) -> Result<(), String> {
         match change {
             Change::Focus { pane } => {
                 if !self.focus(*pane) {
@@ -400,11 +420,10 @@ impl Workspace {
                 }
             }
             Change::Act { float, act } => {
-                if !act.sound() {
-                    return Err("what is done to a group is said in numbers".into());
-                }
+                // In the group as it is laid out where the workspace is
+                // shown, which is what the one who asks sees.
                 let mut group = self.group(*float)?;
-                group.act(act);
+                group.act(act, &space.within(float.is_some(), group.panes.len()));
                 self.set_group(*float, group)?;
             }
             Change::ShowFloat { float: None } => self.visible_float = None,
@@ -457,24 +476,15 @@ impl Workspace {
     /// arrangement keeps behind another, as it is drawn once it has focus.
     /// None for a pane the workspace has not.
     pub fn grid_of(&self, pane: PaneId, space: &Space) -> Option<(u16, u16)> {
-        use crate::arrange::{Group, Rect, Within};
-        let within = |rect: Rect, outer_gap: f32, inner_gap: f32| Within {
-            left: rect.left,
-            top: rect.top,
-            width: rect.right - rect.left,
-            height: rect.bottom - rect.top,
-            outer_gap,
-            inner_gap,
-        };
+        use crate::arrange::Group;
         let (group, within) = if self.panes.contains(&pane) {
             let group = Group {
                 panes: self.panes.clone(),
                 focused: self.focused,
                 layout: self.layout,
             };
-            // One tiled pane has the whole space.
-            let (outer, inner) = if self.panes.len() == 1 { (0.0, 0.0) } else { (space.outer_gap, space.inner_gap) };
-            (group, within(space.bounds, outer, inner))
+            let within = space.within(false, group.panes.len());
+            (group, within)
         } else {
             let float = self.floats.iter().find(|float| float.all().contains(&pane))?;
             let group = Group {
@@ -482,12 +492,12 @@ impl Workspace {
                 focused: Some(float.pane),
                 layout: float.layout.unwrap_or_default(),
             };
-            // One pane is the whole float; several keep a gap from its
-            // frame, which is around them all.
+            // One pane is the whole float.
             if group.panes.len() == 1 {
                 return Some(space.cells.fit(space.float));
             }
-            (group, within(space.float, space.inner_gap, space.inner_gap))
+            let within = space.within(true, group.panes.len());
+            (group, within)
         };
         Some(space.cells.fit(group.rect_of(pane, &within)?))
     }
@@ -524,6 +534,20 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a workspace is shown: cells of 10 by 20 pixels and nothing
+    /// kept clear, 100 by 30 of them for the tiled panes and 40 by 15 for
+    /// a float.
+    fn space() -> Space {
+        use crate::arrange::{Cells, Rect};
+        Space {
+            cells: Cells { scale: 1.0, cell_width: 10, cell_height: 20, edge_x: 0, edge_y: 0, padding: 0.0 },
+            bounds: Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 600.0 },
+            outer_gap: 0.0,
+            inner_gap: 0.0,
+            float: Rect { left: 0.0, top: 0.0, right: 400.0, bottom: 300.0 },
+        }
+    }
 
     #[test]
     fn a_pane_has_the_size_it_is_drawn_at_and_one_kept_behind_the_size_it_will_be() {
@@ -614,9 +638,9 @@ mod tests {
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         let mut workspace = Workspace::default();
-        assert_eq!(workspace.apply(&Change::SetName { name: Some("called".into()) }), Ok(()));
+        assert_eq!(workspace.apply(&Change::SetName { name: Some("called".into()) }, &space()), Ok(()));
         assert_eq!(workspace.name.as_deref(), Some("called"));
-        assert!(workspace.apply(&change).is_err());
+        assert!(workspace.apply(&change, &space()).is_err());
     }
 
     #[test]
@@ -685,26 +709,26 @@ mod tests {
         assert_eq!((workspace.floats.len(), workspace.floats[0].pane, workspace.visible_float), (1, 6, None));
         // And the last of all leaves nothing.
         for pane in [7, 8, 6] {
-            assert_eq!(workspace.apply(&Change::Close { pane }), Ok(()));
+            assert_eq!(workspace.apply(&Change::Close { pane }, &space()), Ok(()));
         }
         assert!(workspace.members().is_empty());
-        assert!(workspace.apply(&Change::Close { pane: 6 }).is_err());
+        assert!(workspace.apply(&Change::Close { pane: 6 }, &space()).is_err());
     }
 
     #[test]
     fn a_pane_goes_between_the_tiled_panes_and_a_float() {
         let mut workspace = Workspace { panes: vec![1, 2, 3], focused: Some(1), ..Workspace::default() };
         // A float of its own, which shows; focus goes on beside it.
-        assert_eq!(workspace.apply(&Change::Float { pane: 1 }), Ok(()));
+        assert_eq!(workspace.apply(&Change::Float { pane: 1 }, &space()), Ok(()));
         assert_eq!((workspace.panes.clone(), workspace.focused), (vec![2, 3], Some(2)));
         assert_eq!((workspace.floats[0].all(), workspace.visible_float), (vec![1], Some(1)));
-        assert_eq!(workspace.apply(&Change::Float { pane: 3 }), Ok(()));
+        assert_eq!(workspace.apply(&Change::Float { pane: 3 }, &space()), Ok(()));
         // A workspace needs a tiled pane, and a float is not floated.
-        assert!(workspace.apply(&Change::Float { pane: 2 }).is_err());
-        assert!(workspace.apply(&Change::Float { pane: 1 }).is_err());
-        assert!(workspace.apply(&Change::Tile { pane: 2 }).is_err());
+        assert!(workspace.apply(&Change::Float { pane: 2 }, &space()).is_err());
+        assert!(workspace.apply(&Change::Float { pane: 1 }, &space()).is_err());
+        assert!(workspace.apply(&Change::Tile { pane: 2 }, &space()).is_err());
         // Back after the pane with focus, with focus, and no float shows.
-        assert_eq!(workspace.apply(&Change::Tile { pane: 1 }), Ok(()));
+        assert_eq!(workspace.apply(&Change::Tile { pane: 1 }, &space()), Ok(()));
         assert_eq!((workspace.panes.clone(), workspace.focused), (vec![2, 1], Some(1)));
         assert_eq!((workspace.floats.len(), workspace.visible_float), (1, None));
     }
@@ -713,15 +737,14 @@ mod tests {
     fn a_group_is_arranged_as_asked_and_what_cannot_be_is_refused() {
         let float = Float { pane: 3, panes: vec![2, 3], ..Float::default() };
         let mut workspace = Workspace { panes: vec![1, 4], focused: Some(1), floats: vec![float], ..Workspace::default() };
-        use crate::arrange::{Act, Motion, Within};
-        let within = Within { left: 0.0, top: 0.0, width: 1000.0, height: 800.0, outer_gap: 0.0, inner_gap: 0.0 };
+        use crate::arrange::{Act, Motion};
         for change in [
             Change::Act { float: None, act: Act::SetMode { mode: Mode::Grid } },
-            Change::Act { float: None, act: Act::Navigate { motion: Motion::Right, moving: true, within } },
+            Change::Act { float: None, act: Act::Navigate { motion: Motion::Right, moving: true } },
             Change::Act { float: Some(3), act: Act::SetMode { mode: Mode::Grid } },
-            Change::Act { float: Some(2), act: Act::Navigate { motion: Motion::Left, moving: false, within } },
+            Change::Act { float: Some(2), act: Act::Navigate { motion: Motion::Left, moving: false } },
         ] {
-            assert_eq!(workspace.apply(&change), Ok(()), "{change:?}");
+            assert_eq!(workspace.apply(&change, &space()), Ok(()), "{change:?}");
             let text = serde_json::to_string(&change).unwrap();
             assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         }
@@ -733,25 +756,25 @@ mod tests {
         assert_eq!((float.layout, float.pane), (Some(Mode::Grid), 2));
         workspace.visible_float = Some(2);
         let back = Change::Act { float: Some(2), act: Act::Focus { pane: 3 } };
-        assert_eq!(workspace.apply(&back), Ok(()));
+        assert_eq!(workspace.apply(&back, &space()), Ok(()));
         assert_eq!((workspace.floats[0].pane, workspace.visible_float), (3, Some(3)));
         // Which float shows.
         for (change, shows) in [
             (Change::ShowFloat { float: Some(2) }, Some(3)),
             (Change::ShowFloat { float: None }, None),
         ] {
-            assert_eq!(workspace.apply(&change), Ok(()));
+            assert_eq!(workspace.apply(&change, &space()), Ok(()));
             assert_eq!(workspace.visible_float, shows);
         }
         let before = workspace.clone();
         for refused in [
             Change::Act { float: Some(9), act: Act::MoveToMain },
-            Change::Act { float: None, act: Act::MoveFar { motion: Motion::Left, within: Within { width: f32::NAN, ..within } } },
+
             Change::Focus { pane: 9 },
             Change::ShowFloat { float: Some(1) },
             Change::Unknown,
         ] {
-            assert!(workspace.apply(&refused).is_err(), "{refused:?}");
+            assert!(workspace.apply(&refused, &space()).is_err(), "{refused:?}");
             assert_eq!(workspace, before);
         }
     }

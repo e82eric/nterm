@@ -114,11 +114,6 @@ impl Within {
     fn bounds(&self) -> Rect {
         Rect { left: self.left, top: self.top, right: self.left + self.width, bottom: self.top + self.height }
     }
-    fn sound(&self) -> bool {
-        [self.left, self.top, self.width, self.height, self.outer_gap, self.inner_gap]
-            .iter()
-            .all(|number| number.is_finite())
-    }
 }
 
 /// The direction space is divided along.
@@ -584,8 +579,9 @@ impl<P: Id> Group<P> {
         self.focused_index().map_or(0, |index| arrange::<P>(self.layout).pane_number(self, index))
     }
 
-    /// Do `act` to the group. Returns whether anything changed.
-    pub fn act(&mut self, act: &Act<P>) -> bool {
+    /// Do `act` to the group, laid out `within`: what a motion reaches
+    /// depends on it. Returns whether anything changed.
+    pub fn act(&mut self, act: &Act<P>, within: &Within) -> bool {
         let before = self.clone();
         match act {
             Act::Focus { pane } => {
@@ -594,11 +590,11 @@ impl<P: Id> Group<P> {
                 }
             }
             Act::SetMode { mode } => self.set_layout(*mode),
-            Act::Navigate { motion, moving, within } => {
+            Act::Navigate { motion, moving } => {
                 let rects = self.rects(within);
                 self.step(*motion, *moving, &rects);
             }
-            Act::MoveFar { motion, within } => {
+            Act::MoveFar { motion } => {
                 self.far(*motion, within);
             }
             Act::MoveToMain => {
@@ -622,10 +618,12 @@ pub enum Act<P> {
     Focus { pane: P },
     SetMode { mode: Mode },
     /// Focus goes one pane in a direction, or with `moving` the pane with
-    /// focus does, in the group as it is laid out `within`.
-    Navigate { motion: Motion, moving: bool, within: Within },
+    /// focus does, in the group as it is laid out where it is shown: the
+    /// daemon that keeps a workspace knows where that is, see
+    /// `layout::Space`.
+    Navigate { motion: Motion, moving: bool },
     /// The pane with focus goes as far in a direction as the layout allows.
-    MoveFar { motion: Motion, within: Within },
+    MoveFar { motion: Motion },
     /// The pane with focus is the first.
     MoveToMain,
 }
@@ -636,19 +634,10 @@ impl<P: Copy> Act<P> {
         Some(match self {
             Self::Focus { pane } => Act::Focus { pane: name(*pane)? },
             Self::SetMode { mode } => Act::SetMode { mode: *mode },
-            Self::Navigate { motion, moving, within } => {
-                Act::Navigate { motion: *motion, moving: *moving, within: *within }
-            }
-            Self::MoveFar { motion, within } => Act::MoveFar { motion: *motion, within: *within },
+            Self::Navigate { motion, moving } => Act::Navigate { motion: *motion, moving: *moving },
+            Self::MoveFar { motion } => Act::MoveFar { motion: *motion },
             Self::MoveToMain => Act::MoveToMain,
         })
-    }
-    /// Whether its numbers are numbers.
-    pub fn sound(&self) -> bool {
-        match self {
-            Self::Navigate { within, .. } | Self::MoveFar { within, .. } => within.sound(),
-            _ => true,
-        }
     }
 }
 
@@ -689,19 +678,19 @@ mod tests {
     #[test]
     fn what_a_user_does_is_done_to_a_group_and_says_whether_it_changed_it() {
         let mut tiled = group(Mode::Tile, &[1, 2, 3], 1);
-        let go = |motion, moving| Act::Navigate { motion, moving, within: SCREEN };
+        let go = |motion, moving| Act::Navigate { motion, moving };
         // Focus follows the screen, and a move swaps with what it reaches.
-        assert!(tiled.act(&go(Motion::Right, false)));
-        assert!(tiled.act(&go(Motion::Down, false)));
+        assert!(tiled.act(&go(Motion::Right, false), &SCREEN));
+        assert!(tiled.act(&go(Motion::Down, false), &SCREEN));
         assert_eq!(tiled.focused, Some(3));
-        assert!(!tiled.act(&go(Motion::Down, false)));
-        assert!(tiled.act(&go(Motion::Left, true)));
+        assert!(!tiled.act(&go(Motion::Down, false), &SCREEN));
+        assert!(tiled.act(&go(Motion::Left, true), &SCREEN));
         assert_eq!((tiled.panes.clone(), tiled.focused), (vec![3, 2, 1], Some(3)));
-        assert!(tiled.act(&Act::MoveFar { motion: Motion::Right, within: SCREEN }));
+        assert!(tiled.act(&Act::MoveFar { motion: Motion::Right }, &SCREEN));
         assert_eq!(tiled.panes[0], 2);
-        assert!(tiled.act(&Act::MoveToMain));
+        assert!(tiled.act(&Act::MoveToMain, &SCREEN));
         assert_eq!(tiled.panes, vec![3, 2, 1]);
-        assert!(!tiled.act(&Act::MoveToMain));
+        assert!(!tiled.act(&Act::MoveToMain, &SCREEN));
         // A layout gives its panes fixed shares: the main pane has half,
         // and the others share the rest equally.
         let rects = tiled.rects(&SCREEN);
@@ -711,18 +700,18 @@ mod tests {
         assert_eq!((height(2), height(3)), (height(1), height(2) * 2.0 + 4.0));
         // A layout shows the pane with focus: a deck brings it forward.
         let mut deck = group(Mode::Tile, &[1, 2, 3, 4], 4);
-        assert!(deck.act(&Act::SetMode { mode: Mode::Deck }));
+        assert!(deck.act(&Act::SetMode { mode: Mode::Deck }, &SCREEN));
         assert_eq!(deck.panes, vec![1, 4, 2, 3]);
-        assert!(deck.act(&Act::Focus { pane: 3 }));
+        assert!(deck.act(&Act::Focus { pane: 3 }, &SCREEN));
         assert_eq!(deck.panes[1], 3);
-        assert!(!deck.act(&Act::Focus { pane: 9 }));
+        assert!(!deck.act(&Act::Focus { pane: 9 }, &SCREEN));
     }
 
     #[test]
     fn an_act_is_the_same_of_panes_by_other_names_and_in_a_message() {
         let acts: Vec<Act<u64>> = vec![
             Act::Focus { pane: 10 },
-            Act::Navigate { motion: Motion::Up, moving: true, within: SCREEN },
+            Act::Navigate { motion: Motion::Up, moving: true },
             Act::MoveToMain,
         ];
         let name = |pane: u64| u32::try_from(pane / 10).ok().filter(|number| *number < 3);
@@ -730,12 +719,9 @@ mod tests {
             let named = act.of(name).unwrap();
             let text = serde_json::to_string(&named).unwrap();
             assert_eq!(serde_json::from_str::<Act<u32>>(&text).unwrap(), named, "{text}");
-            assert!(named.sound());
         }
         assert_eq!(acts[0].of(name), Some(Act::Focus { pane: 1 }));
-        // A pane with no name there, and numbers that are none.
+        // A pane with no name there.
         assert_eq!(Act::Focus { pane: 90u64 }.of(name), None);
-        let nowhere = Within { width: f32::INFINITY, ..SCREEN };
-        assert!(!Act::<u32>::MoveFar { motion: Motion::Left, within: nowhere }.sound());
     }
 }

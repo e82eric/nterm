@@ -1112,14 +1112,13 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
         ui.send(Control::LayoutChange { request, session: "w".into(), change });
         ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }))
     };
-    use nterm_session::arrange::{Act, Motion, Within};
-    let within = Within { left: 0.0, top: 0.0, width: 1000.0, height: 800.0, outer_gap: 0.0, inner_gap: 0.0 };
-    let right = Change::Act { float: None, act: Act::Navigate { motion: Motion::Right, moving: true, within } };
+    use nterm_session::arrange::{Act, Motion};
+    let right = Change::Act { float: None, act: Act::Navigate { motion: Motion::Right, moving: true } };
     ui.send(Control::LayoutChange { request: 30, session: "w".into(), change: Change::Focus { pane: a } });
     ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
     let Control::LayoutChanged { changes, layout, .. } = ask(&mut ui, 33, right) else { panic!() };
     assert_eq!((changes, layout.panes.clone(), layout.focused), (base + 4, vec![b, a], Some(a)));
-    let refused = Change::Act { float: Some(99), act: Act::MoveFar { motion: Motion::Left, within } };
+    let refused = Change::Act { float: Some(99), act: Act::MoveFar { motion: Motion::Left } };
     let refused = ask(&mut ui, 34, refused);
     assert!(matches!(refused, Control::Error { request: Some(34), .. }), "{refused:?}");
     let mode = Change::Act { float: Some(c), act: Act::SetMode { mode: nterm_session::layout::Mode::Grid } };

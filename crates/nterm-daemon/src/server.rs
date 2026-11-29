@@ -465,7 +465,10 @@ impl Session {
                     (saved, Some(info))
                 })
             }
-            (Some(saved), None) => saved.layout.apply(&change).map(|()| (saved, None)),
+            (Some(saved), None) => {
+                let (_, space) = space.expect("it is shown");
+                saved.layout.apply(&change, &space).map(|()| (saved, None))
+            }
         };
         // A pane that has gone from the layout is none of the session's.
         let closed = match (&made, &change) {

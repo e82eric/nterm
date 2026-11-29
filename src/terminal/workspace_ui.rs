@@ -1003,8 +1003,15 @@ impl TerminalView {
             Some(float) => self.floating.get(float)?.value.clone(),
             None => self.workspaces.iter().find(|w| w.id == workspace)?.group.clone(),
         };
-        // What changes nothing is not asked for.
-        let changed = after.act(&act);
+        // What changes nothing is not asked for: tried on the group as it
+        // is here, laid out where its daemon has been told it is shown.
+        let owner = self.workspaces.iter().find(|w| w.id == workspace)?;
+        let within = match self.space_of(owner.appearance.as_ref()) {
+            Some(space) => space.within(float.is_some(), after.panes.len()),
+            // Not drawn yet: nothing is beside anything.
+            None => nterm_session::arrange::Within { left: 0.0, top: 0.0, width: 0.0, height: 0.0, outer_gap: 0.0, inner_gap: 0.0 },
+        };
+        let changed = after.act(&act, &within);
         if changed {
             self.ask_for_act(workspace, float, &act);
         }
@@ -1753,32 +1760,28 @@ impl TerminalView {
             MoveFarDown => (Motion::Down, true, true),
             _ => return,
         };
-        // Where the workspace is drawn, and as it is: what a key reaches
-        // is what is seen beside the pane, and what its daemon reckons.
-        let Some((bounds, rect, _)) = self.drawn else { return };
-        let appearance = self.workspace().appearance.as_ref();
-        let style = appearance.unwrap_or(&self.picker_bindings.workspace_appearance).clone();
-        // While a float is shown the keys act in it. Focus with nowhere to
-        // go in it goes to the workspace's next float.
+        // What a key reaches is what is beside the pane where the
+        // workspace is shown, which its daemon reckons: see
+        // `change_group_of`. While a float is shown the keys act in it.
+        // Focus with nowhere to go in it goes to the workspace's next
+        // float.
         if self.floats().visible().is_some() {
-            let within = super::layout::within(rect, &Self::float_group_style(&style));
             if moving && far {
-                self.change_group(Act::MoveFar { motion, within });
+                self.change_group(Act::MoveFar { motion });
                 return;
             }
-            let changed = self.change_group(Act::Navigate { motion, moving, within });
+            let changed = self.change_group(Act::Navigate { motion, moving });
             if !changed && !moving {
                 let next = matches!(motion, Motion::Down | Motion::Right);
                 self.change_floats(|floats| floats.cycle(next));
             }
             return;
         }
-        let within = super::layout::within(bounds, &style);
         if far {
-            self.change_group(Act::MoveFar { motion, within });
+            self.change_group(Act::MoveFar { motion });
             return;
         }
-        self.change_group(Act::Navigate { motion, moving, within });
+        self.change_group(Act::Navigate { motion, moving });
     }
     fn workspace_bar_detail(&self, font: &egui::FontId) -> egui::text::LayoutJob {
         let palette = crate::colors::palette();
