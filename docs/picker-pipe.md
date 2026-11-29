@@ -89,7 +89,9 @@ With `-DaemonPicker` the session daemon that runs the shell lists and searches,
 on the machine the shell is on, and the window only draws the rows it is sent
 and says what was typed and which row was chosen. It is the kind that works in
 a window on another machine (`--remote`), where the pickers above are refused:
-they would list that window's own files.
+they would list that window's own files. The refusal is a `result` with
+`status` `error` and `code` `remote`, whose `message` says what to ask
+instead; a pane asked for from there is refused the same way.
 
 ```powershell
 # A file under the current directory; returns its full path.
@@ -657,9 +659,7 @@ The same conversation, with `{"type":"clipboard_read","request_id":"…"}` as
 its one message, asks for the text on the window's clipboard; see
 `nterm-daemon clipboard paste` in [configuration](configuration.md#pasting-the-clipboard).
 The answer is a `result` whose `status` is `ok` with the `text`, or `error`
-with a `code` (`denied`, `unavailable`, `result_limit`) and a `message`. A program in a shell on
-another machine than the window gets `remote`: the window runs no picker for
-it, and its message says to ask that machine's daemon. A
+with a `code` (`denied`, `unavailable`, `result_limit`) and a `message`. A
 window showing a pane of another machine's daemon takes this and no other.
 
 These are not persisted or set globally. Shell descendants inherit them. None

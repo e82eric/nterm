@@ -1204,9 +1204,10 @@ enum Said {
     Picker,
     /// One it may not send: the conversation is ended.
     Broken,
-    /// A picker asked for by a program on another machine, which this
-    /// window does not run: it is told so, and the conversation is ended.
-    Elsewhere,
+    /// A picker, or a pane (`pane`), asked for by a program on another
+    /// machine, which this window does not give it: it is told so, and
+    /// the conversation is ended.
+    Elsewhere { request_id: String, pane: bool },
 }
 
 /// What `bytes` is, from a program that is `relayed` or not, that has asked
@@ -1223,7 +1224,29 @@ fn what_was_said(bytes: &[u8], relayed: bool, reading: bool, asked: bool) -> Sai
         return if fits { Said::Clipboard { request_id } } else { Said::Broken };
     }
     // A picker it asked for would run here, on this machine's files.
-    if relayed { Said::Elsewhere } else { Said::Picker }
+    if !relayed {
+        return Said::Picker;
+    }
+    // Only a request that is one is answered, by a number that is one.
+    match crate::picker::pipe::parse(bytes) {
+        Ok(crate::picker::pipe::Message::Open { request_id, request })
+            if !request_id.is_empty() && request_id.len() <= 128 =>
+        {
+            Said::Elsewhere { request_id, pane: matches!(request, crate::picker::pipe::Open::Pane { .. }) }
+        }
+        _ => Said::Broken,
+    }
+}
+
+/// What a program on another machine is told when it asks the window for
+/// a picker or a pane: read in that machine's shell, so said from there.
+fn elsewhere(request_id: &str, pane: bool) -> serde_json::Value {
+    let message = if pane {
+        "the window showing this shell is on another machine, and does not make a pane for a program here"
+    } else {
+        "the window showing this shell is on another machine, and a picker it ran would read that machine's files, not this one's. Ask this machine's daemon instead: `npick --daemon NAME`, or `cmd | npick --daemon --stdin items` for rows piped in"
+    };
+    serde_json::json!({"type":"result","request_id":request_id,"status":"error","code":"remote","message":message})
 }
 
 /// A message from a program in a shell.
@@ -1237,13 +1260,9 @@ fn said(daemon: &Arc<Daemon>, channel: u32, bytes: &[u8]) {
             return read_clipboard(daemon.clone(), channel, request_id);
         }
         Said::Broken => Err(relay::Broken),
-        Said::Elsewhere => {
+        Said::Elsewhere { request_id, pane } => {
             drop(programs);
-            let asked: Option<serde_json::Value> = serde_json::from_slice(bytes).ok();
-            let id = asked.as_ref().and_then(|asked| asked.get("request_id")?.as_str()).unwrap_or_default();
-            let message = "the window showing this shell is on another machine, and a picker it ran would read that machine's files, not this one's. Ask this machine's daemon instead: `npick --daemon NAME`, or `cmd | npick --daemon --stdin items` for rows piped in. `--pane` has no such form";
-            let reply = serde_json::json!({"type":"result","request_id":id,"status":"error","code":"remote","message":message});
-            if let Ok(bytes) = serde_json::to_vec(&reply) {
+            if let Ok(bytes) = serde_json::to_vec(&elsewhere(&request_id, pane)) {
                 daemon.send(Frame::Shell { channel, bytes });
             }
             return daemon.end_program(channel, true);
@@ -2609,7 +2628,20 @@ mod tests {
         assert_eq!(what_was_said(clipboard, true, false, false), asked);
         // A picker, from here only.
         assert_eq!(what_was_said(picker, false, false, false), Said::Picker);
-        assert_eq!(what_was_said(picker, true, false, false), Said::Elsewhere);
+        // From another machine it is told why not, by the number it
+        // asked with: a picker one thing, a pane another.
+        assert_eq!(what_was_said(picker, true, false, false), Said::Elsewhere { request_id: "p".into(), pane: false });
+        let pane = br#"{"type":"open","request_id":"n","request":{"kind":"pane"}}"#;
+        assert_eq!(what_was_said(pane, true, false, false), Said::Elsewhere { request_id: "n".into(), pane: true });
+        let told = elsewhere("p", false);
+        assert_eq!((told["request_id"].as_str(), told["code"].as_str()), (Some("p"), Some("remote")));
+        assert!(told["message"].as_str().unwrap().contains("npick --daemon"));
+        assert!(!elsewhere("n", true)["message"].as_str().unwrap().contains("npick"));
+        // And nothing is said to what is no request, or has no number
+        // that could be one.
+        assert_eq!(what_was_said(b"{}", true, false, false), Said::Broken);
+        let long = format!(r#"{{"type":"open","request_id":"{}","request":{{"kind":"stream","options":{{}}}}}}"#, "x".repeat(129));
+        assert_eq!(what_was_said(long.as_bytes(), true, false, false), Said::Broken);
         // Nothing after the clipboard, and no clipboard partway through a
         // picker: what the picker makes of it is its own.
         assert_eq!(what_was_said(clipboard, false, true, false), Said::Broken);
