@@ -172,6 +172,15 @@ Exit status: 0 selected, 130 cancelled, 2 error.";
         if parsed.daemon && (parsed.pane || parsed.name.is_none()) {
             return Err("--daemon needs a picker NAME, and does not go with --pane".into());
         }
+        // What the daemon's picker is not asked with is refused, not
+        // left out without a word.
+        if parsed.daemon && (parsed.position.is_some() || parsed.rows.is_some() || parsed.preview.is_some()) {
+            return Err("--position, --rows and --preview do not go with --daemon: its picker is as configured".into());
+        }
+        let rows_read = parsed.json || parsed.delimiter.is_some() || parsed.display.is_some() || parsed.value.is_some();
+        if parsed.daemon && !parsed.stdin && rows_read {
+            return Err("--json, --delimiter, --display and --value say how rows on stdin are read: with --daemon they need --stdin".into());
+        }
         Ok(parsed)
     }
 
@@ -436,6 +445,21 @@ Exit status: 0 selected, 130 cancelled, 2 error.";
             for list in [&["--daemon"][..], &["--daemon", "--pane", "x"]] {
                 assert!(parse(list.iter().map(|s| s.to_string()).collect()).is_err());
             }
+            // What its picker is not asked with is refused; how rows on
+            // stdin are read goes with rows on stdin.
+            for list in [
+                &["--daemon", "--position", "top", "Files"][..],
+                &["--daemon", "--rows", "5", "Files"],
+                &["--daemon", "--preview", "x", "Files"],
+                &["--daemon", "--json", "Files"],
+                &["--daemon", "-d", ",", "Files"],
+                &["--daemon", "--display", "1", "Files"],
+                &["--daemon", "--value", "2", "Files"],
+            ] {
+                assert!(parse(list.iter().map(|s| s.to_string()).collect()).is_err(), "{list:?}");
+            }
+            let piped = args(&["--daemon", "--stdin", "-d", ",", "--display", "1", "--value", "2", "items"]);
+            assert_eq!(item(&piped, "shown,given").unwrap().map(|item| (item.text, item.value)), Some(("shown".into(), "given".into())));
         }
 
         fn request_of(list: &[&str]) -> Value {
