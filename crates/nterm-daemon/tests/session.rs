@@ -1696,6 +1696,8 @@ fn a_program_is_told_when_the_ui_leaves_its_pane() {
     ui.connection.close();
     drop(ui);
     let mut ui = Ui::connect(&session);
+    // Once the daemon has found the first gone.
+    ui.sessions("a workspace left to wait", |told| told.iter().all(|told| !told.shown));
     assert!(ui.take(pane));
     ui.show(pane);
     ui.sees("was:closed");
@@ -1831,12 +1833,11 @@ fn uis_are_told_of_the_sessions_as_they_change() {
     });
 
     // A shell nothing shows changes its title: nothing was asked of the
-    // daemon, and the UIs are told. It is typed by the UI while it shows
-    // the pane: what another types goes nowhere.
+    // daemon, and the UIs are told. It is typed by the UI that shows the
+    // pane's workspace, which need not have asked for the pane's screen:
+    // what another types goes nowhere.
     other.input(b, "exit\r");
-    ui.send(Control::Attach { request: 0, pane: b, size: size(80, 24) });
     ui.input(b, os!("title later\r", "printf '\\033]0;later\\007'\r"));
-    ui.send(Control::Detach { pane: b });
     other.sessions("the title", |told| {
         let titled = |pane: &PaneInfo| pane.title.as_deref().is_some_and(|title| title.contains("later"));
         told[0].panes.iter().any(titled)

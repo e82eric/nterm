@@ -136,9 +136,12 @@ struct State {
     /// Gone once the shell has ended.
     console: Option<conpty::Console>,
     size: Size,
-    /// The UI that shows this pane and gets its output. A pane is shown by
-    /// one UI at a time.
-    shown: Option<(u64, Outbox)>,
+    /// The UI that is sent this pane's output, from the screen it asked
+    /// for on: the one that shows the pane's workspace, once it has a
+    /// terminal for the pane. What a program in the pane asks of a UI
+    /// goes to it. Whose the pane is, is its workspace's to say: see
+    /// `shown_by`.
+    fed: Option<(u64, Outbox)>,
     exited: Option<u32>,
     /// The shell's output has ended. That it has before the shell did is
     /// what is left when the pseudoconsole goes on its own.
@@ -163,7 +166,7 @@ impl Pane {
             command: self.command.clone(),
             size: state.size,
             exited: state.exited,
-            attached: state.shown.is_some(),
+            attached: state.fed.is_some(),
         }
     }
 }
@@ -172,7 +175,7 @@ impl State {
     /// Send a frame to the UI that shows the pane. One that cannot be sent
     /// to has gone, and no longer shows it.
     fn send(&mut self, frame: Vec<u8>) {
-        self.shown.take_if(|(_, outbox)| outbox.send(frame).is_err());
+        self.fed.take_if(|(_, outbox)| outbox.send(frame).is_err());
     }
 
     /// Reflow the terminal, then tell the pseudoconsole, as the UI's own
@@ -326,7 +329,7 @@ impl Session {
     /// the pane's shell had under way with it is over.
     fn release(&self, client: u64, pane_id: PaneId) {
         if let Some(pane) = self.pane(pane_id) {
-            pane.state.lock().unwrap().shown.take_if(|(shows, _)| *shows == client);
+            pane.state.lock().unwrap().fed.take_if(|(shows, _)| *shows == client);
         }
         // After it has left the pane, so no program finds it there.
         self.end_channels(|_, c| c.pane == pane_id && c.ui == client, false);
@@ -807,7 +810,7 @@ impl Session {
                 terminal,
                 console: Some(console),
                 size,
-                shown: None,
+                fed: None,
                 exited: None,
                 silent: false,
                 closing: false,
@@ -869,7 +872,7 @@ impl Session {
                         if !replies.is_empty() {
                             let _ = pane.input.send(replies);
                         }
-                        if state.shown.is_some() {
+                        if state.fed.is_some() {
                             state.send(Frame::encode_output(pane.id, bytes));
                         }
                     }
@@ -1120,7 +1123,7 @@ fn serve(session: &Arc<Session>, connection: Connection) {
     let panes: Vec<_> = session.panes.lock().unwrap().values().cloned().collect();
     for pane in panes {
         let mut state = pane.state.lock().unwrap();
-        state.shown.take_if(|(client, _)| *client == id);
+        state.fed.take_if(|(client, _)| *client == id);
         // The last UI has gone: an ended shell it left has nobody to close
         // it. Running ones wait for the next UI.
         if last && state.exited.is_some() {
@@ -1223,10 +1226,11 @@ fn converse(
         let control = match frame {
             Frame::Input { pane: number, bytes } => {
                 // What is typed goes to a shell from the UI that shows its
-                // pane, and from no other.
+                // workspace, and from no other: whether or not that UI
+                // has asked for the pane's screen yet, as the shell is
+                // there either way.
                 if let Some(pane) = session.pane(number) {
-                    let shows = pane.state.lock().unwrap().shown.as_ref().map(|(shows, _)| *shows);
-                    if shows == Some(id) {
+                    if session.shown_by(number) == Some(id) {
                         let _ = pane.input.send(bytes);
                     } else {
                         log(format_args!("pane {number}: client {id} types {} bytes, and does not show it", bytes.len()));
@@ -1286,7 +1290,7 @@ fn converse(
         }
         if let Control::PickerAsk { ask, pane, picker, params } = &control {
             let shows = session.pane(*pane).is_some_and(|pane| {
-                pane.state.lock().unwrap().shown.as_ref().is_some_and(|(shown, _)| *shown == id)
+                pane.state.lock().unwrap().fed.as_ref().is_some_and(|(shown, _)| *shown == id)
             });
             let of = session.pane(*pane);
             let at_cursor = || match &of {
@@ -1339,7 +1343,7 @@ fn converse(
                 let mut info = pane.info_of(&mut state);
                 info.attached = true;
                 send(Control::Attached { request, info });
-                state.shown =
+                state.fed =
                     state.send_screen(pane_id, outbox, true).then(|| (id, outbox.clone()));
                 if let Some(code) = state.exited {
                     send(Control::Exited { pane: pane_id, code });
@@ -1458,7 +1462,7 @@ fn relay(
         // Under the pane's lock, as leaving a pane is: a UI that leaves
         // either is not found here or finds the channel to end.
         let state = pane.state.lock().unwrap();
-        let Some((ui, ui_outbox)) = state.shown.clone() else {
+        let Some((ui, ui_outbox)) = state.fed.clone() else {
             drop(state);
             return refuse("no window is showing this pane".into());
         };
@@ -1504,7 +1508,7 @@ fn pick(
     };
     // The UI that shows the pane, if it is the one a picker was opened for.
     let shown_by = |ui: u64| {
-        pane.state.lock().unwrap().shown.as_ref().is_some_and(|(shown, _)| *shown == ui)
+        pane.state.lock().unwrap().fed.as_ref().is_some_and(|(shown, _)| *shown == ui)
     };
     // What the program says next: none once it has gone.
     let mut next = || loop {
@@ -1520,7 +1524,7 @@ fn pick(
         let mut ui = None;
         let showing = || {
             let (shown, ui_outbox) =
-                pane.state.lock().unwrap().shown.clone().ok_or("no window is showing this pane")?;
+                pane.state.lock().unwrap().fed.clone().ok_or("no window is showing this pane")?;
             ui = Some(shown);
             Ok(Showing { pane: pane_id, ui: shown, ui_outbox, program: outbox.clone() })
         };
