@@ -784,7 +784,7 @@ impl TerminalView {
             workspace.name = name;
         } else if let Some(session) = workspace.session.as_ref() {
             let change = nterm_session::layout::Change::SetName { name };
-            crate::session::change_layout(&workspace.place, session.clone(), change);
+            crate::session::change_layout(&workspace.place, self.asks_as, session.clone(), change);
         }
         self.context.request_repaint();
     }
@@ -923,7 +923,7 @@ impl TerminalView {
             if workspace.told.is_some_and(told) {
                 continue;
             }
-            if let Some(daemon) = crate::session::show_space(&place, session, space) {
+            if let Some(daemon) = crate::session::show_space(&place, self.asks_as, session, space) {
                 self.workspaces[at].told = Some((daemon, space));
             }
         }
@@ -1055,7 +1055,7 @@ impl TerminalView {
         };
         let Some(act) = act.of(number) else { return false };
         let change = nterm_session::layout::Change::Act { float, act };
-        crate::session::change_layout(&owner.place, session.clone(), change).is_some()
+        crate::session::change_layout(&owner.place, self.asks_as, session.clone(), change).is_some()
     }
     /// Have a pane made with `spawn` in a group of workspace `workspace`:
     /// its float `float`, or its tiled panes. After pane `after`, or last,
@@ -1108,7 +1108,7 @@ impl TerminalView {
         let change = nterm_session::layout::Change::Make {
             command: spec.command,
             args: spec.args,
-            note: Some(asked.note(self.asks_as)),
+            note: Some(asked.note()),
             cwd: spec.cwd,
             beside: spawn.beside,
             mode,
@@ -1118,7 +1118,7 @@ impl TerminalView {
             space,
         };
         let session = super::restore::new_id();
-        let ticket = crate::session::change_layout(place, session, change).ok_or(UNREACHED)?;
+        let ticket = crate::session::change_layout(place, self.asks_as, session, change).ok_or(UNREACHED)?;
         // A window with nothing to show waits for this, and says so.
         self.asked.push(ticket);
         if first {
@@ -1144,7 +1144,7 @@ impl TerminalView {
             cwd: spec.cwd,
             beside: spawn.beside,
         };
-        if crate::session::change_layout(&place, session, change).is_none() {
+        if crate::session::change_layout(&place, self.asks_as, session, change).is_none() {
             return false;
         }
         if first {
@@ -1186,7 +1186,7 @@ impl TerminalView {
             after,
             focus,
         };
-        if crate::session::change_layout(&owner.place, session.clone(), change).is_none() {
+        if crate::session::change_layout(&owner.place, self.asks_as, session.clone(), change).is_none() {
             return false;
         }
         if first {
@@ -1286,7 +1286,7 @@ impl TerminalView {
         let (Some(owner), Some(session), Some(pane)) = (owner, session, pane) else {
             return None;
         };
-        let request = crate::session::change_layout(&owner.place, session.clone(), change(pane))?;
+        let request = crate::session::change_layout(&owner.place, self.asks_as, session.clone(), change(pane))?;
         Some((request, owner.place.clone()))
     }
     /// Change which of the current workspace's floats shows, or where they
@@ -1314,7 +1314,7 @@ impl TerminalView {
         };
         let owner = self.workspace();
         if let Some(session) = owner.session.as_ref() {
-            crate::session::change_layout(&owner.place, session.clone(), Change::ShowFloat { float });
+            crate::session::change_layout(&owner.place, self.asks_as, session.clone(), Change::ShowFloat { float });
         }
     }
     /// Give pane `id` focus in the group the keys act in.
@@ -1642,7 +1642,7 @@ impl TerminalView {
                 }
                 let session = workspace.session.as_ref().ok_or(NOT_ASKED)?;
                 let change = nterm_session::layout::Change::SetAppearance { appearance: serde_json::to_value(&a).ok() };
-                crate::session::change_layout(&workspace.place, session.clone(), change).ok_or(NOT_ASKED)?;
+                crate::session::change_layout(&workspace.place, self.asks_as, session.clone(), change).ok_or(NOT_ASKED)?;
                 Ok(Value::Null)
             }
         }

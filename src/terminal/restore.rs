@@ -197,8 +197,9 @@ pub(super) fn waiting_workspace(held: &crate::session::Held) -> Option<Waiting> 
 }
 
 /// What this window asked a daemon to make a workspace for: sent with
-/// `Change::Make` as its note, with which window asked, and read from the
-/// answer. The window keeps nothing of what it asked.
+/// `Change::Make` as its note, and read from the answer, which its
+/// daemon says is this window's. The window keeps nothing of what it
+/// asked.
 /// It is to be a workspace of the window: the one at `index` that waits
 /// with nothing in it, or a new one there. Gone to when `select`.
 pub(super) struct Asked {
@@ -207,17 +208,16 @@ pub(super) struct Asked {
 }
 
 impl Asked {
-    /// The note for window `view`.
-    pub(super) fn note(&self, view: u64) -> String {
-        format!("{view}:{}:{}", self.index, u8::from(self.select))
+    /// The note that says it.
+    pub(super) fn note(&self) -> String {
+        format!("{}:{}", self.index, u8::from(self.select))
     }
 
-    /// The window a note names, and what it asked.
-    fn of(note: &str) -> Option<(u64, Self)> {
-        let view = crate::session::asker(note)?;
-        let mut parts = note.split(':').skip(1);
+    /// What a note says was asked.
+    fn of(note: &str) -> Option<Self> {
+        let mut parts = note.split(':');
         let index = parts.next()?.parse().ok()?;
-        Some((view, Self { index, select: parts.next()? == "1" }))
+        Some(Self { index, select: parts.next()? == "1" })
     }
 }
 
@@ -239,8 +239,8 @@ impl TerminalView {
         let asked = Asked { index: self.free_index(), select: true };
         // With where it is shown, so that its panes have their sizes here
         // if the daemon lets this window show it.
-        let change = nterm_session::layout::Change::Show { note: Some(asked.note(self.asks_as)), space };
-        let ticket = crate::session::change_layout(&held.place, held.id.clone(), change).ok_or(UNREACHED)?;
+        let change = nterm_session::layout::Change::Show { note: Some(asked.note()), space };
+        let ticket = crate::session::change_layout(&held.place, self.asks_as, held.id.clone(), change).ok_or(UNREACHED)?;
         // A window with nothing to show waits for this, and says so.
         self.asked.push(ticket);
         Ok(())
@@ -321,32 +321,10 @@ impl TerminalView {
                 places.push(workspace.place.clone());
             }
         }
-        let me = self.asks_as;
-        let for_me =
-            move |note: Option<&str>| note.and_then(Asked::of).filter(|(view, _)| *view == me).map(|(_, asked)| asked);
         for place in places {
-            // What is shown here.
-            let here = self.workspaces.iter().filter(|w| w.place == place);
-            let mine: Vec<String> = here.filter_map(|w| w.session.clone()).collect();
             // What its daemon would not do, of what this window asked:
-            // known by what was asked where an answer is waited for, and
-            // else by the workspace or the note the daemon says it with.
-            let closing: Vec<_> = self.closing.keys().copied().collect();
-            let asked = self.asked.clone();
-            let refused = |refused: &crate::session::Refused| {
-                match refused.note.as_deref().and_then(crate::session::asker) {
-                    // A workspace a window asked for, with its number, is
-                    // that window's to hear of: not the one's that shows
-                    // the workspace, which did not ask.
-                    Some(window) => window == me,
-                    None => {
-                        closing.contains(&refused.ticket)
-                            || asked.contains(&refused.ticket)
-                            || refused.session.as_ref().is_some_and(|session| mine.contains(session))
-                    }
-                }
-            };
-            for refused in crate::session::refusals(&place, refused) {
+            // the daemon says which window asked.
+            for refused in crate::session::refusals(&place, self.asks_as) {
                 // A pane its daemon would not close is closed here.
                 if let Some(pane) = self.closing.remove(&refused.ticket) {
                     self.close_refused(pane);
@@ -355,9 +333,10 @@ impl TerminalView {
                 self.asked.retain(|asked| *asked != refused.ticket);
                 self.show_error("The session daemon would not do that", refused.message);
             }
-            let wanted = |news: &crate::session::LayoutNews| mine.contains(&news.session) || for_me(news.note.as_deref()).is_some();
+            // And what it has changed for this window: what this window
+            // asked for, and what became of a workspace it shows.
             let mut emptied = false;
-            for news in crate::session::layout_changes(&place, wanted) {
+            for news in crate::session::layout_changes(&place, self.asks_as) {
                 let shown = |workspaces: &[workspace::Workspace]| {
                     workspaces.iter().position(|w| {
                         w.place == place && w.session.as_ref() == Some(&news.session)
@@ -369,7 +348,7 @@ impl TerminalView {
                 // A workspace its daemon has made because this window asked.
                 let mut select = None;
                 if shown(&self.workspaces).is_none() {
-                    match for_me(news.note.as_deref()) {
+                    match news.note.as_deref().and_then(Asked::of) {
                         Some(Asked { index, select: go }) => {
                             let kept = news.session.clone();
                             // The one this window keeps with nothing in
@@ -568,7 +547,7 @@ impl TerminalView {
     fn give_back(&mut self, at: usize) {
         let workspace = &mut self.workspaces[at];
         if let Some(session) = workspace.session.take() {
-            crate::session::change_layout(&workspace.place, session, nterm_session::layout::Change::Leave);
+            crate::session::change_layout(&workspace.place, self.asks_as, session, nterm_session::layout::Change::Leave);
         }
         workspace.told = None;
         let mut panes = std::mem::take(&mut workspace.group.panes);

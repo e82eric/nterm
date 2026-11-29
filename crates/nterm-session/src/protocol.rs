@@ -235,19 +235,33 @@ pub enum Control {
     /// `Make`, and is forgotten when none of its panes is running: there
     /// is nothing to say to end one.
     ///
-    /// A session is shown by one UI at a time, and the daemon says which:
-    /// the one that made it, until that UI leaves it with the change
-    /// `Leave` or its connection ends; then none, and the session waits;
-    /// then the first that asks for it with the change `Show`. Any other
-    /// change is made only for the UI that shows the session, and is
-    /// refused from another.
+    /// A session is shown by one window at a time, and the daemon says
+    /// which. A UI has windows, which share its connection: `window` is
+    /// the asker's number for the one that asks, which is its own to
+    /// choose and means nothing to another UI. The window that made a
+    /// session shows it, until it leaves it with the change `Leave`, or
+    /// its UI says it has closed with `WindowClosed`, or the connection
+    /// ends; then none, and the session waits; then the first that asks
+    /// for it with the change `Show`. Any other change is made only for
+    /// the window that shows the session, and is refused from another,
+    /// of the same UI too.
     ///
     /// Who is told follows from that. How a session is laid out is told
-    /// to the UI that shows it and to no other: the answer to what it
-    /// asked, and what the daemon changed unasked, as when a shell ends.
-    /// Which sessions there are, and whether each is shown, is told to
-    /// every UI, in `Sessions`.
-    LayoutChange { request: u32, session: String, change: crate::layout::Change },
+    /// to the UI of the window that shows it and to no other, with that
+    /// window's number: the answer to what it asked, and what the daemon
+    /// changed unasked, as when a shell ends. Which sessions there are,
+    /// and whether each is shown, is told to every UI, in `Sessions`.
+    LayoutChange {
+        request: u32,
+        session: String,
+        change: crate::layout::Change,
+        #[serde(default)]
+        window: u64,
+    },
+    /// From a UI: its window `window` has closed. Every session that
+    /// window shows is shown no more, and waits: one the daemon let it
+    /// show a moment before, which the UI had yet to hear of, too.
+    WindowClosed { window: u64 },
     /// The first message of a program running in pane `pane`'s shell, in
     /// place of `Hello`. What it sends from then on, in `Frame::Shell`, is
     /// passed to the UI attached to the pane, and what that UI answers is
@@ -336,9 +350,12 @@ pub enum Control {
     /// The daemon changed the layout of session `session`: this is how it
     /// is laid out now, after `changes` changes of the daemon's.
     /// `request` and `change` when a UI's `LayoutChange` asked for it:
-    /// what it asked.
+    /// what it asked. `window` is the window of the UI it is for: the one
+    /// that asked, or the one that shows the session when nobody asked.
     LayoutChanged {
         session: String,
+        #[serde(default)]
+        window: u64,
         changes: u64,
         layout: crate::layout::Workspace,
         #[serde(default)]
@@ -352,20 +369,25 @@ pub enum Control {
         #[serde(default)]
         added: Option<PaneInfo>,
     },
-    /// From the UI that shows session `session`: where it shows it now,
-    /// and how its terminals fit cells. A UI says where first as it asks
-    /// to make the session or to show it, with `Change::Make` and
-    /// `Change::Show`, and says this when that changes. What a UI that
-    /// does not show the session says changes nothing. It is the daemon
+    /// From the UI whose window `window` shows session `session`: where
+    /// it shows it now, and how its terminals fit cells. A UI says where
+    /// first as it asks to make the session or to show it, with
+    /// `Change::Make` and `Change::Show`, and says this when that changes.
+    /// What a window that does not show the session says changes nothing. It is the daemon
     /// that resizes a pane: when this changes, or the session's layout
     /// does, each pane of the session is given the size it has then, and
     /// the UI that shows it is told with `Frame::Resized`. The daemon
     /// starts the shell of a pane it adds at the size the pane has there.
-    Space { session: String, space: crate::layout::Space },
+    Space {
+        session: String,
+        space: crate::layout::Space,
+        #[serde(default)]
+        window: u64,
+    },
     /// What was asked with `request` was not done. For a layout change,
-    /// `session` is the workspace it was asked of and `note` what the
-    /// asker sent with it: who shows the workspace, or wrote the note,
-    /// knows by them that it is theirs to say, having kept nothing.
+    /// `session` is the workspace it was asked of, `window` the window
+    /// that asked and `note` what it sent with the change: the UI knows
+    /// by them whose it is to say, having kept nothing.
     Error {
         #[serde(default)]
         request: Option<u32>,
@@ -374,6 +396,8 @@ pub enum Control {
         session: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<u64>,
     },
     /// The file sent with `Frame::File` and this `request` was kept, at
     /// `path` on the daemon's machine. Refused with `Error` instead.
@@ -750,9 +774,11 @@ mod tests {
 
         let layout = crate::layout::Workspace { panes: vec![1], ..Default::default() };
         let change = crate::layout::Change::AddFloat { command: None, args: Vec::new(), cwd: None, beside: Some(1) };
-        round_trip(Control::LayoutChange { request: 3, session: "a".into(), change: change.clone() }.into());
+        round_trip(Control::LayoutChange { request: 3, session: "a".into(), change: change.clone(), window: 2 }.into());
+        round_trip(Control::WindowClosed { window: 2 }.into());
         let changed = Control::LayoutChanged {
             session: "a".into(),
+            window: 2,
             changes: 3,
             layout,
             request: Some(3),

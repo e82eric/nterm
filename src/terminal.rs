@@ -1133,15 +1133,9 @@ impl TerminalView {
     /// them.
     pub(crate) fn destroy(&mut self) {
         self.drop_peek();
-        // Its workspaces are shown no more, and their daemons are told:
-        // other windows of this program keep the connection up.
-        for workspace in &self.workspaces {
-            if let Some(session) = workspace.session.clone() {
-                crate::session::change_layout(&workspace.place, session, nterm_session::layout::Change::Leave);
-            }
-        }
-        // And one it asked for and has not heard of is left for it when
-        // its daemon says the window shows it.
+        // Its workspaces are shown no more, and their daemons are told
+        // the window has closed: other windows of this program keep the
+        // connection up. One it asked for and has not heard of waits too.
         crate::session::window_closed(self.asks_as);
         self.floating.entries.clear();
         for mut pane in self.closed_panes.drain(..) {
