@@ -1094,9 +1094,10 @@ impl TerminalView {
             mode,
             name,
             appearance: appearance.and_then(|appearance| serde_json::to_value(appearance).ok()),
+            // Where it is shown, so that its pane has its size here.
+            space,
         };
         let session = super::restore::new_id();
-        crate::session::show_space(place, session.clone(), space).ok_or(UNREACHED)?;
         let ticket = crate::session::change_layout(place, session, change).ok_or(UNREACHED)?;
         // A window with nothing to show waits for this, and says so.
         self.asked.push(ticket);

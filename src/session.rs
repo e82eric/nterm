@@ -2876,7 +2876,6 @@ mod tests {
             inner_gap: 0.0,
             float: rect(360.0, 216.0),
         };
-        assert!(show_space(here, "made".into(), space).is_some());
         let make = nterm_session::layout::Change::Make {
             command: "cmd.exe /d /q /k".into(),
             args: Vec::new(),
@@ -2886,6 +2885,7 @@ mod tests {
             mode: Default::default(),
             name: None,
             appearance: None,
+            space,
         };
         let asked = change_layout(here, "made".into(), make).unwrap();
         assert!(asked.awaited());
@@ -2905,7 +2905,7 @@ mod tests {
                 until("who shows the session", || sessions().filter(|held| held.sessions[0].shown == shown));
             };
             let window = window_opened();
-            let show = || Change::Show { note: Some(format!("{window}:0:1")) };
+            let show = || Change::Show { note: Some(format!("{window}:0:1")), space };
             change_layout(here, "made".into(), Change::Leave);
             shown(false);
             change_layout(here, "made".into(), show());
@@ -2914,12 +2914,12 @@ mod tests {
             shown(false);
             assert!(layout_changes(here, |news| news.note.is_some()).is_empty());
             // Nor is what its daemon refuses it kept for a window to hear.
-            let none = Change::Show { note: Some(format!("{window}:0:1")) };
+            let none = Change::Show { note: Some(format!("{window}:0:1")), space };
             change_layout(here, "no such session".into(), none);
             change_layout(here, "made".into(), show());
             // It can be asked for again then, and is not until then.
             until("the session left again", || {
-                change_layout(here, "made".into(), Change::Show { note: None });
+                change_layout(here, "made".into(), Change::Show { note: None, space });
                 std::thread::sleep(Duration::from_millis(20));
                 let granted = layout_changes(here, |news| news.taken);
                 (!granted.is_empty()).then_some(())

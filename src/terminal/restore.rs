@@ -232,9 +232,9 @@ impl TerminalView {
         self.drop_peek();
         let space = self.space.ok_or("the window has not been drawn yet")?;
         let asked = Asked { index: self.free_index(), select: true };
-        let change = nterm_session::layout::Change::Show { note: Some(asked.note(self.asks_as)) };
-        // Where it is shown, so that its panes have their sizes here.
-        crate::session::show_space(&held.place, held.id.clone(), space).ok_or(UNREACHED)?;
+        // With where it is shown, so that its panes have their sizes here
+        // if the daemon lets this window show it.
+        let change = nterm_session::layout::Change::Show { note: Some(asked.note(self.asks_as)), space };
         let ticket = crate::session::change_layout(&held.place, held.id.clone(), change).ok_or(UNREACHED)?;
         // A window with nothing to show waits for this, and says so.
         self.asked.push(ticket);
@@ -367,6 +367,11 @@ impl TerminalView {
                     match for_me(news.note.as_deref()) {
                         Some(Asked { index, select: go }) => {
                             let kept = news.session.clone();
+                            // Its daemon knows only where this window said
+                            // it would show it as it asked: where it does
+                            // is said when it is drawn, whatever was said
+                            // of a workspace of the name before.
+                            self.spaces.remove(&kept);
                             // The one this window keeps with nothing in
                             // it, which the pane was asked for in; or a
                             // new one, where it was to be if that is free.

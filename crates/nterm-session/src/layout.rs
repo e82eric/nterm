@@ -148,7 +148,8 @@ pub enum Change {
     Close { pane: PaneId },
     /// The workspace is made, with one new pane: there was none of its
     /// name. What the pane runs and where are as `AddFloat` says. The
-    /// workspace is arranged by `mode`, and called and drawn as said.
+    /// workspace is arranged by `mode`, and called and drawn as said. The
+    /// asker shows it, in `space`: its pane has the size it has there.
     /// `note` is the asker's own, which the daemon does not read: it is
     /// sent back with the change, in `Control::LayoutChanged`, and so the
     /// asker need keep nothing of what it asked to know what the
@@ -169,6 +170,7 @@ pub enum Change {
         name: Option<String>,
         #[serde(default)]
         appearance: Option<serde_json::Value>,
+        space: Space,
     },
     /// What the user calls the workspace.
     SetName {
@@ -204,10 +206,13 @@ pub enum Change {
     },
     /// The asker shows the workspace, which nothing showed: see
     /// `Control::LayoutChange`. Its layout is not changed. Refused when a
-    /// UI shows it already, the asker too. `note` is as in `Make`.
+    /// UI shows it already, the asker too. It is shown in `space`, where
+    /// its panes have their sizes from then on: one that is refused
+    /// changes no size. `note` is as in `Make`.
     Show {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        space: Space,
     },
     /// The asker shows the workspace no more: nothing does, and it waits
     /// with its shells running. Its layout is not changed.
@@ -222,7 +227,7 @@ impl Change {
     /// answer.
     pub fn note(&self) -> Option<&str> {
         match self {
-            Self::Make { note, .. } | Self::Show { note } => note.as_deref(),
+            Self::Make { note, .. } | Self::Show { note, .. } => note.as_deref(),
             _ => None,
         }
     }
@@ -598,6 +603,13 @@ mod tests {
             mode: Mode::Grid,
             name: Some("n".into()),
             appearance: None,
+            space: Space {
+                cells: crate::arrange::Cells { scale: 1.0, cell_width: 10, cell_height: 20, edge_x: 0, edge_y: 0, padding: 0.0 },
+                bounds: crate::arrange::Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 600.0 },
+                outer_gap: 0.0,
+                inner_gap: 0.0,
+                float: crate::arrange::Rect { left: 0.0, top: 0.0, right: 400.0, bottom: 300.0 },
+            },
         };
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);

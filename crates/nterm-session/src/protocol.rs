@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 40;
+pub const PROTOCOL_VERSION: u32 = 41;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -352,16 +352,15 @@ pub enum Control {
         #[serde(default)]
         added: Option<PaneInfo>,
     },
-    /// From a UI: where it shows session `session`, or would, and how its
-    /// terminals fit cells. Each UI's is kept apart, and the daemon goes
-    /// by that of the UI that shows the session: what another says
-    /// changes nothing. Said before anything is asked that adds a pane to the
-    /// session, and again when it changes: the daemon starts a pane's
-    /// shell as it adds the pane, at the size the pane has there, and
-    /// adds none to a session it has not been told this of. It is the
-    /// daemon that resizes a pane: when this changes, or the session's
-    /// layout does, each pane of the session is given the size it has
-    /// then, and the UI that shows it is told with `Frame::Resized`.
+    /// From the UI that shows session `session`: where it shows it now,
+    /// and how its terminals fit cells. A UI says where first as it asks
+    /// to make the session or to show it, with `Change::Make` and
+    /// `Change::Show`, and says this when that changes. What a UI that
+    /// does not show the session says changes nothing. It is the daemon
+    /// that resizes a pane: when this changes, or the session's layout
+    /// does, each pane of the session is given the size it has then, and
+    /// the UI that shows it is told with `Frame::Resized`. The daemon
+    /// starts the shell of a pane it adds at the size the pane has there.
     Space { session: String, space: crate::layout::Space },
     /// What was asked with `request` was not done. For a layout change,
     /// `session` is the workspace it was asked of and `note` what the
