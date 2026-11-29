@@ -1306,7 +1306,6 @@ impl TerminalView {
     /// it belongs to is for the caller to say.
     pub(super) fn float_around(&mut self, pane: u64) -> u64 {
         let mut group = workspace::Group::default();
-        group.layout = self.picker_bindings.default_layout;
         group.panes.push(pane);
         group.focused = Some(pane);
         self.floating.insert(group)

@@ -497,9 +497,9 @@ impl TerminalView {
             };
             let group = &mut self.floating.get_mut(id).expect("the float just found").value;
             group.panes = panes;
-            if let Some(mode) = float.layout {
-                group.layout = mode;
-            }
+            // One its daemon has given no mode is arranged as its daemon
+            // sizes it: see `Workspace::grid_of`.
+            group.layout = float.layout.unwrap_or_default();
             group.focused = shown.get(&float.pane).copied().or(Some(first));
             kept.push((float.pane, id));
         }
