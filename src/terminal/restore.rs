@@ -317,9 +317,12 @@ impl TerminalView {
             // What its daemon would not do, of what this window asked:
             // the daemon says which window asked.
             for refused in crate::session::refusals(&place, self.asks_as) {
-                // A pane its daemon would not close is closed here.
-                if let Some(pane) = self.closing.remove(&refused.ticket) {
-                    self.close_refused(pane);
+                // A pane its daemon would not close is one it has no
+                // more: its shell had ended, or its workspace is not
+                // this window's. The daemon says what became of the
+                // workspace, and that is what is taken up here: nothing
+                // is closed here for the refusal, and nothing is said.
+                if self.closing.remove(&refused.ticket).is_some() {
                     continue;
                 }
                 self.asked.retain(|asked| *asked != refused.ticket);
@@ -649,12 +652,27 @@ impl TerminalView {
             return;
         }
         // The workspace kept for the window to stand on is no session's
-        // any more, and its floats go as those of any emptied workspace.
-        // It is as a window's first: nothing of what it was called, how
-        // it was drawn or where its shells ran is the next one's.
-        let floats: Vec<u64> =
-            self.workspaces.iter().flat_map(|w| w.floats.ids().to_vec()).collect();
-        self.close_floats(floats);
+        // any more. It is as a window's first: nothing of what it was
+        // called, how it was drawn or where its shells ran is the next
+        // one's. Floats left in one with no tiled pane are not for this
+        // window to decide about: its daemon makes one of them the tiled
+        // panes. One that a session is behind still is given back to
+        // its daemon, whole and with its shells running: closing them
+        // would end shells nobody asked to end, and only forgetting
+        // them here would leave the daemon holding the workspace as
+        // shown by a window that shows nothing of it. With no session
+        // behind them they only go.
+        for at in 0..self.workspaces.len() {
+            let floats = self.workspaces[at].floats.ids().to_vec();
+            if floats.is_empty() {
+                continue;
+            }
+            if self.workspaces[at].session.is_some() {
+                self.give_back(at);
+            } else {
+                self.drop_floats(floats);
+            }
+        }
         for workspace in &mut self.workspaces {
             workspace.session = None;
             workspace.name = None;

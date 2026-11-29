@@ -1290,8 +1290,9 @@ impl TerminalView {
         self.prune_workspaces();
         self.context.request_repaint();
     }
-    /// Close pane `id` here, its daemon having refused to: it keeps the
-    /// pane's workspace no more, as when the last shell of it has ended.
+    /// Close pane `id` here, its daemon not being there to: the
+    /// connection to it was lost. What a daemon that answers would not
+    /// close is left to what that daemon says of the workspace.
     pub(super) fn close_refused(&mut self, id: u64) {
         self.unclosed.insert(id);
         let float = self.floating.entries.iter().find(|float| float.panes.contains(&id)).map(|float| float.id);
@@ -1392,11 +1393,26 @@ impl TerminalView {
                     continue;
                 }
             }
+            self.drop_floats([id]);
+        }
+    }
+    /// Take floats out of this window, with their terminals, and ask no
+    /// daemon for anything: for floats no daemon keeps, or keeps no more.
+    pub(super) fn drop_floats(&mut self, ids: impl IntoIterator<Item = u64>) {
+        for id in ids {
+            let session = self.workspaces.iter().find(|w| w.floats.contains(id)).and_then(|w| w.session.clone());
             for w in &mut self.workspaces {
                 w.floats.remove(id);
             }
             for pane in self.floating.remove(id).map(|group| group.panes).unwrap_or_default() {
                 if let Some(pane) = self.take_terminal(pane) {
+                    // One its daemon knows still, in a workspace that is
+                    // a session's, should not come to this: say so.
+                    if let (Some(session), Some(number)) = (&session, pane.session_pane()) {
+                        crate::session::window_log(format_args!(
+                            "float {id}: pane {number} of session {session} is dropped here while its daemon keeps it"
+                        ));
+                    }
                     self.closed_panes.push(pane);
                 }
             }
@@ -1421,26 +1437,15 @@ impl TerminalView {
             self.closed_panes.push(pane);
         }
     }
-    /// Workspaces whose last tiled pane has gone go too, unless they have a
-    /// float: its panes are then the workspace's tiled ones, laid out as
-    /// they were, and the workspace stays. The float that is showing is the
-    /// one taken, or else the first; any others stay floats.
+    /// Workspaces whose last tiled pane has gone go too. One whose daemon
+    /// has floats of still is not such a one: the daemon makes a float's
+    /// panes the tiled ones as the last tiled pane goes, and says so, and
+    /// this window does not decide it too. Floats left in a workspace
+    /// that goes here are no daemon's to close, and only go.
     pub(super) fn prune_workspaces(&mut self) {
-        for at in 0..self.workspaces.len() {
-            let workspace = &self.workspaces[at];
-            if !workspace.panes.is_empty() {
-                continue;
-            }
-            let float = workspace.floats.visible().or(workspace.floats.ids().first().copied());
-            let Some(float) = float else { continue };
-            self.workspaces[at].floats.remove(float);
-            if let Some(group) = self.floating.remove(float) {
-                self.workspaces[at].group = group;
-            }
-        }
         let orphaned =
             workspace::prune_empty(&mut self.workspaces, &mut self.current, &mut self.previous);
-        self.close_floats(orphaned);
+        self.drop_floats(orphaned);
     }
     /// Moves a tiled pane's terminal into its workspace's floats and shows it.
     /// Returns the workspace and the new float ID, which there is none of
