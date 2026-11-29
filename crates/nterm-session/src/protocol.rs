@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 43;
+pub const PROTOCOL_VERSION: u32 = 44;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -207,17 +207,15 @@ pub enum Control {
     },
     /// Applies to panes made afterwards and to every pane that exists.
     Settings { settings: TerminalSettings },
-    /// Resize the pane to `size`, send its screen, then its output.
-    /// Answered with `Attached` before the screen. Answered with `Error`,
-    /// and the pane left as it was, when there is no such pane, or when
-    /// the asker does not show the pane's session: a pane is shown by the
-    /// UI that shows its session, and by no other.
-    Attach {
-        request: u32,
-        pane: PaneId,
-        size: Size,
-    },
-    Detach { pane: PaneId },
+    /// The asker has a terminal for the pane: send the pane's screen, and
+    /// its output from then on. Said by the UI that shows the pane's
+    /// session, as soon as it has made the terminal, drawn or not. The
+    /// screen is the answer, and one said again is answered with the
+    /// screen again. The pane is the size its session is shown at, which
+    /// this says nothing of. Nothing is answered, and nothing done, when
+    /// there is no such pane or the asker does not show its session: a
+    /// UI is told of both as news of the session.
+    Ready { pane: PaneId },
     /// Send the pane's screen once, as it is, in `Frame::Looked` with
     /// this `look`: the asker's own number for what looks, which may be
     /// one of several that look at the pane, and is not what shows it.
@@ -231,11 +229,6 @@ pub enum Control {
 
     /// Ask for the whole terminal, history included.
     Snapshot { request: u32, pane: PaneId },
-    /// End the shell if it is running and forget the pane. Not done for a
-    /// pane of a session another UI shows. It says nothing of which of a
-    /// UI's windows asks: a window ends a pane of a session it shows with
-    /// `Change::Close`, and a session that waits with `EndSession`.
-    Close { pane: PaneId },
     /// End every shell of session `session`, and so the session, if
     /// nothing shows it. It is the daemon that knows whether anything
     /// does: one a window has taken since the asker last heard is left as
@@ -360,9 +353,6 @@ pub enum Control {
         user: String,
     },
 
-    /// The attach asked for by `request` was done. `info.attached` is true:
-    /// the asker shows it.
-    Attached { request: u32, info: PaneInfo },
     Exited { pane: PaneId, code: u32 },
     Panes { request: u32, panes: Vec<PaneInfo> },
     /// Every session, to every UI: once after `Welcome`, and again whenever
@@ -386,7 +376,7 @@ pub enum Control {
         /// The pane the change added. Its shell runs: the daemon started
         /// it at the size the pane has where the UI shows the session
         /// (see `Space`). The UI takes it as it takes any shell that
-        /// runs, with `Attach`.
+        /// runs, with `Ready`.
         #[serde(default)]
         added: Option<PaneInfo>,
     },
@@ -833,10 +823,10 @@ mod tests {
         assert_eq!(Frame::decode(&body).unwrap(), Frame::Control(Control::Unknown));
 
         // An unknown field on a known message, and an unknown frame kind.
-        let extra = br#"{"type":"detach","pane":4,"reason":"new"}"#;
+        let extra = br#"{"type":"ready","pane":4,"reason":"new"}"#;
         let mut body = vec![KIND_CONTROL];
         body.extend_from_slice(extra);
-        assert_eq!(Frame::decode(&body).unwrap(), Control::Detach { pane: 4 }.into());
+        assert_eq!(Frame::decode(&body).unwrap(), Control::Ready { pane: 4 }.into());
         assert_eq!(
             Frame::decode(&[200, 0, 0, 0, 0, 1]).unwrap(),
             Frame::Control(Control::Unknown)

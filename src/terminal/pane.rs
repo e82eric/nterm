@@ -331,10 +331,7 @@ pub(super) struct TerminalPane {
     /// Copy mode was opened by the wheel, and scrolling back down to the end
     /// leaves it.
     wheel_copy: bool,
-    /// What becomes of the shell when this pane is destroyed: it ends, or,
-    /// once `keep_shell` has been called, it stays in the session daemon.
-    /// Read and written on the UI thread alone.
-    end: crate::session::End,
+
     painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
     paint_callback: crate::painter::PaintCallback,
     size: [u32; 2],
@@ -466,7 +463,7 @@ impl TerminalPane {
             wake,
             session,
             wheel_copy: false,
-            end: crate::session::End::Close,
+
             painter,
             paint_callback,
             size: [0, 0],
@@ -558,11 +555,6 @@ impl TerminalPane {
         self.session.pane_id().filter(|_| !self.session.lost())
     }
 
-    /// The window is closing around this pane: leave its shell running in
-    /// the session daemon, for the next nterm to show.
-    pub(super) fn keep_shell(&mut self) {
-        self.end = crate::session::End::Keep;
-    }
 
     pub(super) fn destroy(&mut self) {
         self.pages.apply(Outcome::Close);
@@ -573,7 +565,7 @@ impl TerminalPane {
         // Stop the daemon feeding the surface before it goes. The surface's
         // callbacks borrow this pane's reference to the link, so that is
         // let go only once the surface can make no more of them.
-        self.session.detach(self.end);
+        self.session.detach();
         unsafe { ghostty_ffi::nterm_host_destroy(self.host) };
         self.host = std::ptr::null_mut();
     }

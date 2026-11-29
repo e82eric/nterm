@@ -564,13 +564,6 @@ pub(crate) fn end_session(place: &Place, window: u64, session: String) {
     }
 }
 
-/// End the shell of a daemon pane nothing here shows.
-pub(crate) fn close_pane(place: &Place, pane: PaneId) {
-    if let Some(daemon) = daemon(place) {
-        daemon.control(Control::Close { pane });
-    }
-}
-
 /// The sessions the daemon holds, as it last gave them. `None` without a
 /// connection.
 pub(crate) fn sessions(place: &Place) -> Option<Arc<Listing>> {
@@ -911,9 +904,7 @@ struct Daemon {
     layouts: Mutex<Vec<LayoutNews>>,
     /// The requests the daemon refused that nothing waited on.
     refused: Mutex<Vec<Refused>>,
-    /// Links waiting for the daemon to answer a `Spawn` or an `Attach`, by
-    /// request.
-    starting: Mutex<HashMap<u32, Arc<Link>>>,
+
     /// The programs in shells that are talking to panes here, by the
     /// daemon's number for each conversation.
     programs: Mutex<HashMap<u32, Program>>,
@@ -1100,7 +1091,7 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
             looking: Mutex::default(),
             layouts: Mutex::default(),
             refused: Mutex::default(),
-            starting: Mutex::default(),
+
             programs: Mutex::default(),
             snapshots: Mutex::default(),
             pickers: Mutex::default(),
@@ -1602,15 +1593,17 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
         };
         daemon.heard.store(daemon.connected.elapsed().as_millis() as u64, Ordering::Relaxed);
         match frame {
+            // A pane's output starts with its screen: what comes for a
+            // link that has had none is of before it, and not its.
             Frame::Output { pane, bytes } => {
-                if let Some(link) = daemon.pane(pane) {
+                if let Some(link) = daemon.pane(pane).filter(|link| link.screened.load(Ordering::Acquire)) {
                     link.with_host(|host| unsafe {
                         ghostty_ffi::nterm_host_output(host, bytes.as_ptr(), bytes.len());
                     });
                 }
             }
             Frame::Resized { pane, cols, rows } => {
-                if let Some(link) = daemon.pane(pane) {
+                if let Some(link) = daemon.pane(pane).filter(|link| link.screened.load(Ordering::Acquire)) {
                     link.with_host(|host| unsafe {
                         ghostty_ffi::nterm_host_resized(host, cols, rows);
                     });
@@ -1618,6 +1611,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             }
             Frame::Screen { pane, bytes } => {
                 if let Some(link) = daemon.pane(pane) {
+                    link.screened.store(true, Ordering::Release);
                     link.with_host(|host| unsafe {
                         ghostty_ffi::nterm_host_resync(host, bytes.as_ptr(), bytes.len());
                     });
@@ -1669,12 +1663,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 drop(windows);
                 wake_ui();
             }
-            Frame::Control(Control::Attached { request, .. }) => {
-                let link = daemon.starting.lock().unwrap().remove(&request);
-                if let Some(link) = link {
-                    link.attached();
-                }
-            }
+
             Frame::Control(Control::ShellOpen { channel, pane }) => match daemon.pane(pane) {
                 // One on another machine may only ask for the clipboard; see
                 // `said`.
@@ -1879,27 +1868,21 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                         continue;
                     }
                 }
-                let failed = request.and_then(|id| daemon.starting.lock().unwrap().remove(&id));
-                match failed {
-                    Some(link) => link.refused("The shell could not be shown", &message),
-                    None => {
-                        // A layout change that was not made is said by
-                        // the window it was for: see `refusals`.
-                        if session.is_none() {
-                            report("Session daemon error", &message);
-                        }
-                        // It is the window's that asked, as its daemon
-                        // says: one that has closed since hears nothing.
-                        let windows = WINDOWS.lock().unwrap();
-                        let open = window.filter(|window| windows.1.contains(window));
-                        if let Some((request, window)) = request.zip(open) {
-                            let ticket = Ticket { connection: daemon.number, request };
-                            daemon.refused.lock().unwrap().push(Refused { ticket, window, message });
-                        }
-                        drop(windows);
-                        wake_ui();
-                    }
+                // A layout change that was not made is said by the window
+                // it was for: see `refusals`.
+                if session.is_none() {
+                    report("Session daemon error", &message);
                 }
+                // It is the window's that asked, as its daemon says: one
+                // that has closed since hears nothing.
+                let windows = WINDOWS.lock().unwrap();
+                let open = window.filter(|window| windows.1.contains(window));
+                if let Some((request, window)) = request.zip(open) {
+                    let ticket = Ticket { connection: daemon.number, request };
+                    daemon.refused.lock().unwrap().push(Refused { ticket, window, message });
+                }
+                drop(windows);
+                wake_ui();
             }
             _ => {}
         }
@@ -1963,8 +1946,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
         let message = "the session daemon is gone".to_owned();
         let _ = link.requests.0.send(Event::Refused { ask, message });
     }
-    let mut links: Vec<Arc<Link>> = daemon.panes.lock().unwrap().drain().map(|(_, l)| l).collect();
-    links.extend(daemon.starting.lock().unwrap().drain().map(|(_, link)| link));
+    let links: Vec<Arc<Link>> = daemon.panes.lock().unwrap().drain().map(|(_, l)| l).collect();
     if !links.is_empty() {
         match &daemon.remote {
             Some(remote) => report(
@@ -2098,9 +2080,8 @@ enum Phase {
     /// settled.
     Sizing { want: Want, grid: Option<(u16, u16)> },
 
-    /// The daemon has been asked to attach this link to `pane`.
-    Attaching { pane: PaneId },
-    /// `pane` is this link's: its output comes here and input goes to it.
+    /// The daemon has been told this link's terminal is ready for `pane`:
+    /// its screen and then its output come here, and input goes to it.
     Attached { pane: PaneId },
     /// This link only looks at `pane`, whose screen it has asked for. It
     /// is not attached: nothing follows the screen, and nothing is sent.
@@ -2120,19 +2101,10 @@ impl State {
     /// The daemon's pane, once the daemon has been asked for it.
     fn pane(&self) -> Option<PaneId> {
         match self.phase {
-            Phase::Attaching { pane, .. } | Phase::Attached { pane, .. } => Some(pane),
+            Phase::Attached { pane, .. } => Some(pane),
             _ => None,
         }
     }
-}
-
-/// What becomes of the shell when its pane goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum End {
-    /// It ends with the pane.
-    Close,
-    /// It stays in the daemon, with nothing showing it.
-    Keep,
 }
 
 /// One pane's tie to the daemon. The surface's callbacks arrive here from
@@ -2140,8 +2112,9 @@ pub(crate) enum End {
 /// from the UI thread.
 pub(crate) struct Link {
     daemon: Arc<Daemon>,
-    /// Whether the shell was taken, not started by this pane.
-    adopted: bool,
+    /// Whether the daemon has sent the pane's screen: see `Frame::Output`
+    /// in the reader.
+    screened: AtomicBool,
     /// Whether this link only looks at a pane: see `Start::Look`.
     looks: bool,
     /// What programs in the shell ask of the pane, for the pane to take.
@@ -2189,7 +2162,7 @@ impl Link {
         };
         let link = Arc::new(Link {
             daemon,
-            adopted: matches!(start, Start::Adopt(_)),
+            screened: AtomicBool::new(false),
             looks: matches!(want, Want::Look(_)),
             requests: crossbeam_channel::unbounded(),
             programs: AtomicUsize::new(0),
@@ -2231,7 +2204,7 @@ impl Link {
         let state = self.state.lock().unwrap();
         if let Phase::Sizing { want: Want::Adopt(info), .. } = &state.phase {
             let info = info.clone();
-            self.ask_attach(state, &info);
+            self.ready(state, &info);
         }
     }
 
@@ -2264,29 +2237,14 @@ impl Link {
         false
     }
 
-    /// Ask the daemon for something it answers by request number, with
-    /// this link waiting for the answer. If the daemon has gone there will
-    /// be none, and the pane closes.
-    fn ask(self: &Arc<Self>, control: impl FnOnce(u32) -> Control) {
-        let request = self.daemon.next_request.fetch_add(1, Ordering::Relaxed);
-        self.daemon.starting.lock().unwrap().insert(request, self.clone());
-        self.daemon.control(control(request));
-        // Checked after the link is where the reader looks when the daemon
-        // goes, so one of the two sees it.
-        if self.daemon.gone.load(Ordering::Acquire)
-            && self.daemon.starting.lock().unwrap().remove(&request).is_some()
-        {
-            self.refused("The shell could not be started", "The session daemon has gone.");
-        }
-    }
-
-    /// The daemon's pane is known: ask to be attached to it, alone, at the
-    /// size wanted now.
-    fn ask_attach(self: &Arc<Self>, mut state: std::sync::MutexGuard<'_, State>, info: &PaneInfo) {
+    /// The daemon's pane is known and the terminal for it exists: the
+    /// daemon is told. It answers with the pane's screen, and with what
+    /// the shell writes from then on. Nothing else is answered: a pane
+    /// whose workspace is not this window's by then gets nothing, and the
+    /// window is told that of the workspace.
+    fn ready(self: &Arc<Self>, mut state: std::sync::MutexGuard<'_, State>, info: &PaneInfo) {
         let pane = info.pane;
-        // The size is the daemon's own: it is the daemon that sizes a pane.
-        let size = info.size;
-        state.phase = Phase::Attaching { pane };
+        state.phase = Phase::Attached { pane };
         drop(state);
         // What the shell told the terminal before this UI was there.
         let wake = self.wake as *mut c_void;
@@ -2301,34 +2259,22 @@ impl Link {
                 unsafe { tell(wake, text.as_ptr()) };
             }
         }
-        // Registered before the attach is sent, so its screen finds us.
+        // Registered before the daemon is told, so its screen finds us.
         self.daemon.panes.lock().unwrap().insert(pane, self.clone());
-        self.ask(|request| Control::Attach { request, pane, size });
-    }
-
-    /// The daemon has attached this link to its pane: the shell is ours.
-    fn attached(&self) {
-        let mut state = self.state.lock().unwrap();
-        let Phase::Attaching { pane } = state.phase else {
-            // Closed meanwhile; `detach` has dealt with the pane.
-            return;
-        };
-        state.phase = Phase::Attached { pane };
-    }
-
-    /// The daemon would not start or attach the shell, or cannot. The pane
-    /// closes. A shell this pane started ends with it, as nothing shows
-    /// it; one it meant to take is not this link's to end.
-    fn refused(&self, summary: &str, details: &str) {
-        report(summary, details);
-        let phase = std::mem::replace(&mut self.state.lock().unwrap().phase, Phase::Closed);
-        if let Phase::Attaching { pane, .. } = phase {
-            self.daemon.panes.lock().unwrap().remove(&pane);
-            if !self.adopted {
-                self.daemon.control(Control::Close { pane });
+        self.daemon.control(Control::Ready { pane });
+        // Checked after the link is where the reader looks when the
+        // daemon goes, so one of the two sees it: there is no answer to
+        // wait for that would not come.
+        if self.daemon.gone.load(Ordering::Acquire) {
+            let mut panes = self.daemon.panes.lock().unwrap();
+            if panes.get(&pane).is_some_and(|link| Arc::ptr_eq(link, self)) {
+                panes.remove(&pane);
+                drop(panes);
+                report("The shell could not be shown", "The session daemon has gone.");
+                self.state.lock().unwrap().phase = Phase::Closed;
+                self.close_pane();
             }
         }
-        self.close_pane();
     }
 
     /// Ask for the screen of the pane looked at again. Does nothing before
@@ -2467,30 +2413,24 @@ impl Link {
         }
     }
 
-    /// The surface is about to be destroyed: stop feeding it, and settle
-    /// what becomes of the shell.
-    pub(crate) fn detach(&self, end: End) {
+    /// The surface is about to be destroyed: stop feeding it. The daemon
+    /// is told nothing. A shell ends when its workspace's window asks for
+    /// its pane to be closed, and a pane's output stops coming when its
+    /// workspace is this window's no more: neither is for a pane that
+    /// goes from the window to say.
+    pub(crate) fn detach(&self) {
         *self.host.lock().unwrap() = 0;
         let phase = std::mem::replace(&mut self.state.lock().unwrap().phase, Phase::Closed);
-        if let Phase::Looking { look, .. } = phase {
-            // The daemon keeps nothing of one that looks.
-            self.daemon.looking.lock().unwrap().remove(&look);
-            return;
-        }
-        let (pane, ours) = match phase {
-            Phase::Attached { pane, .. } => (pane, true),
-            // The daemon has not said the shell is this link's. One this
-            // pane started is; one it meant to take may be another's.
-            Phase::Attaching { pane, .. } => (pane, !self.adopted),
+        let pane = match phase {
+            Phase::Looking { look, .. } => {
+                // The daemon keeps nothing of one that looks.
+                self.daemon.looking.lock().unwrap().remove(&look);
+                return;
+            }
+            Phase::Attached { pane, .. } => pane,
             _ => return,
         };
-        // The pane is this link's to let go while this link is the one
-        // its daemon's news of the pane comes to. Another has it when a
-        // window took the pane's session as this one's window gave it
-        // back: the daemon is told nothing then, which would take the
-        // pane from that one.
-        // What programs had under way with this link is over either way.
-        // The daemon ends its side of these when the pane is let go.
+        // What programs had under way with this link is over.
         let programs: Vec<u32> = {
             let programs = self.daemon.programs.lock().unwrap();
             let mine = programs.iter().filter(|(_, p)| std::ptr::eq(&*p.link, self));
@@ -2499,18 +2439,13 @@ impl Link {
         for channel in programs {
             self.daemon.end_program(channel, false);
         }
-        {
-            let mut panes = self.daemon.panes.lock().unwrap();
-            if !panes.get(&pane).is_some_and(|link| std::ptr::eq(Arc::as_ptr(link), self)) {
-                return;
-            }
+        // The pane's news comes to this link no more, while it is this
+        // link it comes to: another has the pane when a window took its
+        // workspace as this one's window gave it back.
+        let mut panes = self.daemon.panes.lock().unwrap();
+        if panes.get(&pane).is_some_and(|link| std::ptr::eq(Arc::as_ptr(link), self)) {
             panes.remove(&pane);
         }
-        self.daemon.control(if end == End::Close && ours {
-            Control::Close { pane }
-        } else {
-            Control::Detach { pane }
-        });
     }
 }
 
@@ -2524,9 +2459,9 @@ extern "C" fn on_write(userdata: *mut c_void, bytes: *const u8, len: usize) {
         let link = link(userdata);
         let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
         let state = link.state.lock().unwrap();
-        // The daemon was asked for the shell as the terminal was made,
-        // so what is typed reaches it after that, answered yet or not.
-        if let Phase::Attaching { pane } | Phase::Attached { pane } = state.phase {
+        // The shell is there, and its workspace this window's, from
+        // before there was a terminal to type in.
+        if let Phase::Attached { pane } = state.phase {
             drop(state);
             link.daemon.send(Frame::Input { pane, bytes: bytes.to_vec() });
         }

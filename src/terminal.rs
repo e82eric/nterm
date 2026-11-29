@@ -1141,7 +1141,6 @@ impl TerminalView {
             pane.destroy();
         }
         for (_, mut pane) in self.tiled.drain(..) {
-            pane.keep_shell();
             pane.destroy();
         }
     }

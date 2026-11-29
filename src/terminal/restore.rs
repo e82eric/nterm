@@ -400,8 +400,7 @@ impl TerminalView {
                     // that the layout put nowhere.
                     self.give_back(at);
                     for pane in adopted {
-                        if let Some(mut pane) = self.take_terminal(pane) {
-                            pane.keep_shell();
+                        if let Some(pane) = self.take_terminal(pane) {
                             self.closed_panes.push(pane);
                         }
                     }
@@ -454,7 +453,13 @@ impl TerminalView {
                     shown.insert(added, self.add_terminal(pane));
                 }
                 Err(error) => {
-                    crate::session::close_pane(&place, added);
+                    // Its shell runs with nothing here to show it: its
+                    // daemon is asked to close it, as any pane of the
+                    // workspace is closed.
+                    if let Some(session) = self.workspaces[at].session.clone() {
+                        let close = nterm_session::layout::Change::Close { pane: added };
+                        let _ = crate::session::change_layout(&place, self.asks_as, session, close);
+                    }
                     self.window_error(format!("A new pane could not be shown: {error}"));
                 }
             }
@@ -558,8 +563,7 @@ impl TerminalView {
             panes.extend(self.floating.remove(float).map(|group| group.panes).unwrap_or_default());
         }
         for pane in panes {
-            if let Some(mut pane) = self.take_terminal(pane) {
-                pane.keep_shell();
+            if let Some(pane) = self.take_terminal(pane) {
                 self.closed_panes.push(pane);
             }
         }

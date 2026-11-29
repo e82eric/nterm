@@ -458,6 +458,17 @@ impl Ui {
         let show = nterm_session::layout::Change::Show { note: None, space: space(size) };
         matches!(self.asked(&name, show), Control::LayoutChanged { .. })
     }
+    /// Ask for `change` to the workspace pane `pane` is in, and wait for
+    /// no answer: what is waited for next may come before it.
+    fn change(&mut self, pane: PaneId, change: nterm_session::layout::Change) {
+        let name = self.own[&pane].clone();
+        self.send(Control::LayoutChange { request: 902, session: name, change, window: 0 });
+    }
+    /// Ask for pane `pane` to be closed, as the window that shows its
+    /// workspace does.
+    fn close(&mut self, pane: PaneId) {
+        self.change(pane, nterm_session::layout::Change::Close { pane });
+    }
     /// Show the workspace pane `pane` is in no more.
     fn leave(&mut self, pane: PaneId) {
         let name = self.own[&pane].clone();
@@ -558,8 +569,8 @@ fn lifecycle(session: &str) {
     assert_ne!(pane.creation_time, 0);
     assert_eq!(pane.exited, None);
 
-    // Attach, then type.
-    ui.send(Control::Attach { request: 0, pane: pane.pane, size: size(80, 24) });
+    // Ready for its screen, then type.
+    ui.send(Control::Ready { pane: pane.pane });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     ui.input(pane.pane, "echo first-marker\r");
     ui.until_text("the echoed line", |text| text.contains("\nfirst-marker"));
@@ -612,7 +623,7 @@ fn lifecycle(session: &str) {
     // Shown at another size, which its pane is then: screen first, then
     // live output.
     assert!(ui.take_at(pane.pane, size(90, 20)));
-    ui.send(Control::Attach { request: 0, pane: pane.pane, size: size(90, 20) });
+    ui.send(Control::Ready { pane: pane.pane });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     assert_eq!(ui.mirror.as_mut().unwrap().grid(), (90, 20));
     ui.until_text("the end of the loop", |text| text.contains("while-away-300"));
@@ -639,7 +650,7 @@ fn a_ui_through_a_relay() {
     assert_ne!(pid, ui.connection.peer_pid(), "the peer is the relay");
 
     let pane = ui.spawn(SHELL, size(80, 24));
-    ui.send(Control::Attach { request: 0, pane: pane.pane, size: size(80, 24) });
+    ui.send(Control::Ready { pane: pane.pane });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     ui.input(pane.pane, "echo through-the-relay\r");
     ui.until_text("the echoed line", |text| text.contains("\nthrough-the-relay"));
@@ -769,7 +780,7 @@ fn a_pane_goes_from_one_ui_to_another() {
     assert_eq!(daemon_pid(&first), daemon_pid(&second));
 
     let pane = first.spawn(SHELL, size(80, 24));
-    first.send(Control::Attach { request: 0, pane: pane.pane, size: size(80, 24) });
+    first.send(Control::Ready { pane: pane.pane });
     first.frame(|frame| matches!(frame, Frame::Screen { .. }));
     first.input(pane.pane, "echo seen-by-first\r");
     first.until_text("the first UI's copy", |text| text.contains("\nseen-by-first"));
@@ -778,7 +789,7 @@ fn a_pane_goes_from_one_ui_to_another() {
     // takes the pane starts from its screen and gets what follows.
     first.leave(pane.pane);
     assert!(second.take(pane.pane));
-    second.send(Control::Attach { request: 0, pane: pane.pane, size: size(80, 24) });
+    second.send(Control::Ready { pane: pane.pane });
     second.frame(|frame| matches!(frame, Frame::Screen { .. }));
     second.until_text("the screen it starts from", |text| text.contains("\nseen-by-first"));
     second.input(pane.pane, "echo only-second\r");
@@ -788,11 +799,11 @@ fn a_pane_goes_from_one_ui_to_another() {
 
     // Closing a running pane ends its shell: for the UI that shows its
     // workspace, and not for another.
-    first.send(Control::Close { pane: pane.pane });
+    first.close(pane.pane);
     first.panes();
     second.input(pane.pane, "echo still-here\r");
     second.until_text("a shell another UI asked to close", |text| text.contains("\nstill-here"));
-    second.send(Control::Close { pane: pane.pane });
+    second.close(pane.pane);
     first.control(|c| matches!(c, Control::Exited { .. }));
     first.until_gone(pane.pane);
     assert!(first.panes().is_empty());
@@ -1025,9 +1036,8 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     let first = info.pane;
     assert_eq!((info.size.cols, info.size.rows, info.size.cell_width, info.size.cell_height), (100, 30, 10, 20));
     // It is the UI's to take, as any shell that runs is.
-    ui.send(Control::Attach { request: 3, pane: first, size: info.size });
-    let taken = ui.control(|c| matches!(c, Control::Attached { .. } | Control::Error { .. }));
-    assert!(matches!(taken, Control::Attached { request: 3, .. }), "{taken:?}");
+    ui.send(Control::Ready { pane: first });
+    ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
 
     // A second shares the space with it, and is the size it has there.
     let add = |focus: bool| Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: Some(first), float: None, after: None, focus };
@@ -1279,55 +1289,59 @@ fn an_idle_daemon_exits_and_a_second_one_defers() {
 }
 
 #[test]
-fn an_attach_is_answered_and_refused_when_the_pane_is_shown() {
+fn a_ready_is_answered_with_the_screen_for_the_ui_that_shows_the_pane() {
     let session = session("exclusive");
     let mut first = Ui::connect(&session);
     let mut second = Ui::connect(&session);
     let pane = first.spawn(SHELL, size(80, 24));
-    let answer = |ui: &mut Ui| {
-        ui.control(|c| matches!(c, Control::Attached { .. } | Control::Error { .. }))
-    };
-    let attach = |ui: &mut Ui, request: u32, pane: PaneId, size: Size| {
-        ui.send(Control::Attach { request, pane, size });
+    // Whether a screen comes to a UI before the list it asks for next:
+    // one whose ready is not taken up is told nothing.
+    let screened = |ui: &mut Ui| {
+        ui.send(Control::List { request: 7 });
+        let next = ui.frame(|frame| matches!(frame, Frame::Screen { .. } | Frame::Control(Control::Panes { .. })));
+        let screen = matches!(next, Frame::Screen { .. });
+        if screen {
+            ui.control(|c| matches!(c, Control::Panes { .. }));
+        }
+        screen
     };
 
-    // No such pane: the refusal names the request.
-    attach(&mut first, 11, pane.pane + 100, size(80, 24));
-    assert!(matches!(answer(&mut first), Control::Error { request: Some(11), .. }));
+    // No such pane: nothing is said.
+    first.send(Control::Ready { pane: pane.pane + 100 });
+    assert!(!screened(&mut first));
+    assert!(!first.panes()[0].attached);
 
-    // The answer comes before the screen, and says the pane is shown.
-    attach(&mut first, 12, pane.pane, size(80, 24));
-    let Control::Attached { request: 12, info } = answer(&mut first) else {
-        panic!("the attach was not answered");
-    };
-    assert_eq!((info.pane, info.attached), (pane.pane, true));
-    first.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    // The UI that shows the pane's workspace is sent the screen, and
+    // again when it says it is ready again.
+    first.send(Control::Ready { pane: pane.pane });
+    assert!(screened(&mut first));
+    assert!(first.panes()[0].attached);
+    first.send(Control::Ready { pane: pane.pane });
+    assert!(screened(&mut first));
 
-    // A second UI is refused, and the pane is not resized for it.
-    attach(&mut second, 13, pane.pane, size(40, 10));
-    assert!(matches!(answer(&mut second), Control::Error { request: Some(13), .. }));
-    let listed = second.panes();
-    assert_eq!((listed[0].size, listed[0].attached), (size(80, 24), true));
+    // A second UI is sent nothing, and nothing is taken from the first:
+    // what the shell writes still comes to it.
+    second.send(Control::Ready { pane: pane.pane });
+    assert!(!screened(&mut second));
+    first.input(pane.pane, "echo still-the-firsts\r");
+    first.until_text("what follows the screen", |text| text.contains("\nstill-the-firsts"));
 
     // Nor is it given the pane's workspace, which the first shows.
     assert!(!second.take(pane.pane));
 
     // Once the first has left the workspace, the second can have it:
-    // once, and the first not again while it does.
+    // once, and the first not again while it does. The pane is the
+    // second's to be ready for then, and not the first's.
     first.leave(pane.pane);
     assert!(second.take(pane.pane));
     assert!(!second.take(pane.pane));
     assert!(!first.take(pane.pane));
-    attach(&mut first, 15, pane.pane, size(80, 24));
-    assert!(matches!(answer(&mut first), Control::Error { request: Some(15), .. }));
-    // A pane is the size its workspace is shown at, whatever the attach
-    // says of one.
-    attach(&mut second, 14, pane.pane, size(40, 10));
-    let Control::Attached { request: 14, info } = answer(&mut second) else {
-        panic!("the attach was not answered");
-    };
-    assert_eq!((info.size, info.attached), (size(80, 24), true));
-    second.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    first.send(Control::Ready { pane: pane.pane });
+    assert!(!screened(&mut first));
+    second.send(Control::Ready { pane: pane.pane });
+    assert!(screened(&mut second));
+    let listed = second.panes();
+    assert_eq!((listed[0].size, listed[0].attached), (size(80, 24), true));
     second.shutdown();
 }
 
@@ -1389,7 +1403,7 @@ fn a_workspace_is_changed_by_the_ui_that_shows_it_and_no_other() {
 
     // What the daemon changes unasked is told to the UI that shows the
     // workspace: a shell that ends goes from it.
-    first.send(Control::Attach { request: 0, pane: b, size: size(80, 24) });
+    first.send(Control::Ready { pane: b });
     first.frame(|frame| matches!(frame, Frame::Screen { .. }));
     first.input(b, "exit\r");
     let gone = first.control(|c| matches!(c, Control::LayoutChanged { request: None, .. }));
@@ -1469,7 +1483,7 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
     // the workspace: a shell that ends goes from it.
     let Control::LayoutChanged { added: Some(info), .. } = ask(&mut ui, 7, add()) else { panic!("no pane was added") };
     let b = info.pane;
-    ui.send(Control::Attach { request: 0, pane: b, size: info.size });
+    ui.send(Control::Ready { pane: b });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     ui.input(b, "exit\r");
     let gone = ui.control(|c| matches!(c, Control::LayoutChanged { request: None, .. }));
@@ -1543,9 +1557,8 @@ fn a_look_is_sent_the_screen_and_takes_nothing() {
     assert_eq!((listed[0].size, listed[0].attached), (size(80, 24), false));
 
     // So another UI can have it.
-    first.send(Control::Attach { request: 21, pane: pane.pane, size: size(80, 24) });
-    let answer = first.control(|c| matches!(c, Control::Attached { .. } | Control::Error { .. }));
-    assert!(matches!(answer, Control::Attached { request: 21, .. }));
+    first.send(Control::Ready { pane: pane.pane });
+    first.frame(|frame| matches!(frame, Frame::Screen { .. }));
 
     // A pane that is not there is nothing to one only looking.
     second.send(Control::Peek { pane: pane.pane + 100, look: 7 });
@@ -1591,7 +1604,7 @@ impl Ui {
     }
 
     fn show(&mut self, pane: PaneId) {
-        self.send(Control::Attach { request: 0, pane, size: size(200, 24) });
+        self.send(Control::Ready { pane });
         self.frame(|frame| matches!(frame, Frame::Screen { .. }));
     }
 
@@ -1681,10 +1694,11 @@ fn a_program_is_told_when_the_ui_leaves_its_pane() {
     let mut ui = Ui::connect(&session);
     let pane = ui.shell();
 
-    // The UI lets go of the pane.
+    // The UI shows the pane's workspace no more.
     ui.program(pane);
-    ui.send(Control::Detach { pane });
+    ui.leave(pane);
     ui.panes();
+    assert!(ui.take(pane));
     ui.show(pane);
     ui.sees("was:closed");
 
@@ -1706,7 +1720,7 @@ fn a_program_is_told_when_the_ui_leaves_its_pane() {
     let mut other = Ui::connect(&session);
     let second = other.shell();
     let channel = other.program(second);
-    other.send(Control::Close { pane: second });
+    other.close(second);
     other.closed(channel);
     ui.shutdown();
 }
@@ -1726,7 +1740,7 @@ fn a_program_is_refused_for_no_pane_or_with_no_ui() {
     // showing it.
     ui.show(pane);
     ui.run_program(pane);
-    ui.send(Control::Detach { pane });
+    ui.change(pane, nterm_session::layout::Change::Leave);
     let wanted = "was:refused:no window is showing this pane";
     let deadline = Instant::now() + WAIT;
     while !ui.snapshot(pane).text().contains(wanted) {
@@ -1823,14 +1837,17 @@ fn uis_are_told_of_the_sessions_as_they_change() {
     let mut other = Ui::connect(&session);
     let told = other.sessions("what there is", |told| told.len() == 1);
     assert!(told[0].panes.iter().all(|pane| !pane.attached));
-    ui.send(Control::Attach { request: 0, pane: a, size: size(80, 24) });
+    ui.send(Control::Ready { pane: a });
     other.sessions("the attach", |told| {
         told.len() == 1 && told[0].panes.iter().any(|pane| pane.pane == a && pane.attached)
     });
-    ui.send(Control::Detach { pane: a });
-    other.sessions("the detach", |told| {
+    // A workspace that is left has no pane a UI is sent the output of.
+    assert!(matches!(ui.asked("two", Change::Leave), Control::LayoutChanged { .. }));
+    other.sessions("the leaving", |told| {
         told.len() == 1 && told[0].panes.iter().all(|pane| !pane.attached)
     });
+    let again = Change::Show { note: None, space: space(size(80, 24)) };
+    assert!(matches!(ui.asked("two", again), Control::LayoutChanged { .. }));
 
     // A shell nothing shows changes its title: nothing was asked of the
     // daemon, and the UIs are told. It is typed by the UI that shows the
@@ -1845,10 +1862,10 @@ fn uis_are_told_of_the_sessions_as_they_change() {
 
     // A session is told without its shells that have ended, and with none
     // left it is forgotten.
-    ui.send(Control::Close { pane: a });
+    ui.send(Control::LayoutChange { request: 3, session: "two".into(), change: Change::Close { pane: a }, window: 0 });
     let told = other.sessions("one shell", |told| told.len() == 1 && told[0].panes.len() == 1);
     assert_eq!((told[0].id.as_str(), panes(&told[0])), ("two", vec![b]));
-    ui.send(Control::Close { pane: b });
+    ui.send(Control::LayoutChange { request: 4, session: "two".into(), change: Change::Close { pane: b }, window: 0 });
     other.sessions("none", |told| told.is_empty());
     ui.shutdown();
 }
@@ -1863,7 +1880,7 @@ fn ordered_resizes(name: &str) {
     let session = session(name);
     let mut ui = Ui::connect(&session);
     let pane = ui.spawn(SHELL, size(80, 24));
-    ui.send(Control::Attach { request: 0, pane: pane.pane, size: size(80, 24) });
+    ui.send(Control::Ready { pane: pane.pane });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     // More than a screen of lines, some of them longer than the screen is
     // wide, so there is history and there are wrapped lines.
@@ -2190,11 +2207,12 @@ fn a_picker_ends_when_its_program_or_its_ui_goes() {
     drop(asker);
     closed(&mut ui, picker);
 
-    // The UI lets go of the pane.
+    // The UI shows the pane's workspace no more.
     let (asker, picker) = ui.picker(&session, pane, "Files", params());
-    ui.send(Control::Detach { pane });
+    ui.change(pane, nterm_session::layout::Change::Leave);
     closed(&mut ui, picker);
     assert_eq!(asker.result().0, "cancelled");
+    assert!(ui.take(pane));
     ui.show(pane);
 
     // The shell of the pane ends.
@@ -2202,7 +2220,7 @@ fn a_picker_ends_when_its_program_or_its_ui_goes() {
     let mut other = Ui::connect(&session);
     let second = other.shell();
     let (theirs, _) = other.picker(&session, second, "Files", params());
-    ui.send(Control::Close { pane });
+    ui.close(pane);
     closed(&mut ui, picker);
     assert_eq!(asker.result().0, "cancelled");
 

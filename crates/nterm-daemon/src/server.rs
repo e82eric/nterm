@@ -1311,43 +1311,32 @@ fn converse(
                     }
                 }
             }
-            Control::Attach { request, pane: pane_id, size } => {
+            Control::Ready { pane: pane_id } => {
+                // Nothing is answered but the screen. One that is not
+                // sent it has been told its workspace is not its, or that
+                // the pane has gone, or is about to be: said here, where
+                // a pane that stays empty in a window is looked for.
                 let Some(pane) = session.pane(pane_id) else {
-                    missing(Some(request), pane_id);
+                    log(format_args!("pane {pane_id}: client {id} is ready for it, and there is no such pane"));
                     continue;
                 };
-                // A pane is shown by the UI that shows its workspace.
                 if session.shown_by(pane_id) != Some(id) {
-                    fail(Some(request), format!("pane {pane_id} is of a workspace the window that asks does not show"));
+                    log(format_args!("pane {pane_id}: client {id} is ready for it, and does not show its workspace"));
                     continue;
                 }
                 // The screen and the subscription under one lock: the
                 // output that follows starts exactly where the screen
-                // ends. The pane is the size its workspace is shown at,
-                // and stays it: what the UI says of a size is only looked
-                // at, and one that is another is said, as the two having
-                // reckoned differently.
+                // ends.
                 let mut state = pane.state.lock().unwrap();
-                let differs = if size == state.size {
-                    String::new()
-                } else {
-                    format!(
-                        ", and says {}x{} of {}x{}, which is not what the pane is",
-                        size.cols, size.rows, size.cell_width, size.cell_height
-                    )
-                };
                 log(format_args!(
-                    "pane {pane_id}: client {id} attaches, at {}x{} of {}x{}{differs}",
+                    "pane {pane_id}: client {id} is ready for it, at {}x{} of {}x{}",
                     state.size.cols, state.size.rows, state.size.cell_width, state.size.cell_height
                 ));
-                let mut info = pane.info_of(&mut state);
-                info.attached = true;
-                send(Control::Attached { request, info });
-                state.fed =
-                    state.send_screen(pane_id, outbox, true).then(|| (id, outbox.clone()));
+                state.fed = state.send_screen(pane_id, outbox, true).then(|| (id, outbox.clone()));
                 if let Some(code) = state.exited {
                     send(Control::Exited { pane: pane_id, code });
                 }
+                drop(state);
                 session.sessions_changed();
             }
             Control::Peek { pane: pane_id, look } => {
@@ -1356,10 +1345,7 @@ fn converse(
                     pane.state.lock().unwrap().send_look(look, outbox);
                 }
             }
-            Control::Detach { pane: pane_id } => {
-                session.release(id, pane_id);
-                session.sessions_changed();
-            }
+
             Control::WindowClosed { window } => {
                 log(format_args!("client {id}: its window {window} has closed"));
                 session.give_up(|_, who| who == Who { client: id, window });
@@ -1416,7 +1402,7 @@ fn converse(
                 let bytes = pane.state.lock().unwrap().terminal.snapshot();
                 let _ = outbox.send(Frame::Snapshot { request, bytes }.encode());
             }
-            Control::Close { pane } => session.close(id, pane),
+
             Control::EndSession { request, session: name, window } => {
                 if let Err(message) = session.end(id, &name) {
                     log(format_args!("workspace {name}: window {window} of client {id} asks to end it: {message}"));
