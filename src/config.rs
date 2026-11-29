@@ -1000,10 +1000,12 @@ pub(crate) fn prepare_with_reload(
     let mut explicit = None;
     let mut remote = None;
     while let Some(arg) = incoming.next() {
+        // nterm is not started with a command. Said, not passed on: the
+        // terminal library would take `-e` as a command of its own to run.
         if arg == "-e" || arg == "--" {
-            remaining.push(arg);
-            remaining.extend(incoming);
-            break;
+            return Err(format!(
+                "{arg} is not taken: nterm is not started with a command. --command, or terminal.command in the configuration, says what every shell of this machine runs."
+            ));
         }
         // nterm's own, like `--lua-config`: the terminal library is not shown it.
         let session = if arg == "--session" {
@@ -1139,27 +1141,23 @@ pub(crate) fn prepare_with_reload(
     if prepared.iter().any(|arg| arg.starts_with("--font-family="))
         && remaining
             .iter()
-            .take_while(|arg| *arg != "-e" && *arg != "--")
             .any(|arg| arg == "--font-family" || arg.starts_with("--font-family="))
     {
         prepared.push("--font-family=".into());
     }
     let cli_theme = remaining
         .iter()
-        .take_while(|arg| *arg != "-e" && *arg != "--")
         .any(|arg| arg == "--theme" || arg.starts_with("--theme="));
     let cli_font_family = remaining
         .iter()
-        .take_while(|arg| *arg != "-e" && *arg != "--")
         .any(|arg| arg == "--font-family" || arg.starts_with("--font-family="));
     let cli_font_size = remaining
         .iter()
-        .take_while(|arg| *arg != "-e" && *arg != "--")
         .any(|arg| arg == "--font-size" || arg.starts_with("--font-size="));
-    let (passed, usual, first) = commands(remaining);
+    let (passed, usual) = commands(remaining);
     prepared.extend(passed);
     let usual = usual.or(lua_command).filter(|command| !command.trim().is_empty());
-    crate::session::set_commands(usual, first);
+    crate::session::set_usual_command(usual);
     Ok((
         prepared,
         pickers,
@@ -1174,20 +1172,15 @@ pub(crate) fn prepare_with_reload(
     ))
 }
 
-/// nterm's own arguments `args` without the commands in them, which the
-/// terminal library is not shown; what every shell is started with, the
-/// last `--command`, which is before the Lua `terminal.command`; and what
-/// the first is, the program and arguments that follow `-e` or `--`. See
+/// nterm's own arguments `args` without `--command`, which the terminal
+/// library is not shown; and what every shell is started with, the last
+/// `--command`, which is before the Lua `terminal.command`. See
 /// `session::SpawnSpec`.
-fn commands(args: Vec<String>) -> (Vec<String>, Option<String>, Option<Vec<String>>) {
+fn commands(args: Vec<String>) -> (Vec<String>, Option<String>) {
     let mut passed = Vec::new();
     let mut usual = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        if arg == "-e" || arg == "--" {
-            let rest: Vec<String> = args.collect();
-            return (passed, usual, (!rest.is_empty()).then_some(rest));
-        }
         if arg == "--command" {
             usual = args.next();
         } else if let Some(value) = arg.strip_prefix("--command=") {
@@ -1196,7 +1189,7 @@ fn commands(args: Vec<String>) -> (Vec<String>, Option<String>, Option<Vec<Strin
             passed.push(arg);
         }
     }
-    (passed, usual, None)
+    (passed, usual)
 }
 
 #[cfg(test)]
@@ -1206,16 +1199,10 @@ mod command_tests {
     #[test]
     fn the_commands_nterm_is_started_with_are_read_from_its_arguments() {
         let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        assert_eq!(commands(Vec::new()), (Vec::new(), None, None));
+        assert_eq!(commands(Vec::new()), (Vec::new(), None));
         // The last `--command`; the rest is passed on.
         let both = args(&["--command=pwsh.exe", "--font-size=12", "--command", "cmd.exe /k"]);
-        assert_eq!(commands(both), (args(&["--font-size=12"]), Some("cmd.exe /k".into()), None));
-        // All that follows `-e` or `--` is one program and its arguments.
-        let first = args(&["--command=pwsh.exe", "-e", "nvim", "my notes.txt", "--command=x"]);
-        let rest = args(&["nvim", "my notes.txt", "--command=x"]);
-        assert_eq!(commands(first), (Vec::new(), Some("pwsh.exe".into()), Some(rest)));
-        assert_eq!(commands(args(&["--", "htop"])), (Vec::new(), None, Some(args(&["htop"]))));
-        assert_eq!(commands(args(&["-e"])), (Vec::new(), None, None));
+        assert_eq!(commands(both), (args(&["--font-size=12"]), Some("cmd.exe /k".into())));
     }
 }
 
@@ -1368,11 +1355,6 @@ mod tests {
             (vec![], Some("Consolas"), Some(19.0)),
             (vec!["--font-family=Other"], None, Some(19.0)),
             (vec!["--font-size", "23"], Some("Consolas"), None),
-            (
-                vec!["-e", "echo", "--font-size=23", "--font-family=Other"],
-                Some("Consolas"),
-                Some(19.0),
-            ),
         ] {
             let mut args = vec!["ghostty".into(), format!("--lua-config={}", path.display())];
             args.extend(tail.into_iter().map(str::to_owned));
@@ -1542,8 +1524,6 @@ mod tests {
                 "ghostty".into(),
                 format!("--lua-config={}", path.display()),
                 "--font-size=18".into(),
-                "-e".into(),
-                "cmd.exe".into(),
             ],
             &mut issues,
         )
@@ -1552,7 +1532,7 @@ mod tests {
         assert!(issues[0].contains(&path.display().to_string()));
         assert!(issues[0].contains("Using defaults"));
         assert!(padding.is_none());
-        // The command is nterm's own, and the library is not shown it.
+        // The library is shown the rest.
         assert!(args.ends_with(&["--font-size=18".into()]));
     }
 
@@ -4247,19 +4227,15 @@ mod tests {
         for bad in [vec!["app", "--session"], vec!["app", "--session=two words"], vec!["app", "--session", ""]] {
             assert!(passed_on(&bad).unwrap_err().contains("--session"), "{bad:?}");
         }
-        // After `-e` it is the command's own. With a configuration of the
-        // test's own: the one in the home folder is not this test's.
-        let path = std::env::temp_dir().join(format!("nterm-session-name-{}.lua", std::process::id()));
-        std::fs::write(&path, "return {}").unwrap();
-        let config = format!("--lua-config={}", path.display());
-        let args = passed_on(&["app", &config, "-e", "child", "--session=x"]);
-        let _ = std::fs::remove_file(&path);
-        let args = args.unwrap();
-        assert!(!args.iter().any(|arg| arg == "-e" || arg == "child" || arg == "--session=x"), "{args:?}");
+        // And so is a command to start nterm with: there is none.
+        for arg in ["-e", "--"] {
+            let said = passed_on(&["app", arg, "child"]).unwrap_err();
+            assert!(said.starts_with(arg) && said.contains("not started with a command"), "{said}");
+        }
     }
 
     #[test]
-    fn explicit_path_is_removed_and_cli_overrides_precede_child_arguments() {
+    fn explicit_path_is_removed_and_cli_overrides_follow_the_lua_ones() {
         let path = std::env::temp_dir().join(format!("nterm-config-{}.lua", std::process::id()));
         std::fs::write(&path, "return {font = {family = 'Lua Font', size = 12}}").unwrap();
         let result = prepare_args(vec![
@@ -4268,9 +4244,6 @@ mod tests {
             path.to_string_lossy().into_owned(),
             "--font-family=CLI Font".into(),
             "--font-size=18".into(),
-            "-e".into(),
-            "child".into(),
-            "--lua-config=child-option".into(),
         ]);
         std::fs::remove_file(path).unwrap();
         assert_eq!(

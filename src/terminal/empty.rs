@@ -212,12 +212,6 @@ impl TerminalView {
             }
         }
         if self.has_panes() {
-            // A session that was waiting is shown, and no shell is started:
-            // what nterm was started to run is not run, here or later.
-            if let Some(first) = crate::session::first_command() {
-                crate::session::first_shell_started();
-                self.show_notice("Not run", format!("{first}: a session that was waiting was opened instead."));
-            }
             return None;
         }
         // Nothing was chosen, or what was chosen is on its way from its

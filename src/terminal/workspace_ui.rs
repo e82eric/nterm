@@ -1141,10 +1141,10 @@ impl TerminalView {
         // size it has where this window shows a workspace drawn so.
         let space = self.space_of(appearance).ok_or("the window has not been drawn yet")?;
         let asks = crate::session::spawn_request(place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
-        let (spec, first) = asks.ok_or(UNREACHED)?;
+        let spec = asks.ok_or(UNREACHED)?;
         let change = nterm_session::layout::Change::Make {
             command: spec.command,
-            args: spec.args,
+            args: Vec::new(),
             note: Some(asked.note()),
             cwd: spec.cwd,
             beside: spawn.beside,
@@ -1158,9 +1158,6 @@ impl TerminalView {
         let ticket = crate::session::change_layout(place, self.asks_as, session, change).ok_or(UNREACHED)?;
         // A window with nothing to show waits for this, and says so.
         self.asked.push(ticket);
-        if first {
-            crate::session::first_shell_started();
-        }
         Ok(())
     }
     /// Ask the daemon that keeps the current workspace for a float of one
@@ -1174,18 +1171,15 @@ impl TerminalView {
         };
         let place = owner.place.clone();
         let asks = crate::session::spawn_request(&place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
-        let Some((spec, first)) = asks else { return false };
+        let Some(spec) = asks else { return false };
         let change = nterm_session::layout::Change::AddFloat {
             command: Some(spec.command),
-            args: spec.args,
+            args: Vec::new(),
             cwd: spec.cwd,
             beside: spawn.beside,
         };
         if crate::session::change_layout(&place, self.asks_as, session, change).is_none() {
             return false;
-        }
-        if first {
-            crate::session::first_shell_started();
         }
         true
     }
@@ -1203,7 +1197,7 @@ impl TerminalView {
         };
         let number = |id: u64| self.tiled_ref(id).and_then(|pane| pane.session_pane());
         let asks = crate::session::spawn_request(&owner.place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
-        let Some((spec, first)) = asks else { return false };
+        let Some(spec) = asks else { return false };
         // A float is known to the daemon by any pane of it.
         let float = match float {
             None => None,
@@ -1216,7 +1210,7 @@ impl TerminalView {
         let after = after.and_then(number);
         let change = nterm_session::layout::Change::AddPane {
             command: spec.command,
-            args: spec.args,
+            args: Vec::new(),
             cwd: spec.cwd,
             beside: spawn.beside,
             float,
@@ -1225,9 +1219,6 @@ impl TerminalView {
         };
         if crate::session::change_layout(&owner.place, self.asks_as, session.clone(), change).is_none() {
             return false;
-        }
-        if first {
-            crate::session::first_shell_started();
         }
         true
     }
