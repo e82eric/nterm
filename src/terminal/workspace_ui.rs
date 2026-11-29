@@ -735,7 +735,7 @@ impl TerminalView {
         let spawn = self.beside_active(spawn);
         let mode = options.layout.unwrap_or(self.picker_bindings.default_layout);
         // It is here, and gone to, when its daemon says it is there.
-        let asked = super::restore::Asked { index: self.free_index(), select: true };
+        let asked = super::restore::Asked { select: true };
         self.ask_for_workspace(&place, &spawn, mode, name, None, asked)
     }
     /// Ask what to call a workspace, starting from what it is called now.
@@ -766,15 +766,11 @@ impl TerminalView {
         }
     }
     /// Call workspace `id` `name`, or nothing. Its daemon is asked to, and
-    /// it is called so here when the daemon says: see `follow`. One its
-    /// daemon has yet to make is made with the name.
+    /// it is called so here when the daemon says: see `follow`.
     pub(super) fn rename_workspace(&mut self, id: u64, name: &str) {
         let name = workspace::named(name);
-        let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) else { return };
-        // One no daemon keeps yet is made with the name.
-        if workspace.session.is_none() {
-            workspace.name = name;
-        } else if let Some(session) = workspace.session.as_ref() {
+        let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
+        if let Some(session) = workspace.session.as_ref() {
             let change = nterm_session::layout::Change::SetName { name };
             crate::session::change_layout(&workspace.place, self.asks_as, session.clone(), change);
         }
@@ -1097,12 +1093,11 @@ impl TerminalView {
     /// Have a pane made with `spawn` in a group of workspace `workspace`:
     /// its float `float`, or its tiled panes. After pane `after`, or last,
     /// with focus if `focus` or nothing in the group has it. The daemon
-    /// that keeps the workspace is asked for it, and starts its shell;
-    /// for the first pane of a workspace no daemon keeps, the daemon of
-    /// its place is asked to make the workspace around it. Nothing is
-    /// kept of what was asked: the pane is here, in its group, when the
-    /// daemon says so, and what it refuses it says. See
-    /// `apply_layout_changes`.
+    /// that keeps the workspace is asked for it, and starts its shell.
+    /// Nothing is kept of what was asked: the pane is here, in its group,
+    /// when the daemon says so, and what it refuses it says. See
+    /// `apply_layout_changes`. A workspace is made with its first pane:
+    /// see `ask_for_workspace`.
     pub(super) fn place_pane(
         &mut self,
         spawn: super::pane::SpawnOptions,
@@ -1114,12 +1109,8 @@ impl TerminalView {
         if self.ask_for_pane(&spawn, workspace, float, after, focus) {
             return Ok(());
         }
-        let owner = self.workspaces.iter().find(|w| w.id == workspace).ok_or("workspace does not exist")?;
-        if float.is_none() && owner.panes.is_empty() && owner.session.is_none() {
-            let (place, index, mode) = (owner.place.clone(), owner.index, owner.layout);
-            let (name, appearance) = (owner.name.clone(), owner.appearance.clone());
-            let asked = super::restore::Asked { index, select: false };
-            return self.ask_for_workspace(&place, &spawn, mode, name, appearance.as_ref(), asked);
+        if !self.workspaces.iter().any(|w| w.id == workspace) {
+            return Err("workspace does not exist".into());
         }
         Err(NOT_ASKED.into())
     }
@@ -1468,13 +1459,6 @@ impl TerminalView {
         }
         Err(NOT_ASKED.into())
     }
-    /// The lowest workspace index not in use.
-    pub(super) fn free_index(&self) -> usize {
-        (1..)
-            .find(|i| !self.workspaces.iter().any(|w| w.index == *i))
-            .unwrap()
-    }
-
     pub(super) fn close_tiled(&mut self, id: u64) -> Result<(), String> {
         if !self.workspaces.iter().any(|w| w.panes.contains(&id)) {
             return Err("pane does not exist".into());
@@ -1520,7 +1504,9 @@ impl TerminalView {
                 if o.index == Some(0) {
                     return Err("workspace index must be positive".into());
                 }
-                let index = o.index.unwrap_or_else(|| self.free_index());
+                // A new one is after the others: an index is only
+                // checked to be the one it will have.
+                let index = o.index.unwrap_or(self.workspaces.len() + 1);
                 if self.workspaces.iter().any(|w| w.index == index) {
                     return Err("workspace index already exists".into());
                 }
@@ -1544,7 +1530,7 @@ impl TerminalView {
                 let mode = o.layout.unwrap_or(self.picker_bindings.default_layout);
                 // It is here when its daemon says it is there: there is
                 // nothing of it to give back yet.
-                let asked = super::restore::Asked { index, select: false };
+                let asked = super::restore::Asked { select: false };
                 self.ask_for_workspace(&place, &spawn, mode, None, None, asked)?;
                 Ok(Value::Null)
             }
@@ -1643,11 +1629,7 @@ impl TerminalView {
             Request::SetAppearance(id, a) => {
                 a.validate()?;
                 // As a name: see `rename_workspace`.
-                let workspace = self.workspaces.iter_mut().find(|w| w.id == id).ok_or("workspace does not exist")?;
-                if workspace.session.is_none() {
-                    workspace.appearance = Some(a);
-                    return Ok(Value::Null);
-                }
+                let workspace = self.workspaces.iter().find(|w| w.id == id).ok_or("workspace does not exist")?;
                 let session = workspace.session.as_ref().ok_or(NOT_ASKED)?;
                 let change = nterm_session::layout::Change::SetAppearance { appearance: serde_json::to_value(&a).ok() };
                 crate::session::change_layout(&workspace.place, self.asks_as, session.clone(), change).ok_or(NOT_ASKED)?;
@@ -1662,20 +1644,9 @@ impl TerminalView {
         gl: &glow::Context,
     ) {
         use WorkspaceAction::*;
-        // All but these two are done to a workspace or in one: with none
-        // there is nothing to do, and nothing to say.
-        let Some(current) = self.workspaces.current_id() else {
-            match action {
-                CreateWorkspace => {
-                    if let Err(error) = self.create_workspace_in(None) {
-                        self.show_error("Workspace action failed", error);
-                    }
-                }
-                WorkspacePicker => self.open_workspace_picker(ctx),
-                _ => {}
-            }
-            return;
-        };
+        // They are done to a workspace or in one: with none there is
+        // nothing to do, and nothing to say.
+        let Some(current) = self.workspaces.current_id() else { return };
         let result = (|| -> Result<(), String> {
             match action {
                 SelectWorkspace(index) => {
@@ -2087,7 +2058,7 @@ impl TerminalView {
         let floating_active = self.floats().visible().is_some();
         let focused_window = ui.input(|i| i.viewport().focused.unwrap_or(false));
         let picker_active = self.window_picker.is_some();
-        let rects = self.current().map(|shown| shown.rectangles(content, &style)).unwrap_or_default();
+        let rects = shown.rectangles(content, &style);
         let floating_rect = self.floating_rect_for(content);
         self.say_space(content, floating_rect, scale);
         // The shown float's panes, which are what a press can reach then.
@@ -2402,13 +2373,11 @@ mod tests {
     }
 }
 
-/// Put pane `id` in `group`: after pane `after`, or last, with focus if
-/// `focus` or nothing in the group has it.
-/// Why nothing was done: what a workspace holds and how it is laid out is
-/// its session daemon's to change, and that daemon could not be asked.
 /// Why nothing was done: it is done in a workspace, and the window has
 /// none.
 pub(crate) const NO_WORKSPACE: &str = "the window has no workspace";
 
+/// Why nothing was done: what a workspace holds and how it is laid out is
+/// its session daemon's to change, and that daemon could not be asked.
 pub(crate) const NOT_ASKED: &str = "The workspace's session daemon cannot be asked just now.";
 

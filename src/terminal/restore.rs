@@ -200,24 +200,25 @@ pub(super) fn waiting_workspace(held: &crate::session::Held) -> Option<Waiting> 
 /// `Change::Make` as its note, and read from the answer, which its
 /// daemon says is this window's. The window keeps nothing of what it
 /// asked.
-/// It is to be a workspace of the window: the one at `index` that waits
-/// with nothing in it, or a new one there. Gone to when `select`.
+/// It is to be a new workspace of the window, after those it has when
+/// the daemon answers. Gone to when `select`.
 pub(super) struct Asked {
-    pub(super) index: usize,
     pub(super) select: bool,
 }
 
 impl Asked {
     /// The note that says it.
     pub(super) fn note(&self) -> String {
-        format!("{}:{}", self.index, u8::from(self.select))
+        u8::from(self.select).to_string()
     }
 
     /// What a note says was asked.
     fn of(note: &str) -> Option<Self> {
-        let mut parts = note.split(':');
-        let index = parts.next()?.parse().ok()?;
-        Some(Self { index, select: parts.next()? == "1" })
+        match note {
+            "1" => Some(Self { select: true }),
+            "0" => Some(Self { select: false }),
+            _ => None,
+        }
     }
 }
 
@@ -236,7 +237,7 @@ impl TerminalView {
             listing.sessions.iter().find(|session| session.id == held.id)?.layout.as_ref().and_then(appearance)
         });
         let space = self.space_of(looks.as_ref()).ok_or("the window has not been drawn yet")?;
-        let asked = Asked { index: self.free_index(), select: true };
+        let asked = Asked { select: true };
         // With where it is shown, so that its panes have their sizes here
         // if the daemon lets this window show it.
         let change = nterm_session::layout::Change::Show { note: Some(asked.note()), space };
@@ -356,37 +357,13 @@ impl TerminalView {
                 let mut select = None;
                 if shown(&self.workspaces).is_none() {
                     match news.note.as_deref().and_then(Asked::of) {
-                        Some(Asked { index, select: go }) => {
-                            let kept = news.session.clone();
-                            // The one this window keeps with nothing in
-                            // it, which the pane was asked for in; or a
-                            // new one, where it was to be if that is free.
-                            let waits = |w: &workspace::Workspace| w.index == index && w.session.is_none() && w.panes.is_empty();
-                            let id = match self.workspaces.iter().position(waits) {
-                                Some(at) => {
-                                    let workspace = &mut self.workspaces[at];
-                                    workspace.set_layout(news.layout.layout);
-                                    workspace.place = place.clone();
-                                    workspace.session = Some(kept);
-                                    // Its daemon goes by where this
-                                    // window said it would show it as it
-                                    // asked, whatever was said of the
-                                    // session when it was last here.
-                                    workspace.told = None;
-                                    workspace.id
-                                }
-                                None => {
-                                    let taken = self.workspaces.iter().any(|w| w.index == index);
-                                    let index = if taken { self.free_index() } else { index };
-                                    let workspace = self.workspaces.insert(index, news.layout.layout);
-                                    workspace.place = place.clone();
-                                    workspace.session = Some(kept);
-                                    workspace.id
-                                }
-                            };
-                            select = go.then_some(id);
-                            // And the one kept with nothing in it, if it was not
-                            // that one, goes: see below.
+                        Some(Asked { select: go }) => {
+                            // A new one, after those the window has now.
+                            let workspace = self.workspaces.insert(news.layout.layout, place.clone());
+                            workspace.session = Some(news.session.clone());
+                            select = go.then_some(workspace.id);
+                            // And the one kept with nothing in it goes:
+                            // see below.
                             emptied = true;
                         }
                         None => {}

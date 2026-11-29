@@ -45,7 +45,6 @@ pub(crate) struct TerminalView {
     /// The panes a daemon would not close, which the window closes: their
     /// workspace is one the daemon keeps no more.
     unclosed: std::collections::HashSet<u64>,
-
     next_pane: u64,
     messages: crate::messages::Messages,
     /// The window's own notices and errors, shown over the workspace.
@@ -219,7 +218,7 @@ impl TerminalView {
             unclosed: Default::default(),
             workspaces: {
                 let mut workspaces = workspace::Workspaces::default();
-                workspaces.insert(1, picker_bindings.default_layout).place = place;
+                workspaces.insert(picker_bindings.default_layout, place);
                 workspaces
             },
             next_pane: 1,

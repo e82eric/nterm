@@ -318,10 +318,9 @@ impl CreatePaneOptions {
     }
 }
 
-/// Numbers workspaces 1…n in their current order, closing gaps left by
+/// Numbers workspaces 1…n in the order they are in, closing gaps left by
 /// removed ones, like tmux's `renumber-windows`. IDs do not change.
 fn renumber(workspaces: &mut [Workspace]) {
-    workspaces.sort_by_key(|w| w.index);
     for (index, w) in (1..).zip(workspaces.iter_mut()) {
         w.index = index;
     }
@@ -339,7 +338,8 @@ impl Workspace {
 /// window keeps of which workspace is which is here.
 ///
 /// There is a current workspace exactly while there is a workspace. The
-/// previous one is another of the list, or none.
+/// previous one is another of the list, or none. Their indexes are 1…n
+/// in the order of the list: a new one is the last.
 #[derive(Default)]
 pub(crate) struct Workspaces {
     list: Vec<Workspace>,
@@ -405,21 +405,22 @@ impl Workspaces {
         self.check();
         true
     }
-    /// Add a workspace without panes at `index`, laid out as `layout`. It
-    /// is the current one if there was none. The caller gives it a tiled
-    /// pane before the next prune removes it.
-    pub(super) fn insert(&mut self, index: usize, layout: Layout) -> &mut Workspace {
+    /// Add a workspace without panes after the others, laid out as
+    /// `layout`, whose shells run at `place`. It is the current one if
+    /// there was none. The caller gives it a tiled pane before the next
+    /// prune removes it.
+    pub(super) fn insert(&mut self, layout: Layout, place: crate::session::Place) -> &mut Workspace {
         self.made += 1;
         let id = self.made;
-        let mut w = Workspace::new(id, index);
+        let mut w = Workspace::new(id, self.list.len() + 1);
         w.set_layout(layout);
+        w.place = place;
         self.list.push(w);
-        self.list.sort_by_key(|w| w.index);
         if self.current.is_none() {
             self.current = Some(id);
         }
         self.check();
-        self.list.iter_mut().find(|w| w.id == id).unwrap()
+        self.list.last_mut().unwrap()
     }
     /// Take workspace `id` out, and number the rest again. If it was the
     /// current one, the one before it in the list is, or else the one
@@ -449,22 +450,22 @@ impl Workspaces {
         let none_left = self.list.iter().all(Workspace::gone);
         let kept = self.current.filter(|_| none_left);
         let gone: Vec<u64> = self.list.iter().filter(|w| w.gone() && Some(w.id) != kept).map(|w| w.id).collect();
-        let removed = gone.into_iter().filter_map(|id| self.remove(id)).collect();
-        renumber(&mut self.list);
-        self.check();
-        removed
+        gone.into_iter().filter_map(|id| self.remove(id)).collect()
     }
     fn check(&self) {
         let listed = |id: u64| self.list.iter().any(|w| w.id == id);
         debug_assert_eq!(self.current.is_some(), !self.list.is_empty());
         debug_assert!(self.current.is_none_or(listed));
         debug_assert!(self.previous.is_none_or(|id| listed(id) && self.current != Some(id)));
+        debug_assert!(self.list.iter().zip(1..).all(|(w, index)| w.index == index));
     }
     /// These workspaces, as a test has them.
     #[cfg(test)]
     fn of(list: Vec<Workspace>, current: u64, previous: Option<u64>) -> Self {
         let made = list.iter().map(|w| w.id).max().unwrap_or(0);
-        Self { list, current: Some(current), previous, made }
+        let workspaces = Self { list, current: Some(current), previous, made };
+        workspaces.check();
+        workspaces
     }
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -641,21 +642,46 @@ mod tests {
         let mut second = Workspace::new(2, 2);
         second.panes = vec![20, 21];
         second.focus(20);
-        let mut workspaces = Workspaces::of(vec![first, second], 2, Some(1));
+        let mut third = Workspace::new(3, 3);
+        third.panes = vec![30];
+        // The second, come to from the third.
+        let mut workspaces = Workspaces::of(vec![first, second, third], 2, Some(3));
         workspaces[1].remove(20);
         assert!(workspaces.prune().is_empty());
-        assert_eq!(workspaces.len(), 2);
+        assert_eq!(workspaces.len(), 3);
         assert_eq!(workspaces.current_id(), Some(2));
+        // The one before it, not the one it was come to from.
         workspaces[1].remove(21);
         assert_eq!(workspaces.prune().len(), 1);
-        assert_eq!(workspaces.len(), 1);
-        assert_eq!(workspaces.current_id(), Some(1));
-        // The one before it is the current one, and so is not the previous.
-        assert_eq!(workspaces.previous_id(), None);
+        assert_eq!(workspaces.len(), 2);
+        assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(1), Some(3)));
+        // The first has none before it: the one that is first then.
         workspaces[0].remove(10);
+        assert_eq!(workspaces.prune().len(), 1);
+        assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(3), None));
+        assert_eq!((workspaces.len(), workspaces[0].index), (1, 1));
+        // The last is kept with nothing in it.
+        workspaces[0].remove(30);
         assert!(workspaces.prune().is_empty());
         assert!(workspaces.iter().all(|w| w.panes.is_empty()));
         assert_eq!(Some(workspaces[0].id), workspaces.current_id());
+    }
+    /// A new workspace is after the others, and is the current one only
+    /// when there was none.
+    #[test]
+    fn a_new_workspace_is_the_last_and_is_current_when_it_is_the_only_one() {
+        let mut workspaces = Workspaces::default();
+        let first = workspaces.insert(Layout::Tile, Default::default()).id;
+        assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(first), None));
+        let second = workspaces.insert(Layout::Deck, Default::default()).id;
+        assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(first), None));
+        let listed: Vec<_> = workspaces.iter().map(|w| (w.id, w.index, w.layout)).collect();
+        assert_eq!(listed, vec![(first, 1, Layout::Tile), (second, 2, Layout::Deck)]);
+        // One made after another went is the last then, with no gap.
+        workspaces.remove(first);
+        let third = workspaces.insert(Layout::Tile, Default::default()).id;
+        assert!(third != first && third != second);
+        assert_eq!(workspaces.iter().map(|w| (w.id, w.index)).collect::<Vec<_>>(), vec![(second, 1), (third, 2)]);
     }
     #[test]
     fn pruned_workspaces_are_returned_with_their_floats_except_the_sentinel() {
@@ -693,7 +719,7 @@ mod tests {
     fn removing_background_workspace_keeps_focus_and_indexes() {
         let mut first = Workspace::new(1, 1);
         first.panes = vec![10];
-        let second = Workspace::new(2, 7);
+        let second = Workspace::new(2, 2);
         let mut workspaces = Workspaces::of(vec![first, second], 1, Some(2));
         assert_eq!(workspaces.prune().len(), 1);
         assert_eq!(workspaces.len(), 1);
