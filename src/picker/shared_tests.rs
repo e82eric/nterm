@@ -1424,7 +1424,7 @@ fn workspace_picker_uses_workspace_bottom_and_returns_stable_targets() {
     let first = Workspace::new(41, 1);
     let second = Workspace::new(97, 2);
     let ctx = egui::Context::default();
-    let mut options = workspace_picker_options(&[first, second], 41);
+    let mut options = workspace_picker_options(&[first, second], Some(41));
     assert_eq!(options.scope, config::Scope::Workspace);
     assert!(matches!(options.position, config::Position::Bottom));
     options.params.insert("query".into(), "2".into());

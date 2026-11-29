@@ -15,7 +15,7 @@ pub(crate) enum HostRequest {
 }
 pub(crate) fn workspace_picker_options(
     workspaces: &[Workspace],
-    current: u64,
+    current: Option<u64>,
 ) -> crate::picker::config::Options {
     use crate::picker::config::*;
     Options {
@@ -34,7 +34,7 @@ pub(crate) fn workspace_picker_options(
                     // what runs, is for whoever has its panes to say. A
                     // workspace of the window has no state.
                     cells: vec![
-                        row_name("", w.id == current, &w.place),
+                        row_name("", Some(w.id) == current, &w.place),
                         String::new(),
                         w.layout.tag().to_owned(),
                         w.panes.len().to_string(),
@@ -460,7 +460,7 @@ impl TerminalView {
     /// comes to be there.
     pub(super) fn workspace_picker_rows(&self) -> (Vec<crate::actions::Entry>, String) {
         let window = self.has_panes();
-        let options = workspace_picker_options(&self.workspaces, self.current);
+        let options = workspace_picker_options(&self.workspaces, self.workspaces.current_id());
         let mut entries = match options.source {
             crate::picker::config::Source::Workspaces(entries) if window => entries,
             _ => Vec::new(),
@@ -482,7 +482,7 @@ impl TerminalView {
             let titles: Vec<String> = panes.clone().map(|pane| pane.title()).collect();
             let places: Vec<String> = panes.filter_map(|pane| pane.pwd()).collect();
             let (name, running) = super::restore::called(&titles, &places);
-            entry.cells[0] = row_name(&name, workspace.id == self.current, &workspace.place);
+            entry.cells[0] = row_name(&name, Some(workspace.id) == self.workspaces.current_id(), &workspace.place);
             entry.cells.push(running);
         }
         // A remote's page has the window's workspaces that are on it.
@@ -780,14 +780,12 @@ impl TerminalView {
         }
         self.context.request_repaint();
     }
-    pub(super) fn workspace(&self) -> &Workspace {
-        self.workspaces
-            .iter()
-            .find(|w| w.id == self.current)
-            .expect("current workspace")
+    /// The workspace the window shows, if it has one.
+    pub(super) fn current(&self) -> Option<&Workspace> {
+        self.workspaces.current()
     }
     pub(super) fn focused_id(&self) -> Option<u64> {
-        self.workspace().focused
+        self.current()?.focused
     }
     pub(super) fn tiled_ref(&self, id: u64) -> Option<&super::TerminalPane> {
         self.tiled.iter().find(|(i, _)| *i == id).map(|(_, p)| p)
@@ -798,20 +796,21 @@ impl TerminalView {
             .find(|(i, _)| *i == id)
             .map(|(_, p)| p)
     }
+    /// Go to workspace `id`: the one way the current workspace is
+    /// changed for another of the window's. The window's picker goes as
+    /// it does.
     pub(super) fn select_workspace(&mut self, id: u64) -> Result<(), String> {
         if !self.workspaces.iter().any(|w| w.id == id) {
             return Err("workspace does not exist".into());
         }
-        if self.current != id {
+        if self.workspaces.select(id) {
             self.close_window_picker();
-            self.previous = self.current;
-            self.current = id;
         }
         Ok(())
     }
-    /// The current workspace's floats.
+    /// The current workspace's floats: none, with no workspace.
     pub(super) fn floats(&self) -> &floating::Floats {
-        &self.workspace().floats
+        self.current().map_or(&floating::NO_FLOATS, |w| &w.floats)
     }
     /// The current workspace's floats and every workspace, for a command
     /// palette about to open. Labels capture float titles at this moment.
@@ -871,11 +870,11 @@ impl TerminalView {
         Some(self.tiled.remove(at).1)
     }
     /// The group the pane keys act on: the shown float's, or else the
-    /// workspace's tiled panes.
-    pub(super) fn active_group(&self) -> &workspace::Group {
+    /// workspace's tiled panes. None with no workspace.
+    pub(super) fn active_group(&self) -> Option<&workspace::Group> {
         match self.visible_float() {
-            Some(float) => &float.value,
-            None => &self.workspace().group,
+            Some(float) => Some(&float.value),
+            None => self.current().map(|w| &w.group),
         }
     }
     /// Where this window shows a workspace drawn as `appearance` says, or
@@ -1056,11 +1055,12 @@ impl TerminalView {
     }
     /// The same, of the group the keys act in.
     pub(super) fn change_group(&mut self, act: Act<u64>) -> bool {
+        let Some(current) = self.workspaces.current_id() else { return false };
         let float = self.floats().visible().filter(|float| self.floating.get(*float).is_some());
-        match self.change_group_of(self.current, float, act.clone()) {
+        match self.change_group_of(current, float, act.clone()) {
             Some(changed) => changed,
             // No float after all: the tiled panes, which there always are.
-            None => self.change_group_of(self.current, None, act).unwrap_or(false),
+            None => self.change_group_of(current, None, act).unwrap_or(false),
         }
     }
     /// Ask the daemon that keeps workspace `workspace` to do `act` to a
@@ -1165,7 +1165,7 @@ impl TerminalView {
     /// says. False when no daemon keeps the workspace, or its daemon is
     /// not reached.
     pub(super) fn ask_for_new_float(&mut self, spawn: &super::pane::SpawnOptions) -> bool {
-        let owner = self.workspace();
+        let Some(owner) = self.current() else { return false };
         let Some(session) = owner.session.as_ref().map(|session| session.clone()) else {
             return false;
         };
@@ -1341,14 +1341,14 @@ impl TerminalView {
             }
             None => None,
         };
-        let owner = self.workspace();
+        let Some(owner) = self.current() else { return };
         if let Some(session) = owner.session.as_ref() {
             crate::session::change_layout(&owner.place, self.asks_as, session.clone(), Change::ShowFloat { float });
         }
     }
     /// Give pane `id` focus in the group the keys act in.
     fn give_focus(&mut self, id: u64) {
-        if self.active_group().focused != Some(id) {
+        if self.active_group().and_then(|group| group.focused) != Some(id) {
             self.change_group(Act::Focus { pane: id });
         }
     }
@@ -1378,7 +1378,7 @@ impl TerminalView {
                 });
                 let asked: Vec<bool> = panes.iter().map(|pane| self.ask_to_close(*pane)).collect();
                 if asked.iter().all(|asked| *asked) {
-                    if let Some((_, next)) = next.filter(|(workspace, _)| *workspace == self.current) {
+                    if let Some((_, next)) = next.filter(|(workspace, _)| Some(*workspace) == self.workspaces.current_id()) {
                         self.change_floats(|floats| floats.show(next));
                     }
                     continue;
@@ -1434,9 +1434,8 @@ impl TerminalView {
     /// this window does not decide it too. Floats left in a workspace
     /// that goes here are no daemon's to close, and only go.
     pub(super) fn prune_workspaces(&mut self) {
-        let orphaned =
-            workspace::prune_empty(&mut self.workspaces, &mut self.current, &mut self.previous);
-        self.drop_floats(orphaned);
+        let removed = self.workspaces.prune();
+        self.drop_floats(removed.iter().flat_map(|w| w.floats.ids().to_vec()).collect::<Vec<_>>());
     }
     /// Moves a tiled pane's terminal into its workspace's floats and shows it.
     /// Returns the workspace and the new float ID, which there is none of
@@ -1475,23 +1474,7 @@ impl TerminalView {
             .find(|i| !self.workspaces.iter().any(|w| w.index == *i))
             .unwrap()
     }
-    /// Adds a workspace without panes. The caller gives it a tiled pane
-    /// before the next prune removes it.
-    pub(super) fn push_workspace(
-        &mut self,
-        index: usize,
-        layout: Option<Layout>,
-    ) -> &mut Workspace {
-        let id = self.next_workspace;
-        self.next_workspace += 1;
-        let mut w = Workspace::new(id, index);
-        // Until its maker says otherwise.
-        w.place = crate::session::home();
-        w.set_layout(layout.unwrap_or(self.picker_bindings.default_layout));
-        self.workspaces.push(w);
-        self.workspaces.sort_by_key(|w| w.index);
-        self.workspaces.iter_mut().find(|w| w.id == id).unwrap()
-    }
+
     pub(super) fn close_tiled(&mut self, id: u64) -> Result<(), String> {
         if !self.workspaces.iter().any(|w| w.panes.contains(&id)) {
             return Err("pane does not exist".into());
@@ -1567,9 +1550,8 @@ impl TerminalView {
             }
             Request::List => Ok(json!(self.workspaces)),
             Request::Get(id) => Ok(json!(
-                self.workspaces
-                    .iter()
-                    .find(|w| w.id == id.unwrap_or(self.current))
+                // None, with no workspace to be the current one.
+                id.or(self.workspaces.current_id()).and_then(|id| self.workspaces.iter().find(|w| w.id == id))
             )),
             Request::Select(id) => {
                 self.select_workspace(id)?;
@@ -1588,14 +1570,7 @@ impl TerminalView {
                     return Err("keep at least one workspace".into());
                 }
                 let floats = w.floats.ids().to_vec();
-                self.workspaces.retain(|w| w.id != id);
-                workspace::renumber(&mut self.workspaces);
-                if self.current == id {
-                    self.current = self.workspaces[0].id;
-                }
-                if self.previous == id {
-                    self.previous = self.current;
-                }
+                self.workspaces.remove(id);
                 // Floats close with their workspace.
                 self.close_floats(floats);
                 Ok(Value::Null)
@@ -1608,7 +1583,7 @@ impl TerminalView {
             Request::CreatePane(options) => {
                 let mut spawn = options.spawn();
                 spawn.validate()?;
-                let target = options.workspace.unwrap_or(self.current);
+                let target = options.workspace.or(self.workspaces.current_id()).ok_or(NO_WORKSPACE)?;
                 if !self.workspaces.iter().any(|w| w.id == target) {
                     return Err("workspace does not exist".into());
                 }
@@ -1630,7 +1605,7 @@ impl TerminalView {
                     .ok_or("pane does not exist")?
                     .id;
                 self.select_workspace(target)?;
-                if self.workspace().focused != Some(id) {
+                if self.focused_id() != Some(id) {
                     self.change_group_of(target, None, Act::Focus { pane: id });
                 }
                 Ok(Value::Null)
@@ -1687,6 +1662,20 @@ impl TerminalView {
         gl: &glow::Context,
     ) {
         use WorkspaceAction::*;
+        // All but these two are done to a workspace or in one: with none
+        // there is nothing to do, and nothing to say.
+        let Some(current) = self.workspaces.current_id() else {
+            match action {
+                CreateWorkspace => {
+                    if let Err(error) = self.create_workspace_in(None) {
+                        self.show_error("Workspace action failed", error);
+                    }
+                }
+                WorkspacePicker => self.open_workspace_picker(ctx),
+                _ => {}
+            }
+            return;
+        };
         let result = (|| -> Result<(), String> {
             match action {
                 SelectWorkspace(index) => {
@@ -1705,27 +1694,26 @@ impl TerminalView {
                 }
                 WorkspacePicker => self.open_workspace_picker(ctx),
                 RemoveWorkspace => {
-                    self.workspace_request(Request::Remove(self.current), gl)?;
+                    self.workspace_request(Request::Remove(current), gl)?;
                 }
-                RenameWorkspace => self.rename_workspace_prompt(self.current, ctx),
-                DetachWorkspace => self.detach_workspace(self.current)?,
-                EndWorkspace => self.end_workspace(self.current),
+                RenameWorkspace => self.rename_workspace_prompt(current, ctx),
+                DetachWorkspace => self.detach_workspace(current)?,
+                EndWorkspace => self.end_workspace(current),
                 NextWorkspace | PreviousWorkspace => {
-                    let i = self
-                        .workspaces
-                        .iter()
-                        .position(|w| w.id == self.current)
-                        .unwrap();
-                    let n = self.workspaces.len();
-                    let i = if action == NextWorkspace {
-                        (i + 1) % n
-                    } else {
-                        (i + n - 1) % n
-                    };
-                    self.select_workspace(self.workspaces[i].id)?;
+                    // The one after it, or before it, around the list.
+                    let ids: Vec<u64> = self.workspaces.iter().map(|w| w.id).collect();
+                    let next = ids.iter().position(|id| *id == current).and_then(|at| {
+                        let step = if action == NextWorkspace { 1 } else { ids.len() - 1 };
+                        ids.get((at + step) % ids.len()).copied()
+                    });
+                    if let Some(next) = next {
+                        self.select_workspace(next)?;
+                    }
                 }
                 LastWorkspace => {
-                    self.select_workspace(self.previous)?;
+                    if let Some(previous) = self.workspaces.previous_id() {
+                        self.select_workspace(previous)?;
+                    }
                 }
                 // Creates in the group that has focus: one more pane in the
                 // float while one is shown.
@@ -1733,7 +1721,7 @@ impl TerminalView {
                     if self.floats().visible().is_some() {
                         let spawn = self.beside_active(Default::default());
                         let float = self.floats().visible();
-                        self.place_pane(spawn, self.current, float, None, true)?;
+                        self.place_pane(spawn, current, float, None, true)?;
                     } else {
                         self.workspace_request(Request::CreatePane(Default::default()), gl)?;
                     }
@@ -1818,10 +1806,10 @@ impl TerminalView {
     }
     fn workspace_bar_detail(&self, font: &egui::FontId) -> egui::text::LayoutJob {
         let palette = crate::colors::palette();
-        // Of the group the pane keys act on: the shown float's, if any.
-        let w = self.active_group();
-        let pane = w.pane_number();
         let mut job = egui::text::LayoutJob::default();
+        // Of the group the pane keys act on: the shown float's, if any.
+        let Some(w) = self.active_group() else { return job };
+        let pane = w.pane_number();
         let mut append = |text: &str, color: egui::Color32| {
             job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
         };
@@ -1836,6 +1824,10 @@ impl TerminalView {
         24.0 * self.picker_bindings.status_scale()
     }
     pub(super) fn workspace_bar_width(&self, ui: &egui::Ui, available: f32) -> f32 {
+        // With no workspace there is no bar of them.
+        if self.workspaces.is_empty() {
+            return 0.0;
+        }
         let scale = self.picker_bindings.status_scale();
         let font = egui::FontId::monospace(WORKSPACE_FONT_SIZE * scale);
         let detail = ui.painter().layout_job(self.workspace_bar_detail(&font));
@@ -1890,7 +1882,7 @@ impl TerminalView {
         let current = self
             .workspaces
             .iter()
-            .position(|w| w.id == self.current)
+            .position(|w| Some(w.id) == self.workspaces.current_id())
             .unwrap_or(0);
         let start = if current >= visible {
             current + 1 - visible
@@ -1915,7 +1907,7 @@ impl TerminalView {
                 ui.id().with(("workspace-bar", w.id)),
                 egui::Sense::CLICK,
             );
-            let active = w.id == self.current;
+            let active = Some(w.id) == self.workspaces.current_id();
             let occupied = !w.panes.is_empty();
             // Active is filled with the accent, occupied gets a subtle fill,
             // and empty workspaces are only outlined.
@@ -2050,7 +2042,7 @@ impl TerminalView {
             }
             (input.action, true)
         } else {
-            let mut context = self.active_pane_ref().action_context();
+            let mut context = self.active_pane_opt().map_or_else(crate::actions::ActionContext::default, |pane| pane.action_context());
             // The window's picker takes the keys a pane's would.
             context.picker |= self.window_picker.is_some();
             ui.input_mut(|i| {
@@ -2065,8 +2057,10 @@ impl TerminalView {
             }
             a => a,
         };
-        // A global shortcut may have closed the window's last pane.
-        if self.nothing_to_show() {
+        // A global shortcut may have closed the window's last pane, or
+        // left it with no workspace to draw.
+        if self.nothing_to_show() || self.workspaces.is_empty() {
+            ctx.request_repaint();
             return;
         }
         let available = ui.max_rect();
@@ -2080,14 +2074,10 @@ impl TerminalView {
         for (_, pane) in &mut self.tiled {
             pane.workspace_bounds = Some(content);
         }
-        let mut style = self
-            .workspace()
-            .appearance
-            .as_ref()
-            .unwrap_or(&self.picker_bindings.workspace_appearance)
-            .clone();
+        let Some(shown) = self.current() else { return };
+        let mut style = shown.appearance.as_ref().unwrap_or(&self.picker_bindings.workspace_appearance).clone();
         let floating_style = style.clone();
-        if self.workspace().panes.len() == 1 {
+        if shown.panes.len() == 1 {
             style.inner_gap = 0.0;
             style.outer_gap = 0.0;
             style.corner_radius = 0.0;
@@ -2097,7 +2087,7 @@ impl TerminalView {
         let floating_active = self.floats().visible().is_some();
         let focused_window = ui.input(|i| i.viewport().focused.unwrap_or(false));
         let picker_active = self.window_picker.is_some();
-        let rects = self.workspace().rectangles(content, &style);
+        let rects = self.current().map(|shown| shown.rectangles(content, &style)).unwrap_or_default();
         let floating_rect = self.floating_rect_for(content);
         self.say_space(content, floating_rect, scale);
         // The shown float's panes, which are what a press can reach then.
@@ -2140,10 +2130,11 @@ impl TerminalView {
         let focused_rect = rects.iter().find(|(id, _)| focus == Some(*id));
         let overlay = if self.key_table_moves() {
             let sides = if floating_active {
-                self.active_group().move_sides(floating_rect, &Self::float_group_style(&floating_style))
+                self.active_group().map(|group| group.move_sides(floating_rect, &Self::float_group_style(&floating_style)))
             } else {
-                self.workspace().move_sides(content, &style)
+                self.current().map(|shown| shown.move_sides(content, &style))
             };
+            let sides = sides.unwrap_or_default();
             KeyOverlay::Move { sides }
         } else {
             KeyOverlay::None
@@ -2190,13 +2181,12 @@ impl TerminalView {
             move_keys::hints(&self.picker_bindings.key_table_keys(name))
         });
         // Layouts that hide panes show where the focused one sits among them.
-        let w = self.workspace();
-        let hides_panes = match w.layout {
+        let hidden = self.current().filter(|w| match w.layout {
             Layout::Monocle => w.panes.len() > 1,
             Layout::Deck => w.panes.len() > 2,
             _ => false,
-        };
-        if hides_panes && !floating_active {
+        });
+        if let Some(w) = hidden.filter(|_| !floating_active) {
             if let Some((_, r)) = focused_rect {
                 Self::paint_pane_dots(ui.painter(), *r, w.pane_number(), w.panes.len());
             }
@@ -2416,5 +2406,9 @@ mod tests {
 /// `focus` or nothing in the group has it.
 /// Why nothing was done: what a workspace holds and how it is laid out is
 /// its session daemon's to change, and that daemon could not be asked.
+/// Why nothing was done: it is done in a workspace, and the window has
+/// none.
+pub(crate) const NO_WORKSPACE: &str = "the window has no workspace";
+
 pub(crate) const NOT_ASKED: &str = "The workspace's session daemon cannot be asked just now.";
 

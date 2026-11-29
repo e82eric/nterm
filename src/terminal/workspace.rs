@@ -320,59 +320,152 @@ impl CreatePaneOptions {
 
 /// Numbers workspaces 1…n in their current order, closing gaps left by
 /// removed ones, like tmux's `renumber-windows`. IDs do not change.
-pub(super) fn renumber(workspaces: &mut [Workspace]) {
+fn renumber(workspaces: &mut [Workspace]) {
     workspaces.sort_by_key(|w| w.index);
     for (index, w) in (1..).zip(workspaces.iter_mut()) {
         w.index = index;
     }
 }
 
-/// Removes workspaces without tiled panes, renumbers the rest, and returns
-/// the floats they owned, which close with them. Keep the final empty
-/// workspace as a teardown sentinel until the host closes the native window;
-/// callbacks in the current frame may still inspect it.
 impl Workspace {
     /// Whether it has no tiled pane.
     pub(super) fn gone(&self) -> bool {
         self.panes.is_empty()
     }
 }
-#[must_use = "floats of removed workspaces must be closed"]
-pub(super) fn prune_empty(
-    workspaces: &mut Vec<Workspace>,
-    current: &mut u64,
-    previous: &mut u64,
-) -> Vec<u64> {
-    let sentinel = workspaces.iter().all(|w| w.gone());
-    let orphaned = workspaces
-        .iter()
-        .filter(|w| w.gone() && !(sentinel && w.id == *current))
-        .flat_map(|w| w.floats.ids().to_vec())
-        .collect();
-    if sentinel {
-        workspaces.retain(|w| w.id == *current);
-        renumber(workspaces);
-        *previous = *current;
-        return orphaned;
+
+/// A window's workspaces, in the order of their indexes; which of them it
+/// shows, the current one; and which it showed before that. All that a
+/// window keeps of which workspace is which is here.
+///
+/// There is a current workspace exactly while there is a workspace. The
+/// previous one is another of the list, or none.
+#[derive(Default)]
+pub(crate) struct Workspaces {
+    list: Vec<Workspace>,
+    current: Option<u64>,
+    previous: Option<u64>,
+    /// How many were made: the last id given.
+    made: u64,
+}
+
+impl std::ops::Deref for Workspaces {
+    type Target = [Workspace];
+    fn deref(&self) -> &[Workspace] {
+        &self.list
     }
-    let old_index = workspaces
-        .iter()
-        .find(|w| w.id == *current)
-        .map_or(1, |w| w.index);
-    workspaces.retain(|w| !w.gone());
-    if !workspaces.iter().any(|w| w.id == *current) {
-        *current = workspaces
-            .iter()
-            .find(|w| w.id == *previous)
-            .or_else(|| workspaces.iter().find(|w| w.index >= old_index))
-            .unwrap_or_else(|| workspaces.last().unwrap())
-            .id;
+}
+impl std::ops::DerefMut for Workspaces {
+    fn deref_mut(&mut self) -> &mut [Workspace] {
+        &mut self.list
     }
-    if !workspaces.iter().any(|w| w.id == *previous) {
-        *previous = *current;
+}
+impl<'a> IntoIterator for &'a Workspaces {
+    type Item = &'a Workspace;
+    type IntoIter = std::slice::Iter<'a, Workspace>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
     }
-    renumber(workspaces);
-    orphaned
+}
+impl<'a> IntoIterator for &'a mut Workspaces {
+    type Item = &'a mut Workspace;
+    type IntoIter = std::slice::IterMut<'a, Workspace>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter_mut()
+    }
+}
+/// As the list of them.
+impl Serialize for Workspaces {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.list.serialize(serializer)
+    }
+}
+
+impl Workspaces {
+    /// The workspace the window shows, if it has one.
+    pub(crate) fn current(&self) -> Option<&Workspace> {
+        let id = self.current?;
+        self.list.iter().find(|w| w.id == id)
+    }
+    pub(crate) fn current_id(&self) -> Option<u64> {
+        self.current
+    }
+    /// The one shown before the current one, while it is there still.
+    pub(super) fn previous_id(&self) -> Option<u64> {
+        self.previous
+    }
+    /// Make `id` the current one. False when it is that already, or is
+    /// not one of these.
+    pub(super) fn select(&mut self, id: u64) -> bool {
+        if self.current == Some(id) || !self.list.iter().any(|w| w.id == id) {
+            return false;
+        }
+        self.previous = self.current;
+        self.current = Some(id);
+        self.check();
+        true
+    }
+    /// Add a workspace without panes at `index`, laid out as `layout`. It
+    /// is the current one if there was none. The caller gives it a tiled
+    /// pane before the next prune removes it.
+    pub(super) fn insert(&mut self, index: usize, layout: Layout) -> &mut Workspace {
+        self.made += 1;
+        let id = self.made;
+        let mut w = Workspace::new(id, index);
+        w.set_layout(layout);
+        self.list.push(w);
+        self.list.sort_by_key(|w| w.index);
+        if self.current.is_none() {
+            self.current = Some(id);
+        }
+        self.check();
+        self.list.iter_mut().find(|w| w.id == id).unwrap()
+    }
+    /// Take workspace `id` out, and number the rest again. If it was the
+    /// current one, the one before it in the list is, or else the one
+    /// that is first then.
+    pub(super) fn remove(&mut self, id: u64) -> Option<Workspace> {
+        let at = self.list.iter().position(|w| w.id == id)?;
+        let removed = self.list.remove(at);
+        renumber(&mut self.list);
+        if self.previous == Some(id) {
+            self.previous = None;
+        }
+        if self.current == Some(id) {
+            self.current = self.list.get(at.saturating_sub(1)).map(|w| w.id);
+            if self.previous == self.current {
+                self.previous = None;
+            }
+        }
+        self.check();
+        Some(removed)
+    }
+    /// Take out the workspaces without tiled panes, in their order, and
+    /// number the rest again. The removed ones are returned: their floats
+    /// are the caller's to take out of the window. When none has a tiled
+    /// pane the current one is kept, for the window to stand on.
+    #[must_use = "the floats of removed workspaces are still in the window"]
+    pub(super) fn prune(&mut self) -> Vec<Workspace> {
+        let none_left = self.list.iter().all(Workspace::gone);
+        let kept = self.current.filter(|_| none_left);
+        let gone: Vec<u64> = self.list.iter().filter(|w| w.gone() && Some(w.id) != kept).map(|w| w.id).collect();
+        let removed = gone.into_iter().filter_map(|id| self.remove(id)).collect();
+        renumber(&mut self.list);
+        self.check();
+        removed
+    }
+    fn check(&self) {
+        let listed = |id: u64| self.list.iter().any(|w| w.id == id);
+        debug_assert_eq!(self.current.is_some(), !self.list.is_empty());
+        debug_assert!(self.current.is_none_or(listed));
+        debug_assert!(self.previous.is_none_or(|id| listed(id) && self.current != Some(id)));
+    }
+    /// These workspaces, as a test has them.
+    #[cfg(test)]
+    fn of(list: Vec<Workspace>, current: u64, previous: Option<u64>) -> Self {
+        let made = list.iter().map(|w| w.id).max().unwrap_or(0);
+        Self { list, current: Some(current), previous, made }
+    }
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -541,77 +634,95 @@ mod tests {
         assert_eq!(w.focused, Some(2));
     }
     #[test]
-    fn closing_last_pane_removes_workspace_and_restores_last_used() {
+    fn closing_last_pane_removes_workspace_and_goes_to_the_one_before() {
         let mut first = Workspace::new(1, 1);
         first.panes = vec![10];
         first.focus(10);
         let mut second = Workspace::new(2, 2);
         second.panes = vec![20, 21];
         second.focus(20);
-        let mut workspaces = vec![first, second];
-        let mut current = 2;
-        let mut previous = 1;
+        let mut workspaces = Workspaces::of(vec![first, second], 2, Some(1));
         workspaces[1].remove(20);
-        assert!(prune_empty(&mut workspaces, &mut current, &mut previous).is_empty());
+        assert!(workspaces.prune().is_empty());
         assert_eq!(workspaces.len(), 2);
-        assert_eq!(current, 2);
+        assert_eq!(workspaces.current_id(), Some(2));
         workspaces[1].remove(21);
-        assert!(prune_empty(&mut workspaces, &mut current, &mut previous).is_empty());
+        assert_eq!(workspaces.prune().len(), 1);
         assert_eq!(workspaces.len(), 1);
-        assert_eq!(current, 1);
-        assert_eq!(previous, 1);
+        assert_eq!(workspaces.current_id(), Some(1));
+        // The one before it is the current one, and so is not the previous.
+        assert_eq!(workspaces.previous_id(), None);
         workspaces[0].remove(10);
-        assert!(prune_empty(&mut workspaces, &mut current, &mut previous).is_empty());
+        assert!(workspaces.prune().is_empty());
         assert!(workspaces.iter().all(|w| w.panes.is_empty()));
-        assert_eq!(workspaces[0].id, current);
+        assert_eq!(Some(workspaces[0].id), workspaces.current_id());
     }
     #[test]
-    fn pruned_workspaces_return_their_floats_except_the_sentinel() {
+    fn pruned_workspaces_are_returned_with_their_floats_except_the_sentinel() {
         let mut first = Workspace::new(1, 1);
         first.panes = vec![10];
         first.floats.add(100);
         let mut second = Workspace::new(2, 2);
         second.floats.add(200);
         second.floats.add(201);
-        let mut workspaces = vec![first, second];
-        let (mut current, mut previous) = (1, 2);
-        assert_eq!(
-            prune_empty(&mut workspaces, &mut current, &mut previous),
-            vec![200, 201]
-        );
+        let mut workspaces = Workspaces::of(vec![first, second], 1, Some(2));
+        let floats: Vec<u64> = workspaces.prune().iter().flat_map(|w| w.floats.ids().to_vec()).collect();
+        assert_eq!(floats, vec![200, 201]);
         workspaces[0].remove(10);
         // The window is closing; its last workspace keeps its floats for teardown.
-        assert!(prune_empty(&mut workspaces, &mut current, &mut previous).is_empty());
+        assert!(workspaces.prune().is_empty());
         assert_eq!(workspaces[0].floats.ids(), &[100]);
     }
     #[test]
     fn removing_a_workspace_renumbers_the_rest_and_keeps_ids() {
-        let mut workspaces: Vec<_> = (1..=3)
+        let list: Vec<_> = (1..=3)
             .map(|i| {
                 let mut w = Workspace::new(i * 10, i as usize);
                 w.panes = vec![i];
                 w
             })
             .collect();
-        let (mut current, mut previous) = (30, 20);
+        let mut workspaces = Workspaces::of(list, 30, Some(20));
         workspaces[0].remove(1);
-        assert!(prune_empty(&mut workspaces, &mut current, &mut previous).is_empty());
+        assert_eq!(workspaces.prune().len(), 1);
         let numbered: Vec<_> = workspaces.iter().map(|w| (w.id, w.index)).collect();
         assert_eq!(numbered, vec![(20, 1), (30, 2)]);
-        assert_eq!((current, previous), (30, 20));
+        assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(30), Some(20)));
     }
     #[test]
     fn removing_background_workspace_keeps_focus_and_indexes() {
         let mut first = Workspace::new(1, 1);
         first.panes = vec![10];
         let second = Workspace::new(2, 7);
-        let mut workspaces = vec![first, second];
-        let mut current = 1;
-        let mut previous = 2;
-        assert!(prune_empty(&mut workspaces, &mut current, &mut previous).is_empty());
+        let mut workspaces = Workspaces::of(vec![first, second], 1, Some(2));
+        assert_eq!(workspaces.prune().len(), 1);
         assert_eq!(workspaces.len(), 1);
         assert_eq!(workspaces[0].index, 1);
-        assert_eq!((current, previous), (1, 1));
+        assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(1), None));
+    }
+    /// A removed current workspace is followed by the one before it in
+    /// the list, or else by the one that is first then.
+    #[test]
+    fn a_removed_current_workspace_is_followed_by_the_one_before_it_or_the_first() {
+        let list = |ids: &[u64]| ids.iter().zip(1..).map(|(id, index)| Workspace::new(*id, index)).collect::<Vec<_>>();
+        let state = |w: &Workspaces| (w.current_id(), w.previous_id(), w.iter().map(|w| (w.id, w.index)).collect::<Vec<_>>());
+        let mut workspaces = Workspaces::of(list(&[10, 20, 30]), 20, Some(30));
+        assert_eq!(workspaces.remove(20).map(|w| w.id), Some(20));
+        assert_eq!(state(&workspaces), (Some(10), Some(30), vec![(10, 1), (30, 2)]));
+        // The first has none before it: the one that is first then, which
+        // was the previous one and so is that no more.
+        workspaces.remove(10);
+        assert_eq!(state(&workspaces), (Some(30), None, vec![(30, 1)]));
+        // One that is not the current one leaves it, and is not the
+        // previous one any more.
+        let mut workspaces = Workspaces::of(list(&[10, 20]), 20, Some(10));
+        workspaces.remove(10);
+        assert_eq!(state(&workspaces), (Some(20), None, vec![(20, 1)]));
+        assert!(workspaces.remove(99).is_none());
+        // Going to one makes the one left the previous one.
+        let mut workspaces = Workspaces::of(list(&[10, 20]), 20, None);
+        assert!(workspaces.select(10) && !workspaces.select(10) && !workspaces.select(99));
+        assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(10), Some(20)));
     }
     #[test]
     fn layouts_keep_rectangles_inside_tiny_and_large_windows() {

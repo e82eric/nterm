@@ -72,6 +72,8 @@ pub(crate) struct Floats {
     #[serde(skip)]
     recent: Vec<u64>,
 }
+/// No floats: what a window with no workspace has.
+pub(crate) static NO_FLOATS: Floats = Floats { ids: Vec::new(), visible: None, recent: Vec::new() };
 impl Floats {
     pub fn ids(&self) -> &[u64] {
         &self.ids

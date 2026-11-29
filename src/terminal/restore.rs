@@ -378,7 +378,7 @@ impl TerminalView {
                                 None => {
                                     let taken = self.workspaces.iter().any(|w| w.index == index);
                                     let index = if taken { self.free_index() } else { index };
-                                    let workspace = self.push_workspace(index, Some(news.layout.layout));
+                                    let workspace = self.workspaces.insert(index, news.layout.layout);
                                     workspace.place = place.clone();
                                     workspace.session = Some(kept);
                                     workspace.id
@@ -616,16 +616,7 @@ impl TerminalView {
             // The window keeps it to stand on, with nothing in it.
             return Ok(());
         }
-        self.workspaces.remove(at);
-        workspace::renumber(&mut self.workspaces);
-        let exists = |id: u64| self.workspaces.iter().any(|w| w.id == id);
-        if self.current == id {
-            self.current =
-                if exists(self.previous) { self.previous } else { self.workspaces[0].id };
-        }
-        if !exists(self.previous) {
-            self.previous = self.current;
-        }
+        self.workspaces.remove(id);
         self.context.request_repaint();
         Ok(())
     }

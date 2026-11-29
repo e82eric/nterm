@@ -23,7 +23,7 @@ pub(crate) struct TerminalView {
     /// each belongs to is in `Workspace::panes`.
     tiled: Vec<(u64, TerminalPane)>,
     closed_panes: Vec<TerminalPane>,
-    workspaces: Vec<workspace::Workspace>,
+    workspaces: workspace::Workspaces,
     /// What this window is to a daemon it asks to make a workspace: sent
     /// with what it asks, and sent back with the answer. See `restore::Asked`.
     asks_as: u64,
@@ -45,9 +45,7 @@ pub(crate) struct TerminalView {
     /// The panes a daemon would not close, which the window closes: their
     /// workspace is one the daemon keeps no more.
     unclosed: std::collections::HashSet<u64>,
-    current: u64,
-    previous: u64,
-    next_workspace: u64,
+
     next_pane: u64,
     messages: crate::messages::Messages,
     /// The window's own notices and errors, shown over the workspace.
@@ -123,11 +121,7 @@ impl TerminalView {
         self.context.request_repaint();
         Ok(())
     }
-    /// The visible float, else the focused tiled pane. Only called while the
-    /// window has a tiled pane.
-    fn active_pane_ref(&self) -> &TerminalPane {
-        self.active_pane_opt().expect("an open window has a tiled pane")
-    }
+
     /// The visible float, else the focused tiled pane, if the window has
     /// a terminal at all.
     fn active_pane_opt(&self) -> Option<&TerminalPane> {
@@ -223,15 +217,11 @@ impl TerminalView {
             cells_differ: None,
             closing: Default::default(),
             unclosed: Default::default(),
-            workspaces: vec![{
-                let mut w = workspace::Workspace::new(1, 1);
-                w.layout = picker_bindings.default_layout;
-                w.place = place;
-                w
-            }],
-            current: 1,
-            previous: 1,
-            next_workspace: 2,
+            workspaces: {
+                let mut workspaces = workspace::Workspaces::default();
+                workspaces.insert(1, picker_bindings.default_layout).place = place;
+                workspaces
+            },
             next_pane: 1,
             command_label,
             reload_source,
@@ -276,7 +266,7 @@ impl TerminalView {
     /// Where the current workspace's shells run, which is where a new pane
     /// of it is made.
     pub(super) fn current_place(&self) -> crate::session::Place {
-        self.place_of(self.current)
+        self.workspaces.current().map_or_else(crate::session::home, |w| w.place.clone())
     }
 
     /// Where a workspace's shells run.
@@ -423,10 +413,13 @@ impl TerminalView {
         let describe = |view: &Self, workspace: u64, id: Option<u64>| {
             let floats = &view.workspaces.iter().find(|w| w.id == workspace)?.floats;
             view.floating
-                .description(id?, workspace, floats, workspace == view.current)
+                .description(id?, workspace, floats, Some(workspace) == view.workspaces.current_id())
         };
         let result = match request {
             Request::Create(options) => {
+                if self.workspaces.current().is_none() {
+                    return Err(workspace_ui::NO_WORKSPACE.into());
+                }
                 self.floating.validate_create(&options)?;
                 // By the daemon that keeps the workspace: the float is
                 // here when it says so, and until then is not to describe.
@@ -437,6 +430,9 @@ impl TerminalView {
                 serde_json::Value::Null
             }
             Request::Toggle => {
+                if self.workspaces.current().is_none() {
+                    return Err(workspace_ui::NO_WORKSPACE.into());
+                }
                 if self.floats().visible().is_some() {
                     self.change_floats(|floats| floats.hide());
                 } else if let Some(id) = self.floats().last() {
@@ -449,10 +445,13 @@ impl TerminalView {
             Request::Restore(target) => {
                 let id = target_id(self, Some(target))?.unwrap();
                 self.change_floats(|floats| floats.show(id));
-                serde_json::to_value(describe(self, self.current, Some(id))).unwrap()
+                let current = self.workspaces.current_id();
+                serde_json::to_value(current.and_then(|current| describe(self, current, Some(id)))).unwrap()
             }
             Request::Get { target, workspace } => {
-                let workspace = workspace.unwrap_or(self.current);
+                let Some(workspace) = workspace.or(self.workspaces.current_id()) else {
+                    return Ok(serde_json::Value::Null);
+                };
                 let floats = &self
                     .workspaces
                     .iter()
@@ -466,7 +465,9 @@ impl TerminalView {
                 serde_json::to_value(describe(self, workspace, id)).unwrap()
             }
             Request::List { workspace } => {
-                let workspace = workspace.unwrap_or(self.current);
+                let Some(workspace) = workspace.or(self.workspaces.current_id()) else {
+                    return Ok(serde_json::json!([]));
+                };
                 let w = self
                     .workspaces
                     .iter()
@@ -475,7 +476,7 @@ impl TerminalView {
                 serde_json::to_value(self.floating.descriptions(
                     workspace,
                     &w.floats,
-                    workspace == self.current,
+                    Some(workspace) == self.workspaces.current_id(),
                 ))
                 .unwrap()
             }
@@ -493,7 +494,7 @@ impl TerminalView {
             Request::Tile(target) => {
                 let id = target_id(self, target)?.ok_or("floating pane does not exist")?;
                 let pane = self.tile_float(id)?;
-                serde_json::json!({"id": pane, "workspace": self.current})
+                serde_json::json!({"id": pane, "workspace": self.workspaces.current_id()})
             }
         };
         self.context.request_repaint();
@@ -593,6 +594,10 @@ impl TerminalView {
             AppAction::NewWindow => {
                 self.new_windows += 1;
             }
+            // The floats are a workspace's: with none there is nothing
+            // to do, and nothing to say.
+            AppAction::RestoreFloatingPane(_) | AppAction::CreateFloatingPane | AppAction::ToggleFloatingPane
+                if self.workspaces.current().is_none() => {}
             AppAction::RestoreFloatingPane(id) => {
                 if self.floats().contains(id) {
                     self.change_floats(|floats| floats.show(id));
@@ -989,7 +994,7 @@ impl TerminalView {
         // The floating panes chip has a fixed width, even at 0 or while a float
         // is shown, so the controls to its left keep their place. A visible
         // float fills it; its number is in the tooltip.
-        {
+        if self.workspaces.current().is_some() {
             let count = self.floats().ids().len();
             let visible = self
                 .visible_float()
