@@ -1472,6 +1472,35 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
     shown(&mut other, "a workspace whose window has closed", false);
     let taken = ask(&mut ui, 0, show());
     assert!(matches!(taken, Control::LayoutChanged { window: 0, .. }), "{taken:?}");
+    // And one a window made, as one it took: with its window gone it
+    // waits, and is not the UI's other windows' for that.
+    let make = Change::Make {
+        command: SHELL.into(),
+        args: Vec::new(),
+        note: None,
+        cwd: None,
+        beside: None,
+        mode: Default::default(),
+        name: None,
+        appearance: None,
+        space: space(size(80, 24)),
+    };
+    let made = |told: &[SessionInfo], shown: bool| told.iter().any(|told| told.id == "made" && told.shown == shown);
+    ui.send(Control::LayoutChange { request: 904, session: "made".into(), change: make, window: 9 });
+    other.sessions("a workspace a window made", |told| made(told, true));
+    ui.send(Control::WindowClosed { window: 9 });
+    other.sessions("a workspace whose maker has closed", |told| made(told, false));
+
+    // A session is ended whole only while nothing shows it, whoever
+    // asks: the daemon knows, and a UI may have heard otherwise.
+    for asker in [&mut ui, &mut other] {
+        asker.send(Control::EndSession { session: "w".into() });
+        asker.panes();
+    }
+    assert!(ui.panes().iter().any(|pane| pane.pane == a && pane.exited.is_none()));
+    other.send(Control::EndSession { session: "made".into() });
+    other.sessions("a session that waited, ended", |told| !told.iter().any(|told| told.id == "made"));
+    assert!(ui.panes().iter().any(|pane| pane.pane == a && pane.exited.is_none()));
     ui.shutdown();
 }
 

@@ -556,6 +556,15 @@ pub(crate) fn layout_changes(place: &Place, window: u64) -> Vec<LayoutNews> {
     taken
 }
 
+/// Ask a place's daemon to end a session that waits there, with every
+/// shell of it. It does if nothing shows the session, which is its to
+/// say: see `Control::EndSession`.
+pub(crate) fn end_session(place: &Place, session: String) {
+    if let Some(daemon) = daemon(place) {
+        daemon.control(Control::EndSession { session });
+    }
+}
+
 /// End the shell of a daemon pane nothing here shows.
 pub(crate) fn close_pane(place: &Place, pane: PaneId) {
     if let Some(daemon) = daemon(place) {
@@ -2483,7 +2492,18 @@ impl Link {
             Phase::Attaching { pane, .. } => (pane, !self.adopted),
             _ => return,
         };
-        self.daemon.panes.lock().unwrap().remove(&pane);
+        // The pane is this link's to let go while this link is the one
+        // its daemon's news of the pane comes to. Another has it when a
+        // window took the pane's session as this one's window gave it
+        // back: the daemon is told nothing then, which would take the
+        // pane from that one.
+        {
+            let mut panes = self.daemon.panes.lock().unwrap();
+            if !panes.get(&pane).is_some_and(|link| std::ptr::eq(Arc::as_ptr(link), self)) {
+                return;
+            }
+            panes.remove(&pane);
+        }
         // The daemon ends its side of these when the pane is let go.
         let programs: Vec<u32> = {
             let programs = self.daemon.programs.lock().unwrap();
@@ -2892,14 +2912,21 @@ mod tests {
             let refused = until("the refusal", || Some(refusals(here, other)).filter(|refused| !refused.is_empty()));
             assert_eq!(refused.len(), 1);
             assert!(refusals(here, maker).is_empty());
-            // One that is left is another's to show, and waits again when
-            // that window closes: its daemon is told, and nothing it has
-            // said for the window is kept.
+            // One that is left is another's to show. What its daemon said
+            // of it for the window that showed it before is that
+            // window's still, and none of it the one's that shows it now.
             let show = || Change::Show { note: Some("0:1".into()), space };
+            change_layout(here, maker, "made".into(), Change::SetName { name: Some("before".into()) });
             change_layout(here, maker, "made".into(), Change::Leave);
             shown(false);
             change_layout(here, other, "made".into(), show());
             shown(true);
+            let theirs = until("the grant", || Some(layout_changes(here, other)).filter(|news| !news.is_empty()));
+            assert!(theirs.len() == 1 && theirs[0].taken);
+            let before = layout_changes(here, maker);
+            assert!(before.len() == 1 && !before[0].taken && before[0].layout.name.as_deref() == Some("before"));
+            // It waits again when that window closes: its daemon is told,
+            // and nothing it has said for the window is kept.
             window_closed(other);
             shown(false);
             assert!(layout_changes(here, other).is_empty());

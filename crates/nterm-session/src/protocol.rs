@@ -225,8 +225,15 @@ pub enum Control {
     /// Ask for the whole terminal, history included.
     Snapshot { request: u32, pane: PaneId },
     /// End the shell if it is running and forget the pane. Not done for a
-    /// pane of a session another UI shows.
+    /// pane of a session another UI shows. It says nothing of which of a
+    /// UI's windows asks: a window ends a pane of a session it shows with
+    /// `Change::Close`, and a session that waits with `EndSession`.
     Close { pane: PaneId },
+    /// End every shell of session `session`, and so the session, if
+    /// nothing shows it. It is the daemon that knows whether anything
+    /// does: one a window has taken since the asker last heard is left as
+    /// it is.
+    EndSession { session: String },
     List { request: u32 },
     /// Ask the daemon to change the layout of session `session`: one
     /// workspace of a UI, which the daemon keeps so that it can be shown
@@ -776,6 +783,7 @@ mod tests {
         let change = crate::layout::Change::AddFloat { command: None, args: Vec::new(), cwd: None, beside: Some(1) };
         round_trip(Control::LayoutChange { request: 3, session: "a".into(), change: change.clone(), window: 2 }.into());
         round_trip(Control::WindowClosed { window: 2 }.into());
+        round_trip(Control::EndSession { session: "a".into() }.into());
         let changed = Control::LayoutChanged {
             session: "a".into(),
             window: 2,

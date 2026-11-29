@@ -454,7 +454,7 @@ impl Session {
                 (Change::Leave, _) => {
                     let answer = (saved.changes, saved.layout.clone(), None);
                     drop(sessions);
-                    self.give_up(|shown, _| shown == name);
+                    self.give_up(|shown, shows| shown == name && shows == who);
                     return Ok(answer);
                 }
                 _ => {}
@@ -676,6 +676,23 @@ impl Session {
         self.tell_layout(shows, &name, told);
         self.sessions_changed();
         true
+    }
+
+    /// End every shell of session `name`, which client `client` asks for,
+    /// if nothing shows the session: see `Control::EndSession`.
+    fn end(&self, client: u64, name: &str) {
+        let panes = match self.sessions.lock().unwrap().get(name) {
+            Some(saved) if saved.shown.is_none() => saved.panes.clone(),
+            Some(_) => {
+                log(format_args!("workspace {name}: client {client} asks to end it, and a window shows it"));
+                return;
+            }
+            None => return,
+        };
+        log(format_args!("workspace {name}: client {client} asks to end it"));
+        for pane in panes {
+            self.close(client, pane);
+        }
     }
 
     /// End the shell of pane `pane_id` for client `client`: not one of a
@@ -1372,6 +1389,7 @@ fn converse(
                 let _ = outbox.send(Frame::Snapshot { request, bytes }.encode());
             }
             Control::Close { pane } => session.close(id, pane),
+            Control::EndSession { session: name } => session.end(id, &name),
             Control::List { request } => {
                 let mut panes: Vec<_> =
                     session.panes.lock().unwrap().values().cloned().collect();

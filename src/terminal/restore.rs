@@ -361,6 +361,11 @@ impl TerminalView {
                                     workspace.set_layout(news.layout.layout);
                                     workspace.place = place.clone();
                                     workspace.session = Some(kept);
+                                    // Its daemon goes by where this
+                                    // window said it would show it as it
+                                    // asked, whatever was said of the
+                                    // session when it was last here.
+                                    workspace.told = None;
                                     workspace.id
                                 }
                                 None => {
@@ -623,21 +628,13 @@ impl TerminalView {
         }
     }
 
-    /// End every shell of a session nothing shows. The daemon forgets a
+    /// End every shell of a session nothing shows. Whether anything does
+    /// is its daemon's to say, which is asked: one a window has taken
+    /// since this one heard of it is left alone. The daemon forgets a
     /// session once none of its shells runs, and says so, which takes its
     /// row out of the picker.
     pub(super) fn end_session(&self, held: &crate::session::Held) {
-        let Some(listing) = crate::session::sessions(&held.place) else { return };
-        let Some(session) = listing.sessions.iter().find(|session| session.id == held.id) else {
-            return;
-        };
-        // One that is shown is ended by the window that shows it.
-        if session.shown {
-            return;
-        }
-        for pane in &session.panes {
-            crate::session::close_pane(&held.place, pane.pane);
-        }
+        crate::session::end_session(&held.place, held.id.clone());
     }
 
     /// A window whose last terminal has just gone stays: it is then as a
