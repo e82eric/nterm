@@ -395,6 +395,27 @@ pub(crate) fn added(place: &Place, info: PaneInfo) -> Option<Adopt> {
     Some(Adopt { info, daemon: daemon(place)?.number })
 }
 
+/// What a pane needs to take shell `pane` of a session the daemon of
+/// `place` has just let this window show, when the list of its sessions
+/// does not have the shell: the list comes apart from the grant, and may
+/// be behind it. Its title and folder are not known until its shell says
+/// them again. None when that daemon has gone.
+pub(crate) fn granted(place: &Place, pane: PaneId) -> Option<Adopt> {
+    let size = nterm_session::protocol::Size { cols: 0, rows: 0, cell_width: 0, cell_height: 0 };
+    let info = PaneInfo {
+        pane,
+        pid: 0,
+        creation_time: 0,
+        command: String::new(),
+        size,
+        exited: None,
+        attached: false,
+        title: None,
+        pwd: None,
+    };
+    Some(Adopt { info, daemon: daemon(place)?.number })
+}
+
 impl Listing {
     #[cfg(test)]
     pub(crate) fn of(sessions: Vec<SessionInfo>) -> Self {

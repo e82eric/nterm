@@ -1838,11 +1838,9 @@ impl TerminalPane {
                 Event::Shown(shown) => {
                     let refused = if !bindings.pipe_policy.enabled {
                         Some("picker pipe is disabled in Lua configuration")
-                    } else if !interactive
-                        || !self.pages.is_empty()
-                        || self.search.active
-                        || self.quick_select.is_some()
-                    {
+                    } else if !interactive {
+                        Some("the pane is not the one in use: a picker is shown over the pane that is")
+                    } else if !self.pages.is_empty() || self.search.active || self.quick_select.is_some() {
                         Some("another overlay is active")
                     } else {
                         None

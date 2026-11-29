@@ -1340,9 +1340,6 @@ fn converse(
                     state.size.cols, state.size.rows, state.size.cell_width, state.size.cell_height
                 ));
                 state.fed = state.send_screen(pane_id, outbox, true).then(|| (id, outbox.clone()));
-                if let Some(code) = state.exited {
-                    send(Control::Exited { pane: pane_id, code });
-                }
                 drop(state);
                 session.sessions_changed();
             }

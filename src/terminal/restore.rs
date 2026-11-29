@@ -254,45 +254,31 @@ impl TerminalView {
         place: &crate::session::Place,
         layout: &Saved,
         gl: &glow::Context,
-    ) -> (Vec<u64>, bool) {
-        let Some(listing) = crate::session::sessions(place) else { return (Vec::new(), false) };
+    ) -> (Vec<u64>, Option<String>) {
+        // What the daemon last listed of each shell, for its title and
+        // folder. The grant says which shells there are: one the list
+        // does not have, being behind, is taken all the same, and one
+        // that has ended since goes with the news of that.
+        let listing = crate::session::sessions(place);
         let mut made = Vec::new();
-        // Whether every pane of the layout has one here.
-        let mut whole = true;
+        // Why a pane of the layout has none here, if one has not.
+        let mut failed = None;
         for number in layout.members() {
             let here = self.tiled.iter().any(|(_, pane)| pane.session_pane() == Some(number) && pane.place() == *place);
             if here {
                 continue;
             }
-            match self.adopt(number, &listing, gl) {
-                Some(pane) => made.push(self.add_terminal(pane)),
-                None => whole = false,
+            let listed = listing.as_ref().and_then(|listing| listing.adopt(number));
+            let pane = match listed.or_else(|| crate::session::granted(place, number)) {
+                Some(adopt) => self.create_pane(gl, &crate::session::Start::Adopt(Box::new(adopt)), place),
+                None => Err("the session daemon cannot be reached".to_string()),
+            };
+            match pane {
+                Ok(pane) => made.push(self.add_terminal(pane)),
+                Err(error) => failed = Some(error),
             }
         }
-        (made, whole)
-    }
-
-    /// A pane on a shell the daemon is running. `None`, with the error
-    /// shown, when the terminal could not be made.
-    fn adopt(
-        &mut self,
-        number: u32,
-        listing: &crate::session::Listing,
-        gl: &glow::Context,
-    ) -> Option<super::TerminalPane> {
-        let Some(adopt) = listing.adopt(number) else {
-            self.window_error(format!("Shell {number} is no longer waiting."));
-            return None;
-        };
-        let take = crate::session::Start::Adopt(Box::new(adopt));
-        let pane = self.create_pane(gl, &take, &listing.place);
-        match pane {
-            Ok(pane) => Some(pane),
-            Err(error) => {
-                self.window_error(format!("A running shell could not be shown: {error}"));
-                None
-            }
-        }
+        (made, failed)
     }
 
     /// Take up what the daemons have changed in the layouts of the
@@ -397,15 +383,15 @@ impl TerminalView {
                     self.closing.remove(&request);
                 }
                 // A session taken has its shells running: a pane for each.
-                let (adopted, whole) =
-                    if news.taken { self.adopt_all(&place, &news.layout, gl) } else { (Vec::new(), true) };
+                let (adopted, failed) =
+                    if news.taken { self.adopt_all(&place, &news.layout, gl) } else { (Vec::new(), None) };
                 self.follow(at, &news.layout, news.added, gl);
                 // One not all of whose shells could be shown is left to
                 // wait, whole: its daemon lays out every pane of it, so
                 // one shown without a pane would have its other panes
                 // the wrong size, and a shell running that nothing here
                 // shows or can close.
-                if news.taken && (!whole || self.workspaces[at].panes.is_empty()) {
+                if news.taken && (failed.is_some() || self.workspaces[at].panes.is_empty()) {
                     // Its floats go with their panes: none is left for the
                     // workspace to be made of. And the panes made for it
                     // that the layout put nowhere.
@@ -415,7 +401,8 @@ impl TerminalView {
                             self.closed_panes.push(pane);
                         }
                     }
-                    self.show_error("Session could not be shown", "Not all of the session's shells could be shown. It is left as it was.".into());
+                    let why = failed.unwrap_or_else(|| "it has no pane".into());
+                    self.show_error("Session could not be shown", format!("A terminal for one of its shells could not be made: {why}. It is left as it was."));
                 }
                 emptied |= self.workspaces[at].panes.is_empty();
                 if let Some(id) = select.filter(|_| !self.workspaces[at].panes.is_empty()) {
