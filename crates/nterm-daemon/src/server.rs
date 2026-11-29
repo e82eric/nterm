@@ -62,8 +62,10 @@ struct Session {
     /// in the order the changes were made. Without it a window that took
     /// a workspace as one of its shells ended heard that the pane had
     /// gone before it heard the workspace was its, and then of the
-    /// workspace as it was before, pane and all. Taken before `sessions`,
-    /// never with it held.
+    /// workspace as it was before, pane and all. It is the changes to a
+    /// workspace's layout and who shows it that are in order: where it
+    /// is shown (`Control::Space`) and a client going are not under it.
+    /// Taken before `sessions`, never with it held.
     news: Mutex<()>,
 
     /// Sent to when the sessions, or anything a UI is told of them, may have
@@ -245,13 +247,17 @@ impl Session {
     }
 
     /// Every session with the shells of it that are running. A session
-    /// with no running shell is forgotten here: nothing could show it
-    /// again. Every shell is in one: it was started as a pane of it.
+    /// with no running shell is not told of. It is not forgotten here: a
+    /// session goes when its last pane leaves it (see `left`) or it is
+    /// ended, which its window hears of in order with the rest (see
+    /// `news`). Forgotten here, one taken as its last shell ended was
+    /// granted with the pane and never said to have lost it. Every shell
+    /// is in one: it was started as a pane of it.
     fn sessions(&self) -> Vec<SessionInfo> {
         // The sessions are held before the panes are looked at: a workspace
         // made meanwhile, whose pane was not yet there to see, would be
         // taken for one with no shell and forgotten.
-        let mut sessions = self.sessions.lock().unwrap();
+        let sessions = self.sessions.lock().unwrap();
         let mut panes: Vec<Arc<Pane>> = self.panes.lock().unwrap().values().cloned().collect();
         panes.sort_by_key(|pane| pane.id);
         let running: BTreeMap<PaneId, PaneInfo> = panes
@@ -260,15 +266,13 @@ impl Session {
             .filter(|(_, info)| info.exited.is_none())
             .collect();
         let mut listed = Vec::new();
-        sessions.retain(|id, saved| {
+        for (id, saved) in sessions.iter() {
             let panes: Vec<PaneInfo> =
                 saved.panes.iter().filter_map(|pane| running.get(pane).cloned()).collect();
-            let runs = !panes.is_empty();
-            if runs {
+            if !panes.is_empty() {
                 listed.push(SessionInfo { id: id.clone(), panes, layout: Some(saved.layout.clone()), shown: saved.shown.is_some() });
             }
-            runs
-        });
+        }
         listed
     }
 

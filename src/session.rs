@@ -1241,7 +1241,7 @@ fn said(daemon: &Arc<Daemon>, channel: u32, bytes: &[u8]) {
             drop(programs);
             let asked: Option<serde_json::Value> = serde_json::from_slice(bytes).ok();
             let id = asked.as_ref().and_then(|asked| asked.get("request_id")?.as_str()).unwrap_or_default();
-            let message = "a picker asked for from another machine is not run by the window, which would read this machine's files: ask that machine's daemon, with npick --daemon NAME";
+            let message = "the window showing this shell is on another machine, and a picker it ran would read that machine's files, not this one's. Ask this machine's daemon instead: `npick --daemon NAME`, or `cmd | npick --daemon --stdin items` for rows piped in. `--pane` has no such form";
             let reply = serde_json::json!({"type":"result","request_id":id,"status":"error","code":"remote","message":message});
             if let Ok(bytes) = serde_json::to_vec(&reply) {
                 daemon.send(Frame::Shell { channel, bytes });
