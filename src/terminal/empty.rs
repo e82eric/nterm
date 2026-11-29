@@ -87,9 +87,8 @@ impl TerminalView {
         // Where a workspace would be shown, which a daemon asked to make
         // one is told; and what the daemons have made is taken up. A
         // window that has a terminal by that is no longer this.
-        let style = self.workspace().appearance.as_ref().unwrap_or(&self.picker_bindings.workspace_appearance).clone();
         let float = self.floating_rect_for(content);
-        self.say_space(content, &style, float, ctx.pixels_per_point());
+        self.say_space(content, float, ctx.pixels_per_point());
         self.apply_layout_changes(gl);
         if self.has_panes() {
             self.close_window_picker();

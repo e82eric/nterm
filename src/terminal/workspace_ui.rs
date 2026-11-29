@@ -886,33 +886,44 @@ impl TerminalView {
             None => &self.workspace().group,
         }
     }
-    /// Tell the daemon that keeps the current workspace where it is shown:
-    /// its tiled panes in `content` with the gaps of `style`, a float in
-    /// `float`, at `scale` pixels to a point. The daemon then starts a
-    /// pane it adds at the size the pane has here, with nothing more asked
-    /// of it. Said when it changes, and again to a daemon that has taken
-    /// the place of the one told.
-    pub(super) fn say_space(&mut self, content: egui::Rect, style: &workspace::Appearance, float: egui::Rect, scale: f32) {
+    /// Where this window shows a workspace drawn as `appearance` says, or
+    /// as workspaces are when it says nothing: where it last drew one,
+    /// with that workspace's own padding and gaps. A workspace that is
+    /// asked for is said to be shown there, whichever is drawn now. None
+    /// until the window has been drawn.
+    pub(super) fn space_of(&self, appearance: Option<&workspace::Appearance>) -> Option<nterm_session::layout::Space> {
         use nterm_session::arrange::Rect;
-        let Some(cells) = self.app.cells(scale, style.padding) else { return };
+        let (content, float, scale) = self.drawn?;
+        let style = appearance.unwrap_or(&self.picker_bindings.workspace_appearance);
+        let cells = self.app.cells(scale, style.padding)?;
         let rect = |of: egui::Rect| Rect { left: of.left(), top: of.top(), right: of.right(), bottom: of.bottom() };
-        let space = nterm_session::layout::Space {
+        Some(nterm_session::layout::Space {
             cells,
             bounds: rect(content),
             outer_gap: style.outer_gap,
             inner_gap: style.inner_gap,
             float: rect(float),
-        };
-        self.space = Some(space);
+        })
+    }
+    /// The window draws a workspace's tiled panes in `content` and a float
+    /// in `float`, at `scale` pixels to a point: the daemon that keeps the
+    /// current workspace is told where it is shown. The daemon then starts
+    /// a pane it adds at the size the pane has here, with nothing more
+    /// asked of it. Said when it changes, and again to a daemon that has
+    /// taken the place of the one told.
+    pub(super) fn say_space(&mut self, content: egui::Rect, float: egui::Rect, scale: f32) {
+        self.drawn = Some((content, float, scale));
         let workspace = self.workspace();
-        let Some(session) = workspace.session.as_ref() else { return };
-        let (place, id) = (workspace.place.clone(), session.clone());
-        let told = self.spaces.get(&id).copied();
+        let Some(space) = self.space_of(workspace.appearance.as_ref()) else { return };
+        let Some(session) = workspace.session.clone() else { return };
+        let (id, place, told) = (workspace.id, workspace.place.clone(), workspace.told);
         if told.is_some_and(|(daemon, told)| told == space && crate::session::daemon_number(&place) == Some(daemon)) {
             return;
         }
-        if let Some(daemon) = crate::session::show_space(&place, id.clone(), space) {
-            self.spaces.insert(id, (daemon, space));
+        if let Some(daemon) = crate::session::show_space(&place, session, space) {
+            if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) {
+                workspace.told = Some((daemon, space));
+            }
         }
     }
     /// How the panes of a float are laid out inside it. The float's frame is
@@ -1081,8 +1092,8 @@ impl TerminalView {
     ) -> Result<(), String> {
         const UNREACHED: &str = "the session daemon cannot be reached";
         // The daemon starts the pane as it makes the workspace, at the
-        // size it has where this window shows one.
-        let space = self.space.ok_or("the window has not been drawn yet")?;
+        // size it has where this window shows a workspace drawn so.
+        let space = self.space_of(appearance).ok_or("the window has not been drawn yet")?;
         let asks = crate::session::spawn_request(place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
         let (spec, first) = asks.ok_or(UNREACHED)?;
         let change = nterm_session::layout::Change::Make {
@@ -2049,7 +2060,7 @@ impl TerminalView {
         let picker_active = self.window_picker.is_some();
         let rects = self.workspace().rectangles(content, &style);
         let floating_rect = self.floating_rect_for(content);
-        self.say_space(content, &floating_style, floating_rect, scale);
+        self.say_space(content, floating_rect, scale);
         // The shown float's panes, which are what a press can reach then.
         let float_rects = self.float_rects(floating_rect, &floating_style);
         if !picker_active {

@@ -1348,12 +1348,24 @@ fn a_workspace_is_changed_by_the_ui_that_shows_it_and_no_other() {
     let refused = |answer: Control| matches!(answer, Control::Error { request: Some(901), .. });
     assert!(refused(first.asked("w", elsewhere())));
     assert!(refused(second.asked("w", elsewhere())));
-    // Its panes are fitted again when it changes, and where it was.
-    let named = first.asked("w", Change::SetName { name: Some("fitted".into()) });
-    assert!(matches!(named, Control::LayoutChanged { .. }), "{named:?}");
-    let named = |told: &SessionInfo| told.layout.as_ref().is_some_and(|layout| layout.name.as_deref() == Some("fitted"));
-    let told = first.sessions("the workspace named", |told| told.iter().any(named));
-    assert_eq!(told.iter().find(|told| named(told)).unwrap().panes[0].size, size(80, 24));
+    // Its panes are fitted again when it changes, and where it was. The
+    // daemon has fitted them by when it reads what the UI asks next.
+    let granted = |answer: Control| assert!(matches!(answer, Control::LayoutChanged { .. }), "{answer:?}");
+    let fitted = |ui: &mut Ui| ui.panes().iter().find(|pane| pane.pane == a).expect("the pane").size;
+    granted(first.asked("w", Change::SetName { name: Some("fitted".into()) }));
+    assert_eq!(fitted(&mut first), size(80, 24));
+    // One that waits is not shown where no terminal could be, and is
+    // shown where the UI it lets show it says: not where it was before.
+    granted(first.asked("w", Change::Leave));
+    let mut nowhere = space(size(80, 24));
+    nowhere.cells.cell_width = 0;
+    assert!(refused(first.asked("w", Change::Show { note: None, space: nowhere })));
+    assert_eq!(fitted(&mut first), size(80, 24));
+    granted(first.asked("w", Change::Show { note: None, space: space(size(60, 20)) }));
+    assert_eq!(fitted(&mut first), size(60, 20));
+    // And where the one that shows it says after.
+    first.send(Control::Space { session: "w".into(), space: space(size(80, 24)) });
+    assert_eq!(fitted(&mut first), size(80, 24));
 
     // Another changes nothing of it: not its layout, nor its panes, nor
     // where it is shown, which is the first's to say.

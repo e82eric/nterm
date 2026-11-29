@@ -195,6 +195,11 @@ pub(crate) struct Workspace {
     /// there, and that place's daemon keeps its session.
     #[serde(skip)]
     pub place: crate::session::Place,
+    /// Where its daemon was last told it is shown, and the daemon told,
+    /// by its number here: see `say_space`. None when none has been since
+    /// a daemon let this window show it.
+    #[serde(skip)]
+    pub told: Option<(u64, nterm_session::layout::Space)>,
 }
 /// The longest name a workspace keeps.
 const NAME_LENGTH: usize = 64;
@@ -233,6 +238,7 @@ impl Workspace {
             floats: Default::default(),
             session: None,
             place: Default::default(),
+            told: None,
         }
     }
 }

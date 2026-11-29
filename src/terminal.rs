@@ -32,10 +32,10 @@ pub(crate) struct TerminalView {
     /// no keys, and does not close. They say nothing of the workspaces,
     /// which are their daemons' to say. See `update_empty`.
     asked: Vec<crate::session::Ticket>,
-    /// Where each session was last said to be shown, and the daemon it was
-    /// said to: see `say_space`. And where the workspace last drawn is.
-    spaces: std::collections::HashMap<String, (u64, nterm_session::layout::Space)>,
-    space: Option<nterm_session::layout::Space>,
+    /// Where the window last drew a workspace: the space for its tiled
+    /// panes and that for a float, and the pixels to a point. Where any
+    /// workspace would be shown is worked out from it: see `space_of`.
+    drawn: Option<(egui::Rect, egui::Rect, f32)>,
     /// The panes a daemon has been asked to close, by what `change_layout`
     /// gave: each is asked for once, and goes when the daemon says.
     closing: std::collections::HashMap<crate::session::Ticket, u64>,
@@ -216,8 +216,7 @@ impl TerminalView {
             closed_panes: Vec::new(),
             asks_as: crate::session::window_opened(),
             asked: Vec::new(),
-            spaces: Default::default(),
-            space: None,
+            drawn: None,
             closing: Default::default(),
             unclosed: Default::default(),
             workspaces: vec![{

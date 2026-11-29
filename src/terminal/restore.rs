@@ -230,7 +230,12 @@ impl TerminalView {
         const UNREACHED: &str = "the session daemon cannot be reached";
         // Nothing looks at the session once it is shown.
         self.drop_peek();
-        let space = self.space.ok_or("the window has not been drawn yet")?;
+        // Where this window shows a workspace drawn as the session is.
+        let listing = crate::session::sessions(&held.place);
+        let drawn = listing.as_ref().and_then(|listing| {
+            listing.sessions.iter().find(|session| session.id == held.id)?.layout.as_ref().and_then(appearance)
+        });
+        let space = self.space_of(drawn.as_ref()).ok_or("the window has not been drawn yet")?;
         let asked = Asked { index: self.free_index(), select: true };
         // With where it is shown, so that its panes have their sizes here
         // if the daemon lets this window show it.
@@ -367,11 +372,7 @@ impl TerminalView {
                     match for_me(news.note.as_deref()) {
                         Some(Asked { index, select: go }) => {
                             let kept = news.session.clone();
-                            // Its daemon knows only where this window said
-                            // it would show it as it asked: where it does
-                            // is said when it is drawn, whatever was said
-                            // of a workspace of the name before.
-                            self.spaces.remove(&kept);
+
                             // The one this window keeps with nothing in
                             // it, which the pane was asked for in; or a
                             // new one, where it was to be if that is free.
@@ -382,6 +383,9 @@ impl TerminalView {
                                     workspace.set_layout(news.layout.layout);
                                     workspace.place = place.clone();
                                     workspace.session = Some(kept);
+                                    // Its daemon has been told nothing
+                                    // of where it is shown since.
+                                    workspace.told = None;
                                     workspace.id
                                 }
                                 None => {
