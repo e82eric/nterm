@@ -59,7 +59,8 @@ struct Session {
     sessions: Mutex<BTreeMap<String, Saved>>,
     /// Held from before a workspace is changed until its window has been
     /// sent the news of that, by whatever changes one: so the news comes
-    /// in the order the changes were made. Without it a window that took
+    /// in the order the changes were made: those made by a request, by a
+    /// shell ending, and by a picker's float. Without it a window that took
     /// a workspace as one of its shells ended heard that the pane had
     /// gone before it heard the workspace was its, and then of the
     /// workspace as it was before, pane and all. It is the changes to a
@@ -157,8 +158,6 @@ struct State {
     /// The shell's output has ended. That it has before the shell did is
     /// what is left when the pseudoconsole goes on its own.
     silent: bool,
-    /// Forget the pane as soon as its shell has ended.
-    closing: bool,
 }
 
 impl Pane {
@@ -738,18 +737,12 @@ impl Session {
         // An exit that follows is this client's doing, and the log of a
         // lost shell says so.
         log(format_args!("pane {pane_id}: client {client} asks to close it"));
-        let mut state = pane.state.lock().unwrap();
-        if state.exited.is_some() {
-            drop(state);
-            self.panes.lock().unwrap().remove(&pane_id);
-        } else {
-            state.closing = true;
-            // It is in no workspace from now: what its shell writes as it
-            // ends is sent to no UI, and no program in it is shown a
-            // picker.
-            state.fed = None;
-            pane.process.terminate();
-        }
+        // It is in no workspace from now: what its shell writes as it
+        // ends is sent to no UI, and no program in it is shown a picker.
+        // A shell that has ended already is ended again to no effect: the
+        // thread that waited for it takes the pane from here.
+        pane.state.lock().unwrap().fed = None;
+        pane.process.terminate();
     }
 
     /// Start the shell of pane `id`, at the size it is shown at.
@@ -832,7 +825,7 @@ impl Session {
                 fed: None,
                 exited: None,
                 silent: false,
-                closing: false,
+
             }),
         });
         self.panes.lock().unwrap().insert(id, pane.clone());
@@ -1132,24 +1125,13 @@ fn serve(session: &Arc<Session>, connection: Connection) {
         crate::log::duration(began.elapsed()),
     ));
 
-    let last = {
-        let mut clients = session.clients.lock().unwrap();
-        clients.remove(&id);
-        clients.is_empty()
-    };
+    session.clients.lock().unwrap().remove(&id);
     // The sessions its windows showed wait now: nothing shows them.
     session.give_up(|_, who| who.client == id);
     session.defaults.lock().unwrap().remove(&id);
     let panes: Vec<_> = session.panes.lock().unwrap().values().cloned().collect();
     for pane in panes {
-        let mut state = pane.state.lock().unwrap();
-        state.fed.take_if(|(client, _)| *client == id);
-        // The last UI has gone: an ended shell it left has nobody to close
-        // it. Running ones wait for the next UI.
-        if last && state.exited.is_some() {
-            drop(state);
-            session.panes.lock().unwrap().remove(&pane.id);
-        }
+        pane.state.lock().unwrap().fed.take_if(|(client, _)| *client == id);
     }
     // After it has left every pane, so no program finds it there.
     session.end_channels(|_, channel| channel.ui == id, false);
@@ -1351,9 +1333,9 @@ fn converse(
                 // workspace no more only by what it says itself, on this
                 // thread, or by going, which ends this thread. The
                 // workspace itself can go meanwhile, as its last shell
-                // ends: the pane is then one that has ended, its screen
-                // is sent all the same, and the news that the pane has
-                // left follows it.
+                // ends: the pane's screen is sent all the same, before
+                // or after the news that the pane has left, and either
+                // way the window ends with the pane gone.
                 let mut state = pane.state.lock().unwrap();
                 log(format_args!(
                     "pane {pane_id}: client {id} is ready for it, at {}x{} of {}x{}",

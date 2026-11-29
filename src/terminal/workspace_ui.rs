@@ -647,18 +647,7 @@ impl TerminalView {
             .map(|pane| pane.picker_typography(ctx));
         let (rows, of) = self.workspace_picker_rows();
         let folders = self.page_folders();
-        // On a remote's page, why the remote cannot be reached, if it cannot.
-        let failed = self.window_picker_page.as_ref().and_then(|place| {
-            let name = place.name().unwrap_or_default();
-            match crate::session::status(place) {
-                crate::session::Status::Unavailable(reason) => {
-                    let reason = reason.lines().last().unwrap_or_default().trim().to_owned();
-                    Some(format!("{name} cannot be reached: {reason}"))
-                }
-                crate::session::Status::Lost => Some(format!("The connection to {name} was lost")),
-                _ => None,
-            }
-        });
+
         let builtin = self.picker_bindings.builtin_pickers;
         let padding = self.picker_bindings.cursor_scroll_padding;
         let picker = self.window_picker.as_mut()?;
@@ -692,11 +681,7 @@ impl TerminalView {
             {
                 picker.notify(ctx, said.clone());
             }
-            // The rows are of where the connection stands, so this is said
-            // once each time it fails.
-            if let Some(failed) = failed {
-                picker.notify(ctx, failed);
-            }
+
         }
         let action = picker.show_scoped(ctx, content, None, true)?;
         // Its rows run no Lua.
@@ -712,7 +697,6 @@ impl TerminalView {
         // Done to a row with the picker left open. Its rows change as the
         // window and the daemon do, and it says what was done.
         if let crate::picker::Action::Stay { action, said } = action {
-            let asks_daemon = matches!(action, AppAction::EndSession(_));
             let done = match action {
                 AppAction::DetachWorkspaceId(id) => self.detach_workspace(id),
                 AppAction::EndWorkspaceId(id) => Ok(self.end_workspace(id)),
@@ -720,15 +704,13 @@ impl TerminalView {
                 _ => Ok(()),
             };
             match done {
-                // A session that waits is ended by its daemon, if nothing
-                // shows it by then: it has only been asked. Its row going
-                // says it was, and the daemon says when it was not.
-                Ok(()) if asks_daemon => {}
                 Ok(()) => {
-                    if let Some(picker) = self.window_picker.as_mut() {
-                        picker.notify(ctx, said.clone());
+                    if let Some(said) = said {
+                        if let Some(picker) = self.window_picker.as_mut() {
+                            picker.notify(ctx, said.clone());
+                        }
+                        self.picker_said = Some((said, std::time::Instant::now()));
                     }
-                    self.picker_said = Some((said, std::time::Instant::now()));
                 }
                 Err(error) => self.show_error("Workspace action failed", error),
             }

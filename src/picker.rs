@@ -90,7 +90,7 @@ pub(crate) enum Action {
     Execute(crate::actions::AppAction),
     /// As `Execute`, but the pages stay as they are, as they do through a
     /// copy. Once done, the picker is given its rows again and says `said`.
-    Stay { action: crate::actions::AppAction, said: String },
+    Stay { action: crate::actions::AppAction, said: Option<String> },
     /// Run a Lua action.
     Custom(CustomAction),
     /// Escape: leave this page for the one beneath.

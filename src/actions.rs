@@ -75,13 +75,21 @@ impl RowCommand {
     }
 
     /// What the picker says once the command has been done to `row`.
-    pub(crate) fn done(self, row: &Entry) -> String {
+    /// Nothing of a session that waits: its daemon ends it, if nothing
+    /// shows it by then, and has only been asked. Its row going says it
+    /// was, and the daemon says when it was not.
+    pub(crate) fn done(self, row: &Entry) -> Option<String> {
         let what = match self {
             Self::RenameWorkspace => "Renamed",
             Self::DetachWorkspace => "Detached",
             Self::EndWorkspace => "Closed",
         };
-        format!("{what} {}", row.described())
+        let AppAction::SelectWorkspaceId(_) = row.action else { return None };
+        let name = row.cells.first().map_or("", String::as_str);
+        Some(match name.is_empty() {
+            true => format!("{what} workspace {}", row.label),
+            false => format!("{what} workspace {} ({name})", row.label),
+        })
     }
 
     /// The key that does the command to the selected row without its being
@@ -284,21 +292,6 @@ pub(crate) struct Entry {
     pub(crate) action: AppAction,
 }
 
-impl Entry {
-    /// What a row of workspaces or sessions is of, for saying what was done
-    /// to it: "workspace 2 (name)", or "session name".
-    pub(crate) fn described(&self) -> String {
-        let name = self.cells.first().map_or("", String::as_str);
-        match &self.action {
-            AppAction::SelectWorkspaceId(_) if name.is_empty() => {
-                format!("workspace {}", self.label)
-            }
-            AppAction::SelectWorkspaceId(_) => format!("workspace {} ({name})", self.label),
-            _ => format!("session {name}"),
-        }
-    }
-}
-
 pub(crate) fn floating_pane_entry(id: u64, title: &str, active: bool) -> Entry {
     let label = title;
     // Titles may contain controls; keep each palette item on one display line.
@@ -482,10 +475,14 @@ mod tests {
             action,
         };
         let workspace = row("2", "nterm", AppAction::SelectWorkspaceId(7));
-        assert_eq!(RowCommand::EndWorkspace.done(&workspace), "Closed workspace 2 (nterm)");
-        assert_eq!(RowCommand::DetachWorkspace.done(&workspace), "Detached workspace 2 (nterm)");
+        assert_eq!(RowCommand::EndWorkspace.done(&workspace).as_deref(), Some("Closed workspace 2 (nterm)"));
+        assert_eq!(RowCommand::DetachWorkspace.done(&workspace).as_deref(), Some("Detached workspace 2 (nterm)"));
         let unnamed = row("3", "", AppAction::SelectWorkspaceId(8));
-        assert_eq!(RowCommand::EndWorkspace.done(&unnamed), "Closed workspace 3");
+        assert_eq!(RowCommand::EndWorkspace.done(&unnamed).as_deref(), Some("Closed workspace 3"));
+        // A session that waits is ended by its daemon, which has only been
+        // asked: nothing is said of it.
+        let session = row("", "build", AppAction::EndSession("a".into()));
+        assert_eq!(RowCommand::EndWorkspace.done(&session), None);
 
         // The picker stays through what changes its rows, not through a
         // command that asks something over it, and those have a key each.

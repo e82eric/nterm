@@ -207,9 +207,11 @@ const LANES: usize = 4;
 /// What the lanes of a pool wait on.
 struct Queue {
     requests: VecDeque<Request>,
-    /// Lanes running, and those of them waiting for a request.
+    /// Lanes running, and those of them with a request in hand. A lane
+    /// is free from before it answers: whoever asks next, having had
+    /// the answer, finds it so.
     lanes: usize,
-    idle: usize,
+    busy: usize,
     /// The pool has gone: a lane ends when it finds nothing waiting.
     closed: bool,
 }
@@ -397,7 +399,7 @@ impl Pool {
             queue: Mutex::new(Queue {
                 requests: VecDeque::new(),
                 lanes: 0,
-                idle: 0,
+                busy: 0,
                 closed: false,
             }),
             ready: Condvar::new(),
@@ -425,7 +427,7 @@ impl Pool {
         // Nobody waits for these any more.
         queue.requests.retain(|waiting| !waiting.cancel.is_cancelled());
         queue.requests.push_back(request);
-        if queue.requests.len() > queue.idle && queue.lanes < LANES {
+        if queue.requests.len() > queue.lanes - queue.busy && queue.lanes < LANES {
             let lane = shared.clone();
             let started = std::thread::Builder::new()
                 .name(format!("lua-preview-{}", queue.lanes))
@@ -538,18 +540,18 @@ fn run_lane(shared: &Shared) {
             let mut queue = shared.queue.lock().unwrap();
             loop {
                 if let Some(request) = queue.requests.pop_front() {
+                    queue.busy += 1;
                     break request;
                 }
                 if queue.closed {
                     queue.lanes -= 1;
                     return;
                 }
-                queue.idle += 1;
                 queue = shared.ready.wait(queue).unwrap();
-                queue.idle -= 1;
             }
         };
         if request.cancel.is_cancelled() {
+            shared.queue.lock().unwrap().busy -= 1;
             continue;
         }
         let wanted = &request.resolver;
@@ -591,6 +593,7 @@ fn run_lane(shared: &Shared) {
         })();
         lua.remove_hook();
 
+        shared.queue.lock().unwrap().busy -= 1;
         let _ = request.reply.send(result);
     }
 }
