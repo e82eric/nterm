@@ -285,6 +285,16 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
             .count()
     }
+    /// Every file there, for a count that is not as expected to say.
+    fn found(root: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
     fn resolve(worker: &Worker, text: &str) -> Result<Option<PreviewPlan>, String> {
         worker.resolve(
             text.into(),
@@ -313,7 +323,7 @@ mod tests {
         let pool = Pool::new(ConfigSource(source, "@shared-test".into(), String::new()));
         let workers = ["a", "b", "builtin.c"].map(|name| pool.worker(name.into(), None));
         // Nothing runs for a preview nobody has asked for.
-        assert_eq!((pool.lanes(), files(&root, "config")), (0, 0));
+        assert_eq!((pool.lanes(), files(&root, "config")), (0, 0), "{:?}", found(&root));
         for _ in 0..2 {
             for worker in &workers {
                 assert!(resolve(worker, "item").unwrap().is_none());
@@ -321,8 +331,8 @@ mod tests {
         }
         // One after another, they need one lane, which ran the configuration
         // once and found each picker's own resolver.
-        assert_eq!((pool.lanes(), files(&root, "config")), (1, 1));
-        assert_eq!([files(&root, "a-"), files(&root, "b-"), files(&root, "c-")], [2, 2, 2]);
+        assert_eq!((pool.lanes(), files(&root, "config")), (1, 1), "{:?}", found(&root));
+        assert_eq!([files(&root, "a-"), files(&root, "b-"), files(&root, "c-")], [2, 2, 2], "{:?}", found(&root));
         // A picker the configuration lacks says so, and the lane goes on.
         assert!(resolve(&pool.worker("missing".into(), None), "item").is_err());
         assert!(resolve(&workers[0], "item").unwrap().is_none());

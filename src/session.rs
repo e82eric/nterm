@@ -988,6 +988,52 @@ impl Daemon {
     }
 }
 
+/// How many frames for a pane found no link that has had its screen, by
+/// the daemon they came from and the pane.
+#[cfg(test)]
+static UNHEARD: Mutex<std::collections::BTreeMap<(usize, PaneId), u64>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// What a daemon sends of a pane's terminal, to the link that shows the
+/// pane: its screen, and then what follows the screen. Any other frame is
+/// not its, and nothing is done with it.
+fn to_pane(daemon: &Daemon, frame: Frame) {
+    // A pane's output starts with its screen: what comes for a link that
+    // has had none is of before it, and not its.
+    let screened = |pane: PaneId| {
+        let link = daemon.pane(pane).filter(|link| link.screened.load(Ordering::Acquire));
+        #[cfg(test)]
+        if link.is_none() {
+            *UNHEARD.lock().unwrap().entry((daemon as *const Daemon as usize, pane)).or_default() += 1;
+        }
+        link
+    };
+    match frame {
+        Frame::Output { pane, bytes } => {
+            if let Some(link) = screened(pane) {
+                link.with_host(|host| unsafe {
+                    ghostty_ffi::nterm_host_output(host, bytes.as_ptr(), bytes.len());
+                });
+            }
+        }
+        Frame::Resized { pane, cols, rows } => {
+            if let Some(link) = screened(pane) {
+                link.with_host(|host| unsafe {
+                    ghostty_ffi::nterm_host_resized(host, cols, rows);
+                });
+            }
+        }
+        Frame::Screen { pane, bytes } => {
+            if let Some(link) = daemon.pane(pane) {
+                link.screened.store(true, Ordering::Release);
+                link.with_host(|host| unsafe {
+                    ghostty_ffi::nterm_host_resync(host, bytes.as_ptr(), bytes.len());
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The session to connect to and the daemon program to start for it.
 fn target() -> io::Result<(String, std::path::PathBuf)> {
     #[cfg(test)]
@@ -1652,30 +1698,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
         };
         daemon.heard.store(daemon.connected.elapsed().as_millis() as u64, Ordering::Relaxed);
         match frame {
-            // A pane's output starts with its screen: what comes for a
-            // link that has had none is of before it, and not its.
-            Frame::Output { pane, bytes } => {
-                if let Some(link) = daemon.pane(pane).filter(|link| link.screened.load(Ordering::Acquire)) {
-                    link.with_host(|host| unsafe {
-                        ghostty_ffi::nterm_host_output(host, bytes.as_ptr(), bytes.len());
-                    });
-                }
-            }
-            Frame::Resized { pane, cols, rows } => {
-                if let Some(link) = daemon.pane(pane).filter(|link| link.screened.load(Ordering::Acquire)) {
-                    link.with_host(|host| unsafe {
-                        ghostty_ffi::nterm_host_resized(host, cols, rows);
-                    });
-                }
-            }
-            Frame::Screen { pane, bytes } => {
-                if let Some(link) = daemon.pane(pane) {
-                    link.screened.store(true, Ordering::Release);
-                    link.with_host(|host| unsafe {
-                        ghostty_ffi::nterm_host_resync(host, bytes.as_ptr(), bytes.len());
-                    });
-                }
-            }
+            frame @ (Frame::Output { .. } | Frame::Resized { .. } | Frame::Screen { .. }) => to_pane(&daemon, frame),
             Frame::Looked { look, bytes } => {
                 // For the one that asked to look, and nothing that shows
                 // the pane: that has its own screen, and what follows it.
@@ -2640,6 +2663,8 @@ mod tests {
         // And nothing is said to what is no request, or has no number
         // that could be one.
         assert_eq!(what_was_said(b"{}", true, false, false), Said::Broken);
+        let unnumbered = br#"{"type":"open","request_id":"","request":{"kind":"stream","options":{}}}"#;
+        assert_eq!(what_was_said(unnumbered, true, false, false), Said::Broken);
         let long = format!(r#"{{"type":"open","request_id":"{}","request":{{"kind":"stream","options":{{}}}}}}"#, "x".repeat(129));
         assert_eq!(what_was_said(long.as_bytes(), true, false, false), Said::Broken);
         // Nothing after the clipboard, and no clipboard partway through a
@@ -2990,6 +3015,26 @@ mod tests {
         assert!(held(&after));
         after.detach();
         assert!(daemon_now.panes.lock().unwrap().is_empty());
+        // What comes for a pane before its screen is of before it, and is
+        // not given to its link; after the screen it is. A pane the
+        // daemon has none of, so that nothing comes for it but this.
+        let other: PaneId = pane + 1000;
+        let early = Link::prepare(std::ptr::null_mut(), &Start::Adopt(Box::new(granted(here, other).unwrap())), here).unwrap();
+        daemon_now.panes.lock().unwrap().insert(other, early.clone());
+        let unheard = || UNHEARD.lock().unwrap().get(&(Arc::as_ptr(&daemon_now) as usize, other)).copied().unwrap_or(0);
+        to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"early".to_vec() });
+        to_pane(&daemon_now, Frame::Resized { pane: other, cols: 10, rows: 5 });
+        assert_eq!(unheard(), 2);
+        assert!(!early.screened.load(Ordering::Acquire));
+        to_pane(&daemon_now, Frame::Screen { pane: other, bytes: Vec::new() });
+        assert!(early.screened.load(Ordering::Acquire));
+        to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"after".to_vec() });
+        to_pane(&daemon_now, Frame::Resized { pane: other, cols: 10, rows: 5 });
+        assert_eq!(unheard(), 2);
+        // And what comes for a pane with no link goes nowhere.
+        daemon_now.panes.lock().unwrap().remove(&other);
+        to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"late".to_vec() });
+        assert_eq!(unheard(), 3);
         change_layout(here, maker, "made".into(), nterm_session::layout::Change::SetName { name: Some("after the links".into()) });
         let listed_after = until("the list after", || {
             sessions().filter(|held| {
@@ -2998,17 +3043,30 @@ mod tests {
             })
         });
         let info = listed_after.sessions[0].panes.iter().find(|info| info.pane == pane).expect("the pane");
-        assert!(info.attached && info.exited.is_none());
+        assert!(info.attached);
+        assert!(info.exited.is_none());
         let _ = layout_changes(here, maker);
         for look in &looks {
             look.look_again();
         }
         until("both looks again", || looks.iter().all(|look| !look.state.lock().unwrap().looked.is_empty()).then_some(()));
+        // A look is sent what it asked for itself: one looks again, and
+        // the other, of the same pane, is sent nothing. What the daemon
+        // sends comes in order, so had it sent the other anything, that
+        // would be here by now.
+        for look in &looks {
+            look.state.lock().unwrap().looked.clear();
+        }
+        looks[1].look_again();
+        until("the one that looked again", || (!looks[1].state.lock().unwrap().looked.is_empty()).then_some(()));
+        assert!(looks[0].state.lock().unwrap().looked.is_empty());
         // And one that has gone is sent no more, with the other still.
         looks[0].detach();
+        looks[0].look_again();
         let seen = std::mem::take(&mut looks[1].state.lock().unwrap().looked);
         looks[1].look_again();
         until("the look that is left", || (looks[1].state.lock().unwrap().looked == seen).then_some(()));
+        assert!(looks[0].state.lock().unwrap().looked.is_empty());
         assert!(daemon_now.looking.lock().unwrap().len() == 1);
         looks[1].detach();
         assert!(daemon_now.looking.lock().unwrap().is_empty() && daemon_now.panes.lock().unwrap().is_empty());
