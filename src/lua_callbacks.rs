@@ -284,16 +284,18 @@ mod tests {
             return function(app)
                 if saved then saved:get_workspaces(); return end
                 saved=app
-                -- A workspace asked for is not here to describe.
-                assert(app:create_workspace {index=4,layout='deck'} == nil)
-                local w=app:ensure_workspace {index=4}
+                -- A workspace asked for is asked of its daemon: it is not
+                -- here to describe, or to find, until the daemon answers,
+                -- which is after this function has returned. The host has
+                -- workspace 42 and pane 9 already.
+                assert(app:create_workspace {index=5,layout='deck'} == nil)
+                local w=app:get_workspace()
                 assert(w.id==42)
-                assert(app:get_workspace().id==42)
                 assert(#app:get_workspaces()==1)
                 app:select_workspace(w.id)
                 app:set_workspace_layout(w.id,'grid')
                 app:set_workspace_style(w.id,{inner_gap=12})
-                -- Nor is a pane asked for.
+                -- Nor is a pane asked for: the one listed was there.
                 assert(app:create_pane {workspace=w.id,command='cmd.exe',cwd='C:/src'} == nil)
                 local panes=app:get_panes()
                 assert(#panes==1)
@@ -321,7 +323,11 @@ mod tests {
                         panic!("wrong dispatcher")
                     };
                     let result = match &request {
-                        Request::Create(_) => serde_json::Value::Null,
+                        Request::Create(options) => {
+                            assert_eq!(options.index, Some(5));
+                            assert!(options.layout.is_some());
+                            serde_json::Value::Null
+                        }
                         Request::Ensure(_) | Request::Get(_) => serde_json::json!({"id":42}),
                         Request::List => serde_json::json!([{"id":42}]),
                         Request::CreatePane(options) => {
@@ -338,14 +344,14 @@ mod tests {
                 || callback.call_action(String::new()),
             )
             .unwrap();
-        assert_eq!(calls.len(), 14);
+        assert_eq!(calls.len(), 13);
         use crate::terminal::workspace::Direction;
         assert!(matches!(
-            calls[10],
+            calls[9],
             Request::FocusDirection(Direction::Down)
         ));
         assert!(matches!(
-            calls[11],
+            calls[10],
             Request::MovePaneDirection(Direction::Left)
         ));
         let result = callback
@@ -423,15 +429,25 @@ mod tests {
     #[test]
     fn floating_api_returns_live_ids_and_expires_with_action() {
         use crate::terminal::floating::{Floats, Panes, Request};
-        // A one-workspace host: workspace 1 owns every float.
+        // A one-workspace host: workspace 1 owns every float, and has two
+        // already. What a callback asks for is asked of the daemon, and is
+        // done when that answers, after the callback has returned: nothing
+        // here changes while it runs.
         let mut panes = Panes::default();
         let mut floats = Floats::default();
+        for _ in 0..2 {
+            let id = panes.insert(());
+            floats.add(id);
+        }
+        let mut asked: Vec<&str> = Vec::new();
+        let mut made: Vec<(Option<String>, Option<String>)> = Vec::new();
         let callback = callback(
             r#"local saved; return function(app)
             if saved then saved:get_floating_panes(); return end
             saved=app
             assert(app:get_floating_pane(99) == nil)
-            -- A float asked for is not here to describe: it is listed.
+            -- A float asked for is not here to describe, or to find: the
+            -- two listed were there already.
             assert(app:create_floating_pane({command='pwsh.exe',cwd='C:\\src'}) == nil)
             assert(app:create_floating_pane() == nil)
             local all=app:get_floating_panes()
@@ -443,40 +459,35 @@ mod tests {
             assert(app:get_floating_pane(a.id).id == a.id)
             assert(app:get_floating_pane(a.id, 1).id == a.id)
             assert(app:get_floating_pane(a.id, 2) == nil)
+            assert(app:get_floating_pane().id == b.id)
+            -- Shown, hidden and closed when the daemon answers: asked for
+            -- here, and nothing is other than it was.
             app:restore_floating_pane(a.id)
-            assert(app:get_floating_pane().id == a.id)
-            app:toggle_floating_pane()
-            assert(not app:get_floating_pane().visible)
             app:toggle_floating_pane()
             app:close_floating_pane(a.id)
-            assert(app:get_floating_pane(a.id) == nil)
-            assert(app:get_floating_pane().id == b.id)
+            app:close_floating_pane()
+            assert(not pcall(function() app:restore_floating_pane(99) end))
+            assert(#app:get_floating_panes() == 2)
+            assert(app:get_floating_pane().id == b.id and app:get_floating_pane().visible)
             local tiled=app:tile_floating_pane()
             assert(tiled.id == 50 and tiled.workspace == 1)
             assert(app:float_pane(tiled.id) == nil)
-            local floated=app:get_floating_pane()
-            assert(floated.id == 3 and floated.visible)
-            app:close_floating_pane()
-            assert(#app:get_floating_panes() == 0)
         end"#,
         );
         let mut dispatch = |request| {
-            let resolve = |panes: &Panes<()>, floats: &Floats, target: Option<u64>| match target
-            {
-                Some(target) => panes.resolve(target, floats),
+            let resolve = |target: Option<u64>| match target {
+                Some(target) => panes.resolve(target, &floats),
                 None => floats.last(),
             };
             let result = match request {
                 Request::Create(options) => {
                     panes.validate_create(&options)?;
-                    let id = panes.insert(());
-                    floats.add(id);
+                    asked.push("create");
+                    made.push((options.command, options.cwd));
                     serde_json::Value::Null
                 }
                 Request::Get { target, workspace } => {
-                    let id = (workspace.unwrap_or(1) == 1)
-                        .then(|| resolve(&panes, &floats, target))
-                        .flatten();
+                    let id = (workspace.unwrap_or(1) == 1).then(|| resolve(target)).flatten();
                     serde_json::to_value(id.and_then(|id| panes.description(id, 1, &floats, true)))
                         .unwrap()
                 }
@@ -485,35 +496,26 @@ mod tests {
                     serde_json::to_value(panes.descriptions(1, &floats, true)).unwrap()
                 }
                 Request::Restore(target) => {
-                    let id = resolve(&panes, &floats, Some(target)).ok_or("missing pane")?;
-                    floats.show(id);
+                    resolve(Some(target)).ok_or("missing pane")?;
+                    asked.push("restore");
                     serde_json::Value::Null
                 }
                 Request::Toggle => {
-                    if floats.visible().is_some() {
-                        floats.hide();
-                    } else if let Some(id) = floats.last() {
-                        floats.show(id);
-                    }
+                    asked.push("toggle");
                     serde_json::Value::Null
                 }
                 Request::Close(target) => {
-                    if let Some(id) = resolve(&panes, &floats, target) {
-                        floats.remove(id);
-                        panes.remove(id);
-                    }
+                    asked.push(if target.is_some() { "close one" } else { "close" });
                     serde_json::Value::Null
                 }
                 Request::Tile(target) => {
-                    let id = resolve(&panes, &floats, target).ok_or("missing pane")?;
-                    floats.remove(id);
-                    panes.remove(id);
+                    resolve(target).ok_or("missing pane")?;
+                    asked.push("tile");
                     serde_json::json!({"id": 50, "workspace": 1})
                 }
                 Request::Float(pane) => {
                     assert_eq!(pane, 50);
-                    let id = panes.insert(());
-                    floats.add(id);
+                    asked.push("float");
                     serde_json::Value::Null
                 }
             };
@@ -531,15 +533,17 @@ mod tests {
                 .unwrap_err()
                 .contains("already returned")
         );
-        assert!(panes.get(1).is_none() && floats.is_empty());
+        assert_eq!(asked, ["create", "create", "restore", "toggle", "close one", "close", "tile", "float"]);
+        assert_eq!(made, [(Some("pwsh.exe".into()), Some("C:\\src".into())), (None, None)]);
+        assert!(panes.get(1).is_some() && panes.get(2).is_some());
     }
     #[test]
-    fn floating_creation_errors_are_synchronous_and_options_are_strict() {
+    fn a_float_that_cannot_be_asked_for_is_an_error_at_once_and_options_are_strict() {
         let failing = callback(
-            "return function(app) local ok,err=pcall(function() app:create_floating_pane({command='bad'}) end); assert(not ok and string.find(tostring(err),'spawn failed')); app:show_toast('Error handled','yes') end",
+            "return function(app) local ok,err=pcall(function() app:create_floating_pane({command='bad'}) end); assert(not ok and string.find(tostring(err),'cannot be asked')); app:show_toast('Error handled','yes') end",
         );
         let commands = failing
-            .with_floating(&mut |_| Err("spawn failed".into()), || {
+            .with_floating(&mut |_| Err("The workspace's session daemon cannot be asked just now.".into()), || {
                 failing.call_action(String::new())
             })
             .unwrap();
