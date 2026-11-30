@@ -619,18 +619,17 @@ mod tests {
         }
     }
 
-    fn layout(panes: &[u32], floats: &[u32]) -> String {
-        let saved = Saved {
+    fn layout(panes: &[u32], floats: &[u32]) -> Saved {
+        Saved {
             version: VERSION,
             panes: panes.to_vec(),
             floats: floats.iter().map(|pane| Float { pane: *pane, ..Float::default() }).collect(),
             ..Saved::default()
-        };
-        serde_json::to_string(&saved).unwrap()
+        }
     }
 
-    fn session(id: &str, layout: String, panes: &[PaneInfo]) -> SessionInfo {
-        SessionInfo { id: id.into(), panes: panes.to_vec(), layout: serde_json::from_str(&layout).ok(), shown: false }
+    fn session(id: &str, layout: Saved, panes: &[PaneInfo]) -> SessionInfo {
+        SessionInfo { id: id.into(), panes: panes.to_vec(), layout: Some(layout), shown: false }
     }
 
     #[test]
@@ -651,7 +650,7 @@ mod tests {
         };
         let panes: Vec<PaneInfo> = (1..=7).map(|number| pane(number, None)).collect();
         let of = |saved: &Saved, shown| {
-            let info = SessionInfo { shown, ..session("a", serde_json::to_string(saved).unwrap(), &panes) };
+            let info = SessionInfo { shown, ..session("a", saved.clone(), &panes) };
             waiting(&crate::session::Listing::of(vec![info]), "a")
         };
         // Its groups are the daemon's: the pane with focus is the one it
@@ -706,7 +705,7 @@ mod tests {
 
     #[test]
     fn a_session_is_called_by_its_folders_and_not_its_name_and_says_what_runs_beside_them() {
-        let named = format!(r#"{{"version":{VERSION},"panes":[1,2],"name":"build"}}"#);
+        let named = Saved { name: Some("build".into()), ..layout(&[1, 2], &[]) };
         let mut panes = [pane(1, None), pane(2, Some("vim"))];
         panes[0].pwd = Some("file://host/C:/src/nterm".into());
         panes[1].pwd = Some("file://host/C:/src/swm".into());
@@ -746,7 +745,7 @@ mod tests {
     #[test]
     fn rows_are_of_the_sessions_and_their_shells_not_of_what_the_shells_say() {
         let key = |sessions| session_rows_key(&crate::session::Listing::of(sessions));
-        let named = |name: &str| format!(r#"{{"version":{VERSION},"panes":[1],"name":"{name}"}}"#);
+        let named = |name: &str| Saved { name: Some(name.into()), ..layout(&[1], &[]) };
         let was = key(vec![session("a", named("build"), &[pane(1, Some("idle"))])]);
         // A shell's new title, or directory, is not a reason for new rows.
         let mut moved = pane(1, Some("compiling"));
