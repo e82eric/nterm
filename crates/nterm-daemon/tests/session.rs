@@ -1320,28 +1320,38 @@ fn a_shell_is_not_started_in_a_folder_that_is_named_and_is_not_there() {
     let session = session("no-folder");
     let mut ui = Ui::connect(&session);
     let gone = os!(r"C:\no-such-folder-nterm", "/no-such-folder-nterm");
-    let refused = |answer: Control| match answer {
-        Control::Error { message, .. } => assert!(message.contains("there is no folder"), "{message}"),
+    let refused_as = |answer: Control, why: &str| match answer {
+        Control::Error { message, .. } => assert!(message.contains(why), "{message}"),
         other => panic!("it was not refused: {other:?}"),
     };
+    let refused = |answer: Control| refused_as(answer, "there is no folder");
     // A workspace asked for in it is not made: none is listed, and no
     // shell runs.
-    let make = Change::Make {
+    let make = |cwd: &str| Change::Make {
         command: SHELL.into(),
         args: Vec::new(),
         note: None,
-        cwd: Some(gone.into()),
+        cwd: Some(cwd.into()),
         beside: None,
         mode: Default::default(),
         name: None,
         appearance: None,
         space: space(size(80, 24)),
     };
-    refused(ui.asked("none", make));
+    refused(ui.asked("none", make(gone)));
+    // Nor in what is a file, or is not a whole path: the daemon is in no
+    // folder a name could be read from.
+    let file = std::env::current_exe().unwrap();
+    refused(ui.asked("none", make(file.to_str().unwrap())));
+    for part in ["src", os!(r"\Windows", "usr/share"), os!("C:Windows", "./usr")] {
+        refused_as(ui.asked("none", make(part)), "a folder to start in is a whole path");
+    }
     assert!(ui.panes().is_empty());
     // Nor is a pane or a float added to one that is there, which is as
     // it was: beside a pane or not, what is named is what was asked for.
+    // Nothing was begun for what was refused: its pane is the first.
     let a = ui.workspace("w", size(80, 24));
+    assert_eq!(a, 1);
     let pane = Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: Some(gone.into()), beside: Some(a), float: None, after: None, focus: true };
     refused(ui.asked("w", pane));
     let float = Change::AddFloat { command: Some(SHELL.into()), args: Vec::new(), cwd: Some(gone.into()), beside: Some(a) };
@@ -1350,6 +1360,26 @@ fn a_shell_is_not_started_in_a_folder_that_is_named_and_is_not_there() {
     let listed = ui.sessions("the one workspace", |told| told.len() == 1);
     let layout = listed[0].layout.as_ref().unwrap();
     assert_eq!((listed[0].id.as_str(), layout.panes.clone(), layout.floats.len()), ("w", vec![a], 0));
+    ui.shutdown();
+}
+
+#[test]
+fn a_shell_starts_in_the_home_folder_when_it_is_named_or_nothing_else_is_there() {
+    let session = session("home-folder");
+    let home = std::env::var(os!("USERPROFILE", "HOME")).unwrap();
+    // Where this UI says its shells start is not there.
+    Ui::starting_in(os!(r"C:\no-such-folder-nterm", "/no-such-folder-nterm"));
+    let mut ui = Ui::connect(&session);
+    // `~` is the home folder, and so a whole path. With none named, and
+    // the UI's own not there, it is the home folder too.
+    for (request, cwd) in [(1, Some("~")), (2, None)] {
+        let command = os!("cmd.exe /d /q /k echo in %CD%", "echo in $(pwd); exec sleep 60");
+        let answer = ui.started(request, command, cwd, None, size(80, 24));
+        let info = answer.unwrap_or_else(|other| panic!("{other:?}"));
+        let text = ui.until_shown(info.pane, "where the shell is", |text| text.lines().any(|line| line.starts_with("in ")));
+        let line = text.lines().find(|line| line.starts_with("in ")).unwrap_or_default().trim_end();
+        assert!(line.eq_ignore_ascii_case(&format!("in {home}")), "in {cwd:?}: {text}");
+    }
     ui.shutdown();
 }
 
@@ -3219,10 +3249,12 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
     std::fs::write(
         &file,
         r#"local rows = { { text = "Types", value = "types" }, { text = "Fails", value = "fails" },
-          { text = "Next", value = "next" }, { text = "Lost", value = "lost" } }
+          { text = "Next", value = "next" }, { text = "Lost", value = "lost" },
+          { text = "Nowhere", value = "nowhere" } }
         return { pickers = {
           Acts = { type = "Items", items = rows, action = function(app, item, params)
             if item.value == "fails" then error("no such branch", 0) end
+            if item.value == "nowhere" then app:create_floating_pane({ cwd = "/no-such-folder-nterm/" }) return end
             if item.value == "next" then app:replace_picker("Shows") return end
             if item.value == "lost" then app:replace_picker("Nowhere") return end
             app:send_text("echo " .. item.value .. " " .. params.word)
@@ -3295,6 +3327,16 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
     let said = ui.control(opens);
     let Control::Note { title, error: true, .. } = said else { panic!("{said:?}") };
     assert_eq!(title.as_deref(), Some("Could not open picker"));
+    // Nor is a float it asks for in a folder that is not there, and the
+    // note says that, as the daemon says it to a UI that asks.
+    let picker = open(&mut ui, 7, "Acts");
+    let found = ui.query(picker, 0, "nowhere");
+    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
+    assert_eq!(ui.control(opens), Control::PickerClosed { picker, message: None });
+    let said = ui.control(opens);
+    let Control::Note { title, message, error: true, .. } = said else { panic!("{said:?}") };
+    assert_eq!(title.as_deref(), Some("Could not open floating pane"));
+    assert!(message.contains("\"/no-such-folder-nterm/\""), "{message}");
 
     // An action that goes wrong ends the picker saying why, with nothing
     // done to the pane.

@@ -394,18 +394,45 @@ impl Session {
     /// Where the shell of a pane client `client` asks for starts: see
     /// `Change::AddFloat`. A folder that is named and is not there is
     /// refused: it was chosen, and another is not what was asked for.
-    /// None is the home folder, which `start` makes too of a folder the
-    /// daemon came to by itself that is not there.
+    /// So is one that is not a whole path, or one from `~`: the daemon
+    /// is in no folder a name could be read from. A folder the daemon
+    /// comes to by itself that is not there is passed over for the next,
+    /// and the last is the home folder. This is the folder the shell is
+    /// started in: `start` takes it as it is. None when the machine says
+    /// no home folder.
     fn starts_in(&self, client: u64, cwd: Option<String>, beside: Option<PaneId>) -> Result<Option<String>, String> {
+        // A whole path that is a folder here.
+        let folder = |folder: &str| {
+            let path = std::path::Path::new(folder);
+            path.is_absolute() && path.is_dir()
+        };
         if let Some(cwd) = cwd.filter(|cwd| !cwd.trim().is_empty()) {
+            // `~` is this machine's home folder.
             let there = in_home(cwd.clone());
-            if !std::path::Path::new(&there).is_dir() {
+            if !std::path::Path::new(&there).is_absolute() {
+                return Err(format!("a folder to start in is a whole path, not \"{cwd}\""));
+            }
+            if !folder(&there) {
                 return Err(format!("there is no folder \"{cwd}\" here"));
             }
             return Ok(Some(there));
         }
-        let usual = || self.defaults.lock().unwrap().get(&client).and_then(|(_, directory)| directory.clone());
-        Ok(beside.and_then(|pane| self.folder_of(pane)).or_else(usual))
+        if let Some(beside) = beside.and_then(|pane| self.folder_of(pane)) {
+            return Ok(Some(beside));
+        }
+        let usual = self.defaults.lock().unwrap().get(&client).and_then(|(_, directory)| directory.clone());
+        if let Some(usual) = usual.filter(|usual| !usual.trim().is_empty()) {
+            // As a remote's directory says it, `~` and all.
+            let there = in_home(usual.clone());
+            if folder(&there) {
+                return Ok(Some(there));
+            }
+            log(format_args!("client {client}: {usual:?} is no folder here: its shell starts in the home folder"));
+        }
+        // The user's own, not the daemon's, which is where the daemon
+        // keeps its log. A window on another machine gives none: it knows
+        // no directory of this one.
+        Ok(std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok())
     }
 
     fn start_in(
@@ -594,8 +621,8 @@ impl Session {
                     tell(Control::Note { pane, title, message, duration_ms, error: false });
                 }
                 PaneStep::FloatingPane { command, cwd } => {
-                    if !self.add_float_beside(client, over, command, cwd) {
-                        failed("Could not open floating pane", "the pane is in no workspace".to_owned());
+                    if let Err(error) = self.add_float_beside(client, over, command, cwd) {
+                        failed("Could not open floating pane", error);
                     }
                 }
                 // Text for the pane's shell, which is the daemon's own.
@@ -649,9 +676,15 @@ impl Session {
 
     /// Add a float to the workspace pane `beside` is in, for a picker over
     /// that pane which client `client` shows, and tell the client how the
-    /// workspace is laid out then. False when no workspace has the pane,
-    /// or the float could not be added: it is the client's to make.
-    fn add_float_beside(self: &Arc<Self>, client: u64, beside: PaneId, command: Option<String>, cwd: Option<String>) -> bool {
+    /// workspace is laid out then. Or why not: no workspace has the pane,
+    /// or the float could not be added.
+    fn add_float_beside(
+        self: &Arc<Self>,
+        client: u64,
+        beside: PaneId,
+        command: Option<String>,
+        cwd: Option<String>,
+    ) -> Result<(), String> {
         let _in_order = self.news.lock().unwrap();
         // For the window that shows the pane's workspace, which the
         // picker is in: one of this client's.
@@ -659,16 +692,14 @@ impl Session {
             let sessions = self.sessions.lock().unwrap();
             holding(&sessions, beside).cloned().and_then(|name| Some((sessions[&name].shows()?, name)))
         };
-        let Some((who, name)) = held.filter(|(who, _)| who.client == client) else { return false };
+        let Some((who, name)) = held.filter(|(who, _)| who.client == client) else {
+            return Err("the pane is in no workspace".into());
+        };
         let change = nterm_session::layout::Change::AddFloat { command, args: Vec::new(), cwd, beside: Some(beside) };
         log(format_args!("workspace {name}: a picker over pane {beside} asks for {change:?}"));
-        let (changes, layout, added) = match self.change_layout(who, &name, change.clone()) {
-            Ok(changed) => changed,
-            Err(error) => {
-                log(format_args!("workspace {name}: the float was not added: {error}"));
-                return false;
-            }
-        };
+        let (changes, layout, added) = self.change_layout(who, &name, change.clone()).inspect_err(|error| {
+            log(format_args!("workspace {name}: the float was not added: {error}"));
+        })?;
         let told = Control::LayoutChanged {
             session: name.clone(),
             window: who.window,
@@ -679,7 +710,7 @@ impl Session {
             added,
         };
         self.tell_layout(Some(who), &name, told);
-        true
+        Ok(())
     }
 
     /// Pane `pane` has no shell any more, and nobody asked for it to be
@@ -797,24 +828,6 @@ impl Session {
         }
         env.push((DAEMON_VARIABLE.into(), self.name.clone()));
         env.push((PANE_VARIABLE.into(), id.to_string()));
-        // With none given it is the user's own, not the daemon's, which is
-        // where the daemon keeps its log. A window on another machine gives
-        // none: it knows no directory of this one.
-        let home = || std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok();
-        let cwd = cwd.or_else(home);
-        // `~` is this machine's home folder, as a remote's directory says it.
-        let cwd = cwd.map(in_home);
-        // A folder that is not there is not the daemon's own instead,
-        // which is where it keeps its log: the shell starts at home. It
-        // is one the daemon came to by itself: one that was named and is
-        // not there was refused before this, in `starts_in`.
-        let cwd = match cwd {
-            Some(cwd) if !std::path::Path::new(&cwd).is_dir() => {
-                log(format_args!("pane {id}: {cwd:?} is no folder here: its shell starts in the home folder"));
-                home()
-            }
-            cwd => cwd,
-        };
         // The machine's own shell is known by its name here, as a pane
         // is listed by what it runs. A login shell is not run by its
         // name, and stays the shell that is run with no command.

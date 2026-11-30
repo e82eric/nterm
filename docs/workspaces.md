@@ -97,9 +97,16 @@ in the remote's `directory`, or the home folder. A remote's daemon older than
 this one starts it there too.
 
 A folder that is named is another matter: a folder's row in the workspace
-picker, or a `cwd` given from Lua. If it is not there when the shell is to
-start, nothing is started, and the window says `The session daemon would not
-do that`, with `there is no folder "…" here`.
+picker, a `cwd` given from Lua, a pane asked for with a `cwd` through the
+[picker pipe](picker-pipe.md), or the `cwd` of a floating pane that a
+picker's action on the daemon's machine opens. It is a whole path on the
+machine the shell runs on, or one that starts with `~`, its home folder
+there: `C:\src\nterm`, `/home/me/src`, `~/src`, and not `src` or `..\other`.
+If it is not, or it is not there when the shell is to start, nothing is
+started, and the window says `The session daemon would not do that`, with
+`a folder to start in is a whole path, not "…"` or `there is no folder "…"
+here`. For a picker action's floating pane the same words are under `Could
+not open floating pane`.
 
 ## Default bindings
 

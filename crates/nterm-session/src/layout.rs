@@ -133,9 +133,10 @@ pub enum Change {
     /// else in the folder the shell of pane `beside` is in, when a pane
     /// is named and its folder is known; or else where the UI that asks
     /// said its shells start, in `Control::Hello`; or else in the home
-    /// folder. A `cwd` that is not a folder there is refused, and no pane
-    /// is added; a folder come to in one of the other ways that is not
-    /// there is the home folder.
+    /// folder. A `cwd` is a whole path, or one from `~`, the home folder
+    /// there: one that is not, or is no folder there, is refused, and no
+    /// pane is added. A folder come to in one of the other ways that is
+    /// not there is passed over for the next of them.
     AddFloat {
         #[serde(default)]
         command: Option<String>,
