@@ -14,7 +14,7 @@ use super::{
     workspace::{self, Appearance},
 };
 use crate::{actions::AppAction, graphics as glow};
-use nterm_session::layout::{Float, Workspace as Saved};
+use nterm_session::layout::{GroupId, Workspace as Saved};
 use nterm_session::protocol::SessionInfo;
 use std::collections::HashMap;
 
@@ -32,7 +32,7 @@ pub(super) fn new_id() -> String {
 /// How a session that can be taken is laid out, as its daemon says: one
 /// its daemon says nothing shows. A session is taken whole, as it is.
 fn waits(session: &SessionInfo) -> Option<&Saved> {
-    if session.shown { None } else { session.layout.as_ref() }
+    if session.shown { None } else { Some(&session.layout) }
 }
 
 /// What the rows `session_rows` gives are of: which sessions there are to
@@ -127,8 +127,8 @@ pub(super) fn session_rows(listing: &crate::session::Listing) -> Vec<crate::acti
                 // A session of another machine says which.
                 at_place(&name, &listing.place),
                 "detached".into(),
-                saved.layout.tag().to_owned(),
-                counted(saved.panes.len(), saved.floats.iter().map(|float| float.all().len())),
+                saved.tiled.arranged.layout.tag().to_owned(),
+                counted(saved.tiled.arranged.panes.len(), saved.floats.iter().map(|float| float.arranged.panes.len())),
                 running,
             ],
             action: AppAction::AttachSession(held),
@@ -178,19 +178,25 @@ fn appearance(saved: &Saved) -> Option<Appearance> {
 pub(super) fn waiting(listing: &crate::session::Listing, id: &str) -> Option<Waiting> {
     let saved = listing.sessions.iter().find(|session| session.id == id).and_then(waits)?;
     // A group as its daemon has it, its pane ids the daemon's pane numbers.
-    let group = |layout, inside: &[u32], focused: Option<u32>| workspace::Group {
-        panes: inside.iter().map(|pane| u64::from(*pane)).collect(),
-        focused: focused.map(u64::from),
-        layout,
+    let group = |arranged: &nterm_session::arrange::Group<u32>| workspace::Group {
+        panes: arranged.panes.iter().map(|pane| u64::from(*pane)).collect(),
+        focused: arranged.focused.map(u64::from),
+        layout: arranged.layout,
     };
-    let tiled = group(saved.layout, &saved.panes, saved.focused);
-    let float = saved
-        .visible_float
-        .and_then(|pane| saved.floats.iter().find(|float| float.pane == pane));
-    let inside = float.map(Float::all).unwrap_or_default();
-    let float = float.map(|float| group(float.layout.unwrap_or_default(), &inside, Some(float.pane)));
-    let shells = saved.panes.iter().chain(&inside).filter_map(|pane| listing.adopt(*pane)).collect();
-    Some(Waiting { tiled, float, appearance: appearance(saved), shells })
+    let float = saved.visible.and_then(|id| saved.floats.iter().find(|float| float.id == id));
+    let inside: &[u32] = float.map_or(&[], |float| &float.arranged.panes);
+    let shells = saved.tiled.arranged.panes.iter().chain(inside).filter_map(|pane| listing.adopt(*pane)).collect();
+    let float = float.map(|float| group(&float.arranged));
+    Some(Waiting { tiled: group(&saved.tiled.arranged), float, appearance: appearance(saved), shells })
+}
+
+/// For each float a daemon says a workspace has, `theirs`, the float here
+/// that is it, of `mine`: the floats of that workspace here, each with the
+/// group its daemon knows it by. None for one this window has yet to
+/// make. Never among the floats of another workspace: another daemon
+/// gives its groups the same numbers.
+fn paired(mine: &[(u64, GroupId)], theirs: &[GroupId]) -> Vec<Option<u64>> {
+    theirs.iter().map(|group| mine.iter().find(|(_, known)| known == group).map(|(id, _)| *id)).collect()
 }
 
 /// What this window asked a daemon to make a workspace for: sent with
@@ -231,7 +237,7 @@ impl TerminalView {
         // Where this window shows a workspace drawn as the session is.
         let listing = crate::session::sessions(&held.place);
         let looks = listing.as_ref().and_then(|listing| {
-            listing.sessions.iter().find(|session| session.id == held.id)?.layout.as_ref().and_then(appearance)
+            appearance(&listing.sessions.iter().find(|session| session.id == held.id)?.layout)
         });
         let space = self.space_of(looks.as_ref()).ok_or("the window has not been drawn yet")?;
         let asked = Asked { select: true };
@@ -354,7 +360,7 @@ impl TerminalView {
                     match news.note.as_deref().and_then(Asked::of) {
                         Some(Asked { select: go }) => {
                             // A new one, after those the window has now.
-                            let workspace = self.workspaces.insert(news.layout.layout, place.clone(), news.session.clone());
+                            let workspace = self.workspaces.insert(place.clone(), news.session.clone(), news.layout.tiled.id);
                             select = go.then_some(workspace.id);
                         }
                         None => {}
@@ -452,31 +458,31 @@ impl TerminalView {
             workspace.panes.iter().copied().chain(floats.flat_map(|float| float.panes.clone())).collect()
         };
 
-        // The floats: each is the one here that has a pane of it, or new.
-        let mut kept: Vec<(u32, u64)> = Vec::new();
-        for float in &layout.floats {
-            let panes = here(&float.all());
+        // The floats: each is the one of this workspace here that its
+        // daemon knows as the same group, or new.
+        let mine: Vec<(u64, GroupId)> = {
+            let ids = self.workspaces[at].floats.ids().iter();
+            ids.filter_map(|id| Some((*id, self.floating.get(*id)?.group))).collect()
+        };
+        let theirs: Vec<GroupId> = layout.floats.iter().map(|float| float.id).collect();
+        let mut kept: Vec<(GroupId, u64)> = Vec::new();
+        for (float, mine) in layout.floats.iter().zip(paired(&mine, &theirs)) {
+            let panes = here(&float.arranged.panes);
             let Some(first) = panes.first().copied() else { continue };
-            let mine = self.workspaces[at].floats.ids().to_vec();
-            let holds = |id: &u64| {
-                !kept.iter().any(|(_, kept)| kept == id)
-                    && self.floating.get(*id).is_some_and(|entry| entry.panes.iter().any(|pane| panes.contains(pane)))
-            };
-            let id = match mine.into_iter().find(holds) {
-                Some(id) => id,
+            let focused = float.arranged.focused.and_then(|pane| shown.get(&pane)).copied().or(Some(first));
+            let group = workspace::Group { panes, focused, layout: float.arranged.layout };
+            let id = match mine {
+                Some(id) => {
+                    self.floating.get_mut(id).expect("the float just found").value = group;
+                    id
+                }
                 None => {
-                    let id = self.float_around(first);
+                    let id = self.floating.insert(float.id, group);
                     self.workspaces[at].floats.add(id);
                     id
                 }
             };
-            let group = &mut self.floating.get_mut(id).expect("the float just found").value;
-            group.panes = panes;
-            // One its daemon has given no mode is arranged as its daemon
-            // sizes it: see `Workspace::grid_of`.
-            group.layout = float.layout.unwrap_or_default();
-            group.focused = shown.get(&float.pane).copied().or(Some(first));
-            kept.push((float.pane, id));
+            kept.push((float.id, id));
         }
         // A float here that the layout has none of goes.
         for id in self.workspaces[at].floats.ids().to_vec() {
@@ -487,16 +493,18 @@ impl TerminalView {
             self.floating.remove(id);
         }
 
-        // The tiled panes.
+        // The tiled panes, and what their daemon knows them by now.
+        let tiled = &layout.tiled.arranged;
+        self.workspaces[at].tiled_id = layout.tiled.id;
         let group = &mut self.workspaces[at].group;
-        group.panes = here(&layout.panes);
-        group.layout = layout.layout;
-        let focused = layout.focused.and_then(|pane| shown.get(&pane)).copied();
+        group.panes = here(&tiled.panes);
+        group.layout = tiled.layout;
+        let focused = tiled.focused.and_then(|pane| shown.get(&pane)).copied();
         group.focused = focused.filter(|id| group.panes.contains(id)).or(group.panes.first().copied());
 
         // Which float shows.
         let floats = &mut self.workspaces[at].floats;
-        let visible = layout.visible_float.and_then(|pane| kept.iter().find(|(known, _)| *known == pane));
+        let visible = layout.visible.and_then(|group| kept.iter().find(|(known, _)| *known == group));
         match visible {
             Some((_, id)) if floats.visible() != Some(*id) => floats.show(*id),
             Some(_) => {}
@@ -602,7 +610,7 @@ impl TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nterm_session::layout::VERSION;
+    use nterm_session::layout::{Group, Mode};
     use nterm_session::protocol::{PaneInfo, SessionInfo, Size};
 
     fn pane(number: u32, title: Option<&str>) -> PaneInfo {
@@ -619,35 +627,52 @@ mod tests {
         }
     }
 
+    /// Group `id` as a daemon has it: `panes`, the one with focus
+    /// `focused`, arranged by `layout`.
+    fn group(id: u32, panes: &[u32], focused: u32, layout: Mode) -> Group {
+        let arranged = nterm_session::arrange::Group { panes: panes.to_vec(), focused: Some(focused), layout };
+        Group { id: GroupId(id), arranged }
+    }
+
+    /// A layout of tiled `panes`, and a float of each of `floats`, none
+    /// of which shows.
     fn layout(panes: &[u32], floats: &[u32]) -> Saved {
-        Saved {
-            version: VERSION,
-            panes: panes.to_vec(),
-            floats: floats.iter().map(|pane| Float { pane: *pane, ..Float::default() }).collect(),
-            ..Saved::default()
-        }
+        let floats = floats.iter().zip(2..).map(|(pane, id)| group(id, &[*pane], *pane, Mode::Tile)).collect();
+        let saved = Saved { tiled: group(1, panes, panes[0], Mode::Tile), floats, visible: None, name: None, appearance: None };
+        assert_eq!(saved.check(), Ok(()));
+        saved
     }
 
     fn session(id: &str, layout: Saved, panes: &[PaneInfo]) -> SessionInfo {
-        SessionInfo { id: id.into(), panes: panes.to_vec(), layout: Some(layout), shown: false }
+        SessionInfo { id: id.into(), panes: panes.to_vec(), layout, shown: false }
+    }
+
+    #[test]
+    fn a_float_here_is_the_one_its_daemon_knows_as_the_same_group() {
+        let ids = |ids: &[u32]| ids.iter().copied().map(GroupId).collect::<Vec<_>>();
+        // The floats of a workspace here, in the order they were made
+        // here, and the groups their daemon knows them by.
+        let mine = [(10, GroupId(7)), (11, GroupId(3)), (12, GroupId(5))];
+        // Its daemon says them in another order, with one this window
+        // has not, and without one it has.
+        assert_eq!(paired(&mine, &ids(&[5, 9, 7])), [Some(12), None, Some(10)]);
+        // Whatever panes they hold: a float whose panes have all changed
+        // is the float it was.
+        assert_eq!(paired(&mine, &ids(&[3])), [Some(11)]);
+        assert_eq!(paired(&[], &ids(&[3])), [None]);
+        assert!(paired(&mine, &[]).is_empty());
     }
 
     #[test]
     fn a_waiting_session_is_drawn_as_its_daemon_has_it() {
-        use nterm_session::layout::Mode;
         let saved = Saved {
-            version: VERSION,
-            layout: Mode::Deck,
-            panes: vec![1, 2, 3, 4],
-            focused: Some(4),
-            floats: vec![
-                Float { pane: 6, panes: vec![5, 6], layout: Some(Mode::Grid) },
-                Float { pane: 7, ..Float::default() },
-            ],
-            visible_float: Some(6),
+            tiled: group(3, &[1, 2, 3, 4], 4, Mode::Deck),
+            floats: vec![group(8, &[7], 7, Mode::Tile), group(5, &[5, 6], 6, Mode::Grid)],
+            visible: Some(GroupId(5)),
+            name: None,
             appearance: Some(serde_json::json!({"inner_gap": 20})),
-            ..Saved::default()
         };
+        assert_eq!(saved.check(), Ok(()));
         let panes: Vec<PaneInfo> = (1..=7).map(|number| pane(number, None)).collect();
         let of = |saved: &Saved, shown| {
             let info = SessionInfo { shown, ..session("a", saved.clone(), &panes) };
@@ -656,17 +681,21 @@ mod tests {
         // Its groups are the daemon's: the pane with focus is the one it
         // says, and nothing is moved to show it.
         let found = of(&saved, false).unwrap();
-        let group = |panes: &[u64], focused, layout| workspace::Group { panes: panes.to_vec(), focused: Some(focused), layout };
-        assert_eq!(found.tiled, group(&[1, 2, 3, 4], 4, Mode::Deck));
-        // The float that shows, and not the hidden one, whose shell is not
-        // looked at either.
-        assert_eq!(found.float, Some(group(&[5, 6], 6, Mode::Grid)));
+        let here = |panes: &[u64], focused, layout| workspace::Group { panes: panes.to_vec(), focused: Some(focused), layout };
+        assert_eq!(found.tiled, here(&[1, 2, 3, 4], 4, Mode::Deck));
+        // The float that shows, which its daemon says by its group, and
+        // not the hidden one, whose shell is not looked at either.
+        assert_eq!(found.float, Some(here(&[5, 6], 6, Mode::Grid)));
         let looked: Vec<u32> = found.shells.iter().map(|shell| shell.info.pane).collect();
         assert_eq!(looked, [1, 2, 3, 4, 5, 6]);
         // Drawn as the session says, where it says and that can be drawn.
         assert_eq!(found.appearance.map(|appearance| appearance.inner_gap), Some(20.0));
         let invalid = Saved { appearance: Some(serde_json::json!({"inner_gap": 1e9})), ..saved.clone() };
         assert!(of(&invalid, false).unwrap().appearance.is_none());
+        // With no float showing there is none to draw, and its shells are
+        // not looked at.
+        let hidden = of(&Saved { visible: None, ..saved.clone() }, false).unwrap();
+        assert_eq!((hidden.float, hidden.shells.len()), (None, 4));
         // One a window shows is not waiting, and neither is one not there.
         assert!(of(&saved, true).is_none());
         assert!(waiting(&crate::session::Listing::of(Vec::new()), "a").is_none());

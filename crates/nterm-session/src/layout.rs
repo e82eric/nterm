@@ -5,10 +5,6 @@
 use crate::protocol::PaneId;
 use serde::{Deserialize, Serialize};
 
-/// Bumped when a layout stops meaning what it did. One of another version
-/// is not read: its panes are tiled.
-pub const VERSION: u32 = 1;
-
 /// How a group of panes is arranged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -84,35 +80,41 @@ impl Space {
     }
 }
 
-/// One workspace. One kept when panes could be resized also says sizes,
-/// which are read past: a layout gives its panes fixed shares.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Workspace {
-    pub version: u32,
-    pub layout: Mode,
-    /// The tiled panes, in order.
-    pub panes: Vec<PaneId>,
-    pub focused: Option<PaneId>,
-    /// How a UI draws the workspace's frames and gaps, which only UIs read.
-    pub appearance: Option<serde_json::Value>,
-    pub floats: Vec<Float>,
-    /// The float that shows, by the pane it is known by.
-    pub visible_float: Option<PaneId>,
-    /// What the user called the workspace.
-    pub name: Option<String>,
+/// What a group of a workspace is known by: its tiled panes, or one of its
+/// floats. The daemon that keeps the workspace gives each a number, as it
+/// does a pane, and none of its groups ever has another's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GroupId(pub u32);
+
+impl std::fmt::Display for GroupId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
-/// A float. Layouts kept before a float could hold several panes say only
-/// `pane`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Float {
-    /// The pane with focus, which the float is known by.
-    pub pane: PaneId,
-    /// Every pane in order, `pane` among them. Empty for `pane` alone.
-    pub panes: Vec<PaneId>,
-    pub layout: Option<Mode>,
+/// A group of a workspace: its panes as they are arranged, and what it is
+/// known by for as long as it is there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: GroupId,
+    pub arranged: crate::arrange::Group<PaneId>,
+}
+
+/// One workspace: its tiled panes, and its floats.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    /// The tiled panes. It has none only in a workspace with no pane at
+    /// all.
+    pub tiled: Group,
+    /// The floats, each with a pane.
+    pub floats: Vec<Group>,
+    /// The float that shows.
+    pub visible: Option<GroupId>,
+    /// What the user called the workspace.
+    pub name: Option<String>,
+    /// How a UI draws the workspace's frames and gaps, which only UIs read.
+    pub appearance: Option<serde_json::Value>,
 }
 
 /// A change to a workspace's layout that the daemon makes when asked: see
@@ -147,10 +149,11 @@ pub enum Change {
         #[serde(default)]
         beside: Option<PaneId>,
     },
-    /// A new pane in a group: the float `float` is a pane of, or the tiled
-    /// panes. What it runs and where are as `AddFloat` says. It goes
-    /// after `after`, or last, and has focus in its group if `focus` or
-    /// nothing there has.
+    /// A new pane in group `group`: the tiled panes, or a float. What it
+    /// runs and where are as `AddFloat` says. It goes after `after`, or
+    /// last when `after` is not in the group, and has focus in its group
+    /// if `focus` or nothing there has. Refused when the workspace has no
+    /// such group any more.
     AddPane {
         command: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -159,8 +162,7 @@ pub enum Change {
         cwd: Option<String>,
         #[serde(default)]
         beside: Option<PaneId>,
-        #[serde(default)]
-        float: Option<PaneId>,
+        group: GroupId,
         #[serde(default)]
         after: Option<PaneId>,
         #[serde(default)]
@@ -168,8 +170,9 @@ pub enum Change {
     },
     /// A pane goes from the workspace, and its shell is ended. Focus in
     /// its group goes to the pane that takes its place. A float goes with
-    /// its last pane; a workspace left with floats and no tiled pane has
-    /// the panes of one as its tiled panes: see `Workspace::remove`.
+    /// its last pane; in a workspace left with floats and no tiled pane,
+    /// one of the floats is the tiled panes from then on, known by what
+    /// it was known by: see `Workspace::remove`.
     Close { pane: PaneId },
     /// The workspace is made, with one new pane: there was none of its
     /// name. What the pane runs and where are as `AddFloat` says. The
@@ -213,21 +216,22 @@ pub enum Change {
     /// `pane` goes from its float to the tiled panes, after the one with
     /// focus, and has focus. No float shows.
     Tile { pane: PaneId },
-    /// Focus goes to `pane`, which is in the workspace. One in a float is
-    /// what its float is known by from then on, and that float shows.
+    /// Focus in its group goes to `pane`, which is in the workspace. The
+    /// float of one in a float shows.
     Focus { pane: PaneId },
     /// One thing a user does to a group of panes, which the daemon does to
-    /// it: see `arrange::Act`. `float` says which group: a pane of the
-    /// float it is, or nothing for the tiled panes.
+    /// it: see `arrange::Act`. `group` is the group: the tiled panes, or a
+    /// float. Refused when the workspace has no such group any more.
     Act {
-        #[serde(default)]
-        float: Option<PaneId>,
+        group: GroupId,
         act: crate::arrange::Act<PaneId>,
     },
-    /// The float that shows: the one `float` is a pane of, or none.
+    /// The float that shows: `float`, or none. Refused for a group that
+    /// is not a float of the workspace: one that is gone, or its tiled
+    /// panes.
     ShowFloat {
         #[serde(default)]
-        float: Option<PaneId>,
+        float: Option<GroupId>,
     },
     /// The asker shows the workspace, which nothing showed: see
     /// `Control::LayoutChange`. Its layout is not changed. Refused when a
@@ -258,66 +262,82 @@ impl Change {
     }
 }
 
-impl Float {
-    /// Every pane of the float, in order.
-    pub fn all(&self) -> Vec<PaneId> {
-        if self.panes.is_empty() { vec![self.pane] } else { self.panes.clone() }
-    }
-}
-
 impl Workspace {
+    /// A workspace of one tiled pane, `pane`, whose tiled panes are group
+    /// `tiled` and arranged by `mode`.
+    pub fn new(tiled: GroupId, pane: PaneId, mode: Mode) -> Self {
+        let arranged = crate::arrange::Group { panes: vec![pane], focused: Some(pane), layout: mode };
+        Self { tiled: Group { id: tiled, arranged }, floats: Vec::new(), visible: None, name: None, appearance: None }
+    }
+
+    /// Every group, the tiled panes first.
+    fn groups(&self) -> impl Iterator<Item = &Group> {
+        std::iter::once(&self.tiled).chain(&self.floats)
+    }
+
     /// Every pane the workspace holds, tiled and floating.
     pub fn members(&self) -> Vec<PaneId> {
-        self.panes.iter().copied().chain(self.floats.iter().flat_map(Float::all)).collect()
+        self.groups().flat_map(|group| group.arranged.panes.iter().copied()).collect()
     }
 
     /// Whether `pane` is one of the workspace's, tiled or a float's.
     pub fn contains(&self, pane: PaneId) -> bool {
-        self.panes.contains(&pane) || self.floats.iter().any(|float| float.pane == pane || float.panes.contains(&pane))
+        self.groups().any(|group| group.arranged.panes.contains(&pane))
     }
 
     /// Whether the workspace has no pane at all, tiled or a float's.
     pub fn is_empty(&self) -> bool {
-        self.panes.is_empty() && self.floats.is_empty()
+        self.tiled.arranged.panes.is_empty() && self.floats.is_empty()
     }
 
-    /// A float of `pane` alone, which shows.
-    pub fn add_float(&mut self, pane: PaneId) {
-        self.floats.push(Float { pane, panes: vec![pane], ..Float::default() });
-        self.visible_float = Some(pane);
+    /// Whether it is as a workspace is, and what is wrong with it if not.
+    /// Every change the daemon makes leaves it so.
+    pub fn check(&self) -> Result<(), String> {
+        let mut ids = std::collections::BTreeSet::new();
+        let mut panes = std::collections::BTreeSet::new();
+        for group in self.groups() {
+            let (id, arranged) = (group.id, &group.arranged);
+            if !ids.insert(id) {
+                return Err(format!("two groups are {id}"));
+            }
+            if let Some(pane) = arranged.panes.iter().find(|pane| !panes.insert(**pane)) {
+                return Err(format!("pane {pane} is in two groups, or twice in one"));
+            }
+            match arranged.focused {
+                Some(pane) if !arranged.panes.contains(&pane) => {
+                    return Err(format!("group {id} has focus on pane {pane}, which is not in it"));
+                }
+                None if !arranged.panes.is_empty() => return Err(format!("group {id} has panes and no focus")),
+                _ => {}
+            }
+        }
+        if let Some(float) = self.floats.iter().find(|float| float.arranged.panes.is_empty()) {
+            return Err(format!("float {} has no pane", float.id));
+        }
+        if self.tiled.arranged.panes.is_empty() && !self.floats.is_empty() {
+            return Err("there are floats and no tiled pane".into());
+        }
+        match self.visible {
+            Some(id) if !self.floats.iter().any(|float| float.id == id) => Err(format!("group {id} shows and is no float")),
+            _ => Ok(()),
+        }
     }
 
-    /// Put new pane `pane` in a group: see `Change::AddPane`.
-    pub fn add_pane(
-        &mut self,
-        pane: PaneId,
-        float: Option<PaneId>,
-        after: Option<PaneId>,
-        focus: bool,
-    ) -> Result<(), String> {
-        let place = |panes: &mut Vec<PaneId>| {
-            let at = after.and_then(|after| panes.iter().position(|pane| *pane == after));
-            panes.insert(at.map_or(panes.len(), |at| at + 1), pane);
-        };
-        match float {
-            None => {
-                place(&mut self.panes);
-                if focus || self.focused.is_none() {
-                    self.focused = Some(pane);
-                }
-            }
-            Some(inside) => {
-                let float = self.float_of(inside)?;
-                float.panes = float.all();
-                place(&mut float.panes);
-                if focus {
-                    let known = float.pane;
-                    float.pane = pane;
-                    if self.visible_float == Some(known) {
-                        self.visible_float = Some(pane);
-                    }
-                }
-            }
+    /// A float of `pane` alone, which shows. It is group `id`, which no
+    /// group of the daemon's was before.
+    pub fn add_float(&mut self, pane: PaneId, id: GroupId) {
+        let arranged = crate::arrange::Group { panes: vec![pane], focused: Some(pane), layout: Mode::default() };
+        self.floats.push(Group { id, arranged });
+        self.visible = Some(id);
+    }
+
+    /// Put new pane `pane` in group `group`: see `Change::AddPane`.
+    pub fn add_pane(&mut self, pane: PaneId, group: GroupId, after: Option<PaneId>, focus: bool) -> Result<(), String> {
+        let arranged = &mut self.group_mut(group)?.arranged;
+        let at = after.and_then(|after| arranged.panes.iter().position(|pane| *pane == after));
+        arranged.panes.insert(at.map_or(arranged.panes.len(), |at| at + 1), pane);
+        if focus || arranged.focused.is_none() {
+            arranged.focused = Some(pane);
         }
         Ok(())
     }
@@ -325,9 +345,9 @@ impl Workspace {
     /// Take `pane` out of the workspace. Focus in its group goes to the
     /// pane that takes its place, or the last. A float goes with its last
     /// pane, and then no float shows if it was the one that did. When that
-    /// leaves floats and no tiled pane, the panes of the float that shows,
-    /// or else of the first, are the tiled panes, arranged as they were.
-    /// False when the workspace has no such pane.
+    /// leaves floats and no tiled pane, the float that shows, or else the
+    /// first, is the tiled panes: see `settle`. False when the workspace
+    /// has no such pane.
     pub fn remove(&mut self, pane: PaneId) -> bool {
         let found = self.take(pane);
         self.settle();
@@ -337,118 +357,112 @@ impl Workspace {
     /// Take `pane` out of its group, and its float with it when it is the
     /// last there. False when the workspace has no such pane.
     fn take(&mut self, pane: PaneId) -> bool {
-        let next = |panes: &[PaneId], at: usize| panes.get(at.min(panes.len().saturating_sub(1))).copied();
-        if let Some(at) = self.panes.iter().position(|tiled| *tiled == pane) {
-            self.panes.remove(at);
-            if self.focused == Some(pane) {
-                self.focused = next(&self.panes, at);
+        let take = |arranged: &mut crate::arrange::Group<PaneId>| {
+            let Some(at) = arranged.panes.iter().position(|inside| *inside == pane) else { return false };
+            arranged.panes.remove(at);
+            if arranged.focused == Some(pane) {
+                arranged.focused = arranged.panes.get(at.min(arranged.panes.len().saturating_sub(1))).copied();
             }
-        } else if let Some(index) = self.floats.iter().position(|float| float.all().contains(&pane)) {
-            let float = &mut self.floats[index];
-            float.panes = float.all();
-            let at = float.panes.iter().position(|inside| *inside == pane).unwrap_or(0);
-            float.panes.remove(at);
-            let shown = self.visible_float == Some(float.pane);
-            match next(&float.panes, at) {
-                Some(next) if float.pane == pane => {
-                    float.pane = next;
-                    if shown {
-                        self.visible_float = Some(next);
-                    }
-                }
-                Some(_) => {}
-                None => {
-                    self.floats.remove(index);
-                    if shown {
-                        self.visible_float = None;
-                    }
-                }
+            true
+        };
+        if take(&mut self.tiled.arranged) {
+            return true;
+        }
+        let Some(index) = self.floats.iter_mut().position(|float| take(&mut float.arranged)) else { return false };
+        if self.floats[index].arranged.panes.is_empty() {
+            let gone = self.floats.remove(index);
+            if self.visible == Some(gone.id) {
+                self.visible = None;
             }
-        } else {
-            return false;
         }
         true
     }
 
-    /// A workspace with floats and no tiled pane has the panes of the float
-    /// that shows, or else of the first, as its tiled panes.
+    /// In a workspace with floats and no tiled pane, the float that shows,
+    /// or else the first, is the tiled panes from then on: the group it
+    /// was, with its panes, its focus and its arrangement. No float shows.
     fn settle(&mut self) {
-        if self.panes.is_empty() && !self.floats.is_empty() {
-            let shows = self.floats.iter().position(|float| self.visible_float == Some(float.pane));
-            let float = self.floats.remove(shows.unwrap_or(0));
-            if shows.is_some() {
-                self.visible_float = None;
-            }
-            self.panes = float.all();
-            self.focused = Some(float.pane);
-            self.layout = float.layout.unwrap_or(self.layout);
+        if self.tiled.arranged.panes.is_empty() && !self.floats.is_empty() {
+            let shows = self.floats.iter().position(|float| self.visible == Some(float.id));
+            self.tiled = self.floats.remove(shows.unwrap_or(0));
+            self.visible = None;
         }
     }
 
-    /// Make tiled `pane` a float: see `Change::Float`.
-    pub fn float(&mut self, pane: PaneId) -> Result<(), String> {
-        if !self.panes.contains(&pane) {
+    /// Make tiled `pane` a float: see `Change::Float`. `new_group` gives
+    /// what the float is known by, and is not asked when it is refused.
+    pub fn float(&mut self, pane: PaneId, new_group: impl FnOnce() -> GroupId) -> Result<(), String> {
+        if !self.tiled.arranged.panes.contains(&pane) {
             return Err(format!("the workspace has no tiled pane {pane}"));
         }
-        if self.panes.len() == 1 {
+        if self.tiled.arranged.panes.len() == 1 {
             return Err("a workspace needs at least one tiled pane".into());
         }
         self.take(pane);
-        self.add_float(pane);
+        self.add_float(pane, new_group());
         Ok(())
     }
 
     /// Make `pane` of a float a tiled pane: see `Change::Tile`.
     pub fn tile(&mut self, pane: PaneId) -> Result<(), String> {
-        if !self.floats.iter().any(|float| float.all().contains(&pane)) {
+        if !self.floats.iter().any(|float| float.arranged.panes.contains(&pane)) {
             return Err(format!("the workspace has no floating pane {pane}"));
         }
         self.take(pane);
-        self.visible_float = None;
-        let focused = self.focused.and_then(|focused| self.panes.iter().position(|tiled| *tiled == focused));
-        self.panes.insert(focused.map_or(self.panes.len(), |at| at + 1), pane);
-        self.focused = Some(pane);
+        self.visible = None;
+        let tiled = &mut self.tiled.arranged;
+        let focused = tiled.focused.and_then(|focused| tiled.panes.iter().position(|tiled| *tiled == focused));
+        tiled.panes.insert(focused.map_or(tiled.panes.len(), |at| at + 1), pane);
+        tiled.focused = Some(pane);
         Ok(())
     }
 
-    /// Give `pane` focus. False when the workspace has no such pane.
+    /// Give `pane` focus in its group, and show its group if that is a
+    /// float. False when the workspace has no such pane.
     pub fn focus(&mut self, pane: PaneId) -> bool {
-        if self.panes.contains(&pane) {
-            self.focused = Some(pane);
+        if self.tiled.arranged.panes.contains(&pane) {
+            self.tiled.arranged.focused = Some(pane);
             return true;
         }
-        let Some(float) = self.floats.iter_mut().find(|float| float.all().contains(&pane)) else {
+        let Some(float) = self.floats.iter_mut().find(|float| float.arranged.panes.contains(&pane)) else {
             return false;
         };
-        float.pane = pane;
-        self.visible_float = Some(pane);
+        float.arranged.focused = Some(pane);
+        self.visible = Some(float.id);
         true
     }
 
     /// Make a change that needs nothing but the layout. Says why not
-    /// otherwise, and the layout is as it was.
-    pub fn apply(&mut self, change: &Change, space: &Space) -> Result<(), String> {
+    /// otherwise, and the layout is as it was. `new_group` gives what a
+    /// group the change makes is known by, and is asked only for one.
+    pub fn apply(&mut self, change: &Change, space: &Space, new_group: impl FnOnce() -> GroupId) -> Result<(), String> {
         match change {
             Change::Focus { pane } => {
                 if !self.focus(*pane) {
                     return Err(format!("the workspace has no pane {pane}"));
                 }
             }
-            Change::Act { float, act } => {
+            Change::Act { group, act } => {
                 // In the group as it is laid out where the workspace is
                 // shown, which is what the one who asks sees.
-                let mut group = self.group(*float)?;
-                group.act(act, &space.within(float.is_some(), group.panes.len()));
-                self.set_group(*float, group)?;
+                let float = *group != self.tiled.id;
+                let arranged = &mut self.group_mut(*group)?.arranged;
+                arranged.act(act, &space.within(float, arranged.panes.len()));
             }
-            Change::ShowFloat { float: None } => self.visible_float = None,
-            Change::ShowFloat { float: Some(pane) } => self.visible_float = Some(self.float_of(*pane)?.pane),
+            Change::ShowFloat { float: None } => self.visible = None,
+            Change::ShowFloat { float: Some(id) } => {
+                let tiled = self.tiled.id;
+                if self.group_mut(*id)?.id == tiled {
+                    return Err(format!("group {id} is not a float"));
+                }
+                self.visible = Some(*id);
+            }
             Change::Close { pane } => {
                 if !self.remove(*pane) {
                     return Err(format!("the workspace has no pane {pane}"));
                 }
             }
-            Change::Float { pane } => self.float(*pane)?,
+            Change::Float { pane } => self.float(*pane, new_group)?,
             Change::Tile { pane } => self.tile(*pane)?,
             Change::SetName { name } => self.name = name.clone(),
             Change::SetAppearance { appearance } => self.appearance = appearance.clone(),
@@ -464,87 +478,27 @@ impl Workspace {
         Ok(())
     }
 
-    /// The float `pane` is in.
-    /// A group of the workspace as what arranges panes knows one: the
-    /// float `float` is a pane of, or the tiled panes.
-    fn group(&mut self, float: Option<PaneId>) -> Result<crate::arrange::Group<PaneId>, String> {
-        use crate::arrange::Group;
-        Ok(match float {
-            None => Group {
-                panes: self.panes.clone(),
-                focused: self.focused,
-                layout: self.layout,
-            },
-            Some(pane) => {
-                let float = self.float_of(pane)?;
-                Group {
-                    panes: float.all(),
-                    focused: Some(float.pane),
-                    layout: float.layout.unwrap_or_default(),
-                }
-            }
-        })
-    }
-
     /// The columns and rows of the shell of pane `pane`, as the UI that
     /// shows the workspace in `space` would draw it; for a pane its
     /// arrangement keeps behind another, as it is drawn once it has focus.
     /// None for a pane the workspace has not.
     pub fn grid_of(&self, pane: PaneId, space: &Space) -> Option<(u16, u16)> {
-        use crate::arrange::Group;
-        let (group, within) = if self.panes.contains(&pane) {
-            let group = Group {
-                panes: self.panes.clone(),
-                focused: self.focused,
-                layout: self.layout,
-            };
-            let within = space.within(false, group.panes.len());
-            (group, within)
-        } else {
-            let float = self.floats.iter().find(|float| float.all().contains(&pane))?;
-            let group = Group {
-                panes: float.all(),
-                focused: Some(float.pane),
-                layout: float.layout.unwrap_or_default(),
-            };
-            let within = space.within(true, group.panes.len());
-            (group, within)
-        };
-        Some(space.cells.fit(group.rect_of(pane, &within)?))
+        let group = self.groups().find(|group| group.arranged.panes.contains(&pane))?;
+        let within = space.within(group.id != self.tiled.id, group.arranged.panes.len());
+        Some(space.cells.fit(group.arranged.rect_of(pane, &within)?))
     }
 
-    /// Keep `group` as that group of the workspace: see `group`.
-    fn set_group(&mut self, float: Option<PaneId>, group: crate::arrange::Group<PaneId>) -> Result<(), String> {
-        match float {
-            None => {
-                self.panes = group.panes;
-                self.focused = group.focused;
-                self.layout = group.layout;
-            }
-            Some(pane) => {
-                let float = self.float_of(pane)?;
-                // A float is known by the pane with focus.
-                let (was, now) = (float.pane, group.focused.unwrap_or(float.pane));
-                float.pane = now;
-                float.panes = group.panes;
-                float.layout = Some(group.layout);
-                if self.visible_float == Some(was) {
-                    self.visible_float = Some(now);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn float_of(&mut self, pane: PaneId) -> Result<&mut Float, String> {
-        let float = self.floats.iter_mut().find(|float| float.all().contains(&pane));
-        float.ok_or_else(|| format!("the workspace has no float with pane {pane}"))
+    /// Group `id` of the workspace: its tiled panes, or a float.
+    fn group_mut(&mut self, id: GroupId) -> Result<&mut Group, String> {
+        let groups = std::iter::once(&mut self.tiled).chain(&mut self.floats);
+        groups.into_iter().find(|group| group.id == id).ok_or_else(|| format!("the workspace has no group {id}"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arrange::{Act, Motion};
 
     /// Where a workspace is shown: cells of 10 by 20 pixels and nothing
     /// kept clear, 100 by 30 of them for the tiled panes and 40 by 15 for
@@ -560,32 +514,48 @@ mod tests {
         }
     }
 
+    /// Group `id` of `panes`, the one with focus `focused`, arranged by
+    /// `layout`.
+    fn group(id: u32, panes: &[PaneId], focused: PaneId, layout: Mode) -> Group {
+        Group { id: GroupId(id), arranged: crate::arrange::Group { panes: panes.to_vec(), focused: Some(focused), layout } }
+    }
+
+    /// A workspace of `tiled` and `floats`, of which `visible` shows.
+    fn workspace(tiled: Group, floats: Vec<Group>, visible: Option<u32>) -> Workspace {
+        let workspace = Workspace { tiled, floats, visible: visible.map(GroupId), name: None, appearance: None };
+        assert_eq!(workspace.check(), Ok(()));
+        workspace
+    }
+
+    /// The panes and the pane with focus of a group.
+    fn of(group: &Group) -> (Vec<PaneId>, Option<PaneId>) {
+        (group.arranged.panes.clone(), group.arranged.focused)
+    }
+
+    /// Make `change`, which makes no group, and see that the workspace is
+    /// sound after it, made or refused.
+    fn apply(workspace: &mut Workspace, change: &Change) -> Result<(), String> {
+        let done = workspace.apply(change, &space(), || panic!("{change:?} makes no group"));
+        assert_eq!(workspace.check(), Ok(()), "after {change:?}");
+        done
+    }
+
     #[test]
     fn a_pane_has_the_size_it_is_drawn_at_and_one_kept_behind_the_size_it_will_be() {
-        use crate::arrange::{Cells, Rect};
-        // Cells of 10 by 20 pixels and nothing kept clear: 100 by 30 of
-        // them in the tiled space, 40 by 15 in a float's.
-        let space = Space {
-            cells: Cells { scale: 1.0, cell_width: 10, cell_height: 20, edge_x: 0, edge_y: 0, padding: 0.0 },
-            bounds: Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 600.0 },
-            outer_gap: 0.0,
-            inner_gap: 0.0,
-            float: Rect { left: 0.0, top: 0.0, right: 400.0, bottom: 300.0 },
-        };
-        let float = Float { pane: 4, panes: vec![4], ..Float::default() };
-        let mut workspace =
-            Workspace { panes: vec![1, 2, 3], focused: Some(1), layout: Mode::Monocle, floats: vec![float], ..Default::default() };
+        let space = space();
+        let float = group(8, &[4], 4, Mode::Tile);
+        let mut workspace = workspace(group(7, &[1, 2, 3], 1, Mode::Monocle), vec![float], None);
         // One pane fills the space, and each of the others will.
         for pane in [1, 2, 3] {
             assert_eq!(workspace.grid_of(pane, &space), Some((100, 30)));
         }
         // A deck shows two side by side: the third takes the second's place.
-        workspace.layout = Mode::Deck;
+        workspace.tiled.arranged.layout = Mode::Deck;
         assert_eq!(workspace.grid_of(1, &space), Some((50, 30)));
         assert_eq!(workspace.grid_of(2, &space), workspace.grid_of(3, &space));
         assert_eq!(workspace.grid_of(3, &space), Some((50, 30)));
         // A float has the space of a float, shown or not.
-        assert_eq!((workspace.visible_float, workspace.grid_of(4, &space)), (None, Some((40, 15))));
+        assert_eq!((workspace.visible, workspace.grid_of(4, &space)), (None, Some((40, 15))));
         assert_eq!(workspace.grid_of(9, &space), None);
     }
 
@@ -603,55 +573,41 @@ mod tests {
         };
         // One pane has the float's whole space, whatever its layout.
         for layout in [Mode::Tile, Mode::TileReversed, Mode::Monocle, Mode::Deck, Mode::HorizontalGrid, Mode::Grid] {
-            let float = Float { pane: 4, panes: vec![4], layout: Some(layout) };
-            let workspace = Workspace { panes: vec![1], focused: Some(1), floats: vec![float], ..Default::default() };
+            let workspace = workspace(group(1, &[1], 1, Mode::Tile), vec![group(2, &[4], 4, layout)], None);
             assert_eq!(workspace.grid_of(4, &space), Some(space.cells.fit(space.float)), "{layout:?}");
         }
         // Two keep a gap from the float's frame and from each other. The
         // numbers are what the code gave before a float of one pane was
         // given its whole space here (the commit before 4275596), run
         // with this space: they are to stay as they were.
-        let float = Float { pane: 4, panes: vec![4, 5], layout: Some(Mode::Tile) };
-        let workspace = Workspace { panes: vec![1], focused: Some(1), floats: vec![float], ..Default::default() };
+        let workspace = workspace(group(1, &[1], 1, Mode::Tile), vec![group(2, &[4, 5], 4, Mode::Tile)], None);
         assert_eq!(space.cells.fit(space.float), (396, 296));
         assert_eq!((workspace.grid_of(4, &space), workspace.grid_of(5, &space)), (Some((190, 288)), Some((190, 288))));
     }
 
     #[test]
-    fn a_layout_is_read_as_it_was_written_and_one_from_before_fills_in() {
-        let float = Float { pane: 3, panes: vec![2, 3], layout: Some(Mode::Deck), ..Float::default() };
-        let workspace = Workspace {
-            version: VERSION,
-            layout: Mode::HorizontalGrid,
-            panes: vec![1, 4],
-            focused: Some(4),
-            floats: vec![float],
-            visible_float: Some(3),
-            name: Some("work".into()),
-            ..Workspace::default()
-        };
+    fn a_layout_is_read_as_it_was_written() {
+        let mut workspace =
+            workspace(group(1, &[1, 4], 4, Mode::HorizontalGrid), vec![group(2, &[2, 3], 3, Mode::Deck)], Some(2));
+        workspace.name = Some("work".into());
         let text = serde_json::to_string(&workspace).unwrap();
         assert_eq!(serde_json::from_str::<Workspace>(&text).unwrap(), workspace);
         assert_eq!(workspace.members(), [1, 4, 2, 3]);
-        // What a layout from before does not say is as a new workspace has
-        // it, and a name it had for a mode is still read.
-        let old: Workspace = serde_json::from_str(r#"{"panes":[1],"layout":"horizontal_deck"}"#).unwrap();
-        assert_eq!((old.layout, old.version, old.floats.len()), (Mode::HorizontalGrid, 0, 0));
-        // One kept when panes could be resized says sizes, which are read
-        // past.
-        let sized = r#"{"panes":[1,2],"main_ratio":0.7,"weights":{"tile":{"2":1.5}},"float_size":[0.1,0.1,0.2,0.2],
-            "floats":[{"pane":3,"main_ratio":0.3,"weights":{"grid":{"3":2.0}}}]}"#;
-        let sized: Workspace = serde_json::from_str(sized).unwrap();
-        assert_eq!((sized.panes.clone(), sized.floats[0].pane), (vec![1, 2], 3));
-        assert!(!serde_json::to_string(&sized).unwrap().contains("ratio"));
+        // A group is known by a number, written as one.
+        assert!(text.starts_with(r#"{"tiled":{"id":1,"arranged":{"panes":[1,4],"focused":4,"layout":"horizontal_grid"}}"#), "{text}");
+        // A name a mode had before is still read.
+        assert_eq!(serde_json::from_str::<Mode>(r#""horizontal_deck""#).unwrap(), Mode::HorizontalGrid);
+        // A new workspace is one tiled pane, with focus.
+        let new = Workspace::new(GroupId(5), 9, Mode::Grid);
+        assert_eq!((new.check(), new.tiled.clone(), new.floats.len(), new.visible), (Ok(()), group(5, &[9], 9, Mode::Grid), 0, None));
     }
 
     #[test]
     fn a_float_added_shows_and_a_change_from_a_newer_version_is_read_as_unknown() {
-        let mut workspace = Workspace { panes: vec![1], ..Workspace::default() };
-        workspace.add_float(5);
-        assert_eq!((workspace.floats[0].all(), workspace.visible_float), (vec![5], Some(5)));
-        assert_eq!(workspace.members(), [1, 5]);
+        let mut workspace = Workspace::new(GroupId(1), 1, Mode::Tile);
+        workspace.add_float(5, GroupId(2));
+        assert_eq!((workspace.floats[0].clone(), workspace.visible), (group(2, &[5], 5, Mode::Tile), Some(GroupId(2))));
+        assert_eq!((workspace.check(), workspace.members()), (Ok(()), vec![1, 5]));
         let change = Change::AddFloat { command: Some("yazi".into()), args: Vec::new(), cwd: None, beside: Some(1) };
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
@@ -666,30 +622,33 @@ mod tests {
             mode: Mode::Grid,
             name: Some("n".into()),
             appearance: None,
-            space: Space {
-                cells: crate::arrange::Cells { scale: 1.0, cell_width: 10, cell_height: 20, edge_x: 0, edge_y: 0, padding: 0.0 },
-                bounds: crate::arrange::Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 600.0 },
-                outer_gap: 0.0,
-                inner_gap: 0.0,
-                float: crate::arrange::Rect { left: 0.0, top: 0.0, right: 400.0, bottom: 300.0 },
-            },
+            space: space(),
         };
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
-        let mut workspace = Workspace::default();
-        assert_eq!(workspace.apply(&Change::SetName { name: Some("called".into()) }, &space()), Ok(()));
+        assert_eq!(apply(&mut workspace, &Change::SetName { name: Some("called".into()) }), Ok(()));
         assert_eq!(workspace.name.as_deref(), Some("called"));
-        assert!(workspace.apply(&change, &space()).is_err());
+        assert!(apply(&mut workspace, &change).is_err());
     }
 
     #[test]
-    fn focus_goes_to_a_pane_of_the_workspace_and_a_float_is_known_by_the_one_with_it() {
-        let float = Float { pane: 3, panes: vec![2, 3], ..Float::default() };
-        let mut workspace = Workspace { panes: vec![1, 4], floats: vec![float], ..Workspace::default() };
+    fn focus_goes_to_a_pane_of_the_workspace_and_its_float_shows_and_is_the_group_it_was() {
+        let mut workspace =
+            workspace(group(1, &[1, 4], 1, Mode::Tile), vec![group(2, &[2, 3], 3, Mode::Tile), group(3, &[5, 6], 5, Mode::Tile)], None);
         assert!(workspace.focus(4));
-        assert_eq!((workspace.focused, workspace.visible_float), (Some(4), None));
+        assert_eq!((workspace.tiled.arranged.focused, workspace.visible), (Some(4), None));
+        // In a float: the float shows, and is known by what it was.
         assert!(workspace.focus(2));
-        assert_eq!((workspace.focused, workspace.floats[0].pane, workspace.visible_float), (Some(4), 2, Some(2)));
+        assert_eq!((workspace.tiled.arranged.focused, workspace.floats[0].clone()), (Some(4), group(2, &[2, 3], 2, Mode::Tile)));
+        assert_eq!(workspace.visible, Some(GroupId(2)));
+        // And the other float is still told from it, wherever focus is
+        // in either.
+        for (pane, shows) in [(6, 3), (3, 2), (5, 3)] {
+            assert_eq!(apply(&mut workspace, &Change::Focus { pane }), Ok(()));
+            assert_eq!(workspace.visible, Some(GroupId(shows)));
+            assert_eq!(workspace.floats.iter().map(|float| float.id).collect::<Vec<_>>(), [GroupId(2), GroupId(3)]);
+        }
+        assert_eq!((of(&workspace.floats[0]), of(&workspace.floats[1])), ((vec![2, 3], Some(3)), (vec![5, 6], Some(5))));
         assert!(!workspace.focus(9));
         let text = serde_json::to_string(&Change::Focus { pane: 4 }).unwrap();
         assert_eq!(text, r#"{"change":"focus","pane":4}"#);
@@ -697,123 +656,183 @@ mod tests {
 
     #[test]
     fn a_new_pane_goes_where_it_is_asked_to_and_has_focus_when_it_should() {
-        let float = Float { pane: 3, panes: vec![2, 3], ..Float::default() };
-        let mut workspace =
-            Workspace { panes: vec![1, 4], focused: Some(1), floats: vec![float], visible_float: Some(3), ..Workspace::default() };
-        assert_eq!(workspace.add_pane(5, None, Some(1), false), Ok(()));
-        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![1, 5, 4], Some(1)));
-        assert_eq!(workspace.add_pane(6, None, None, true), Ok(()));
-        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![1, 5, 4, 6], Some(6)));
-        // In a float, which is known by the pane with focus.
-        assert_eq!(workspace.add_pane(7, Some(2), Some(2), true), Ok(()));
-        assert_eq!((workspace.floats[0].panes.clone(), workspace.floats[0].pane), (vec![2, 7, 3], 7));
-        assert_eq!(workspace.visible_float, Some(7));
-        assert!(workspace.add_pane(8, Some(1), None, true).is_err());
-        // The first pane of a workspace has focus.
-        let mut empty = Workspace::default();
-        assert_eq!(empty.add_pane(1, None, None, false), Ok(()));
-        assert_eq!(empty.focused, Some(1));
-        let change = Change::AddPane { command: "sh".into(), args: Vec::new(), cwd: None, beside: Some(1), float: None, after: Some(1), focus: true };
+        let mut workspace = workspace(group(1, &[1, 4], 1, Mode::Tile), vec![group(2, &[2, 3], 3, Mode::Tile)], Some(2));
+        assert_eq!(workspace.add_pane(5, GroupId(1), Some(1), false), Ok(()));
+        assert_eq!(of(&workspace.tiled), (vec![1, 5, 4], Some(1)));
+        assert_eq!(workspace.add_pane(6, GroupId(1), None, true), Ok(()));
+        assert_eq!(of(&workspace.tiled), (vec![1, 5, 4, 6], Some(6)));
+        // In a float, which is the group it was, and shows still.
+        assert_eq!(workspace.add_pane(7, GroupId(2), Some(2), true), Ok(()));
+        assert_eq!((workspace.floats[0].clone(), workspace.visible), (group(2, &[2, 7, 3], 7, Mode::Tile), Some(GroupId(2))));
+        // One it is to go after that is in another group, or nowhere: last.
+        assert_eq!(workspace.add_pane(8, GroupId(2), Some(1), false), Ok(()));
+        assert_eq!(of(&workspace.floats[0]), (vec![2, 7, 3, 8], Some(7)));
+        assert_eq!(workspace.check(), Ok(()));
+        // In a group there is not, it is refused, and nothing is changed.
+        let before = workspace.clone();
+        assert_eq!(workspace.add_pane(9, GroupId(3), None, true), Err("the workspace has no group 3".into()));
+        assert_eq!(workspace, before);
+        let change = Change::AddPane { command: "sh".into(), args: Vec::new(), cwd: None, beside: Some(1), group: GroupId(1), after: Some(1), focus: true };
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
+        assert!(text.contains(r#""group":1,"#), "{text}");
     }
 
     #[test]
     fn a_pane_that_goes_leaves_focus_beside_it_and_a_float_goes_with_its_last() {
-        let float = |pane: PaneId, panes: &[PaneId]| Float { pane, panes: panes.to_vec(), ..Float::default() };
-        let mut workspace = Workspace {
-            panes: vec![1, 2, 3],
-            focused: Some(2),
-            floats: vec![float(5, &[4, 5]), float(6, &[6])],
-            visible_float: Some(5),
-            ..Workspace::default()
-        };
+        let mut workspace = workspace(
+            group(1, &[1, 2, 3], 2, Mode::Tile),
+            vec![group(2, &[4, 5], 5, Mode::Tile), group(3, &[6], 6, Mode::Tile)],
+            Some(2),
+        );
         // Focus goes to the pane that takes its place, or the last.
         assert!(workspace.remove(2));
-        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![1, 3], Some(3)));
+        assert_eq!(of(&workspace.tiled), (vec![1, 3], Some(3)));
         assert!(workspace.remove(3));
-        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![1], Some(1)));
-        // A float is known by the pane with focus, which may be the one.
+        assert_eq!(of(&workspace.tiled), (vec![1], Some(1)));
+        // And in a float, which is the group it was, and shows still.
         assert!(workspace.remove(5));
-        assert_eq!((workspace.floats[0].all(), workspace.floats[0].pane, workspace.visible_float), (vec![4], 4, Some(4)));
+        assert_eq!((workspace.floats[0].clone(), workspace.visible), (group(2, &[4], 4, Mode::Tile), Some(GroupId(2))));
         // With its last pane the float goes, and none shows.
         assert!(workspace.remove(4));
-        assert_eq!((workspace.floats.len(), workspace.visible_float), (1, None));
+        assert_eq!((workspace.floats.len(), workspace.visible), (1, None));
         assert!(!workspace.remove(9));
-        // The last tiled pane: a float's panes are the tiled ones.
-        workspace.floats.push(Float { layout: Some(Mode::Grid), ..float(8, &[7, 8]) });
-        workspace.visible_float = Some(8);
+        assert_eq!(workspace.check(), Ok(()));
+        // The last tiled pane: the float that shows is the tiled panes,
+        // the group it was, with its focus and its arrangement, and no
+        // float shows. The group the tiled panes were is no more.
+        workspace.floats.push(group(4, &[7, 8], 8, Mode::Grid));
+        workspace.visible = Some(GroupId(4));
         assert!(workspace.remove(1));
-        assert_eq!((workspace.panes.clone(), workspace.focused, workspace.layout), (vec![7, 8], Some(8), Mode::Grid));
-        assert_eq!((workspace.floats.len(), workspace.floats[0].pane, workspace.visible_float), (1, 6, None));
-        // And the last of all leaves nothing.
-        for pane in [7, 8, 6] {
-            assert_eq!(workspace.apply(&Change::Close { pane }, &space()), Ok(()));
+        assert_eq!(workspace.tiled, group(4, &[7, 8], 8, Mode::Grid));
+        assert_eq!((workspace.floats.clone(), workspace.visible), (vec![group(3, &[6], 6, Mode::Tile)], None));
+        assert_eq!(workspace.check(), Ok(()));
+        let gone = Change::Act { group: GroupId(1), act: Act::SetMode { mode: Mode::Deck } };
+        assert_eq!(apply(&mut workspace, &gone), Err("the workspace has no group 1".into()));
+        // With none showing, it is the first.
+        for pane in [7, 8] {
+            assert_eq!(apply(&mut workspace, &Change::Close { pane }), Ok(()));
         }
-        assert!(workspace.members().is_empty());
-        assert!(workspace.apply(&Change::Close { pane: 6 }, &space()).is_err());
+        assert_eq!((workspace.tiled.clone(), workspace.floats.len()), (group(3, &[6], 6, Mode::Tile), 0));
+        // And the last of all leaves nothing.
+        assert_eq!(apply(&mut workspace, &Change::Close { pane: 6 }), Ok(()));
+        assert!(workspace.is_empty() && workspace.members().is_empty());
+        assert!(apply(&mut workspace, &Change::Close { pane: 6 }).is_err());
+    }
+
+    #[test]
+    fn a_float_made_where_one_pane_fills_the_space_is_side_by_side_when_it_is_the_tiled_panes() {
+        // A new float is arranged as a new float is, whatever its
+        // workspace is, and keeps that as the tiled panes.
+        let mut workspace = Workspace::new(GroupId(1), 1, Mode::Monocle);
+        workspace.add_float(2, GroupId(2));
+        assert!(workspace.remove(1));
+        assert_eq!((workspace.tiled.clone(), workspace.floats.len(), workspace.visible), (group(2, &[2], 2, Mode::Tile), 0, None));
+        assert_eq!(workspace.check(), Ok(()));
     }
 
     #[test]
     fn a_pane_goes_between_the_tiled_panes_and_a_float() {
-        let mut workspace = Workspace { panes: vec![1, 2, 3], focused: Some(1), ..Workspace::default() };
+        let mut workspace = workspace(group(1, &[1, 2, 3], 1, Mode::Tile), Vec::new(), None);
+        // What a new float is known by is what the daemon gives for it,
+        // which is asked for once for each, and not for one refused.
+        let next = std::cell::Cell::new(1);
+        let new = || {
+            next.set(next.get() + 1);
+            GroupId(next.get())
+        };
+        let change = |workspace: &mut Workspace, change: Change| {
+            let done = workspace.apply(&change, &space(), new);
+            assert_eq!(workspace.check(), Ok(()), "after {change:?}");
+            done
+        };
         // A float of its own, which shows; focus goes on beside it.
-        assert_eq!(workspace.apply(&Change::Float { pane: 1 }, &space()), Ok(()));
-        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![2, 3], Some(2)));
-        assert_eq!((workspace.floats[0].all(), workspace.visible_float), (vec![1], Some(1)));
-        assert_eq!(workspace.apply(&Change::Float { pane: 3 }, &space()), Ok(()));
+        assert_eq!(change(&mut workspace, Change::Float { pane: 1 }), Ok(()));
+        assert_eq!(of(&workspace.tiled), (vec![2, 3], Some(2)));
+        assert_eq!((workspace.floats.clone(), workspace.visible), (vec![group(2, &[1], 1, Mode::Tile)], Some(GroupId(2))));
+        assert_eq!(change(&mut workspace, Change::Float { pane: 3 }), Ok(()));
+        assert_eq!((workspace.floats[1].id, workspace.visible), (GroupId(3), Some(GroupId(3))));
         // A workspace needs a tiled pane, and a float is not floated.
-        assert!(workspace.apply(&Change::Float { pane: 2 }, &space()).is_err());
-        assert!(workspace.apply(&Change::Float { pane: 1 }, &space()).is_err());
-        assert!(workspace.apply(&Change::Tile { pane: 2 }, &space()).is_err());
+        assert!(change(&mut workspace, Change::Float { pane: 2 }).is_err());
+        assert!(change(&mut workspace, Change::Float { pane: 1 }).is_err());
+        assert!(change(&mut workspace, Change::Tile { pane: 2 }).is_err());
+        assert_eq!(next.get(), 3);
         // Back after the pane with focus, with focus, and no float shows.
-        assert_eq!(workspace.apply(&Change::Tile { pane: 1 }, &space()), Ok(()));
-        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![2, 1], Some(1)));
-        assert_eq!((workspace.floats.len(), workspace.visible_float), (1, None));
+        assert_eq!(change(&mut workspace, Change::Tile { pane: 1 }), Ok(()));
+        assert_eq!(workspace.tiled, group(1, &[2, 1], 1, Mode::Tile));
+        assert_eq!((workspace.floats.clone(), workspace.visible), (vec![group(3, &[3], 3, Mode::Tile)], None));
+        // The float that went is not what the next is known by.
+        assert_eq!(change(&mut workspace, Change::Float { pane: 2 }), Ok(()));
+        assert_eq!(workspace.floats[1].id, GroupId(4));
     }
 
     #[test]
     fn a_group_is_arranged_as_asked_and_what_cannot_be_is_refused() {
-        let float = Float { pane: 3, panes: vec![2, 3], ..Float::default() };
-        let mut workspace = Workspace { panes: vec![1, 4], focused: Some(1), floats: vec![float], ..Workspace::default() };
-        use crate::arrange::{Act, Motion};
+        let mut workspace = workspace(group(1, &[1, 4], 1, Mode::Tile), vec![group(2, &[2, 3], 3, Mode::Tile)], None);
+        let (tiled, float) = (GroupId(1), GroupId(2));
         for change in [
-            Change::Act { float: None, act: Act::SetMode { mode: Mode::Grid } },
-            Change::Act { float: None, act: Act::Navigate { motion: Motion::Right, moving: true } },
-            Change::Act { float: Some(3), act: Act::SetMode { mode: Mode::Grid } },
-            Change::Act { float: Some(2), act: Act::Navigate { motion: Motion::Left, moving: false } },
+            Change::Act { group: tiled, act: Act::SetMode { mode: Mode::Grid } },
+            Change::Act { group: tiled, act: Act::Navigate { motion: Motion::Right, moving: true } },
+            Change::Act { group: float, act: Act::SetMode { mode: Mode::Grid } },
+            Change::Act { group: float, act: Act::Navigate { motion: Motion::Left, moving: false } },
         ] {
-            assert_eq!(workspace.apply(&change, &space()), Ok(()), "{change:?}");
+            assert_eq!(apply(&mut workspace, &change), Ok(()), "{change:?}");
             let text = serde_json::to_string(&change).unwrap();
             assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         }
         // The pane with focus moved right, and has it still.
-        assert_eq!(workspace.layout, Mode::Grid);
-        assert_eq!((workspace.panes.clone(), workspace.focused), (vec![4, 1], Some(1)));
-        // A float is known by the pane with focus, which went left.
-        let float = &workspace.floats[0];
-        assert_eq!((float.layout, float.pane), (Some(Mode::Grid), 2));
-        workspace.visible_float = Some(2);
-        let back = Change::Act { float: Some(2), act: Act::Focus { pane: 3 } };
-        assert_eq!(workspace.apply(&back, &space()), Ok(()));
-        assert_eq!((workspace.floats[0].pane, workspace.visible_float), (3, Some(3)));
+        assert_eq!(workspace.tiled, group(1, &[4, 1], 1, Mode::Grid));
+        // Focus in the float went left, and the float is the group it was.
+        assert_eq!(workspace.floats[0], group(2, &[2, 3], 2, Mode::Grid));
+        workspace.visible = Some(float);
+        let back = Change::Act { group: float, act: Act::Focus { pane: 3 } };
+        assert_eq!(apply(&mut workspace, &back), Ok(()));
+        assert_eq!((workspace.floats[0].clone(), workspace.visible), (group(2, &[2, 3], 3, Mode::Grid), Some(float)));
         // Which float shows.
-        for (change, shows) in [
-            (Change::ShowFloat { float: Some(2) }, Some(3)),
-            (Change::ShowFloat { float: None }, None),
-        ] {
-            assert_eq!(workspace.apply(&change, &space()), Ok(()));
-            assert_eq!(workspace.visible_float, shows);
+        for shows in [None, Some(float), None] {
+            assert_eq!(apply(&mut workspace, &Change::ShowFloat { float: shows }), Ok(()));
+            assert_eq!(workspace.visible, shows);
         }
+        let text = serde_json::to_string(&Change::ShowFloat { float: Some(float) }).unwrap();
+        assert_eq!(text, r#"{"change":"show_float","float":2}"#);
+        // What names a group there is not is refused, and a float that
+        // is to show is a float: the tiled panes are not.
         let before = workspace.clone();
-        for refused in [
-            Change::Act { float: Some(9), act: Act::MoveToMain },
-            Change::Focus { pane: 9 },
-            Change::ShowFloat { float: Some(1) },
-            Change::Unknown,
+        for (refused, why) in [
+            (Change::Act { group: GroupId(9), act: Act::MoveToMain }, "the workspace has no group 9"),
+            (Change::ShowFloat { float: Some(GroupId(9)) }, "the workspace has no group 9"),
+            (Change::ShowFloat { float: Some(tiled) }, "group 1 is not a float"),
+            (Change::Focus { pane: 9 }, "the workspace has no pane 9"),
+            (Change::Unknown, "this daemon does not know that change"),
         ] {
-            assert!(workspace.apply(&refused, &space()).is_err(), "{refused:?}");
+            assert_eq!(apply(&mut workspace, &refused), Err(why.into()), "{refused:?}");
             assert_eq!(workspace, before);
         }
+    }
+
+    #[test]
+    fn what_is_not_a_workspace_is_told_from_one() {
+        let sound = || workspace(group(1, &[1, 2], 1, Mode::Tile), vec![group(2, &[3], 3, Mode::Tile), group(3, &[4], 4, Mode::Tile)], Some(2));
+        let broken: [(&str, fn(&mut Workspace)); 10] = [
+            ("the tiled panes show", |w| w.visible = Some(GroupId(1))),
+            ("a group that is not there shows", |w| w.visible = Some(GroupId(9))),
+            ("two floats are one group", |w| w.floats[1].id = GroupId(2)),
+            ("a float is the group the tiled panes are", |w| w.floats[0].id = GroupId(1)),
+            ("a float has no pane", |w| w.floats[0].arranged = crate::arrange::Group::default()),
+            ("there are floats and no tiled pane", |w| w.tiled.arranged = crate::arrange::Group::default()),
+            ("a pane is in two groups", |w| w.floats[0].arranged.panes.push(1)),
+            ("a pane is twice in a group", |w| w.tiled.arranged.panes.push(1)),
+            ("focus is on a pane of another group", |w| w.tiled.arranged.focused = Some(3)),
+            ("a group with panes has no focus", |w| w.floats[1].arranged.focused = None),
+        ];
+        for (what, breaks) in broken {
+            let mut workspace = sound();
+            breaks(&mut workspace);
+            assert!(workspace.check().is_err(), "{what}");
+        }
+        // One with no pane at all is one: it is what the last pane leaves.
+        let mut empty = Workspace::new(GroupId(1), 1, Mode::Tile);
+        assert!(empty.remove(1));
+        assert_eq!((empty.check(), empty.is_empty()), (Ok(()), true));
     }
 }

@@ -52,6 +52,9 @@ struct Session {
     name: String,
     panes: Mutex<HashMap<PaneId, Arc<Pane>>>,
     next_pane: AtomicU32,
+    /// What the next group of a workspace is known by: see
+    /// `layout::GroupId`.
+    next_group: AtomicU32,
     next_client: AtomicU64,
     /// What the UI last sent; new panes start from it.
     settings: Mutex<TerminalSettings>,
@@ -276,7 +279,7 @@ impl Session {
             let panes: Vec<PaneInfo> =
                 saved.layout.members().iter().filter_map(|pane| running.get(pane).cloned()).collect();
             if !panes.is_empty() {
-                listed.push(SessionInfo { id: id.clone(), panes, layout: Some(saved.layout.clone()), shown: saved.shown.is_some() });
+                listed.push(SessionInfo { id: id.clone(), panes, layout: saved.layout.clone(), shown: saved.shown.is_some() });
             }
         }
         listed
@@ -432,6 +435,11 @@ impl Session {
         Ok(std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok())
     }
 
+    /// What a new group of a workspace is known by.
+    fn new_group(&self) -> nterm_session::layout::GroupId {
+        nterm_session::layout::GroupId(self.next_group.fetch_add(1, Ordering::Relaxed))
+    }
+
     fn start_in(
         self: &Arc<Self>,
         layout: &nterm_session::layout::Workspace,
@@ -475,15 +483,8 @@ impl Session {
                 return Err(format!("there is a workspace {name:?} here already"));
             }
             let added = self.next_pane.fetch_add(1, Ordering::Relaxed);
-            let layout = nterm_session::layout::Workspace {
-                version: nterm_session::layout::VERSION,
-                panes: vec![added],
-                focused: Some(added),
-                layout: mode,
-                name: called,
-                appearance,
-                ..Default::default()
-            };
+            let layout = nterm_session::layout::Workspace { name: called, appearance, ..nterm_session::layout::Workspace::new(self.new_group(), added, mode) };
+            debug_assert_eq!(layout.check(), Ok(()));
             // Its shell first: a workspace is kept while a shell of it runs.
             let info = self.start_in(&layout, added, &space, command, folder)?;
             let saved = Saved { shown: Some(Shown { who, space }), layout: layout.clone(), changes: 0 };
@@ -527,9 +528,9 @@ impl Session {
                 let shell = (self.runs(client, command, &args), self.starts_in(client, cwd.clone(), beside)?);
                 (Some(shell), Change::AddFloat { command: None, args: Vec::new(), cwd, beside })
             }
-            Change::AddPane { command, args, cwd, beside, float, after, focus } => {
+            Change::AddPane { command, args, cwd, beside, group, after, focus } => {
                 let shell = (self.runs(client, Some(command.clone()), &args), self.starts_in(client, cwd.clone(), beside)?);
-                (Some(shell), Change::AddPane { command, args, cwd, beside, float, after, focus })
+                (Some(shell), Change::AddPane { command, args, cwd, beside, group, after, focus })
             }
             change => (None, change),
         };
@@ -548,9 +549,9 @@ impl Session {
                 let mut layout = saved.layout.clone();
                 let pane = self.next_pane.fetch_add(1, Ordering::Relaxed);
                 let placed = match &change {
-                    Change::AddPane { float, after, focus, .. } => layout.add_pane(pane, *float, *after, *focus),
+                    Change::AddPane { group, after, focus, .. } => layout.add_pane(pane, *group, *after, *focus),
                     _ => {
-                        layout.add_float(pane);
+                        layout.add_float(pane, self.new_group());
                         Ok(())
                     }
                 };
@@ -561,7 +562,7 @@ impl Session {
             }
             (Some(saved), None) => {
                 let space = space.expect("it is shown");
-                saved.layout.apply(&change, &space).map(|()| (saved, None))
+                saved.layout.apply(&change, &space, || self.new_group()).map(|()| (saved, None))
             }
         };
         // A pane that has gone from the layout is none of the session's.
@@ -571,6 +572,7 @@ impl Session {
         };
         match made {
             Ok((saved, added)) => {
+                debug_assert_eq!(saved.layout.check(), Ok(()));
                 saved.changes += 1;
                 let answer = (saved.changes, saved.layout.clone(), added);
                 // A workspace with no pane left, tiled or a float's, is
@@ -720,6 +722,7 @@ impl Session {
         let Some(name) = holding(&sessions, pane).cloned() else { return false };
         let saved = sessions.get_mut(&name).expect("the session just found");
         saved.layout.remove(pane);
+        debug_assert_eq!(saved.layout.check(), Ok(()));
         saved.changes += 1;
         let shows = saved.shows();
         let told = Control::LayoutChanged {
@@ -1015,6 +1018,7 @@ pub fn run(options: Options) -> io::Result<()> {
 
         defaults: Mutex::default(),
         next_pane: AtomicU32::new(1),
+        next_group: AtomicU32::new(1),
         next_client: AtomicU64::new(1),
         settings: Mutex::default(),
         clients: Mutex::default(),

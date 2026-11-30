@@ -194,6 +194,11 @@ pub(crate) struct Workspace {
     /// panes and their layout matter.
     #[serde(flatten)]
     pub group: Group,
+    /// What its daemon knows its tiled panes by, which is said with what
+    /// is asked of them: see `nterm_session::layout::GroupId`. It is
+    /// another when a float's panes become the tiled ones.
+    #[serde(skip)]
+    pub tiled_id: nterm_session::layout::GroupId,
     pub appearance: Option<Appearance>,
     /// What the user called it. It names the session its shells are too.
     pub name: Option<String>,
@@ -257,11 +262,12 @@ pub(crate) fn named_after(cwd: &str, others: &[Workspace]) -> Option<String> {
     (2..).map(|count| format!("{base} {count}")).find(|name| !taken(name))
 }
 impl Workspace {
-    pub fn new(id: u64, index: usize, session: impl Into<String>) -> Self {
+    pub fn new(id: u64, index: usize, session: impl Into<String>, tiled_id: nterm_session::layout::GroupId) -> Self {
         Self {
             id,
             index,
             group: Group::default(),
+            tiled_id,
             appearance: None,
             name: None,
             floats: Default::default(),
@@ -418,15 +424,19 @@ impl Workspaces {
         self.check();
         true
     }
-    /// Add a workspace without panes after the others, laid out as
-    /// `layout`, whose shells run at `place` and are kept there as
-    /// `session`. It is the current one if there was none. The caller
-    /// gives it a tiled pane before the next prune removes it.
-    pub(super) fn insert(&mut self, layout: Layout, place: crate::session::Place, session: String) -> &mut Workspace {
+    /// Add a workspace without panes after the others, whose shells run
+    /// at `place` and are kept there as `session`, its tiled panes known
+    /// there as `tiled_id`. It is the current one if there was none. The
+    /// caller gives it a tiled pane before the next prune removes it.
+    pub(super) fn insert(
+        &mut self,
+        place: crate::session::Place,
+        session: String,
+        tiled_id: nterm_session::layout::GroupId,
+    ) -> &mut Workspace {
         self.made += 1;
         let id = self.made;
-        let mut w = Workspace::new(id, self.list.len() + 1, session);
-        w.set_layout(layout);
+        let mut w = Workspace::new(id, self.list.len() + 1, session, tiled_id);
         w.place = place;
         self.list.push(w);
         if self.current.is_none() {
@@ -547,7 +557,7 @@ mod tests {
         for (id, expected) in [(1, "nterm"), (2, "nterm 2"), (3, "nterm 3")] {
             let name = named_after(r"C:\src\nterm", &others);
             assert_eq!(name.as_deref(), Some(expected));
-            let mut w = Workspace::new(id, id as usize, "s");
+            let mut w = Workspace::new(id, id as usize, "s", nterm_session::layout::GroupId(1));
             w.name = name;
             others.push(w);
         }
@@ -559,7 +569,7 @@ mod tests {
         assert_eq!(named_after("/", &others), None);
     }
     fn panes(layout: Layout, focused: u64) -> Workspace {
-        let mut w = Workspace::new(1, 1, "s");
+        let mut w = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
         w.layout = layout;
         w.panes = vec![1, 2, 3, 4];
         w.focus(focused);
@@ -604,7 +614,7 @@ mod tests {
     }
     #[test]
     fn horizontal_grid_displays_every_pane_in_two_rows() {
-        let mut w = Workspace::new(1, 1, "s");
+        let mut w = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
         w.layout = Layout::HorizontalGrid;
         w.panes = vec![1, 2, 3, 4, 5];
         w.focus(5);
@@ -621,7 +631,7 @@ mod tests {
     }
     #[test]
     fn deck_cycles_stack_in_both_directions_without_visiting_main() {
-        let mut w = Workspace::new(1, 1, "s");
+        let mut w = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
         w.layout = Layout::Deck;
         w.panes = vec![1, 2, 3, 4];
         w.focus(2);
@@ -642,7 +652,7 @@ mod tests {
     #[test]
     fn deck_rotation_from_main_matches_swm() {
         for (forward, expected) in [(true, vec![3, 2, 4, 1]), (false, vec![4, 2, 3, 1])] {
-            let mut w = Workspace::new(1, 1, "s");
+            let mut w = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
             w.layout = Layout::Deck;
             w.panes = vec![1, 2, 3, 4];
             w.focus(1);
@@ -650,7 +660,7 @@ mod tests {
             assert_eq!(w.panes, expected);
             assert_eq!(w.focused, Some(expected[0]));
         }
-        let mut w = Workspace::new(1, 1, "s");
+        let mut w = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
         w.panes = vec![1, 2];
         w.focus(2);
         Deck::cycle(&mut w, true);
@@ -660,13 +670,13 @@ mod tests {
     }
     #[test]
     fn closing_last_pane_removes_workspace_and_goes_to_the_one_before() {
-        let mut first = Workspace::new(1, 1, "s");
+        let mut first = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
         first.panes = vec![10];
         first.focus(10);
-        let mut second = Workspace::new(2, 2, "s");
+        let mut second = Workspace::new(2, 2, "s", nterm_session::layout::GroupId(1));
         second.panes = vec![20, 21];
         second.focus(20);
-        let mut third = Workspace::new(3, 3, "s");
+        let mut third = Workspace::new(3, 3, "s", nterm_session::layout::GroupId(1));
         third.panes = vec![30];
         // The second, come to from the third.
         let mut workspaces = Workspaces::of(vec![first, second, third], 2, Some(3));
@@ -695,21 +705,22 @@ mod tests {
     #[test]
     fn a_new_workspace_is_the_last_and_is_current_when_it_is_the_only_one() {
         let mut workspaces = Workspaces::default();
-        let first = workspaces.insert(Layout::Tile, Default::default(), "s".into()).id;
+        let tiled = nterm_session::layout::GroupId;
+        let first = workspaces.insert(Default::default(), "s".into(), tiled(1)).id;
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(first), None));
-        let second = workspaces.insert(Layout::Deck, Default::default(), "s".into()).id;
+        let second = workspaces.insert(Default::default(), "s".into(), tiled(4)).id;
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(first), None));
-        let listed: Vec<_> = workspaces.iter().map(|w| (w.id, w.index, w.layout)).collect();
-        assert_eq!(listed, vec![(first, 1, Layout::Tile), (second, 2, Layout::Deck)]);
+        let listed: Vec<_> = workspaces.iter().map(|w| (w.id, w.index, w.tiled_id)).collect();
+        assert_eq!(listed, vec![(first, 1, tiled(1)), (second, 2, tiled(4))]);
         // One made after another went is the last then, with no gap.
         workspaces.remove(first);
-        let third = workspaces.insert(Layout::Tile, Default::default(), "s".into()).id;
+        let third = workspaces.insert(Default::default(), "s".into(), tiled(1)).id;
         assert!(third != first && third != second);
         assert_eq!(workspaces.iter().map(|w| (w.id, w.index)).collect::<Vec<_>>(), vec![(second, 1), (third, 2)]);
     }
     #[test]
     fn workspaces_with_no_pane_all_go_and_the_current_one_with_them() {
-        let workspaces = vec![Workspace::new(1, 1, "s"), Workspace::new(2, 2, "s")];
+        let workspaces = vec![Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1)), Workspace::new(2, 2, "s", nterm_session::layout::GroupId(1))];
         let mut workspaces = Workspaces::of(workspaces, 2, Some(1));
         let gone: Vec<u64> = workspaces.prune().iter().map(|w| w.id).collect();
         assert_eq!(gone, vec![1, 2]);
@@ -718,10 +729,10 @@ mod tests {
     }
     #[test]
     fn pruned_workspaces_are_returned_with_their_floats_and_the_last_one_too() {
-        let mut first = Workspace::new(1, 1, "s");
+        let mut first = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
         first.panes = vec![10];
         first.floats.add(100);
-        let mut second = Workspace::new(2, 2, "s");
+        let mut second = Workspace::new(2, 2, "s", nterm_session::layout::GroupId(1));
         second.floats.add(200);
         second.floats.add(201);
         let mut workspaces = Workspaces::of(vec![first, second], 1, Some(2));
@@ -738,7 +749,7 @@ mod tests {
     fn removing_a_workspace_renumbers_the_rest_and_keeps_ids() {
         let list: Vec<_> = (1..=3)
             .map(|i| {
-                let mut w = Workspace::new(i * 10, i as usize, "s");
+                let mut w = Workspace::new(i * 10, i as usize, "s", nterm_session::layout::GroupId(1));
                 w.panes = vec![i];
                 w
             })
@@ -752,9 +763,9 @@ mod tests {
     }
     #[test]
     fn removing_background_workspace_keeps_focus_and_indexes() {
-        let mut first = Workspace::new(1, 1, "s");
+        let mut first = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
         first.panes = vec![10];
-        let second = Workspace::new(2, 2, "s");
+        let second = Workspace::new(2, 2, "s", nterm_session::layout::GroupId(1));
         let mut workspaces = Workspaces::of(vec![first, second], 1, Some(2));
         assert_eq!(workspaces.prune().len(), 1);
         assert_eq!(workspaces.len(), 1);
@@ -765,7 +776,7 @@ mod tests {
     /// the list, or else by the one that is first then.
     #[test]
     fn a_removed_current_workspace_is_followed_by_the_one_before_it_or_the_first() {
-        let list = |ids: &[u64]| ids.iter().zip(1..).map(|(id, index)| Workspace::new(*id, index, "s")).collect::<Vec<_>>();
+        let list = |ids: &[u64]| ids.iter().zip(1..).map(|(id, index)| Workspace::new(*id, index, "s", nterm_session::layout::GroupId(1))).collect::<Vec<_>>();
         let state = |w: &Workspaces| (w.current_id(), w.previous_id(), w.iter().map(|w| (w.id, w.index)).collect::<Vec<_>>());
         let mut workspaces = Workspaces::of(list(&[10, 20, 30]), 20, Some(30));
         assert_eq!(workspaces.remove(20).map(|w| w.id), Some(20));
@@ -797,7 +808,7 @@ mod tests {
         ] {
             for count in 0..20 {
                 for size in [1.0, 80.0, 1200.0] {
-                    let mut w = Workspace::new(1, 1, "s");
+                    let mut w = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
                     w.layout = layout;
                     w.panes = (0..count).collect();
                     w.focused = w.panes.last().copied();
@@ -812,7 +823,7 @@ mod tests {
     }
     #[test]
     fn removing_focus_selects_a_neighbor_without_reordering() {
-        let mut w = Workspace::new(1, 1, "s");
+        let mut w = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
         w.panes = vec![1, 2, 3];
         w.focused = Some(2);
         w.remove(2);
@@ -821,7 +832,7 @@ mod tests {
     }
     #[test]
     fn deck_exposes_focused_stack_and_monocle_only_focus() {
-        let mut w = Workspace::new(1, 1, "s");
+        let mut w = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
         w.panes = vec![1, 2, 3];
         w.focus(3);
         w.set_layout(Layout::Deck);

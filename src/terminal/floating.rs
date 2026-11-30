@@ -48,6 +48,11 @@ pub(crate) struct Description {
 }
 pub(crate) struct Entry<T> {
     pub id: u64,
+    /// What the daemon that keeps the float's workspace knows the float
+    /// by: see `nterm_session::layout::GroupId`. Two daemons may know
+    /// two floats by the same, so a float is found by it only among the
+    /// floats of one workspace.
+    pub group: nterm_session::layout::GroupId,
     pub value: T,
 }
 impl<T> std::ops::Deref for Entry<T> {
@@ -166,10 +171,10 @@ impl<T> Panes<T> {
         }
         Ok(())
     }
-    pub fn insert(&mut self, value: T) -> u64 {
+    pub fn insert(&mut self, group: nterm_session::layout::GroupId, value: T) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.entries.push(Entry { id, value });
+        self.entries.push(Entry { id, group, value });
         id
     }
     pub fn remove(&mut self, id: u64) -> Option<T> {
@@ -212,9 +217,9 @@ mod tests {
     fn each_workspace_keeps_its_own_floats_and_visibility() {
         let mut panes = Panes::default();
         let (mut first, mut second) = (Floats::default(), Floats::default());
-        let a = panes.insert(());
+        let a = panes.insert(nterm_session::layout::GroupId(1), ());
         first.add(a);
-        let b = panes.insert(());
+        let b = panes.insert(nterm_session::layout::GroupId(1), ());
         second.add(b);
         second.hide();
         assert_eq!(first.visible(), Some(a));
@@ -237,7 +242,7 @@ mod tests {
         let mut panes = Panes::default();
         let mut floats = Floats::default();
         let mut other = Floats::default();
-        let [a, b, c] = [(); 3].map(|_| panes.insert(()));
+        let [a, b, c] = [(); 3].map(|_| panes.insert(nterm_session::layout::GroupId(1), ()));
         floats.add(a);
         other.add(b);
         floats.add(c);
@@ -281,9 +286,9 @@ mod tests {
     #[test]
     fn ids_stay_unique_across_removal() {
         let mut panes = Panes::default();
-        let a = panes.insert(());
+        let a = panes.insert(nterm_session::layout::GroupId(1), ());
         assert!(panes.remove(a).is_some());
         assert!(panes.remove(a).is_none());
-        assert_eq!(panes.insert(()), a + 1);
+        assert_eq!(panes.insert(nterm_session::layout::GroupId(1), ()), a + 1);
     }
 }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 44;
+pub const PROTOCOL_VERSION: u32 = 45;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -107,8 +107,8 @@ pub struct PaneInfo {
 pub struct SessionInfo {
     pub id: String,
     pub panes: Vec<PaneInfo>,
-    #[serde(default)]
-    pub layout: Option<crate::layout::Workspace>,
+    /// How it is laid out.
+    pub layout: crate::layout::Workspace,
     /// Whether a UI shows it. One nothing shows waits, and can be taken
     /// with `Change::Show`.
     #[serde(default)]
@@ -791,7 +791,7 @@ mod tests {
             .into(),
         );
 
-        let layout = crate::layout::Workspace { panes: vec![1], ..Default::default() };
+        let layout = crate::layout::Workspace::new(crate::layout::GroupId(1), 1, Default::default());
         let change = crate::layout::Change::AddFloat { command: None, args: Vec::new(), cwd: None, beside: Some(1) };
         round_trip(Control::LayoutChange { request: 3, session: "a".into(), change: change.clone(), window: 2 }.into());
         round_trip(Control::WindowClosed { window: 2 }.into());

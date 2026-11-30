@@ -1060,25 +1060,17 @@ impl TerminalView {
         let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
         let session = &owner.session;
         let number = |id: u64| self.tiled_ref(id).and_then(|pane| pane.session_pane());
-        // Every pane of the group is one the daemon knows.
+        // The group as its daemon knows it. A float that has gone from
+        // here is not asked about.
         let group = match float {
-            Some(float) => self.floating.get(float).map(|entry| &entry.value),
-            None => Some(&owner.group),
-        };
-        let Some(known) = group.and_then(|group| group.panes.iter().map(|id| number(*id)).collect::<Option<Vec<u32>>>())
-        else {
-            return false;
-        };
-        // A float is known to the daemon by any pane of it.
-        let float = match float {
-            Some(_) => match known.first() {
-                Some(first) => Some(*first),
+            Some(float) => match self.floating.get(float) {
+                Some(entry) => entry.group,
                 None => return false,
             },
-            None => None,
+            None => owner.tiled_id,
         };
         let Some(act) = act.of(number) else { return false };
-        let change = nterm_session::layout::Change::Act { float, act };
+        let change = nterm_session::layout::Change::Act { group, act };
         crate::session::change_layout(&owner.place, self.asks_as, session.clone(), change).is_some()
     }
     /// Have a pane made with `spawn` in a group of workspace `workspace`:
@@ -1176,14 +1168,14 @@ impl TerminalView {
         let number = |id: u64| self.tiled_ref(id).and_then(|pane| pane.session_pane());
         let asks = crate::session::spawn_request(&owner.place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
         let Some(spec) = asks else { return false };
-        // A float is known to the daemon by any pane of it.
-        let float = match float {
-            None => None,
-            Some(float) => {
-                let first = self.floating.get(float).and_then(|entry| entry.panes.first().copied());
-                let Some(known) = first.and_then(number) else { return false };
-                Some(known)
-            }
+        // The group as its daemon knows it. A float that has gone from
+        // here is not asked about.
+        let group = match float {
+            Some(float) => match self.floating.get(float) {
+                Some(entry) => entry.group,
+                None => return false,
+            },
+            None => owner.tiled_id,
         };
         let after = after.and_then(number);
         let change = nterm_session::layout::Change::AddPane {
@@ -1191,7 +1183,7 @@ impl TerminalView {
             args: Vec::new(),
             cwd: spec.cwd,
             beside: spawn.beside,
-            float,
+            group,
             after,
             focus,
         };
@@ -1308,13 +1300,12 @@ impl TerminalView {
         if before.ids() != after.ids() || after.visible() == before.visible() {
             return;
         }
-        // A float is known to the daemon by any pane of it; one it does
-        // not know is not its to show.
+        // The float as its daemon knows it; one that has gone from here
+        // is not its to show.
         let float = match after.visible() {
             Some(float) => {
-                let pane = self.floating.get(float).and_then(|float| float.panes.first().copied());
-                let Some(known) = pane.and_then(|pane| self.tiled_ref(pane)?.session_pane()) else { return };
-                Some(known)
+                let Some(entry) = self.floating.get(float) else { return };
+                Some(entry.group)
             }
             None => None,
         };
@@ -1326,14 +1317,6 @@ impl TerminalView {
         if self.active_group().and_then(|group| group.focused) != Some(id) {
             self.change_group(Act::Focus { pane: id });
         }
-    }
-    /// A new float around a pane this window already has. Which workspace
-    /// it belongs to is for the caller to say.
-    pub(super) fn float_around(&mut self, pane: u64) -> u64 {
-        let mut group = workspace::Group::default();
-        group.panes.push(pane);
-        group.focused = Some(pane);
-        self.floating.insert(group)
     }
     /// Closes floats in any workspace. Their terminals are released next
     /// frame, after this frame's paint callbacks.

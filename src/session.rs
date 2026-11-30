@@ -2953,7 +2953,7 @@ mod tests {
         change_layout(here, maker, "made".into(), nterm_session::layout::Change::SetName { name: Some("after the links".into()) });
         let listed_after = until("the list after", || {
             sessions().filter(|held| {
-                let layout = held.sessions.first().and_then(|session| session.layout.as_ref());
+                let layout = held.sessions.first().map(|session| &session.layout);
                 layout.and_then(|layout| layout.name.as_deref()) == Some("after the links")
             })
         });
@@ -3002,7 +3002,7 @@ mod tests {
         change_layout(here, maker, "made".into(), name("another"));
         let listed = until("the name", || {
             sessions().filter(|held| {
-                let layout = held.sessions.first().and_then(|session| session.layout.as_ref());
+                let layout = held.sessions.first().map(|session| &session.layout);
                 layout.and_then(|layout| layout.name.as_deref()) == Some("another")
             })
         });

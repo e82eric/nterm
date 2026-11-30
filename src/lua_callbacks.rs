@@ -436,7 +436,7 @@ mod tests {
         let mut panes = Panes::default();
         let mut floats = Floats::default();
         for _ in 0..2 {
-            let id = panes.insert(());
+            let id = panes.insert(nterm_session::layout::GroupId(1), ());
             floats.add(id);
         }
         let mut asked: Vec<&str> = Vec::new();
