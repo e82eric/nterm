@@ -2874,7 +2874,7 @@ mod tests {
             // One that is left is another's to show. What its daemon said
             // of it for the window that showed it before is that
             // window's still, and none of it the one's that shows it now.
-            let show = || Change::Show { note: Some("0:1".into()), space };
+            let show = || Change::Show { note: Some("1".into()), space };
             change_layout(here, maker, "made".into(), Change::SetName { name: Some("before".into()) });
             change_layout(here, maker, "made".into(), Change::Leave);
             shown(false);

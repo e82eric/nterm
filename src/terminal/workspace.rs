@@ -443,13 +443,10 @@ impl Workspaces {
     }
     /// Take out the workspaces without tiled panes, in their order, and
     /// number the rest again. The removed ones are returned: their floats
-    /// are the caller's to take out of the window. When none has a tiled
-    /// pane the current one is kept, for the window to stand on.
+    /// are the caller's to take out of the window.
     #[must_use = "the floats of removed workspaces are still in the window"]
     pub(super) fn prune(&mut self) -> Vec<Workspace> {
-        let none_left = self.list.iter().all(Workspace::gone);
-        let kept = self.current.filter(|_| none_left);
-        let gone: Vec<u64> = self.list.iter().filter(|w| w.gone() && Some(w.id) != kept).map(|w| w.id).collect();
+        let gone: Vec<u64> = self.list.iter().filter(|w| w.gone()).map(|w| w.id).collect();
         gone.into_iter().filter_map(|id| self.remove(id)).collect()
     }
     fn check(&self) {
@@ -660,11 +657,11 @@ mod tests {
         assert_eq!(workspaces.prune().len(), 1);
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(3), None));
         assert_eq!((workspaces.len(), workspaces[0].index), (1, 1));
-        // The last is kept with nothing in it.
+        // The last goes too, and the window has no workspace.
         workspaces[0].remove(30);
-        assert!(workspaces.prune().is_empty());
-        assert!(workspaces.iter().all(|w| w.panes.is_empty()));
-        assert_eq!(Some(workspaces[0].id), workspaces.current_id());
+        assert_eq!(workspaces.prune().len(), 1);
+        assert!(workspaces.is_empty());
+        assert_eq!((workspaces.current_id(), workspaces.previous_id()), (None, None));
     }
     /// A new workspace is after the others, and is the current one only
     /// when there was none.
@@ -684,7 +681,7 @@ mod tests {
         assert_eq!(workspaces.iter().map(|w| (w.id, w.index)).collect::<Vec<_>>(), vec![(second, 1), (third, 2)]);
     }
     #[test]
-    fn pruned_workspaces_are_returned_with_their_floats_except_the_sentinel() {
+    fn pruned_workspaces_are_returned_with_their_floats_and_the_last_one_too() {
         let mut first = Workspace::new(1, 1);
         first.panes = vec![10];
         first.floats.add(100);
@@ -694,10 +691,12 @@ mod tests {
         let mut workspaces = Workspaces::of(vec![first, second], 1, Some(2));
         let floats: Vec<u64> = workspaces.prune().iter().flat_map(|w| w.floats.ids().to_vec()).collect();
         assert_eq!(floats, vec![200, 201]);
+        // The last one is returned as any is, with its floats.
         workspaces[0].remove(10);
-        // The window is closing; its last workspace keeps its floats for teardown.
-        assert!(workspaces.prune().is_empty());
-        assert_eq!(workspaces[0].floats.ids(), &[100]);
+        let last = workspaces.prune();
+        assert_eq!(last.iter().map(|w| (w.id, w.floats.ids().to_vec())).collect::<Vec<_>>(), vec![(1, vec![100])]);
+        assert!(workspaces.is_empty());
+        assert_eq!((workspaces.current_id(), workspaces.previous_id()), (None, None));
     }
     #[test]
     fn removing_a_workspace_renumbers_the_rest_and_keeps_ids() {

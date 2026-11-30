@@ -30,11 +30,6 @@ impl Empty {
 }
 
 impl TerminalView {
-    /// Whether the window has a tiled terminal. Floats alone do not keep
-    /// a window.
-    pub(super) fn has_panes(&self) -> bool {
-        self.workspaces.iter().any(|w| !w.gone())
-    }
 
     /// What the status bar shows in place of a pane's status.
     pub(super) fn empty_status(&self) -> PaneStatus<'static> {
@@ -54,7 +49,7 @@ impl TerminalView {
     /// says so. One whose last terminal was closed, or whose last shell
     /// ended, asks what to show next: see `stay_when_empty`.
     pub(super) fn note_daemon_loss(&mut self) {
-        if self.empty.is_some() || self.close_requested || self.has_panes() {
+        if self.empty.is_some() || self.close_requested || !self.workspaces.is_empty() {
             return;
         }
         let (lost, reason) = match crate::session::status(&crate::session::home()) {
@@ -62,10 +57,6 @@ impl TerminalView {
             Status::Unavailable(reason) => (false, reason),
             _ => return,
         };
-        // Nothing of what the window knew of the daemon holds any more.
-        for workspace in &mut self.workspaces {
-            workspace.session = None;
-        }
         self.close_window_picker();
         self.key_table = None;
         self.empty = Some(Empty::Unavailable { lost, reason });
@@ -90,7 +81,7 @@ impl TerminalView {
         let float = self.floating_rect_for(content);
         self.say_space(content, float, ctx.pixels_per_point());
         self.apply_layout_changes(gl);
-        if self.has_panes() {
+        if !self.workspaces.is_empty() {
             self.close_window_picker();
             self.empty = None;
             ctx.request_repaint();
@@ -211,7 +202,7 @@ impl TerminalView {
                 return Some(Empty::Choose);
             }
         }
-        if self.has_panes() {
+        if !self.workspaces.is_empty() {
             return None;
         }
         // Nothing was chosen, or what was chosen is on its way from its

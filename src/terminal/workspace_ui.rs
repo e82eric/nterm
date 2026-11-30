@@ -459,10 +459,10 @@ impl TerminalView {
     /// again leave the selection where it is in the list, whatever row
     /// comes to be there.
     pub(super) fn workspace_picker_rows(&self) -> (Vec<crate::actions::Entry>, String) {
-        let window = self.has_panes();
+
         let options = workspace_picker_options(&self.workspaces, self.workspaces.current_id());
         let mut entries = match options.source {
-            crate::picker::config::Source::Workspaces(entries) if window => entries,
+            crate::picker::config::Source::Workspaces(entries) => entries,
             _ => Vec::new(),
         };
         // Each float after the tiled panes, as a session's row counts them.
@@ -540,7 +540,7 @@ impl TerminalView {
         // started in, which the daemon of the page's place finds: see
         // `open_workspace_picker`.
         entries.extend(starts);
-        of.push_str(if window { "window" } else { "launch" });
+
         (entries, of)
     }
 
@@ -736,7 +736,7 @@ impl TerminalView {
         let mode = options.layout.unwrap_or(self.picker_bindings.default_layout);
         // It is here, and gone to, when its daemon says it is there.
         let asked = super::restore::Asked { select: true };
-        self.ask_for_workspace(&place, &spawn, mode, name, None, asked)
+        self.ask_for_workspace(&place, &spawn, mode, name, asked)
     }
     /// Ask what to call a workspace, starting from what it is called now.
     /// Nothing typed takes its name away.
@@ -1124,13 +1124,13 @@ impl TerminalView {
         spawn: &super::pane::SpawnOptions,
         mode: workspace::Layout,
         name: Option<String>,
-        appearance: Option<&workspace::Appearance>,
         asked: super::restore::Asked,
     ) -> Result<(), String> {
         const UNREACHED: &str = "the session daemon cannot be reached";
         // The daemon starts the pane as it makes the workspace, at the
-        // size it has where this window shows a workspace drawn so.
-        let space = self.space_of(appearance).ok_or("the window has not been drawn yet")?;
+        // size it has where this window shows a workspace drawn as the
+        // configuration says: a new one is drawn so.
+        let space = self.space_of(None).ok_or("the window has not been drawn yet")?;
         let asks = crate::session::spawn_request(place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
         let spec = asks.ok_or(UNREACHED)?;
         let change = nterm_session::layout::Change::Make {
@@ -1141,7 +1141,7 @@ impl TerminalView {
             beside: spawn.beside,
             mode,
             name,
-            appearance: appearance.and_then(|appearance| serde_json::to_value(appearance).ok()),
+            appearance: None,
             // Where it is shown, so that its pane has its size here.
             space,
         };
@@ -1382,19 +1382,11 @@ impl TerminalView {
     /// daemon for anything: for floats no daemon keeps, or keeps no more.
     pub(super) fn drop_floats(&mut self, ids: impl IntoIterator<Item = u64>) {
         for id in ids {
-            let session = self.workspaces.iter().find(|w| w.floats.contains(id)).and_then(|w| w.session.clone());
             for w in &mut self.workspaces {
                 w.floats.remove(id);
             }
             for pane in self.floating.remove(id).map(|group| group.panes).unwrap_or_default() {
                 if let Some(pane) = self.take_terminal(pane) {
-                    // One its daemon knows still, in a workspace that is
-                    // a session's, should not come to this: say so.
-                    if let (Some(session), Some(number)) = (&session, pane.session_pane()) {
-                        crate::session::window_log(format_args!(
-                            "float {id}: pane {number} of session {session} is dropped here while its daemon keeps it"
-                        ));
-                    }
                     self.closed_panes.push(pane);
                 }
             }
@@ -1423,9 +1415,25 @@ impl TerminalView {
     /// has floats of still is not such a one: the daemon makes a float's
     /// panes the tiled ones as the last tiled pane goes, and says so, and
     /// this window does not decide it too. Floats left in a workspace
-    /// that goes here are no daemon's to close, and only go.
+    /// that goes here are no daemon's to close, and only go. The last
+    /// one goes as any does: the window has no workspace then.
     pub(super) fn prune_workspaces(&mut self) {
         let removed = self.workspaces.prune();
+        for workspace in &removed {
+            // A float pane its daemon knows still should not come to
+            // this: say so.
+            let floats = workspace.floats.ids().iter().filter_map(|float| self.floating.get(*float));
+            let panes = floats.flat_map(|float| float.panes.iter().filter_map(|pane| self.tiled_ref(*pane)));
+            let numbers: Vec<u32> = panes.filter_map(|pane| pane.session_pane()).collect();
+            if !numbers.is_empty() {
+                crate::session::window_log(format_args!(
+                    "window {}: workspace {} of session {} has no tiled pane here and goes; its daemon keeps float panes {numbers:?} as shown by this window",
+                    self.asks_as,
+                    workspace.id,
+                    workspace.session.as_deref().unwrap_or("none")
+                ));
+            }
+        }
         self.drop_floats(removed.iter().flat_map(|w| w.floats.ids().to_vec()).collect::<Vec<_>>());
     }
     /// Moves a tiled pane's terminal into its workspace's floats and shows it.
@@ -1531,7 +1539,7 @@ impl TerminalView {
                 // It is here when its daemon says it is there: there is
                 // nothing of it to give back yet.
                 let asked = super::restore::Asked { select: false };
-                self.ask_for_workspace(&place, &spawn, mode, None, None, asked)?;
+                self.ask_for_workspace(&place, &spawn, mode, None, asked)?;
                 Ok(Value::Null)
             }
             Request::List => Ok(json!(self.workspaces)),
@@ -1552,13 +1560,10 @@ impl TerminalView {
                 if !w.panes.is_empty() {
                     return Err("move or close panes before removing a workspace".into());
                 }
-                if self.workspaces.len() == 1 {
-                    return Err("keep at least one workspace".into());
-                }
-                let floats = w.floats.ids().to_vec();
-                self.workspaces.remove(id);
                 // Floats close with their workspace.
+                let floats = w.floats.ids().to_vec();
                 self.close_floats(floats);
+                self.workspaces.remove(id);
                 Ok(Value::Null)
             }
             Request::SetLayout(id, layout) => {

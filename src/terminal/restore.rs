@@ -362,9 +362,6 @@ impl TerminalView {
                             let workspace = self.workspaces.insert(news.layout.layout, place.clone());
                             workspace.session = Some(news.session.clone());
                             select = go.then_some(workspace.id);
-                            // And the one kept with nothing in it goes:
-                            // see below.
-                            emptied = true;
                         }
                         None => {}
                     }
@@ -384,7 +381,8 @@ impl TerminalView {
                     // Its floats go with their panes: none is left for the
                     // workspace to be made of. And the panes made for it
                     // that the layout put nowhere.
-                    self.give_back(at);
+                    let id = self.workspaces[at].id;
+                    self.give_back(id);
                     for pane in adopted {
                         if let Some(pane) = self.take_terminal(pane) {
                             self.closed_panes.push(pane);
@@ -392,6 +390,8 @@ impl TerminalView {
                     }
                     let why = failed.unwrap_or_else(|| "it has no pane".into());
                     self.show_error("Session could not be shown", format!("A terminal for one of its shells could not be made: {why}. It is left as it was."));
+                    self.context.request_repaint();
+                    continue;
                 }
                 emptied |= self.workspaces[at].panes.is_empty();
                 if let Some(id) = select.filter(|_| !self.workspaces[at].panes.is_empty()) {
@@ -534,20 +534,17 @@ impl TerminalView {
         }
     }
 
-    /// The workspace at `at` is shown here no more: its daemon is told,
-    /// which keeps its shells running with nothing showing them, and its
-    /// panes and floats go from this window. It is left with nothing in
-    /// it, and is no session's.
-    fn give_back(&mut self, at: usize) {
-        let workspace = &mut self.workspaces[at];
-        if let Some(session) = workspace.session.take() {
+    /// Workspace `id` is shown here no more: its daemon is told, which
+    /// keeps its shells running with nothing showing them, and it goes
+    /// from this window with its panes and floats.
+    fn give_back(&mut self, id: u64) {
+        let Some(workspace) = self.workspaces.remove(id) else { return };
+        if let Some(session) = workspace.session {
             crate::session::change_layout(&workspace.place, self.asks_as, session, nterm_session::layout::Change::Leave);
         }
-        let mut panes = std::mem::take(&mut workspace.group.panes);
-        workspace.group.focused = None;
-        for float in workspace.floats.ids().to_vec() {
-            workspace.floats.remove(float);
-            panes.extend(self.floating.remove(float).map(|group| group.panes).unwrap_or_default());
+        let mut panes = workspace.group.panes;
+        for float in workspace.floats.ids() {
+            panes.extend(self.floating.remove(*float).map(|group| group.panes).unwrap_or_default());
         }
         for pane in panes {
             if let Some(pane) = self.take_terminal(pane) {
@@ -586,14 +583,7 @@ impl TerminalView {
         }
         // Gone from here and left in the daemon, which is told: nothing
         // shows it then, and it can be taken.
-        let at = self.workspaces.iter().position(|w| w.id == id).expect("the workspace");
-        self.give_back(at);
-        self.context.request_repaint();
-        if self.workspaces.len() == 1 {
-            // The window keeps it to stand on, with nothing in it.
-            return Ok(());
-        }
-        self.workspaces.remove(id);
+        self.give_back(id);
         self.context.request_repaint();
         Ok(())
     }
@@ -619,41 +609,12 @@ impl TerminalView {
         crate::session::end_session(&held.place, self.asks_as, held.id.clone());
     }
 
-    /// A window whose last terminal has just gone stays: it is then as a
+    /// A window whose last workspace has just gone stays: it is then as a
     /// window just opened, which asks what to show next, or waits for a
     /// workspace it has asked for. It closes when it is asked to.
     pub(super) fn stay_when_empty(&mut self) {
-        if self.empty.is_some() || self.close_requested || self.has_panes() {
+        if self.empty.is_some() || self.close_requested || !self.workspaces.is_empty() {
             return;
-        }
-        // The workspace kept for the window to stand on is no session's
-        // any more. It is as a window's first: nothing of what it was
-        // called, how it was drawn or where its shells ran is the next
-        // one's. Floats left in one with no tiled pane are not for this
-        // window to decide about: its daemon makes one of them the tiled
-        // panes. One that a session is behind still is given back to
-        // its daemon, whole and with its shells running: closing them
-        // would end shells nobody asked to end, and only forgetting
-        // them here would leave the daemon holding the workspace as
-        // shown by a window that shows nothing of it. With no session
-        // behind them they only go.
-        for at in 0..self.workspaces.len() {
-            let floats = self.workspaces[at].floats.ids().to_vec();
-            if floats.is_empty() {
-                continue;
-            }
-            if self.workspaces[at].session.is_some() {
-                self.give_back(at);
-            } else {
-                self.drop_floats(floats);
-            }
-        }
-        for workspace in &mut self.workspaces {
-            workspace.session = None;
-            workspace.name = None;
-            workspace.appearance = None;
-            workspace.place = crate::session::home();
-            workspace.group.layout = self.picker_bindings.default_layout;
         }
         self.close_window_picker();
         self.key_table = None;

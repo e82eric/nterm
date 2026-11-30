@@ -127,9 +127,10 @@ impl TerminalView {
         if let Some(pane) = self.visible_float_pane() {
             Some(pane)
         } else {
-            self.focused_id()
-                .and_then(|id| self.tiled_ref(id))
-                .or_else(|| self.tiled.first().map(|(_, p)| p))
+            // A window with no workspace has no pane that is the active
+            // one, whatever terminal it holds still.
+            let first = || self.current().and_then(|_| self.tiled.first().map(|(_, p)| p));
+            self.focused_id().and_then(|id| self.tiled_ref(id)).or_else(first)
         }
     }
     fn show_error(&mut self, title: &str, error: String) {
@@ -190,7 +191,7 @@ impl TerminalView {
         view
     }
 
-    /// A view of one workspace, which has no pane yet.
+    /// A view of no workspace: the window is given them by their daemons.
     fn without_panes(
         app: std::rc::Rc<GhosttyApp>,
         context: &egui::Context,
@@ -202,8 +203,7 @@ impl TerminalView {
         picker_bindings: std::rc::Rc<crate::picker::config::Bindings>,
         floating_padding: Option<crate::config::FloatingPadding>,
     ) -> Self {
-        // The place the window was started for.
-        let place = crate::session::home();
+
         Self {
             messages: crate::messages::Messages::new(issues),
             toasts: Default::default(),
@@ -216,11 +216,7 @@ impl TerminalView {
             cells_differ: None,
             closing: Default::default(),
             unclosed: Default::default(),
-            workspaces: {
-                let mut workspaces = workspace::Workspaces::default();
-                workspaces.insert(picker_bindings.default_layout, place);
-                workspaces
-            },
+            workspaces: workspace::Workspaces::default(),
             next_pane: 1,
             command_label,
             reload_source,
@@ -843,10 +839,10 @@ impl TerminalView {
     }
 
     /// Whether there is nothing to draw this frame: the window is to
-    /// close, or its last terminal has just gone and it has yet to ask
+    /// close, or its last workspace has just gone and it has yet to ask
     /// what to show.
     fn nothing_to_show(&self) -> bool {
-        self.close_requested || (self.empty.is_none() && !self.has_panes())
+        self.close_requested || (self.empty.is_none() && self.workspaces.is_empty())
     }
 
     /// Opens the messages picker in the visible float, or else the focused pane.
