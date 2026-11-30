@@ -8,7 +8,13 @@
 use super::{TerminalView, pane::PaneStatus};
 use crate::{graphics as glow, session::Status};
 
-pub(super) enum Empty {
+/// What a window with no workspace shows. It is what the window's daemon
+/// and what the window has asked of it say, each frame: nothing of it is
+/// kept.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Page {
+    /// A workspace was asked for, and its daemon has yet to answer.
+    Starting,
     /// The session daemon is being reached.
     Connecting,
     /// The window asks what to show, with its picker of workspaces and
@@ -19,9 +25,10 @@ pub(super) enum Empty {
     Unavailable { lost: bool, reason: String },
 }
 
-impl Empty {
+impl Page {
     fn label(&self) -> &'static str {
         match self {
+            Self::Starting => "STARTING",
             Self::Connecting => "CONNECTING",
             Self::Choose => "SESSIONS",
             Self::Unavailable { .. } => "NO DAEMON",
@@ -29,15 +36,26 @@ impl Empty {
     }
 }
 
-impl TerminalView {
+/// The page of a window with no workspace, whose daemon is as `status`
+/// says, and which is `waiting` for a workspace it asked for. A workspace
+/// asked for is what the window waits on, whatever its daemon is doing.
+pub(super) fn page(status: &Status, waiting: bool) -> Page {
+    match status {
+        _ if waiting => Page::Starting,
+        Status::Idle | Status::Connecting => Page::Connecting,
+        Status::Connected => Page::Choose,
+        Status::Unavailable(reason) => Page::Unavailable { lost: false, reason: reason.clone() },
+        Status::Lost => Page::Unavailable { lost: true, reason: String::new() },
+    }
+}
 
+impl TerminalView {
     /// What the status bar shows in place of a pane's status.
     pub(super) fn empty_status(&self) -> PaneStatus<'static> {
         let palette = crate::colors::palette();
+        let status = crate::session::status(&crate::session::home());
         PaneStatus {
-            // A workspace asked for is what the window waits on, whatever
-            // it was doing when it asked: see `update_empty`.
-            label: if self.asked.is_empty() { self.empty.as_ref().map_or("", Empty::label) } else { "STARTING" },
+            label: page(&status, !self.asked.is_empty()).label(),
             accent: palette.muted_text,
             separator: palette.panel_background,
             detail: None,
@@ -45,25 +63,7 @@ impl TerminalView {
         }
     }
 
-    /// Before a frame: a window whose terminals all went with the daemon
-    /// says so. One whose last terminal was closed, or whose last shell
-    /// ended, asks what to show next: see `stay_when_empty`.
-    pub(super) fn note_daemon_loss(&mut self) {
-        if self.empty.is_some() || self.close_requested || !self.workspaces.is_empty() {
-            return;
-        }
-        let (lost, reason) = match crate::session::status(&crate::session::home()) {
-            Status::Lost => (true, String::new()),
-            Status::Unavailable(reason) => (false, reason),
-            _ => return,
-        };
-        self.close_window_picker();
-        self.key_table = None;
-        self.empty = Some(Empty::Unavailable { lost, reason });
-        self.context.request_repaint();
-    }
-
-    /// A frame of a window without a terminal.
+    /// A frame of a window with no workspace.
     pub(super) fn update_empty(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         let ctx = ui.ctx().clone();
         let available = ui.max_rect();
@@ -77,56 +77,44 @@ impl TerminalView {
 
         // Where a workspace would be shown, which a daemon asked to make
         // one is told; and what the daemons have made is taken up. A
-        // window that has a terminal by that is no longer this.
+        // window that has a workspace by that is no longer this: the
+        // picker it asked with goes, and the next frame draws the
+        // workspace.
         let float = self.floating_rect_for(content);
         self.say_space(content, float, ctx.pixels_per_point());
         self.apply_layout_changes(gl);
         if !self.workspaces.is_empty() {
             self.close_window_picker();
-            self.empty = None;
             ctx.request_repaint();
             return;
         }
-        // A workspace was asked for, and its daemon has yet to answer:
-        // the window waits, and there is nothing for a key to do. Its
-        // answer, its refusal
-        // or the loss of its connection ends the wait where they are
-        // taken up, in `apply_layout_changes`.
-        if !self.asked.is_empty() {
-            say(ui, content, "Starting the shell", "");
-            self.show_mode_status(ui, status, &[]);
-            self.toasts.show(&ctx, content, egui::Id::new("window-toasts"), None, 0.0);
-            return;
+        // A window just opened has yet to ask for its daemon.
+        let home = crate::session::home();
+        let now = crate::session::status(&home);
+        if now == Status::Idle {
+            crate::session::connect(&home);
+            ctx.request_repaint();
         }
-        let now = crate::session::status(&crate::session::home());
-        let Some(empty) = self.empty.take() else { return };
-        let before = std::mem::discriminant(&empty);
-        self.empty = match empty {
-            Empty::Connecting => match now {
-                Status::Idle => {
-                    crate::session::connect(&crate::session::home());
-                    Some(Empty::Connecting)
-                }
-                Status::Connecting => {
-                    say(ui, content, "Connecting to the session daemon", "");
-                    Some(Empty::Connecting)
-                }
-                Status::Unavailable(reason) => Some(Empty::Unavailable { lost: false, reason }),
-                Status::Lost => Some(Empty::Unavailable { lost: true, reason: String::new() }),
-                Status::Connected => {
-                    // Ask what to show: a session that waits, or a new one.
-                    self.open_workspace_picker(&ctx);
-                    Some(Empty::Choose)
-                }
-            },
-            // The daemon went while the choice was open: say so next frame.
-            Empty::Choose if now != Status::Connected => {
-                self.close_window_picker();
-                Some(Empty::Connecting)
+        self.key_table = None;
+        // The picker is there on the page that asks what to show, and on
+        // no other: a daemon that has gone, or a workspace asked for,
+        // takes it away.
+        let page = page(&now, !self.asked.is_empty());
+        match (&page, self.window_picker.is_some()) {
+            (Page::Choose, false) => self.open_workspace_picker(&ctx),
+            (Page::Choose, true) => {}
+            (_, _) => self.close_window_picker(),
+        }
+        match page {
+            // Its answer, its refusal or the loss of its connection ends
+            // the wait where they are taken up, in `apply_layout_changes`.
+            Page::Starting => {
+                say(ui, content, "Starting the shell", "");
             }
-            // While the picker is open the window waits. Once it has gone,
-            // what was chosen is done.
-            Empty::Choose => {
+            Page::Connecting => {
+                say(ui, content, "Connecting to the session daemon", "");
+            }
+            Page::Choose => {
                 // There is nothing under the picker to go back to, so
                 // Escape on its first page does nothing: it does not
                 // close what is the whole of the window, nor start a
@@ -139,17 +127,18 @@ impl TerminalView {
                 // The selected session, small, in the picker's preview.
                 let style = self.picker_bindings.workspace_appearance.clone();
                 self.show_miniature(&ctx, content, &style, gl);
-                if self.window_picker.is_some() {
-                    Some(Empty::Choose)
-                } else {
-                    self.chosen(action, &ctx, gl)
+                // What was chosen is done as in any window. A workspace
+                // asked for by it is here when its daemon says so.
+                if let Some(crate::picker::Action::Execute(action)) = action {
+                    self.execute_action(action, false, &ctx, gl);
+                }
+                // A picker that has gone with nothing asked for is there
+                // again in the next frame, on its first page.
+                if self.window_picker.is_none() {
+                    ctx.request_repaint();
                 }
             }
-            // Another window asked again, and it is under way or done.
-            Empty::Unavailable { .. } if matches!(now, Status::Connecting | Status::Connected) => {
-                Some(Empty::Connecting)
-            }
-            Empty::Unavailable { lost, reason } => {
+            Page::Unavailable { lost, reason } => {
                 // A daemon on this machine is lost only by ending. One on
                 // another is lost with the connection, and may well be there.
                 let remote = crate::session::remote().map(|remote| remote.name);
@@ -166,48 +155,13 @@ impl TerminalView {
                 };
                 let below = say(ui, content, &title, detail);
                 if retry(ui, content, below) {
-                    crate::session::connect(&crate::session::home());
-                    Some(Empty::Connecting)
-                } else {
-                    Some(Empty::Unavailable { lost, reason })
+                    crate::session::connect(&home);
+                    ctx.request_repaint();
                 }
             }
-        };
-        // What this frame drew is what the window was. Draw what it has
-        // become: nothing else asks for the frame, and a terminal just made
-        // starts its shell only once it has been laid out.
-        if self.empty.as_ref().map(std::mem::discriminant) != Some(before) {
-            ctx.request_repaint();
         }
         self.show_mode_status(ui, status, &[]);
         self.toasts.show(&ctx, content, egui::Id::new("window-toasts"), None, 0.0);
-    }
-
-    /// The picker has gone. What was chosen is done as in any window. A
-    /// window still without a terminal after that asks again what to show: a
-    /// workspace or a shell its daemon was asked for is here when the
-    /// daemon says so, which ends the asking. See `update_empty`.
-    fn chosen(
-        &mut self,
-        action: Option<crate::picker::Action>,
-        ctx: &egui::Context,
-        gl: &glow::Context,
-    ) -> Option<Empty> {
-        if let Some(crate::picker::Action::Execute(action)) = action {
-            // A remote's page is the picker again, to choose from what the
-            // remote holds: the window goes on asking.
-            let asks_again = matches!(action, crate::actions::AppAction::PlacePage(_));
-            self.execute_action(action, false, ctx, gl);
-            if asks_again && self.window_picker.is_some() {
-                return Some(Empty::Choose);
-            }
-        }
-        if !self.workspaces.is_empty() {
-            return None;
-        }
-        // Nothing was chosen, or what was chosen is on its way from its
-        // daemon: the window asks again, on the picker's first page.
-        Some(Empty::Connecting)
     }
 }
 
@@ -245,4 +199,28 @@ fn retry(ui: &mut egui::Ui, content: egui::Rect, below: f32) -> bool {
     );
     let clicked = ui.put(rect, egui::Button::new("Retry  (Enter)")).clicked();
     clicked || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Page, page};
+    use crate::session::Status;
+
+    /// The page is what the daemon's state says, and a workspace asked
+    /// for comes before any of it.
+    #[test]
+    fn the_page_is_what_the_daemon_and_what_was_asked_say() {
+        let unreached = Status::Unavailable("no such pipe".into());
+        let pages = [
+            (Status::Idle, Page::Connecting),
+            (Status::Connecting, Page::Connecting),
+            (Status::Connected, Page::Choose),
+            (unreached, Page::Unavailable { lost: false, reason: "no such pipe".into() }),
+            (Status::Lost, Page::Unavailable { lost: true, reason: String::new() }),
+        ];
+        for (status, shown) in pages {
+            assert_eq!(page(&status, false), shown, "{status:?}");
+            assert_eq!(page(&status, true), Page::Starting, "{status:?}");
+        }
+    }
 }

@@ -556,7 +556,7 @@ impl TerminalView {
     /// Take a workspace out of this window and leave its session
     /// waiting in the daemon. A window whose last workspace this was
     /// stays, as one whose last pane was closed does, and asks what to
-    /// show next: see `stay_when_empty`.
+    /// show next: see `empty`.
     pub(super) fn detach_workspace(&mut self, id: u64) -> Result<(), String> {
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else {
             return Err("workspace does not exist".into());
@@ -607,19 +607,6 @@ impl TerminalView {
     /// and says so, which takes its row out of the picker.
     pub(super) fn end_session(&self, held: &crate::session::Held) {
         crate::session::end_session(&held.place, self.asks_as, held.id.clone());
-    }
-
-    /// A window whose last workspace has just gone stays: it is then as a
-    /// window just opened, which asks what to show next, or waits for a
-    /// workspace it has asked for. It closes when it is asked to.
-    pub(super) fn stay_when_empty(&mut self) {
-        if self.empty.is_some() || self.close_requested || !self.workspaces.is_empty() {
-            return;
-        }
-        self.close_window_picker();
-        self.key_table = None;
-        self.empty = Some(super::empty::Empty::Connecting);
-        self.context.request_repaint();
     }
 }
 

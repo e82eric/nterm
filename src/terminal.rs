@@ -76,8 +76,7 @@ pub(crate) struct TerminalView {
     peek_rest: miniature::Rest,
     /// The `key_tables` entry whose keys are active, if any.
     key_table: Option<String>,
-    /// Why the window has no terminal, while it has none and is to stay.
-    empty: Option<empty::Empty>,
+
     /// The picker of workspaces and sessions, while it is open. It is the
     /// window's and not a pane's: it is about no pane, and a window with no
     /// terminal shows it too.
@@ -157,7 +156,7 @@ impl TerminalView {
         // what the session daemon holds, and the daemon is reached while the
         // window is already up.
         crate::session::connect(&crate::session::home());
-        let mut view = Self::without_panes(
+        let view = Self::without_panes(
             app,
             egui_ctx,
             proxy,
@@ -168,7 +167,6 @@ impl TerminalView {
             std::rc::Rc::new(picker_bindings),
             floating_padding,
         );
-        view.empty = Some(empty::Empty::Connecting);
         Ok(view)
     }
 
@@ -176,7 +174,7 @@ impl TerminalView {
     /// window just started, it has no terminal and asks what to show: see
     /// `empty`.
     pub(crate) fn new_window(&self, window: crate::graphics::PaneWindow) -> Self {
-        let mut view = Self::without_panes(
+        Self::without_panes(
             self.app.clone(),
             &self.context,
             self.proxy.clone(),
@@ -186,9 +184,7 @@ impl TerminalView {
             self.reload_source.clone(),
             self.picker_bindings.clone(),
             self.floating_padding,
-        );
-        view.empty = Some(empty::Empty::Connecting);
-        view
+        )
     }
 
     /// A view of no workspace: the window is given them by their daemons.
@@ -203,7 +199,6 @@ impl TerminalView {
         picker_bindings: std::rc::Rc<crate::picker::config::Bindings>,
         floating_padding: Option<crate::config::FloatingPadding>,
     ) -> Self {
-
         Self {
             messages: crate::messages::Messages::new(issues),
             toasts: Default::default(),
@@ -224,7 +219,7 @@ impl TerminalView {
             peek: None,
             peek_rest: Default::default(),
             key_table: None,
-            empty: None,
+
             window_picker: None,
             window_picker_rows: String::new(),
             window_picker_page: None,
@@ -827,22 +822,13 @@ impl TerminalView {
     }
     pub(crate) fn update(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         self.update_workspaces(ui, gl);
-        // A pane closed in the frame may have been the last.
-        self.stay_when_empty();
         self.post_requests();
     }
 
-    /// A window closes when it is asked to. One whose last terminal has
-    /// gone stays, and asks what to show next: see `stay_when_empty`.
+    /// A window closes when it is asked to. One whose last workspace has
+    /// gone stays, and asks what to show next: see `empty`.
     pub(crate) fn should_close(&self) -> bool {
         self.close_requested
-    }
-
-    /// Whether there is nothing to draw this frame: the window is to
-    /// close, or its last workspace has just gone and it has yet to ask
-    /// what to show.
-    fn nothing_to_show(&self) -> bool {
-        self.close_requested || (self.empty.is_none() && self.workspaces.is_empty())
     }
 
     /// Opens the messages picker in the visible float, or else the focused pane.

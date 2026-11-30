@@ -681,6 +681,15 @@ mod tests {
         assert_eq!(workspaces.iter().map(|w| (w.id, w.index)).collect::<Vec<_>>(), vec![(second, 1), (third, 2)]);
     }
     #[test]
+    fn workspaces_with_no_pane_all_go_and_the_current_one_with_them() {
+        let workspaces = vec![Workspace::new(1, 1), Workspace::new(2, 2)];
+        let mut workspaces = Workspaces::of(workspaces, 2, Some(1));
+        let gone: Vec<u64> = workspaces.prune().iter().map(|w| w.id).collect();
+        assert_eq!(gone, vec![1, 2]);
+        assert!(workspaces.is_empty());
+        assert_eq!((workspaces.current_id(), workspaces.previous_id()), (None, None));
+    }
+    #[test]
     fn pruned_workspaces_are_returned_with_their_floats_and_the_last_one_too() {
         let mut first = Workspace::new(1, 1);
         first.panes = vec![10];

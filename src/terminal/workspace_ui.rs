@@ -459,7 +459,6 @@ impl TerminalView {
     /// again leave the selection where it is in the list, whatever row
     /// comes to be there.
     pub(super) fn workspace_picker_rows(&self) -> (Vec<crate::actions::Entry>, String) {
-
         let options = workspace_picker_options(&self.workspaces, self.workspaces.current_id());
         let mut entries = match options.source {
             crate::picker::config::Source::Workspaces(entries) => entries,
@@ -540,7 +539,6 @@ impl TerminalView {
         // started in, which the daemon of the page's place finds: see
         // `open_workspace_picker`.
         entries.extend(starts);
-
         (entries, of)
     }
 
@@ -1435,6 +1433,11 @@ impl TerminalView {
             }
         }
         self.drop_floats(removed.iter().flat_map(|w| w.floats.ids().to_vec()).collect::<Vec<_>>());
+        // What is drawn next is without them: with none left, the window
+        // asks what to show.
+        if !removed.is_empty() {
+            self.context.request_repaint();
+        }
     }
     /// Moves a tiled pane's terminal into its workspace's floats and shows it.
     /// Returns the workspace and the new float ID, which there is none of
@@ -1560,9 +1563,11 @@ impl TerminalView {
                 if !w.panes.is_empty() {
                     return Err("move or close panes before removing a workspace".into());
                 }
-                // Floats close with their workspace.
+                // Floats close with their workspace: their daemon is
+                // asked to end them, and they go from here with it.
                 let floats = w.floats.ids().to_vec();
-                self.close_floats(floats);
+                self.close_floats(floats.clone());
+                self.drop_floats(floats);
                 self.workspaces.remove(id);
                 Ok(Value::Null)
             }
@@ -1994,15 +1999,15 @@ impl TerminalView {
         for (float, pane) in exited {
             self.close_float_pane(float, pane);
         }
-        self.note_daemon_loss();
-        self.stay_when_empty();
+
     }
     pub(super) fn update_workspaces(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         let ctx = ui.ctx().clone();
-        if self.nothing_to_show() {
+        if self.close_requested {
             return;
         }
-        if self.empty.is_some() {
+        // A window with no workspace says why, or asks what to show.
+        if self.workspaces.is_empty() {
             self.update_empty(ui, gl);
             return;
         }
@@ -2035,7 +2040,7 @@ impl TerminalView {
         };
         // A global shortcut may have closed the window's last pane, or
         // left it with no workspace to draw.
-        if self.nothing_to_show() || self.workspaces.is_empty() {
+        if self.close_requested || self.workspaces.is_empty() {
             ctx.request_repaint();
             return;
         }
