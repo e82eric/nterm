@@ -1366,14 +1366,16 @@ fn a_shell_is_not_started_in_a_folder_that_is_named_and_is_not_there() {
 #[test]
 fn a_shell_starts_in_the_home_folder_when_it_is_named_or_nothing_else_is_there() {
     let session = session("home-folder");
-    let home = std::env::var(os!("USERPROFILE", "HOME")).unwrap();
+    // As a shell says where it is: with no link in it.
+    let home = std::fs::canonicalize(std::env::var(os!("USERPROFILE", "HOME")).unwrap()).unwrap();
+    let home = home.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
     // Where this UI says its shells start is not there.
     Ui::starting_in(os!(r"C:\no-such-folder-nterm", "/no-such-folder-nterm"));
     let mut ui = Ui::connect(&session);
     // `~` is the home folder, and so a whole path. With none named, and
     // the UI's own not there, it is the home folder too.
     for (request, cwd) in [(1, Some("~")), (2, None)] {
-        let command = os!("cmd.exe /d /q /k echo in %CD%", "echo in $(pwd); exec sleep 60");
+        let command = os!("cmd.exe /d /q /k echo in %CD%", "echo in $(pwd -P); exec sleep 60");
         let answer = ui.started(request, command, cwd, None, size(80, 24));
         let info = answer.unwrap_or_else(|other| panic!("{other:?}"));
         let text = ui.until_shown(info.pane, "where the shell is", |text| text.lines().any(|line| line.starts_with("in ")));
@@ -3246,6 +3248,7 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
     let tree = Tree::new("action");
     let cwd = tree.path();
     let file = tree.0.join("nterm-daemon.lua");
+    let gone = os!("C:/no-such-folder-nterm", "/no-such-folder-nterm");
     std::fs::write(
         &file,
         r#"local rows = { { text = "Types", value = "types" }, { text = "Fails", value = "fails" },
@@ -3254,14 +3257,15 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
         return { pickers = {
           Acts = { type = "Items", items = rows, action = function(app, item, params)
             if item.value == "fails" then error("no such branch", 0) end
-            if item.value == "nowhere" then app:create_floating_pane({ cwd = "/no-such-folder-nterm/" }) return end
+            if item.value == "nowhere" then app:create_floating_pane({ cwd = "GONE" }) return end
             if item.value == "next" then app:replace_picker("Shows") return end
             if item.value == "lost" then app:replace_picker("Nowhere") return end
             app:send_text("echo " .. item.value .. " " .. params.word)
             app:show_toast("Done", item.text)
           end },
           Shows = { type = "Items", items = rows },
-        } }"#,
+        } }"#
+        .replace("GONE", gone),
     )
     .unwrap();
     let mut command = std::process::Command::new(DAEMON);
@@ -3336,7 +3340,7 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
     let said = ui.control(opens);
     let Control::Note { title, message, error: true, .. } = said else { panic!("{said:?}") };
     assert_eq!(title.as_deref(), Some("Could not open floating pane"));
-    assert!(message.contains("\"/no-such-folder-nterm/\""), "{message}");
+    assert_eq!(message, format!("there is no folder \"{gone}\" here"));
 
     // An action that goes wrong ends the picker saying why, with nothing
     // done to the pane.

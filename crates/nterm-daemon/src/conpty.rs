@@ -319,9 +319,14 @@ pub fn spawn(
             error.raw_os_error().map(|code| code as u32),
             Some(ERROR_DIRECTORY | ERROR_PATH_NOT_FOUND | ERROR_FILE_NOT_FOUND)
         );
-        if directory.is_none() || !missing || create(None) == 0 {
+        // It starts at home instead, as on Unix, and not in the daemon's
+        // own folder, unless there is no home folder.
+        let home = std::env::var("USERPROFILE").ok().filter(|home| std::path::Path::new(home).is_dir());
+        let home: Option<Vec<u16>> = home.map(|home| home.encode_utf16().chain([0]).collect());
+        if directory.is_none() || !missing || create(home.as_ref()) == 0 {
             return Err(io::Error::new(error.kind(), format!("cannot start {command:?}: {error}")));
         }
+        crate::log::log(format_args!("{cwd:?} is no folder any more: {command:?} starts in the home folder"));
     }
     unsafe {
         CloseHandle(process.hThread);

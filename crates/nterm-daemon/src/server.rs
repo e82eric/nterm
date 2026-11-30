@@ -401,15 +401,12 @@ impl Session {
     /// started in: `start` takes it as it is. None when the machine says
     /// no home folder.
     fn starts_in(&self, client: u64, cwd: Option<String>, beside: Option<PaneId>) -> Result<Option<String>, String> {
-        // A whole path that is a folder here.
-        let folder = |folder: &str| {
-            let path = std::path::Path::new(folder);
-            path.is_absolute() && path.is_dir()
-        };
+        let whole = |folder: &str| std::path::Path::new(folder).is_absolute();
+        let folder = |folder: &str| std::path::Path::new(folder).is_dir();
         if let Some(cwd) = cwd.filter(|cwd| !cwd.trim().is_empty()) {
             // `~` is this machine's home folder.
             let there = in_home(cwd.clone());
-            if !std::path::Path::new(&there).is_absolute() {
+            if !whole(&there) {
                 return Err(format!("a folder to start in is a whole path, not \"{cwd}\""));
             }
             if !folder(&there) {
@@ -424,7 +421,7 @@ impl Session {
         if let Some(usual) = usual.filter(|usual| !usual.trim().is_empty()) {
             // As a remote's directory says it, `~` and all.
             let there = in_home(usual.clone());
-            if folder(&there) {
+            if whole(&there) && folder(&there) {
                 return Ok(Some(there));
             }
             log(format_args!("client {client}: {usual:?} is no folder here: its shell starts in the home folder"));

@@ -97,8 +97,11 @@ stay, and its row offers to connect again: its shells are still there.
   so its folder must be on that account's `PATH`: on Linux the `PATH` of an
   ssh that runs a command, which may not have `~/.local/bin`
   (`deploy-daemon.sh` installs there), so name it.
-- `directory` is where a new shell there starts, in which `~` is the home
-  folder there. Without it, the home directory.
+- `directory` is where a new shell there starts: a whole path on that
+  machine, or one that starts with `~`, the home folder there. Without it,
+  the home directory; and one that is not a whole path, or is no folder
+  there, is passed over for the home directory too, which the daemon's log
+  says.
 - `session` is which daemon there, for a machine that runs several. Without
   it, the one called `default`. `nterm --session NAME` picks this machine's
   daemon; a remote's is its `session`.
