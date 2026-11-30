@@ -1124,8 +1124,8 @@ impl TerminalPane {
         entry: crate::picker::config::PickerEntry,
         request_params: Option<std::collections::BTreeMap<String, String>>,
         bindings: &crate::picker::config::Bindings,
-    ) -> bool {
-        self.open_picker_impl(ctx, entry, request_params, bindings, PickerOpen::Direct)
+    ) {
+        self.open_picker_impl(ctx, entry, request_params, bindings, PickerOpen::Direct);
     }
 
     fn open_picker_impl(
@@ -1855,14 +1855,11 @@ impl TerminalPane {
         };
         let mut params = params.unwrap_or_default();
         params.insert("__ipc_request".into(), "1".into());
-        // One that did not open leaves the page that was on top there,
-        // which is not what was asked for.
-        let opened = self.open_picker(ctx, entry, Some(params), bindings);
+        self.open_picker(ctx, entry, Some(params), bindings);
         if let Some(picker) = self
             .pages
             .top_mut()
             .and_then(crate::picker::Page::picker_mut)
-            .filter(|_| opened)
         {
             if let Err(message) = picker.attach_pipe(ctx, session.clone(), &request) {
                 session.finish(

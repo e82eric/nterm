@@ -525,7 +525,7 @@ impl TerminalView {
             }
             AppAction::RenameWorkspace { id, name } => self.rename_workspace(id, &name),
             AppAction::CreateWorkspaceIn(place, cwd) => {
-                if let Err(error) = self.create_workspace_in(Some((place, cwd))) {
+                if let Err(error) = self.create_workspace_in(place, cwd) {
                     self.show_error("Workspace action failed", error);
                 }
             }

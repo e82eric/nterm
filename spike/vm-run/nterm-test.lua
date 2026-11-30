@@ -6,7 +6,6 @@ return {
     { key = "p", mods = "CTRL|SHIFT", action = "CreatePane" },
     { key = "h", mods = "CTRL|SHIFT", action = "FocusLeft" },
     { key = "l", mods = "CTRL|SHIFT", action = "FocusRight" },
-    { key = "u", mods = "CTRL|SHIFT", action = "CreateWorkspace" },
     { key = "j", mods = "CTRL|SHIFT", action = "SelectWorkspace:1" },
     { key = "k", mods = "CTRL|SHIFT", action = "SelectWorkspace:2" },
     { key = "g", mods = "CTRL|SHIFT", action = "SetGrid" },

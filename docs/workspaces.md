@@ -80,9 +80,6 @@ folder. While it is not connected its page has its row, which says why, and
 no folders; Enter on the row tries again. Escape goes back to the first page.
 See [Remotes](configuration.md#remotes).
 
-Ctrl+Alt+Shift+W makes a workspace where the current one is, its first shell
-where the active pane is.
-
 A new pane's shell starts in the folder its sibling's shell is in, on this
 machine or a remote, when that shell tells the terminal its folder: a
 prompt that writes OSC 7, as the one in
@@ -101,7 +98,6 @@ floating panes, copy mode, and pickers remain available.
 | --- | --- |
 | Ctrl+Alt+1…9,0 | Select workspace index 1…10 |
 | Ctrl+Alt+W | Workspace picker; type an index, arrows and Enter to select |
-| Ctrl+Alt+Shift+W | Create a workspace |
 | Ctrl+Alt+C | Create terminal pane (a float while a float is visible) |
 | Ctrl+Shift+W | Close the visible float, or else the focused terminal pane (`ClosePane`) |
 | Ctrl+Alt+H/J/K/L | Focus left/down/up/right |
@@ -136,12 +132,13 @@ The active workspace is filled with the accent color, workspaces containing
 panes get a subtle fill, and empty ones are outlined. The status text after the buttons shows `layout · focused/total` panes
 (in deck layout panes are numbered by creation order), before the pipe
 connection indicator. Index 10 is displayed as `0`, matching its shortcut.
-`+N` opens the picker when indexes overflow the available space. Create
-workspaces through the shortcut or palette.
+`+N` opens the picker when indexes overflow the available space. A workspace
+is started from a folder row of the workspace picker, or from Lua with
+`app:create_workspace`.
 
-The command palette also exposes remove, creation, previous/next/
+The command palette also exposes remove, previous/next/
 last workspace, tile-reversed, and horizontal-grid. Bind their
-action names in Lua: `RemoveWorkspace`, `CreateWorkspace`, `NextWorkspace`,
+action names in Lua: `RemoveWorkspace`, `NextWorkspace`,
 `PreviousWorkspace`, `LastWorkspace`,
 `SetTileReversed`, and `SetHorizontalGrid`.
 
@@ -311,8 +308,8 @@ configured appearance returns when another pane is added. Dimensions must be
 0–256; opacity must be 0–1.
 
 `workspaces.default_layout` (default `tile`) is the layout of each window's first
-workspace and of workspaces created without an explicit `layout`, including
-`CreateWorkspace`. It accepts the same names as `app:set_workspace_layout`.
+workspace and of workspaces created without an explicit `layout`. It accepts
+the same names as `app:set_workspace_layout`.
 
 | Method | Result / behavior |
 | --- | --- |

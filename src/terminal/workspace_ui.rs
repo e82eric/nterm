@@ -81,7 +81,6 @@ pub(super) fn entry_picker(entries: Vec<crate::actions::Entry>) -> crate::picker
 /// strings; `parse` converts them once and they stay typed from then on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceAction {
-    CreateWorkspace,
     RemoveWorkspace,
     /// Ask for a name for the workspace.
     RenameWorkspace,
@@ -125,7 +124,6 @@ pub(crate) enum WorkspaceAction {
 impl WorkspaceAction {
     /// The actions without an index argument, in command palette order.
     pub(crate) const ALL: &[Self] = &[
-        Self::CreateWorkspace,
         Self::RemoveWorkspace,
         Self::RenameWorkspace,
         Self::DetachWorkspace,
@@ -180,7 +178,6 @@ impl WorkspaceAction {
         use WorkspaceAction::*;
         match self {
             SelectWorkspace(index) => format!("SelectWorkspace:{index}").into(),
-            CreateWorkspace => "CreateWorkspace".into(),
             RemoveWorkspace => "RemoveWorkspace".into(),
             RenameWorkspace => "RenameWorkspace".into(),
             DetachWorkspace => "DetachWorkspace".into(),
@@ -264,8 +261,7 @@ impl WorkspaceAction {
         match self {
             FocusLeft | FocusRight | FocusUp | FocusDown | MoveLeft | MoveRight | MoveUp
             | MoveDown | MoveFarLeft | MoveFarRight | MoveFarUp | MoveFarDown => true,
-            CreateWorkspace
-            | RemoveWorkspace
+            RemoveWorkspace
             | RenameWorkspace
             | DetachWorkspace
             | EndWorkspace
@@ -331,7 +327,6 @@ pub(crate) fn default_bindings() -> Vec<crate::picker::config::KeyBinding> {
         ("j", MoveDown),
         ("k", MoveUp),
         ("l", MoveRight),
-        ("w", CreateWorkspace),
         ("y", SetHorizontalGrid),
     ] {
         add(key, true, action);
@@ -718,18 +713,11 @@ impl TerminalView {
             _ => None,
         }
     }
-    /// Make a workspace and go to it: in `folder`, a folder of a place, and
-    /// then of that place and called after the folder; without one, where
-    /// the current workspace is, its first shell where the active pane is.
-    pub(super) fn create_workspace_in(
-        &mut self,
-        folder: Option<(crate::session::Place, String)>,
-    ) -> Result<(), String> {
-        let name = folder.as_ref().and_then(|(_, cwd)| workspace::named_after(cwd, &self.workspaces));
-        let options = match folder {
-            Some((place, cwd)) => workspace::CreateOptions::in_folder(place, cwd),
-            None => workspace::CreateOptions::default(),
-        };
+    /// Make a workspace and go to it: in `cwd`, a folder of `place`. It is
+    /// of that place and called after the folder.
+    pub(super) fn create_workspace_in(&mut self, place: crate::session::Place, cwd: String) -> Result<(), String> {
+        let name = workspace::named_after(&cwd, &self.workspaces);
+        let options = workspace::CreateOptions::in_folder(place, cwd);
         let place = options.place.clone().unwrap_or_else(|| self.current_place());
         let spawn = super::pane::SpawnOptions {
             cwd: options.cwd.clone(),
@@ -1668,11 +1656,6 @@ impl TerminalView {
                         .ok_or("workspace index does not exist")?;
                     self.select_workspace(id)?;
                 }
-                CreateWorkspace => {
-                    // Where the current one is. One in a folder is started
-                    // from the picker of workspaces.
-                    self.create_workspace_in(None)?;
-                }
                 WorkspacePicker => self.open_workspace_picker(ctx, None),
                 RemoveWorkspace => {
                     self.workspace_request(Request::Remove(current), gl)?;
@@ -2394,6 +2377,8 @@ mod tests {
             "SelectWorkspace:0",
             "MoveToWorkspace:1",
             "Unknown",
+            // A workspace is started from a folder of the picker.
+            "CreateWorkspace",
         ] {
             assert_eq!(WorkspaceAction::parse(invalid), None, "{invalid}");
         }

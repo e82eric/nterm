@@ -224,7 +224,6 @@ local workspace_keys = {
   {key="c",mods="ALT",action="CreatePane"},
   {key="c",mods="ALT|SHIFT",action="ClosePane"},
   {key="w",mods="ALT",action="WorkspacePicker"},
-  {key="w",mods="ALT|SHIFT",action="CreateWorkspace"},
   {key="Enter",mods="ALT",action="MoveToMain"},
   {key="f",mods="ALT",action="FloatOrTilePane"},
 }
