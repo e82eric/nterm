@@ -175,13 +175,19 @@ impl AppAction {
     }
 
     /// Whether it does anything in a window with no workspace: what is the
-    /// window's own, and what the rows of the picker of workspaces do
-    /// there. Every other action is about a workspace or a pane of one.
+    /// window's own, what the rows of the picker of workspaces do there,
+    /// and the command palette, the theme picker and the messages picker,
+    /// which open over it. Every other action is about a workspace or a
+    /// pane of one.
     pub(crate) fn without_workspace(&self) -> bool {
         match self {
             Self::NewWindow
             | Self::ReloadConfig
             | Self::ApplyTheme(_)
+            | Self::ShowMessages
+            | Self::OpenErrorLog
+            | Self::OpenThemePicker
+            | Self::OpenWindowPicker(_)
             | Self::CreateWorkspaceIn(..)
             | Self::AttachSession(_)
             | Self::PlacePage(_)
@@ -192,14 +198,10 @@ impl AppAction {
             | Self::DetachWorkspaceId(_)
             | Self::EndWorkspaceId(_)
             | Self::RenameWorkspace { .. }
-            | Self::ShowMessages
-            | Self::OpenErrorLog
-            | Self::OpenThemePicker
             | Self::RestoreFloatingPane(_)
             | Self::CreateFloatingPane
             | Self::ToggleFloatingPane
             | Self::OpenPicker(_)
-            | Self::OpenWindowPicker(_)
             | Self::OpenSearch
             | Self::EnterCopyMode
             | Self::ExitCopyMode
@@ -231,6 +233,7 @@ impl AppAction {
                 | Self::ShowMessages
                 | Self::OpenErrorLog
                 | Self::OpenThemePicker
+                | Self::OpenWindowPicker(_)
                 | Self::ApplyTheme(_)
                 | Self::RestoreFloatingPane(_)
                 | Self::CreateFloatingPane
@@ -519,10 +522,46 @@ mod tests {
             AppAction::AttachSession("a".into()),
             AppAction::PlacePage(Place::Here),
             AppAction::EndSession("a".into()),
+            AppAction::ShowMessages,
+            AppAction::OpenErrorLog,
+            AppAction::OpenThemePicker,
+            AppAction::OpenWindowPicker("builtin.command_palette".into()),
         ];
         for action in does {
             assert!(action.without_workspace() && action.is_global(), "{action:?}");
         }
+    }
+    /// The rows of the command palette in a window with no workspace.
+    #[test]
+    fn a_palette_with_no_workspace_lists_what_needs_none() {
+        let listed = |definitions: serde_json::Value| {
+            let definitions = serde_json::from_value(definitions).unwrap();
+            let bindings = Bindings::compile(Some(definitions), None).unwrap();
+            let mut ids: Vec<_> = catalog(&bindings, false)
+                .into_iter()
+                .filter(|entry| entry.action.without_workspace())
+                .map(|entry| entry.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(
+            listed(serde_json::json!({})),
+            ["config.reload", "errors.open", "messages.show", "picker.builtin.themes", "window.new"]
+        );
+        assert_eq!(
+            listed(serde_json::json!({ "errors": { "type": "ErrorLog" } })),
+            ["config.reload", "messages.show", "picker.builtin.themes", "picker.errors", "window.new"]
+        );
+    }
+    /// The command palette opens over a picker, by its key, and no key
+    /// runs an action over the palette.
+    #[test]
+    fn the_palette_opens_over_a_picker_and_nothing_over_it() {
+        let open = AppAction::OpenWindowPicker("builtin.command_palette".into());
+        let chord = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+        assert!(ActionContext { picker: true, ..Default::default() }.allows(&open, chord));
+        assert!(!ActionContext { picker: true, palette: true, ..Default::default() }.allows(&open, chord));
     }
     #[test]
     fn a_row_command_says_what_it_did_to_which_row() {

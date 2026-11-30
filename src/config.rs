@@ -31,10 +31,6 @@ pub(crate) struct PickerFactory {
 }
 
 impl PickerFactory {
-    pub(crate) fn name(&self) -> &str {
-        &self.name
-    }
-
     pub(crate) fn resolve(
         &self,
         context: &PickerContext,
@@ -1878,12 +1874,7 @@ mod tests {
                 |entry| entry.action == crate::actions::AppAction::OpenPicker("dynamic".into())
             )
         );
-        assert!(
-            !entries
-                .iter()
-                .any(|entry| entry.action
-                    == crate::actions::AppAction::OpenPicker("commands".into()))
-        );
+        assert!(!entries.iter().any(|entry| entry.id == "picker.commands"));
         assert!(parse("return { command_palette = { key = 'k' } }").is_err());
     }
     #[test]

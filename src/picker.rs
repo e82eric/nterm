@@ -276,7 +276,8 @@ impl Picker {
         }
     }
     /// Starts a picker with no prompt patterns, so a `prompts` source lists
-    /// only OSC 133 marked commands; the pane uses `start_replacing`.
+    /// only OSC 133 marked commands: a line split's, and a test's. A pane
+    /// and the window use `start_replacing`.
     pub(crate) fn start(
         host: *mut Host,
         generation: Option<u64>,

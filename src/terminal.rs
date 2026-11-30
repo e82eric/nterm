@@ -96,23 +96,22 @@ enum WindowPicker {
         /// that a daemon does, once one has been asked.
         folders: Option<(std::sync::Arc<crate::picker::FolderRows>, Option<std::sync::Arc<crate::session::Folders>>)>,
     },
+    /// The command palette, the theme picker or the messages picker, over
+    /// the window.
+    Over(Box<crate::picker::Picker>),
 }
 
 impl WindowPicker {
     fn picker(&self) -> &crate::picker::Picker {
         match self {
-            Self::Workspaces { picker, .. } => picker,
+            Self::Workspaces { picker, .. } | Self::Over(picker) => picker,
         }
     }
-}
-
-/// Window state that a pane's pickers show: the command palette's float and
-/// workspace entries, and the messages picker's configuration issues. Built by
-/// the window when a picker opens, not kept on each pane.
-#[derive(Default)]
-struct PaletteContext {
-    entries: Vec<crate::actions::Entry>,
-    config_issues: Vec<String>,
+    fn picker_mut(&mut self) -> &mut crate::picker::Picker {
+        match self {
+            Self::Workspaces { picker, .. } | Self::Over(picker) => picker,
+        }
+    }
 }
 
 /// A terminal in this window: a tiled pane by its id, or the pane a float
@@ -148,6 +147,8 @@ impl TerminalView {
     pub(super) fn action_context(&self) -> crate::actions::ActionContext {
         let mut context = self.active_pane_opt().map_or_else(Default::default, |pane| pane.action_context());
         context.picker |= self.window_picker.is_some();
+        // Its rows are every action: none is run by a key over it.
+        context.palette |= matches!(&self.window_picker, Some(WindowPicker::Over(picker)) if picker.is_command_palette());
         context
     }
     fn show_error(&mut self, title: &str, error: String) {
@@ -380,7 +381,6 @@ impl TerminalView {
                     )
                 });
         let bindings = self.picker_bindings.clone();
-        let palette = self.palette_context();
         if let Some(pane) = self.pane_mut(origin) {
             pane.finish_picker_callback(
                 result,
@@ -389,7 +389,6 @@ impl TerminalView {
                 action.accepted,
                 ctx,
                 &bindings,
-                &palette,
             );
         }
     }
@@ -583,18 +582,8 @@ impl TerminalView {
                 }
                 Err(error) => self.show_error("Could not reload configuration", error),
             },
-            AppAction::OpenThemePicker => {
-                let entry = self
-                    .picker_bindings
-                    .named("builtin.themes")
-                    .expect("builtin themes picker");
-                let palette = self.palette_context();
-                let bindings = self.picker_bindings.clone();
-                let Some(pane) = self.active_pane().and_then(|pane| self.pane_mut(pane)) else {
-                    return;
-                };
-                pane.open_picker(ctx, entry, None, &bindings, &palette);
-            }
+            AppAction::OpenThemePicker => self.open_window_picker(ctx, "builtin.themes"),
+            AppAction::OpenWindowPicker(name) => self.open_window_picker(ctx, &name),
             AppAction::ApplyTheme(name) => match self.apply_theme(&name) {
                 Ok(()) => self.show_notice("Theme applied", name),
                 Err(error) => self.show_error("Could not apply theme", error),
@@ -629,7 +618,7 @@ impl TerminalView {
                 } else {
                     None
                 };
-                let entry = if let AppAction::OpenPicker(name) | AppAction::OpenWindowPicker(name) = &action {
+                let entry = if let AppAction::OpenPicker(name) = &action {
                     self.picker_bindings.named(name)
                 } else {
                     None
@@ -659,14 +648,9 @@ impl TerminalView {
                     }
                 } else {
                     let bindings = self.picker_bindings.clone();
-                    let palette = if entry.is_some() {
-                        self.palette_context()
-                    } else {
-                        PaletteContext::default()
-                    };
                     if let Some(pane) = origin.and_then(|o| self.pane_mut(o)) {
                         if let Some(entry) = entry {
-                            pane.open_picker(ctx, entry, None, &bindings, &palette);
+                            pane.open_picker(ctx, entry, None, &bindings);
                         } else if let Some(definition) = quick_select {
                             pane.toggle_quick_select(definition);
                         } else {
@@ -846,16 +830,76 @@ impl TerminalView {
         self.close_requested
     }
 
-    /// Opens the messages picker in the visible float, or else the focused pane.
+    /// Opens the messages picker over the window.
     fn show_messages(&mut self, ctx: &egui::Context) {
         let issues = self.messages.config_issues().to_vec();
         if issues.is_empty() && crate::error_log::snapshot().is_empty() {
             self.show_notice("Messages", "No messages.".into());
             return;
         }
-        if let Some(pane) = self.active_pane().and_then(|pane| self.pane_mut(pane)) {
-            pane.open_messages(ctx, &issues);
+        self.open_over(ctx, crate::error_log::picker_options(&issues));
+    }
+
+    /// Open over the window the picker the configuration calls `name`: a
+    /// command palette, the theme picker or the messages picker, filled
+    /// with what the window has now.
+    fn open_window_picker(&mut self, ctx: &egui::Context, name: &str) {
+        use crate::picker::config::{PickerEntry, Source};
+        let mut options = match self.picker_bindings.named(name) {
+            Some(PickerEntry::Static(options)) if options.source.opens_on_window() => options,
+            _ => {
+                self.show_error("Could not open picker", format!("{name} does not open over the window"));
+                return;
+            }
+        };
+        if matches!(options.source, Source::ErrorLog) {
+            let messages = crate::error_log::picker_options(self.messages.config_issues());
+            options.source = messages.source;
+            options.preview = options.preview.or(messages.preview);
+            options.enter_action = messages.enter_action;
+            options.label = messages.label;
+        } else if matches!(options.source, Source::Themes) {
+            let names = match crate::themes::installed_themes() {
+                Ok(names) if !names.is_empty() => names,
+                Ok(_) => {
+                    self.show_error("No themes found", "Check your Ghostty resources/themes directory".into());
+                    return;
+                }
+                Err(error) => {
+                    self.show_error("Could not load themes", error);
+                    return;
+                }
+            };
+            options.source = crate::themes::picker_options(names).source;
+        } else {
+            options.source = Source::CommandPalette(self.palette_rows());
         }
+        self.open_over(ctx, options);
+    }
+
+    /// Show a picker over the window, in place of the one it holds. One
+    /// placed at the cursor is under the active pane's; with no pane it
+    /// is at the bottom.
+    fn open_over(&mut self, ctx: &egui::Context, options: crate::picker::config::Options) {
+        let cursor_row = match options.position {
+            crate::picker::config::Position::Cursor => self.active_pane_opt().and_then(|pane| pane.picker_cursor_row()),
+            _ => None,
+        };
+        self.close_window_picker();
+        let mut picker = Box::new(crate::picker::Picker::start_replacing(
+            std::ptr::null_mut(),
+            None,
+            false,
+            0,
+            ctx.clone(),
+            options,
+            &self.picker_bindings.prompt_patterns,
+            None,
+        ));
+        picker.cursor_row = cursor_row;
+        picker.bind_search_wake(self.proxy.clone(), self.window.id);
+        self.window_picker = Some(WindowPicker::Over(picker));
+        ctx.request_repaint();
     }
 
     /// The status bar. While a key table is active its name fills the mode

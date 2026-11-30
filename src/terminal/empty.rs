@@ -44,7 +44,10 @@ impl TerminalView {
         self.say_space(content, float, ctx.pixels_per_point());
         self.apply_layout_changes(gl);
         if !self.workspaces.is_empty() {
-            self.close_window_picker();
+            // One over the window stays over the workspace that came.
+            if matches!(self.window_picker, Some(WindowPicker::Workspaces { .. })) {
+                self.close_window_picker();
+            }
             ctx.request_repaint();
             return;
         }
@@ -62,7 +65,9 @@ impl TerminalView {
         // loss of its connection ends the wait where they are taken up,
         // in `apply_layout_changes`.
         if !self.asked.is_empty() {
-            self.close_window_picker();
+            if matches!(self.window_picker, Some(WindowPicker::Workspaces { .. })) {
+                self.close_window_picker();
+            }
             say(ui, content, "Starting the shell");
         }
         if self.window_picker.is_some() {
@@ -74,7 +79,7 @@ impl TerminalView {
             if matches!(&self.window_picker, Some(WindowPicker::Workspaces { page: None, .. })) {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             }
-            let action = self.show_window_picker(&ctx, content);
+            let action = self.show_window_picker(&ctx, content, None);
             // The selected session, small, in the picker's preview.
             let style = self.picker_bindings.workspace_appearance.clone();
             self.show_miniature(&ctx, content, &style, gl);

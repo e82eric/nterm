@@ -2611,6 +2611,21 @@ mod tests {
     }
 
     #[test]
+    fn the_palette_the_themes_and_the_messages_open_over_the_window() {
+        let rows = Vec::new;
+        for (source, over) in [
+            (Source::CommandPalette(rows()), true),
+            (Source::Themes, true),
+            (Source::ErrorLog, true),
+            (Source::Workspaces(rows()), false),
+            (Source::Scrollback { regex: Regex::new("a").unwrap(), unique: false, prompts: false }, false),
+            (Source::Items(ItemsOptions { values: Vec::new(), provider: None }), false),
+        ] {
+            assert_eq!(source.opens_on_window(), over);
+        }
+    }
+
+    #[test]
     fn palettes_use_normal_bindings_and_exclude_all_palette_definitions() {
         let definitions = serde_json::from_value(serde_json::json!({
             "commands": { "type": "CommandPalette" },

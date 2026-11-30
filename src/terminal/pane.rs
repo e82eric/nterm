@@ -435,13 +435,7 @@ impl TerminalPane {
         self.toasts.clear();
     }
 
-    pub(super) fn open_messages(&mut self, ctx: &egui::Context, config_issues: &[String]) {
-        let options = crate::error_log::picker_options(config_issues);
-        self.place_page(
-            true,
-            crate::picker::Picker::start(self.host, None, false, 0, ctx.clone(), options),
-        );
-    }
+
     pub(super) fn refresh_picker_font(&mut self, ctx: &egui::Context) {
         self.picker_font = crate::picker::font::PickerFont::new(ctx, self.host);
     }
@@ -1132,14 +1126,12 @@ impl TerminalPane {
         entry: crate::picker::config::PickerEntry,
         request_params: Option<std::collections::BTreeMap<String, String>>,
         bindings: &crate::picker::config::Bindings,
-        palette: &super::PaletteContext,
     ) {
         self.open_picker_impl(
             ctx,
             entry,
             request_params,
             bindings,
-            palette,
             PickerOpen::Direct,
         );
     }
@@ -1150,7 +1142,6 @@ impl TerminalPane {
         entry: crate::picker::config::PickerEntry,
         request_params: Option<std::collections::BTreeMap<String, String>>,
         bindings: &crate::picker::config::Bindings,
-        palette: &super::PaletteContext,
         open: PickerOpen,
     ) -> bool {
         let host = self.host;
@@ -1249,36 +1240,12 @@ impl TerminalPane {
             });
             return true;
         }
-        if matches!(options.source, crate::picker::config::Source::ErrorLog) {
-            let messages = crate::error_log::picker_options(&palette.config_issues);
-            options.source = messages.source;
-            options.preview = options.preview.or(messages.preview);
-            options.enter_action = messages.enter_action;
-            options.label = messages.label;
-        } else if matches!(options.source, crate::picker::config::Source::Themes) {
-            let names = match crate::themes::installed_themes() {
-                Ok(names) if !names.is_empty() => names,
-                Ok(_) => {
-                    self.show_error(
-                        "No themes found",
-                        "Check your Ghostty resources/themes directory".into(),
-                    );
-                    return false;
-                }
-                Err(error) => {
-                    self.show_error("Could not load themes", error);
-                    return false;
-                }
-            };
-            options.source = crate::themes::picker_options(names).source;
-        } else if let crate::picker::config::Source::CommandPalette(entries) = &mut options.source {
-            *entries = crate::actions::catalog(bindings, self.copying());
-            entries.extend(palette.entries.iter().cloned());
-            // A factory's source is only known after resolving it. Exclude
-            // the current factory too, without evaluating other factories.
-            if let crate::picker::config::PickerEntry::Factory(factory, _) = &entry {
-                entries.retain(|entry| !matches!(&entry.action, crate::actions::AppAction::OpenPicker(name) if name == factory.name()));
-            }
+        if options.source.opens_on_window() {
+            self.show_error(
+                "Could not open picker",
+                "The command palette, the theme picker and the messages picker open over the window, not in a pane".into(),
+            );
+            return false;
         }
         let copy_generation = self.copy_mode.generation;
         let from_copy = self.opened_from_copy(&open);
@@ -1291,9 +1258,7 @@ impl TerminalPane {
         };
         if matches!(
             options.source,
-            crate::picker::config::Source::CommandPalette(_)
-                | crate::picker::config::Source::Workspaces(_)
-                | crate::picker::config::Source::FileSystem(_)
+            crate::picker::config::Source::FileSystem(_)
                 | crate::picker::config::Source::Items(_)
                 | crate::picker::config::Source::Command(_)
                 | crate::picker::config::Source::TextFile(_)
@@ -1310,15 +1275,7 @@ impl TerminalPane {
                 direct,
                 crate::picker::Picker::start_replacing(
                     host,
-                    if matches!(
-                        options.source,
-                        crate::picker::config::Source::CommandPalette(_)
-                            | crate::picker::config::Source::Workspaces(_)
-                    ) {
-                        None
-                    } else {
-                        copy_generation
-                    },
+                    copy_generation,
                     from_copy,
                     0,
                     ctx.clone(),
@@ -1459,11 +1416,8 @@ impl TerminalPane {
             picker: !self.pages.is_empty(),
             search: self.search.active,
             quick_select: self.quick_select.is_some(),
-            palette: self
-                .pages
-                .top()
-                .and_then(crate::picker::Page::picker)
-                .is_some_and(crate::picker::Picker::is_command_palette),
+            // The window's, which holds the command palette.
+            palette: false,
         }
     }
     pub(super) fn copying(&self) -> bool {
@@ -1506,7 +1460,7 @@ impl TerminalPane {
         );
     }
 
-    fn picker_cursor_row(&self) -> Option<u32> {
+    pub(super) fn picker_cursor_row(&self) -> Option<u32> {
         if let Some(generation) = self.copy_mode.generation {
             let mut view = SnapshotView::default();
             if !unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) } {
@@ -1909,10 +1863,7 @@ impl TerminalPane {
         };
         let mut params = params.unwrap_or_default();
         params.insert("__ipc_request".into(), "1".into());
-        // The pane cannot reach window state here, so a command palette opened
-        // over the pipe lists only built-in actions, without floats or workspaces.
-        let palette = super::PaletteContext::default();
-        self.open_picker(ctx, entry, Some(params), bindings, &palette);
+        self.open_picker(ctx, entry, Some(params), bindings);
         if let Some(picker) = self
             .pages
             .top_mut()
@@ -2056,7 +2007,6 @@ impl TerminalPane {
         ends_picker: bool,
         ctx: &egui::Context,
         bindings: &crate::picker::config::Bindings,
-        palette: &super::PaletteContext,
     ) {
         let mut ending = Ending::new(ends_picker);
         match result {
@@ -2080,7 +2030,6 @@ impl TerminalPane {
                                     entry,
                                     Some(params),
                                     bindings,
-                                    palette,
                                     PickerOpen::FromCallback { from_copy },
                                 );
                                 ending.replaced(opened);
@@ -2112,7 +2061,6 @@ impl TerminalPane {
                                 entry,
                                 Some(params),
                                 bindings,
-                                palette,
                                 PickerOpen::Page { from_copy },
                             );
                         }

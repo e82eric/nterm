@@ -615,34 +615,46 @@ impl TerminalView {
         }
     }
 
-    /// A frame of the window's picker, across `content`. Returns what was
-    /// chosen, or that it was left, once: the picker has then gone.
+    /// A frame of the window's picker, across `content`; one over the
+    /// window is placed by `pane`, the active pane's place, when there is
+    /// one. Returns what was chosen, or that it was left, once: the picker
+    /// has then gone.
     pub(super) fn show_window_picker(
         &mut self,
         ctx: &egui::Context,
         content: egui::Rect,
+        pane: Option<egui::Rect>,
     ) -> Option<crate::picker::Action> {
-        let Some(WindowPicker::Workspaces { page, .. }) = &self.window_picker else {
-            return None;
-        };
-        let page = page.clone();
+        self.window_picker.as_ref()?;
         // Text is sized to a terminal's cells, when there is a terminal.
         let typography = self
             .active_pane()
             .and_then(|pane| self.pane_mut(pane))
             .map(|pane| pane.picker_typography(ctx));
-        let (rows, of) = self.workspace_picker_rows(page.as_ref());
-        let listed = self.page_folders(page.as_ref());
         let builtin = self.picker_bindings.builtin_pickers;
         let padding = self.picker_bindings.cursor_scroll_padding;
-        let Some(WindowPicker::Workspaces { picker, rows_of, folders, .. }) = self.window_picker.as_mut() else {
-            return None;
-        };
+        let picker = self.window_picker.as_mut()?.picker_mut();
         if let Some(typography) = typography {
             picker.typography = typography;
         }
         picker.builtin_pickers = builtin;
         picker.set_cursor_scroll_padding(padding);
+        // One over the window is placed as a pane's is, by the active
+        // pane, and is gone with what it answers.
+        if let Some(WindowPicker::Over(picker)) = &mut self.window_picker {
+            let action = picker.show_scoped(ctx, pane.unwrap_or(content), Some(content), true)?;
+            self.close_window_picker();
+            return Some(action);
+        }
+        let Some(WindowPicker::Workspaces { page, .. }) = &self.window_picker else {
+            return None;
+        };
+        let page = page.clone();
+        let (rows, of) = self.workspace_picker_rows(page.as_ref());
+        let listed = self.page_folders(page.as_ref());
+        let Some(WindowPicker::Workspaces { picker, rows_of, folders, .. }) = self.window_picker.as_mut() else {
+            return None;
+        };
         // The folders it lists are found by the daemon of the page's place,
         // for what is typed. Asked for once there is a connection, and again
         // over a new one. Those found over one that has gone go with it.
@@ -745,9 +757,8 @@ impl TerminalView {
             placeholder: Some("nothing, for no name".into()),
         };
         let bindings = self.picker_bindings.clone();
-        let palette = self.palette_context();
         if let Some(pane) = self.active_pane().and_then(|p| self.pane_mut(p)) {
-            pane.open_picker(ctx, PickerEntry::Prompt(options), None, &bindings, &palette);
+            pane.open_picker(ctx, PickerEntry::Prompt(options), None, &bindings);
         }
     }
     /// Call workspace `id` `name`, or nothing. Its daemon is asked to, and
@@ -793,22 +804,21 @@ impl TerminalView {
     pub(super) fn floats(&self) -> &floating::Floats {
         self.current().map_or(&floating::NO_FLOATS, |w| &w.floats)
     }
-    /// The current workspace's floats and every workspace, for a command
-    /// palette about to open. Labels capture float titles at this moment.
-    pub(super) fn palette_context(&self) -> super::PaletteContext {
+    /// The rows of a command palette about to open: every action, the
+    /// current workspace's floats and every workspace. Labels capture
+    /// float titles at this moment. With no workspace, only what needs
+    /// none.
+    pub(super) fn palette_rows(&self) -> Vec<crate::actions::Entry> {
+        let copying = self.active_pane_opt().is_some_and(|pane| pane.copying());
+        let mut entries = crate::actions::catalog(&self.picker_bindings, copying);
         let floats = self.floats();
-        let mut entries: Vec<_> = floats
-            .ids()
-            .iter()
-            .filter_map(|id| Some((self.floating.get(*id)?, self.float_pane(*id)?)))
-            .map(|(p, pane)| {
-                crate::actions::floating_pane_entry(
-                    p.id,
-                    &pane.title(),
-                    floats.visible() == Some(p.id),
-                )
-            })
-            .collect();
+        entries.extend(
+            floats
+                .ids()
+                .iter()
+                .filter_map(|id| Some((self.floating.get(*id)?, self.float_pane(*id)?)))
+                .map(|(p, pane)| crate::actions::floating_pane_entry(p.id, &pane.title(), floats.visible() == Some(p.id))),
+        );
         entries.extend(self.workspaces.iter().map(|w| crate::actions::Entry {
             id: format!("workspace.{}", w.id),
             label: format!("Workspace {}", w.index),
@@ -816,10 +826,10 @@ impl TerminalView {
             cells: Vec::new(),
             action: AppAction::SelectWorkspaceId(w.id),
         }));
-        super::PaletteContext {
-            entries,
-            config_issues: self.messages.config_issues().to_vec(),
+        if self.workspaces.is_empty() {
+            entries.retain(|entry| entry.action.without_workspace());
         }
+        entries
     }
     pub(super) fn visible_float(&self) -> Option<&floating::Entry<workspace::Group>> {
         self.floating.get(self.floats().visible()?)
@@ -2255,7 +2265,7 @@ impl TerminalView {
         if let Some(action) = action {
             self.execute_action(action, self.floats().visible().is_some(), &ctx, gl);
         }
-        if let Some(crate::picker::Action::Execute(action)) = self.show_window_picker(&ctx, content) {
+        if let Some(crate::picker::Action::Execute(action)) = self.show_window_picker(&ctx, content, bounds) {
             self.execute_action(action, self.floats().visible().is_some(), &ctx, gl);
         }
         // The selected workspace, small, in the picker's preview.
