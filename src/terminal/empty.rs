@@ -85,7 +85,7 @@ impl TerminalView {
             self.show_miniature(&ctx, content, &style, gl);
             // What was chosen is done as in any window. A workspace asked
             // for by it is here when its daemon says so.
-            if let Some(crate::picker::Action::Execute(action)) = action {
+            if let Some(action) = action {
                 self.execute_action(action, false, &ctx, gl);
             }
         }

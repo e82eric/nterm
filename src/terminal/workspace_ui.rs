@@ -617,14 +617,14 @@ impl TerminalView {
 
     /// A frame of the window's picker, across `content`; one over the
     /// window is placed by `pane`, the active pane's place, when there is
-    /// one. Returns what was chosen, or that it was left, once: the picker
-    /// has then gone.
+    /// one. Returns the action that was chosen, once: the picker has then
+    /// gone, as it has when it was left with nothing chosen.
     pub(super) fn show_window_picker(
         &mut self,
         ctx: &egui::Context,
         content: egui::Rect,
         pane: Option<egui::Rect>,
-    ) -> Option<crate::picker::Action> {
+    ) -> Option<AppAction> {
         self.window_picker.as_ref()?;
         // Text is sized to a terminal's cells, when there is a terminal.
         let typography = self
@@ -644,7 +644,12 @@ impl TerminalView {
         if let Some(WindowPicker::Over(picker)) = &mut self.window_picker {
             let action = picker.show_scoped(ctx, pane.unwrap_or(content), Some(content), true)?;
             self.close_window_picker();
-            return Some(action);
+            // What is done to a row, a workspace's in the palette, is done
+            // as what is chosen is: the palette does not stay through it.
+            return match action {
+                crate::picker::Action::Execute(action) | crate::picker::Action::Stay { action, .. } => Some(action),
+                _ => None,
+            };
         }
         let Some(WindowPicker::Workspaces { page, .. }) = &self.window_picker else {
             return None;
@@ -708,7 +713,10 @@ impl TerminalView {
             return None;
         }
         self.close_window_picker();
-        Some(action)
+        match action {
+            crate::picker::Action::Execute(action) => Some(action),
+            _ => None,
+        }
     }
     /// Make a workspace and go to it: in `folder`, a folder of a place, and
     /// then of that place and called after the folder; without one, where
@@ -2265,7 +2273,7 @@ impl TerminalView {
         if let Some(action) = action {
             self.execute_action(action, self.floats().visible().is_some(), &ctx, gl);
         }
-        if let Some(crate::picker::Action::Execute(action)) = self.show_window_picker(&ctx, content, bounds) {
+        if let Some(action) = self.show_window_picker(&ctx, content, bounds) {
             self.execute_action(action, self.floats().visible().is_some(), &ctx, gl);
         }
         // The selected workspace, small, in the picker's preview.
