@@ -11,7 +11,7 @@
 
 use super::{
     TerminalView,
-    workspace::{self, Appearance, Layout},
+    workspace::{self, Appearance},
 };
 use crate::{actions::AppAction, graphics as glow};
 use nterm_session::layout::{Float, Workspace as Saved};
@@ -150,16 +150,20 @@ fn place(pwd: &str) -> String {
 }
 
 /// A waiting session, for drawing it small.
+#[derive(Default)]
 pub(super) struct Waiting {
-    /// Its tiled panes as it lays them out. Their ids are the daemon's pane
-    /// numbers.
-    pub(super) workspace: workspace::Workspace,
-    /// The shells to look at: the tiled ones, and those of the float that
-    /// was showing.
-    pub(super) shells: Vec<crate::session::Adopt>,
+    /// Its tiled panes as its daemon lays them out; their ids are the
+    /// daemon's pane numbers.
+    pub(super) tiled: workspace::Group,
     /// The float that was showing: how its panes are laid out, their ids
     /// the daemon's pane numbers too.
     pub(super) float: Option<workspace::Group>,
+    /// How it is drawn, as its daemon says, if it says and that can be
+    /// drawn.
+    pub(super) appearance: Option<Appearance>,
+    /// The shells to look at: the tiled ones, and those of the float that
+    /// was showing.
+    pub(super) shells: Vec<crate::session::Adopt>,
 }
 
 /// How a saved workspace's frames and gaps are drawn, if it says and what
@@ -169,31 +173,24 @@ fn appearance(saved: &Saved) -> Option<Appearance> {
     read.filter(|appearance| appearance.validate().is_ok())
 }
 
-/// A session waiting in the daemon, as the daemon last described it. `None`
-/// when it is not waiting.
-pub(super) fn waiting_workspace(held: &crate::session::Held) -> Option<Waiting> {
-    let listing = crate::session::sessions(&held.place)?;
-    let saved = listing.sessions.iter().find(|session| session.id == held.id).and_then(waits)?;
-    // A group as saved, its pane ids the daemon's pane numbers.
-    let group = |layout: Layout, inside: &[u32], focused: Option<u32>| {
-        let mut group = workspace::Group { layout, ..Default::default() };
-        group.panes = inside.iter().map(|pane| u64::from(*pane)).collect();
-        let focused = focused.filter(|pane| inside.contains(pane)).or(inside.first().copied());
-        if let Some(pane) = focused {
-            group.focus(u64::from(pane));
-        }
-        group
+/// Session `id` of `listing`, waiting in its daemon, as the daemon last
+/// described it. `None` when it is not waiting.
+pub(super) fn waiting(listing: &crate::session::Listing, id: &str) -> Option<Waiting> {
+    let saved = listing.sessions.iter().find(|session| session.id == id).and_then(waits)?;
+    // A group as its daemon has it, its pane ids the daemon's pane numbers.
+    let group = |layout, inside: &[u32], focused: Option<u32>| workspace::Group {
+        panes: inside.iter().map(|pane| u64::from(*pane)).collect(),
+        focused: focused.map(u64::from),
+        layout,
     };
-    let mut shown = workspace::Workspace::new(0, 0, held.id.clone());
-    shown.group = group(saved.layout, &saved.panes, saved.focused);
-    shown.appearance = appearance(saved);
+    let tiled = group(saved.layout, &saved.panes, saved.focused);
     let float = saved
         .visible_float
         .and_then(|pane| saved.floats.iter().find(|float| float.pane == pane));
     let inside = float.map(Float::all).unwrap_or_default();
     let float = float.map(|float| group(float.layout.unwrap_or_default(), &inside, Some(float.pane)));
     let shells = saved.panes.iter().chain(&inside).filter_map(|pane| listing.adopt(*pane)).collect();
-    Some(Waiting { workspace: shown, shells, float })
+    Some(Waiting { tiled, float, appearance: appearance(saved), shells })
 }
 
 /// What this window asked a daemon to make a workspace for: sent with
@@ -634,6 +631,46 @@ mod tests {
 
     fn session(id: &str, layout: String, panes: &[PaneInfo]) -> SessionInfo {
         SessionInfo { id: id.into(), panes: panes.to_vec(), layout: serde_json::from_str(&layout).ok(), shown: false }
+    }
+
+    #[test]
+    fn a_waiting_session_is_drawn_as_its_daemon_has_it() {
+        use nterm_session::layout::Mode;
+        let saved = Saved {
+            version: VERSION,
+            layout: Mode::Deck,
+            panes: vec![1, 2, 3, 4],
+            focused: Some(4),
+            floats: vec![
+                Float { pane: 6, panes: vec![5, 6], layout: Some(Mode::Grid) },
+                Float { pane: 7, ..Float::default() },
+            ],
+            visible_float: Some(6),
+            appearance: Some(serde_json::json!({"inner_gap": 20})),
+            ..Saved::default()
+        };
+        let panes: Vec<PaneInfo> = (1..=7).map(|number| pane(number, None)).collect();
+        let of = |saved: &Saved, shown| {
+            let info = SessionInfo { shown, ..session("a", serde_json::to_string(saved).unwrap(), &panes) };
+            waiting(&crate::session::Listing::of(vec![info]), "a")
+        };
+        // Its groups are the daemon's: the pane with focus is the one it
+        // says, and nothing is moved to show it.
+        let found = of(&saved, false).unwrap();
+        let group = |panes: &[u64], focused, layout| workspace::Group { panes: panes.to_vec(), focused: Some(focused), layout };
+        assert_eq!(found.tiled, group(&[1, 2, 3, 4], 4, Mode::Deck));
+        // The float that shows, and not the hidden one, whose shell is not
+        // looked at either.
+        assert_eq!(found.float, Some(group(&[5, 6], 6, Mode::Grid)));
+        let looked: Vec<u32> = found.shells.iter().map(|shell| shell.info.pane).collect();
+        assert_eq!(looked, [1, 2, 3, 4, 5, 6]);
+        // Drawn as the session says, where it says and that can be drawn.
+        assert_eq!(found.appearance.map(|appearance| appearance.inner_gap), Some(20.0));
+        let invalid = Saved { appearance: Some(serde_json::json!({"inner_gap": 1e9})), ..saved.clone() };
+        assert!(of(&invalid, false).unwrap().appearance.is_none());
+        // One a window shows is not waiting, and neither is one not there.
+        assert!(of(&saved, true).is_none());
+        assert!(waiting(&crate::session::Listing::of(Vec::new()), "a").is_none());
     }
 
     fn labels(sessions: Vec<SessionInfo>) -> Vec<String> {

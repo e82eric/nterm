@@ -81,8 +81,7 @@ impl TerminalView {
             }
             let action = self.show_window_picker(&ctx, content, None);
             // The selected session, small, in the picker's preview.
-            let style = self.picker_bindings.workspace_appearance.clone();
-            self.show_miniature(&ctx, content, &style, gl);
+            self.show_miniature(&ctx, content, gl);
             // What was chosen is done as in any window. A workspace asked
             // for by it is here when its daemon says so.
             if let Some(action) = action {

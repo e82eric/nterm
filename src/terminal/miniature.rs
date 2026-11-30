@@ -19,7 +19,7 @@
 use super::{
     TerminalPane, TerminalView,
     layout::Laid as _,
-    workspace::{Appearance, Group, Workspace},
+    workspace::{Appearance, Group},
 };
 use crate::{actions::AppAction, graphics as glow};
 use std::time::{Duration, Instant};
@@ -44,8 +44,11 @@ const FIRST: [u32; 2] = [640, 480];
 
 /// The waiting session whose row is selected, and the panes looking at it.
 pub(super) struct Peek {
-    /// The session's layout. Its pane ids are the daemon's pane numbers.
-    workspace: Workspace,
+    /// The session's tiled panes as its daemon lays them out. Their ids are
+    /// the daemon's pane numbers.
+    tiled: Group,
+    /// How the session is drawn, if it says: see `restore::Waiting`.
+    appearance: Option<Appearance>,
     panes: Vec<Looking>,
     /// The float that was showing, its panes among `panes`. Its pane ids
     /// are the daemon's pane numbers too.
@@ -169,7 +172,6 @@ impl TerminalView {
         &mut self,
         ctx: &egui::Context,
         content: egui::Rect,
-        style: &Appearance,
         gl: &glow::Context,
     ) {
         let selected = match &self.window_picker {
@@ -244,8 +246,10 @@ impl TerminalView {
         };
         let backdrop = || painter.rect_filled(frame.expand(MARGIN / 2.0), 2.0, palette.background);
         // A float, over the tiled panes, which it dims as in the window, with
-        // its panes laid out in it. `pane` draws one of them in its place.
-        let float = |padding, group: &Group, pane: &dyn Fn(u64, egui::Rect)| {
+        // its panes laid out in it, drawn as `style`: as its workspace is,
+        // however many tiled panes that has. `pane` draws one of them in
+        // its place.
+        let float = |padding, group: &Group, style: &Appearance, pane: &dyn Fn(u64, egui::Rect)| {
             let whole = Self::floating_rect(content, padding);
             painter.rect_filled(frame, 0.0, palette.background.gamma_multiply(DIM));
             painter.rect_filled(place(whole, content, frame), 0.0, palette.background);
@@ -267,14 +271,17 @@ impl TerminalView {
             AppAction::SelectWorkspaceId(id) => {
                 let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
                 let floating = workspace.floats.visible().and_then(|id| self.floating.get(id));
+                // As the window draws it when it is the current one.
+                let own = self.appearance_of(workspace.appearance.as_ref());
+                let tiled = own.tiled(workspace.panes.len());
                 backdrop();
-                for (pane, rect) in workspace.rectangles(content, style) {
+                for (pane, rect) in workspace.rectangles(content, &tiled) {
                     let Some(rect) = tile(rect) else { continue };
                     draw(self.tiled_ref(pane), rect, None);
                     outline(rect, floating.is_none() && workspace.focused == Some(pane));
                 }
                 if let Some(floating) = floating {
-                    float(self.floating_padding, &floating.value, &|pane, rect| draw(self.tiled_ref(pane), rect, None));
+                    float(self.floating_padding, &floating.value, own, &|pane, rect| draw(self.tiled_ref(pane), rect, None));
                 }
             }
             AppAction::AttachSession(_) => {
@@ -289,16 +296,19 @@ impl TerminalView {
                 };
                 // One with no pixels yet has no frame to show either.
                 let wanted = |looking: &Looking| Some(looking.pixels.unwrap_or_default());
+                // As the window that takes it will draw it.
+                let own = self.appearance_of(peek.appearance.as_ref());
+                let tiled = own.tiled(peek.tiled.panes.len());
                 backdrop();
-                for (pane, rect) in peek.workspace.rectangles(content, style) {
+                for (pane, rect) in peek.tiled.rectangles(content, &tiled) {
                     let Some(rect) = tile(rect) else { continue };
                     if let Some(looking) = looking(pane) {
                         draw(Some(&looking.pane), rect, wanted(looking));
                     }
-                    outline(rect, peek.float.is_none() && peek.workspace.focused == Some(pane));
+                    outline(rect, peek.float.is_none() && peek.tiled.focused == Some(pane));
                 }
                 if let Some(group) = &peek.float {
-                    float(self.floating_padding, group, &|pane, rect| {
+                    float(self.floating_padding, group, own, &|pane, rect| {
                         if let Some(looking) = looking(pane) {
                             draw(Some(&looking.pane), rect, wanted(looking));
                         }
@@ -313,23 +323,19 @@ impl TerminalView {
     /// cannot be looked at comes back with no panes, so that it is not
     /// asked about again every frame.
     fn open_peek(&mut self, held: &crate::session::Held, gl: &glow::Context) -> Peek {
-        let mut peek = Peek {
-            workspace: Workspace::new(0, 0, held.id.clone()),
-            panes: Vec::new(),
-            float: None,
-            asked: Instant::now(),
-        };
-        let Some(waiting) = super::restore::waiting_workspace(held) else { return peek };
-        peek.workspace = waiting.workspace;
-        peek.float = waiting.float;
-        for shell in waiting.shells {
+        // One that waits no more has nothing to look at.
+        let listing = crate::session::sessions(&held.place);
+        let waiting = listing.and_then(|listing| super::restore::waiting(&listing, &held.id));
+        let super::restore::Waiting { tiled, float, appearance, shells } = waiting.unwrap_or_default();
+        let mut panes = Vec::new();
+        for shell in shells {
             let number = shell.info.pane;
             let grid = [shell.info.size.cols, shell.info.size.rows];
             let look = crate::session::Start::Look(Box::new(shell));
             let Ok(pane) = self.create_pane(gl, &look, &held.place) else { continue };
-            peek.panes.push(Looking { number, grid, pixels: None, pane });
+            panes.push(Looking { number, grid, pixels: None, pane });
         }
-        peek
+        Peek { tiled, float, appearance, panes, asked: Instant::now() }
     }
 
     /// Keep the looking panes at their sizes, which is also what lets each

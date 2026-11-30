@@ -98,6 +98,18 @@ impl Default for Appearance {
     }
 }
 impl Appearance {
+    /// As a workspace's tiled panes are drawn when it has `panes` of them:
+    /// one has no gaps, corners or shadow. Its floats are drawn as `self`.
+    pub fn tiled(&self, panes: usize) -> Self {
+        let mut style = self.clone();
+        if panes == 1 {
+            style.inner_gap = 0.0;
+            style.outer_gap = 0.0;
+            style.corner_radius = 0.0;
+            style.shadow_size = 0.0;
+        }
+        style
+    }
     pub fn content_rect(&self, rect: egui::Rect) -> egui::Rect {
         rect.shrink(
             self.padding
@@ -500,6 +512,20 @@ pub(crate) enum Request {
 mod tests {
     use super::*;
     use crate::terminal::layout::Deck;
+    #[test]
+    fn a_workspace_of_one_tiled_pane_is_drawn_without_gaps() {
+        let own = Appearance { inner_gap: 8.0, outer_gap: 6.0, corner_radius: 4.0, shadow_size: 3.0, padding: 5.0, border_width: 2.0, ..Appearance::default() };
+        // One pane fills the space: no gaps, corners or shadow. What is
+        // inside its frame, and the frame, are as they were.
+        let one = own.tiled(1);
+        assert_eq!((one.inner_gap, one.outer_gap, one.corner_radius, one.shadow_size), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!((one.padding, one.border_width), (5.0, 2.0));
+        // More than one, and none, are drawn as it says.
+        for panes in [0, 2, 3] {
+            let several = own.tiled(panes);
+            assert_eq!((several.inner_gap, several.outer_gap, several.corner_radius, several.shadow_size), (8.0, 6.0, 4.0, 3.0));
+        }
+    }
     #[test]
     fn a_workspace_started_in_a_chosen_folder_is_of_its_place() {
         use crate::session::Place;

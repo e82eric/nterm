@@ -861,6 +861,11 @@ impl TerminalView {
             None => self.current().map(|w| &w.group),
         }
     }
+    /// How a workspace is drawn: as its daemon says, or as the configuration
+    /// does when it says nothing.
+    pub(super) fn appearance_of<'a>(&'a self, own: Option<&'a workspace::Appearance>) -> &'a workspace::Appearance {
+        own.unwrap_or(&self.picker_bindings.workspace_appearance)
+    }
     /// Where this window shows a workspace drawn as `appearance` says, or
     /// as workspaces are when it says nothing: where it last drew one,
     /// with that workspace's own padding and gaps. A workspace that is
@@ -869,7 +874,7 @@ impl TerminalView {
     pub(super) fn space_of(&self, appearance: Option<&workspace::Appearance>) -> Option<nterm_session::layout::Space> {
         use nterm_session::arrange::Rect;
         let workspace::Drawn { content, float, scale } = self.drawn?;
-        let style = appearance.unwrap_or(&self.picker_bindings.workspace_appearance);
+        let style = self.appearance_of(appearance);
         let cells = self.app.cells(scale, style.padding)?;
         let rect = |of: egui::Rect| Rect { left: of.left(), top: of.top(), right: of.right(), bottom: of.bottom() };
         Some(nterm_session::layout::Space {
@@ -2023,14 +2028,8 @@ impl TerminalView {
             pane.workspace_bounds = Some(content);
         }
         let Some(shown) = self.current() else { return };
-        let mut style = shown.appearance.as_ref().unwrap_or(&self.picker_bindings.workspace_appearance).clone();
-        let floating_style = style.clone();
-        if shown.panes.len() == 1 {
-            style.inner_gap = 0.0;
-            style.outer_gap = 0.0;
-            style.corner_radius = 0.0;
-            style.shadow_size = 0.0;
-        }
+        let floating_style = self.appearance_of(shown.appearance.as_ref()).clone();
+        let style = floating_style.tiled(shown.panes.len());
         let scale = ctx.pixels_per_point();
         let floating_active = self.floats().visible().is_some();
         let focused_window = ui.input(|i| i.viewport().focused.unwrap_or(false));
@@ -2247,7 +2246,7 @@ impl TerminalView {
             self.execute_action(action, self.floats().visible().is_some(), &ctx, gl);
         }
         // The selected workspace, small, in the picker's preview.
-        self.show_miniature(&ctx, content, &style, gl);
+        self.show_miniature(&ctx, content, gl);
         self.show_mode_status(ui, status, &key_hints);
         let float_overlay = if floating_active {
             overlay
