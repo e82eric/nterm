@@ -1315,6 +1315,45 @@ fn a_shell_started_beside_a_pane_starts_in_the_folder_that_pane_reported() {
 }
 
 #[test]
+fn a_shell_is_not_started_in_a_folder_that_is_named_and_is_not_there() {
+    use nterm_session::layout::Change;
+    let session = session("no-folder");
+    let mut ui = Ui::connect(&session);
+    let gone = os!(r"C:\no-such-folder-nterm", "/no-such-folder-nterm");
+    let refused = |answer: Control| match answer {
+        Control::Error { message, .. } => assert!(message.contains("there is no folder"), "{message}"),
+        other => panic!("it was not refused: {other:?}"),
+    };
+    // A workspace asked for in it is not made: none is listed, and no
+    // shell runs.
+    let make = Change::Make {
+        command: SHELL.into(),
+        args: Vec::new(),
+        note: None,
+        cwd: Some(gone.into()),
+        beside: None,
+        mode: Default::default(),
+        name: None,
+        appearance: None,
+        space: space(size(80, 24)),
+    };
+    refused(ui.asked("none", make));
+    assert!(ui.panes().is_empty());
+    // Nor is a pane or a float added to one that is there, which is as
+    // it was: beside a pane or not, what is named is what was asked for.
+    let a = ui.workspace("w", size(80, 24));
+    let pane = Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: Some(gone.into()), beside: Some(a), float: None, after: None, focus: true };
+    refused(ui.asked("w", pane));
+    let float = Change::AddFloat { command: Some(SHELL.into()), args: Vec::new(), cwd: Some(gone.into()), beside: Some(a) };
+    refused(ui.asked("w", float));
+    assert_eq!(ui.panes().iter().map(|pane| pane.pane).collect::<Vec<_>>(), [a]);
+    let listed = ui.sessions("the one workspace", |told| told.len() == 1);
+    let layout = listed[0].layout.as_ref().unwrap();
+    assert_eq!((listed[0].id.as_str(), layout.panes.clone(), layout.floats.len()), ("w", vec![a], 0));
+    ui.shutdown();
+}
+
+#[test]
 fn an_idle_daemon_exits_and_a_second_one_defers() {
     let session = session("idle");
     let mut daemon = std::process::Command::new(DAEMON)

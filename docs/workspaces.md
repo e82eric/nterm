@@ -96,6 +96,11 @@ folder that is not there, or a shell that has said none, leaves the new one
 in the remote's `directory`, or the home folder. A remote's daemon older than
 this one starts it there too.
 
+A folder that is named is another matter: a folder's row in the workspace
+picker, or a `cwd` given from Lua. If it is not there when the shell is to
+start, nothing is started, and the window says `The session daemon would not
+do that`, with `there is no folder "…" here`.
+
 ## Default bindings
 
 The workspace modifier is **Ctrl+Alt** by default. Existing shortcuts for windows,

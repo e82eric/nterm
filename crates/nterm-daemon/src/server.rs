@@ -218,6 +218,14 @@ impl State {
     }
 }
 
+/// `folder` with a `~` it starts with read as this machine's home folder.
+fn in_home(folder: String) -> String {
+    match crate::picker::in_home(folder.clone().into()) {
+        Ok(path) => path.to_string_lossy().into_owned(),
+        Err(_) => folder,
+    }
+}
+
 impl Session {
     fn pane(&self, id: PaneId) -> Option<Arc<Pane>> {
         self.panes.lock().unwrap().get(&id).cloned()
@@ -384,11 +392,20 @@ impl Session {
     }
 
     /// Where the shell of a pane client `client` asks for starts: see
-    /// `Change::AddFloat`. None is the home folder, which `start` makes
-    /// of a folder that is not there too.
-    fn starts_in(&self, client: u64, cwd: Option<String>, beside: Option<PaneId>) -> Option<String> {
+    /// `Change::AddFloat`. A folder that is named and is not there is
+    /// refused: it was chosen, and another is not what was asked for.
+    /// None is the home folder, which `start` makes too of a folder the
+    /// daemon came to by itself that is not there.
+    fn starts_in(&self, client: u64, cwd: Option<String>, beside: Option<PaneId>) -> Result<Option<String>, String> {
+        if let Some(cwd) = cwd.filter(|cwd| !cwd.trim().is_empty()) {
+            let there = in_home(cwd.clone());
+            if !std::path::Path::new(&there).is_dir() {
+                return Err(format!("there is no folder \"{cwd}\" here"));
+            }
+            return Ok(Some(there));
+        }
         let usual = || self.defaults.lock().unwrap().get(&client).and_then(|(_, directory)| directory.clone());
-        cwd.or_else(|| beside.and_then(|pane| self.folder_of(pane))).or_else(usual)
+        Ok(beside.and_then(|pane| self.folder_of(pane)).or_else(usual))
     }
 
     fn start_in(
@@ -428,7 +445,7 @@ impl Session {
                 return Err(unsound(name, &space));
             }
             let command = self.runs(client, Some(command), &args);
-            let folder = self.starts_in(client, cwd, beside);
+            let folder = self.starts_in(client, cwd, beside)?;
             let mut sessions = self.sessions.lock().unwrap();
             if sessions.contains_key(name) {
                 return Err(format!("there is a workspace {name:?} here already"));
@@ -483,11 +500,11 @@ impl Session {
         // shell of a pane the change adds, and where it starts.
         let (shell, change) = match change {
             Change::AddFloat { command, args, cwd, beside } => {
-                let shell = (self.runs(client, command, &args), self.starts_in(client, cwd.clone(), beside));
+                let shell = (self.runs(client, command, &args), self.starts_in(client, cwd.clone(), beside)?);
                 (Some(shell), Change::AddFloat { command: None, args: Vec::new(), cwd, beside })
             }
             Change::AddPane { command, args, cwd, beside, float, after, focus } => {
-                let shell = (self.runs(client, Some(command.clone()), &args), self.starts_in(client, cwd.clone(), beside));
+                let shell = (self.runs(client, Some(command.clone()), &args), self.starts_in(client, cwd.clone(), beside)?);
                 (Some(shell), Change::AddPane { command, args, cwd, beside, float, after, focus })
             }
             change => (None, change),
@@ -786,12 +803,11 @@ impl Session {
         let home = || std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok();
         let cwd = cwd.or_else(home);
         // `~` is this machine's home folder, as a remote's directory says it.
-        let cwd = cwd.map(|cwd| match crate::picker::in_home(cwd.clone().into()) {
-            Ok(path) => path.to_string_lossy().into_owned(),
-            Err(_) => cwd,
-        });
+        let cwd = cwd.map(in_home);
         // A folder that is not there is not the daemon's own instead,
-        // which is where it keeps its log: the shell starts at home.
+        // which is where it keeps its log: the shell starts at home. It
+        // is one the daemon came to by itself: one that was named and is
+        // not there was refused before this, in `starts_in`.
         let cwd = match cwd {
             Some(cwd) if !std::path::Path::new(&cwd).is_dir() => {
                 log(format_args!("pane {id}: {cwd:?} is no folder here: its shell starts in the home folder"));
