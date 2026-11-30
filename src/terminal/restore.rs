@@ -184,7 +184,7 @@ pub(super) fn waiting_workspace(held: &crate::session::Held) -> Option<Waiting> 
         }
         group
     };
-    let mut shown = workspace::Workspace::new(0, 0);
+    let mut shown = workspace::Workspace::new(0, 0, held.id.clone());
     shown.group = group(saved.layout, &saved.panes, saved.focused);
     shown.appearance = appearance(saved);
     let float = saved
@@ -341,9 +341,7 @@ impl TerminalView {
             let mut emptied = false;
             for news in crate::session::layout_changes(&place, self.asks_as) {
                 let shown = |workspaces: &[workspace::Workspace]| {
-                    workspaces.iter().position(|w| {
-                        w.place == place && w.session.as_ref() == Some(&news.session)
-                    })
+                    workspaces.iter().position(|w| w.place == place && w.session == news.session)
                 };
                 // The daemon has answered what a window with no terminal
                 // waited on: the wait is over, whatever is shown of it.
@@ -359,8 +357,7 @@ impl TerminalView {
                     match news.note.as_deref().and_then(Asked::of) {
                         Some(Asked { select: go }) => {
                             // A new one, after those the window has now.
-                            let workspace = self.workspaces.insert(news.layout.layout, place.clone());
-                            workspace.session = Some(news.session.clone());
+                            let workspace = self.workspaces.insert(news.layout.layout, place.clone(), news.session.clone());
                             select = go.then_some(workspace.id);
                         }
                         None => {}
@@ -443,10 +440,9 @@ impl TerminalView {
                     // Its shell runs with nothing here to show it: its
                     // daemon is asked to close it, as any pane of the
                     // workspace is closed.
-                    if let Some(session) = self.workspaces[at].session.clone() {
-                        let close = nterm_session::layout::Change::Close { pane: added };
-                        let _ = crate::session::change_layout(&place, self.asks_as, session, close);
-                    }
+                    let session = self.workspaces[at].session.clone();
+                    let close = nterm_session::layout::Change::Close { pane: added };
+                    let _ = crate::session::change_layout(&place, self.asks_as, session, close);
                     self.window_error(format!("A new pane could not be shown: {error}"));
                 }
             }
@@ -539,9 +535,7 @@ impl TerminalView {
     /// from this window with its panes and floats.
     fn give_back(&mut self, id: u64) {
         let Some(workspace) = self.workspaces.remove(id) else { return };
-        if let Some(session) = workspace.session {
-            crate::session::change_layout(&workspace.place, self.asks_as, session, nterm_session::layout::Change::Leave);
-        }
+        crate::session::change_layout(&workspace.place, self.asks_as, workspace.session, nterm_session::layout::Change::Leave);
         let mut panes = workspace.group.panes;
         for float in workspace.floats.ids() {
             panes.extend(self.floating.remove(*float).map(|group| group.panes).unwrap_or_default());
@@ -574,9 +568,7 @@ impl TerminalView {
                         entry.panes.iter().all(|pane| kept(self.tiled_ref(*pane)))
                     })
                 });
-        // One no daemon keeps could not be shown again.
-        let told = workspace.session.is_some();
-        if !(told && all_kept) {
+        if !all_kept {
             return Err("This workspace's shells are not in the session daemon, \
                         so they cannot be left running."
                 .into());

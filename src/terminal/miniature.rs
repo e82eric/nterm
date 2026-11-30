@@ -314,7 +314,7 @@ impl TerminalView {
     /// asked about again every frame.
     fn open_peek(&mut self, held: &crate::session::Held, gl: &glow::Context) -> Peek {
         let mut peek = Peek {
-            workspace: Workspace::new(0, 0),
+            workspace: Workspace::new(0, 0, held.id.clone()),
             panes: Vec::new(),
             float: None,
             asked: Instant::now(),

@@ -717,16 +717,15 @@ impl TerminalView {
     /// of that place and called after the folder.
     pub(super) fn create_workspace_in(&mut self, place: crate::session::Place, cwd: String) -> Result<(), String> {
         let name = workspace::named_after(&cwd, &self.workspaces);
-        let options = workspace::CreateOptions::in_folder(place, cwd);
-        let place = options.place.clone().unwrap_or_else(|| self.current_place());
+        let options = workspace::CreateOptions::in_folder(place.clone(), cwd);
         let spawn = super::pane::SpawnOptions {
-            cwd: options.cwd.clone(),
-            there: options.there.clone(),
+            cwd: options.cwd,
+            there: options.there,
             place: Some(place.clone()),
             ..Default::default()
         };
         let spawn = self.beside_active(spawn);
-        let mode = options.layout.unwrap_or(self.picker_bindings.default_layout);
+        let mode = self.picker_bindings.default_layout;
         // It is here, and gone to, when its daemon says it is there.
         let asked = super::restore::Asked { select: true };
         self.ask_for_workspace(&place, &spawn, mode, name, asked)
@@ -762,10 +761,8 @@ impl TerminalView {
     pub(super) fn rename_workspace(&mut self, id: u64, name: &str) {
         let name = workspace::named(name);
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
-        if let Some(session) = workspace.session.as_ref() {
-            let change = nterm_session::layout::Change::SetName { name };
-            crate::session::change_layout(&workspace.place, self.asks_as, session.clone(), change);
-        }
+        let change = nterm_session::layout::Change::SetName { name };
+        crate::session::change_layout(&workspace.place, self.asks_as, workspace.session.clone(), change);
         self.context.request_repaint();
     }
     /// The workspace the window shows, if it has one.
@@ -937,7 +934,7 @@ impl TerminalView {
     fn tell_spaces(&mut self) {
         for at in 0..self.workspaces.len() {
             let workspace = &self.workspaces[at];
-            let Some(session) = workspace.session.clone() else { continue };
+            let session = workspace.session.clone();
             let Some(space) = self.space_of(workspace.appearance.as_ref()) else { continue };
             let Some(daemon) = crate::session::daemon_number(&workspace.place) else { continue };
             let now = workspace::Told { daemon, session, space };
@@ -1052,13 +1049,11 @@ impl TerminalView {
     }
     /// Ask the daemon that keeps workspace `workspace` to do `act` to a
     /// group of it: its float `float`, or its tiled panes. False when it
-    /// is not asked: no daemon keeps the workspace, or the connection to
-    /// the one that does is lost.
+    /// is not asked: the connection to the daemon that keeps the
+    /// workspace is lost.
     fn ask_for_act(&mut self, workspace: u64, float: Option<u64>, act: &Act<u64>) -> bool {
         let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
-        let Some(session) = owner.session.as_ref() else {
-            return false;
-        };
+        let session = &owner.session;
         let number = |id: u64| self.tiled_ref(id).and_then(|pane| pane.session_pane());
         // Every pane of the group is one the daemon knows.
         let group = match float {
@@ -1144,13 +1139,11 @@ impl TerminalView {
     }
     /// Ask the daemon that keeps the current workspace for a float of one
     /// new pane, made with `spawn`. The float is here once the daemon
-    /// says. False when no daemon keeps the workspace, or its daemon is
-    /// not reached.
+    /// says. False when there is no workspace, or its daemon is not
+    /// reached.
     pub(super) fn ask_for_new_float(&mut self, spawn: &super::pane::SpawnOptions) -> bool {
         let Some(owner) = self.current() else { return false };
-        let Some(session) = owner.session.as_ref().map(|session| session.clone()) else {
-            return false;
-        };
+        let session = owner.session.clone();
         let place = owner.place.clone();
         let asks = crate::session::spawn_request(&place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
         let Some(spec) = asks else { return false };
@@ -1174,9 +1167,7 @@ impl TerminalView {
         focus: bool,
     ) -> bool {
         let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
-        let Some(session) = owner.session.as_ref() else {
-            return false;
-        };
+        let session = &owner.session;
         let number = |id: u64| self.tiled_ref(id).and_then(|pane| pane.session_pane());
         let asks = crate::session::spawn_request(&owner.place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
         let Some(spec) = asks else { return false };
@@ -1226,7 +1217,7 @@ impl TerminalView {
             None => false,
         }
     }
-    /// Whether a daemon keeps the workspace of pane `id`, and is there
+    /// Whether the daemon that keeps the workspace of pane `id` is there
     /// to say so: it then takes out a pane whose shell has ended, and the
     /// pane goes from here when it says.
     fn daemon_closes(&self, id: u64) -> bool {
@@ -1240,7 +1231,7 @@ impl TerminalView {
             w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
         });
         let Some(owner) = owner else { return false };
-        owner.session.is_some() && matches!(crate::session::status(&owner.place), crate::session::Status::Connected)
+        matches!(crate::session::status(&owner.place), crate::session::Status::Connected)
     }
     /// Close every pane here whose connection to its daemon has been
     /// lost, wherever it is: in a group, shown or in a workspace not yet
@@ -1279,8 +1270,8 @@ impl TerminalView {
     }
     /// Ask the daemon that keeps the workspace of pane `id` for the change
     /// `change` gives for the pane's number there. The request and the
-    /// daemon's place, or `None` when it is not asked: no daemon keeps
-    /// the workspace, or the connection to the one that does is lost.
+    /// daemon's place, or `None` when it is not asked: the pane is no
+    /// pane of the daemon's, or the connection to it is lost.
     fn ask_about(
         &mut self,
         id: u64,
@@ -1292,12 +1283,11 @@ impl TerminalView {
             };
             w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
         });
-        let session = owner.and_then(|w| w.session.as_ref());
         let pane = self.tiled_ref(id).and_then(|pane| pane.session_pane());
-        let (Some(owner), Some(session), Some(pane)) = (owner, session, pane) else {
+        let (Some(owner), Some(pane)) = (owner, pane) else {
             return None;
         };
-        let request = crate::session::change_layout(&owner.place, self.asks_as, session.clone(), change(pane))?;
+        let request = crate::session::change_layout(&owner.place, self.asks_as, owner.session.clone(), change(pane))?;
         Some((request, owner.place.clone()))
     }
     /// Change which of the current workspace's floats shows, or where they
@@ -1324,9 +1314,7 @@ impl TerminalView {
             None => None,
         };
         let Some(owner) = self.current() else { return };
-        if let Some(session) = owner.session.as_ref() {
-            crate::session::change_layout(&owner.place, self.asks_as, session.clone(), Change::ShowFloat { float });
-        }
+        crate::session::change_layout(&owner.place, self.asks_as, owner.session.clone(), Change::ShowFloat { float });
     }
     /// Give pane `id` focus in the group the keys act in.
     fn give_focus(&mut self, id: u64) {
@@ -1421,7 +1409,7 @@ impl TerminalView {
                     "window {}: workspace {} of session {} has no tiled pane here and goes; its daemon keeps float panes {numbers:?} as shown by this window",
                     self.asks_as,
                     workspace.id,
-                    workspace.session.as_deref().unwrap_or("none")
+                    workspace.session
                 ));
             }
         }
@@ -1628,9 +1616,8 @@ impl TerminalView {
                 a.validate()?;
                 // As a name: see `rename_workspace`.
                 let workspace = self.workspaces.iter().find(|w| w.id == id).ok_or("workspace does not exist")?;
-                let session = workspace.session.as_ref().ok_or(NOT_ASKED)?;
                 let change = nterm_session::layout::Change::SetAppearance { appearance: serde_json::to_value(&a).ok() };
-                crate::session::change_layout(&workspace.place, self.asks_as, session.clone(), change).ok_or(NOT_ASKED)?;
+                crate::session::change_layout(&workspace.place, self.asks_as, workspace.session.clone(), change).ok_or(NOT_ASKED)?;
                 Ok(Value::Null)
             }
         }
