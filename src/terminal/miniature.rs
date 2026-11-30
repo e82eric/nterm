@@ -172,7 +172,10 @@ impl TerminalView {
         style: &Appearance,
         gl: &glow::Context,
     ) {
-        let selected = self.window_picker.as_ref().and_then(|picker| picker.previewed()).cloned();
+        let selected = match &self.window_picker {
+            Some(super::WindowPicker::Workspaces { picker, .. }) => picker.previewed().cloned(),
+            _ => None,
+        };
         let session = match &selected {
             Some((AppAction::AttachSession(held), _)) => Some(held),
             _ => None,

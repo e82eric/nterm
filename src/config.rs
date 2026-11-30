@@ -2149,7 +2149,7 @@ mod tests {
                 .is_err_and(|error| error.contains("line must be a function"))
         );
         // It is opened by another page with what to run on, not from the palette.
-        assert!(bindings.palette_entries().all(|(name, _)| name != "Ping"));
+        assert!(bindings.palette_entries().all(|(name, _, _)| name != "Ping"));
 
         for (source, error) in [
             ("{ type = 'Output', args = { '{program}' } }", "requires an executable"),
@@ -2816,9 +2816,10 @@ mod tests {
             defaults.actions,
         )
         .unwrap();
+        use crate::actions::AppAction;
         for (key, expected) in [
-            (egui::Key::F, "builtin.lines"),
-            (egui::Key::P, "builtin.command_palette"),
+            (egui::Key::F, AppAction::OpenPicker("builtin.lines".into())),
+            (egui::Key::P, AppAction::OpenWindowPicker("builtin.command_palette".into())),
         ] {
             let mut events = vec![egui::Event::Key {
                 key,
@@ -2828,10 +2829,7 @@ mod tests {
                 modifiers: egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
             }];
             let (open, _) = default_bindings.consume(&mut events);
-            assert_eq!(
-                open,
-                Some(crate::actions::AppAction::OpenPicker(expected.into()))
-            );
+            assert_eq!(open, Some(expected));
         }
         let mut events = vec![egui::Event::Key {
             key: egui::Key::F,

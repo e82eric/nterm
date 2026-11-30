@@ -36,6 +36,9 @@ pub(crate) enum AppAction {
     CreateFloatingPane,
     ToggleFloatingPane,
     OpenPicker(String),
+    /// A named picker that opens over the window: its source is a command
+    /// palette, the themes or the messages (`Source::opens_on_window`).
+    OpenWindowPicker(String),
     OpenSearch,
     EnterCopyMode,
     ExitCopyMode,
@@ -196,6 +199,7 @@ impl AppAction {
             | Self::CreateFloatingPane
             | Self::ToggleFloatingPane
             | Self::OpenPicker(_)
+            | Self::OpenWindowPicker(_)
             | Self::OpenSearch
             | Self::EnterCopyMode
             | Self::ExitCopyMode
@@ -446,7 +450,7 @@ pub(crate) fn catalog(bindings: &Bindings, copying: bool) -> Vec<Entry> {
             action,
         });
     }
-    entries.extend(bindings.palette_entries().map(|(name, shortcut)| Entry {
+    entries.extend(bindings.palette_entries().map(|(name, action, shortcut)| Entry {
         id: format!("picker.{name}"),
         label: match name {
             "builtin.themes" => "Choose theme".into(),
@@ -456,7 +460,7 @@ pub(crate) fn catalog(bindings: &Bindings, copying: bool) -> Vec<Entry> {
         },
         shortcut,
         cells: Vec::new(),
-        action: AppAction::OpenPicker(name.to_owned()),
+        action,
     }));
     entries.extend(bindings.key_table_names().map(|name| {
         let action = AppAction::EnterKeyTable(name.to_owned());
@@ -503,7 +507,7 @@ pub(crate) struct LuaAction {
 mod tests {
     use super::*;
     /// What a window with no workspace does: what is its own, and what
-    /// its picker's rows ask. Nothing that is about a workspace or a pane.
+    /// its picker's rows ask. Its keys are read for each of them.
     #[test]
     fn a_window_with_no_workspace_does_only_what_needs_none() {
         use crate::session::Place;
@@ -516,38 +520,8 @@ mod tests {
             AppAction::PlacePage(Place::Here),
             AppAction::EndSession("a".into()),
         ];
-        let does_not = [
-            AppAction::Workspace(WorkspaceAction::CreateWorkspace),
-            AppAction::Workspace(WorkspaceAction::DetachWorkspace),
-            AppAction::SelectWorkspaceId(1),
-            AppAction::RenameWorkspacePrompt(1),
-            AppAction::DetachWorkspaceId(1),
-            AppAction::EndWorkspaceId(1),
-            AppAction::RenameWorkspace { id: 1, name: "a".into() },
-            AppAction::ShowMessages,
-            AppAction::OpenErrorLog,
-            AppAction::OpenThemePicker,
-            AppAction::RestoreFloatingPane(1),
-            AppAction::CreateFloatingPane,
-            AppAction::ToggleFloatingPane,
-            AppAction::OpenPicker("files".into()),
-            AppAction::OpenSearch,
-            AppAction::EnterCopyMode,
-            AppAction::ExitCopyMode,
-            AppAction::OpenQuickSelect(None),
-            AppAction::PreviousCommand,
-            AppAction::NextCommand,
-            AppAction::ScrollLineUp,
-            AppAction::ScrollLineDown,
-            AppAction::EnterKeyTable("resize".into()),
-            AppAction::ExitKeyTable,
-            AppAction::Lua("f".into()),
-        ];
         for action in does {
-            assert!(action.without_workspace(), "{action:?}");
-        }
-        for action in does_not {
-            assert!(!action.without_workspace(), "{action:?}");
+            assert!(action.without_workspace() && action.is_global(), "{action:?}");
         }
     }
     #[test]

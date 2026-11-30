@@ -76,20 +76,34 @@ pub(crate) struct TerminalView {
     peek_rest: miniature::Rest,
     /// The `key_tables` entry whose keys are active, if any.
     key_table: Option<String>,
-    /// The picker of workspaces and sessions, while it is open. It is the
-    /// window's and not a pane's: it is about no pane, and a window with no
-    /// terminal shows it too.
-    window_picker: Option<Box<crate::picker::Picker>>,
-    /// What the rows `window_picker` was last given are of; see
-    /// `workspace_picker_rows`.
-    window_picker_rows: String,
-    /// The folders the window's picker lists after its rows, and the search
-    /// for them that a daemon does, once one has been asked.
-    /// The place whose page of the picker of workspaces shows: a remote's,
-    /// or none for the first page, with the window's workspaces and this
-    /// machine's sessions and folders.
-    window_picker_page: Option<crate::session::Place>,
-    window_folders: Option<(std::sync::Arc<crate::picker::FolderRows>, Option<std::sync::Arc<crate::session::Folders>>)>,
+    /// The picker the window holds, while one is open.
+    window_picker: Option<WindowPicker>,
+}
+
+/// A picker the window holds rather than a pane: about no pane, and shown
+/// in a window with no terminal too.
+enum WindowPicker {
+    /// The picker of workspaces and sessions, with what it lists.
+    Workspaces {
+        picker: Box<crate::picker::Picker>,
+        /// Its page: a remote's, or none for the first, with the window's
+        /// workspaces and this machine's sessions and folders.
+        page: Option<crate::session::Place>,
+        /// What the rows it was last given are of; see
+        /// `workspace_picker_rows`.
+        rows_of: String,
+        /// The folders it lists after its rows, and the search for them
+        /// that a daemon does, once one has been asked.
+        folders: Option<(std::sync::Arc<crate::picker::FolderRows>, Option<std::sync::Arc<crate::session::Folders>>)>,
+    },
+}
+
+impl WindowPicker {
+    fn picker(&self) -> &crate::picker::Picker {
+        match self {
+            Self::Workspaces { picker, .. } => picker,
+        }
+    }
 }
 
 /// Window state that a pane's pickers show: the command palette's float and
@@ -223,9 +237,6 @@ impl TerminalView {
             peek_rest: Default::default(),
             key_table: None,
             window_picker: None,
-            window_picker_rows: String::new(),
-            window_picker_page: None,
-            window_folders: None,
             picker_bindings,
             floating_padding,
             floating: Default::default(),
@@ -537,8 +548,8 @@ impl TerminalView {
             AppAction::PlacePage(place) => {
                 crate::session::connect(&place);
                 // This machine's are on the first page.
-                self.window_picker_page = (place != crate::session::Place::Here).then_some(place);
-                self.open_workspace_picker(ctx);
+                let page = (place != crate::session::Place::Here).then_some(place);
+                self.open_workspace_picker(ctx, page);
             }
             AppAction::ReloadConfig => match self.reload_source.reload() {
                 Ok(config) => {
@@ -592,7 +603,6 @@ impl TerminalView {
             AppAction::NewWindow => {
                 self.new_windows += 1;
             }
-
             AppAction::RestoreFloatingPane(id) => {
                 if self.floats().contains(id) {
                     self.change_floats(|floats| floats.show(id));
@@ -619,7 +629,7 @@ impl TerminalView {
                 } else {
                     None
                 };
-                let entry = if let AppAction::OpenPicker(name) = &action {
+                let entry = if let AppAction::OpenPicker(name) | AppAction::OpenWindowPicker(name) = &action {
                     self.picker_bindings.named(name)
                 } else {
                     None
@@ -893,7 +903,7 @@ impl TerminalView {
             None => self.empty_status(),
         };
         if let Some(picker) = &self.window_picker {
-            status.label = picker.label();
+            status.label = picker.picker().label();
         }
         let foreground = crate::colors::palette().text;
         let painter = ui.painter().with_clip_rect(rect);

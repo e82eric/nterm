@@ -1326,6 +1326,23 @@ pub(crate) enum Source {
     Daemon(String),
 }
 
+impl Source {
+    /// Whether a picker of it opens over the window and not in a pane: it
+    /// is about no pane.
+    pub(crate) fn opens_on_window(&self) -> bool {
+        matches!(self, Self::CommandPalette(_) | Self::Themes | Self::ErrorLog)
+    }
+}
+
+/// What opens the picker called `name`.
+fn opening(name: &str, entry: &PickerEntry) -> crate::actions::AppAction {
+    use crate::actions::AppAction;
+    match entry {
+        PickerEntry::Static(options) if options.source.opens_on_window() => AppAction::OpenWindowPicker(name.to_owned()),
+        _ => AppAction::OpenPicker(name.to_owned()),
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ItemsOptions {
     pub(crate) values: Vec<crate::picker::wire::Item>,
@@ -1727,10 +1744,10 @@ impl Bindings {
                     action
                 }
                 BindingTarget::Picker(name) => {
-                    if !compiled.contains_key(&name) {
+                    let Some(entry) = compiled.get(&name) else {
                         return Err(format!("unknown picker {name:?} in key binding"));
-                    }
-                    crate::actions::AppAction::OpenPicker(name)
+                    };
+                    opening(&name, entry)
                 }
             };
             Ok(Some(Binding {
@@ -1845,7 +1862,7 @@ impl Bindings {
         })
     }
 
-    pub(crate) fn palette_entries(&self) -> impl Iterator<Item = (&str, Option<String>)> {
+    pub(crate) fn palette_entries(&self) -> impl Iterator<Item = (&str, crate::actions::AppAction, Option<String>)> {
         self.model
             .pickers
             .iter()
@@ -1868,11 +1885,10 @@ impl Bindings {
                     _ => true,
                 },
             })
-            .map(|(name, _)| {
-                (
-                    name.as_str(),
-                    self.shortcut_for(&crate::actions::AppAction::OpenPicker(name.clone())),
-                )
+            .map(|(name, entry)| {
+                let action = opening(name, entry);
+                let shortcut = self.shortcut_for(&action);
+                (name.as_str(), action, shortcut)
             })
     }
 
@@ -2586,7 +2602,7 @@ mod tests {
                     assert_eq!(
                         entries
                             .iter()
-                            .any(|entry| { entry.action == AppAction::OpenPicker(name.into()) }),
+                            .any(|entry| { entry.action == AppAction::OpenWindowPicker(name.into()) }),
                         configured
                     );
                 }
@@ -2609,7 +2625,7 @@ mod tests {
         assert!(
             bindings
                 .palette_entries()
-                .all(|(name, _)| name != "commands" && name != "alternate")
+                .all(|(name, _, _)| name != "commands" && name != "alternate")
         );
         let mods = egui::Modifiers {
             ctrl: true,
@@ -2633,7 +2649,7 @@ mod tests {
             assert!(consumed);
             assert_eq!(open.is_some(), !repeat);
             if let Some(entry) = open {
-                let crate::actions::AppAction::OpenPicker(name) = entry else {
+                let crate::actions::AppAction::OpenWindowPicker(name) = entry else {
                     panic!("expected picker action")
                 };
                 let options = bindings

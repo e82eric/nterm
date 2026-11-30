@@ -5,7 +5,7 @@
 //! workspaces: each place's row there says how the connection to it is.
 //! While it waits for a workspace it has asked for, it says so.
 
-use super::{TerminalView, pane::PaneStatus};
+use super::{TerminalView, WindowPicker, pane::PaneStatus};
 use crate::graphics as glow;
 
 impl TerminalView {
@@ -48,12 +48,11 @@ impl TerminalView {
             ctx.request_repaint();
             return;
         }
-        // The window's own shortcuts, which need no workspace: a new
-        // window, the configuration read again. The keys they do not take
-        // are the picker's.
+        // The window's own shortcuts. What needs a workspace is taken and
+        // does nothing (see `execute_action`); the keys nothing takes are
+        // the picker's.
         let context = self.action_context();
-        let allowed = |action: &crate::actions::AppAction, mods| action.without_workspace() && context.allows(action, mods);
-        let (shortcut, _) = ui.input_mut(|i| self.picker_bindings.consume_when(&mut i.events, allowed));
+        let (shortcut, _) = ui.input_mut(|i| self.picker_bindings.consume_when(&mut i.events, |a, m| context.allows(a, m)));
         if let Some(action) = shortcut {
             self.execute_action(action, false, &ctx, gl);
         }
@@ -72,7 +71,7 @@ impl TerminalView {
             // the whole of the window, nor start a shell nobody chose. On
             // a remote's page it goes back to the first, as the picker
             // closing there does.
-            if self.window_picker_page.is_none() {
+            if matches!(&self.window_picker, Some(WindowPicker::Workspaces { page: None, .. })) {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             }
             let action = self.show_window_picker(&ctx, content);
@@ -88,7 +87,7 @@ impl TerminalView {
         // With nothing asked for the window asks what to show: as it
         // starts, and again when its picker has gone with nothing chosen.
         if self.window_picker.is_none() && self.asked.is_empty() {
-            self.open_workspace_picker(&ctx);
+            self.open_workspace_picker(&ctx, None);
         }
         self.show_mode_status(ui, status, &[]);
         self.toasts.show(&ctx, content, egui::Id::new("window-toasts"), None, 0.0);
