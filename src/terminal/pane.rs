@@ -2927,6 +2927,8 @@ impl TerminalPane {
                         }
                     }
                 }
+                // Enter: nothing is opened from copy mode here.
+                CopyEffect::Open { .. } => {}
                 CopyEffect::OpenLineSplit { cursor } => {
                     let Some(bindings) = bindings else {
                         self.show_error(
