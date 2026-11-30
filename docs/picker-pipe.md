@@ -88,8 +88,8 @@ shell-quoted.
 With `-DaemonPicker` the session daemon that runs the shell lists and searches,
 on the machine the shell is on, and the window only draws the rows it is sent
 and says what was typed and which row was chosen. It is the kind that works in
-a window on another machine (`--remote`), where the pickers above are refused:
-they would list that window's own files. The refusal is a `result` with
+a shell on another machine (a workspace on a remote), where the pickers above
+are refused: they would list the window's own files. The refusal is a `result` with
 `status` `error` and `code` `remote`, whose `message` says what to ask
 instead; a pane asked for from there is refused the same way.
 

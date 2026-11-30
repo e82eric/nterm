@@ -88,8 +88,6 @@ daemon too old to say, the label starts with the remote's name. The picker's row
 say which machine of each workspace. When a connection is lost, that machine's workspaces close, the others
 stay, and its row offers to connect again: its shells are still there.
 
-`nterm --remote NAME` opens a window that starts on that machine, and
-`--session NAME` then picks which of its daemons, as it does here.
 
 - `address` is what `ssh` is given: `user@host`, or a `Host` of your ssh
   configuration. Without it, the remote's name is used.
@@ -113,22 +111,20 @@ stay, and its row offers to connect again: its shells are still there.
   there may read this machine's clipboard, as an editor's paste does (see
   [Pasting the clipboard](#pasting-the-clipboard)). Without it, `"deny"`.
 
-A name that `remotes` does not have is taken as an address:
-`nterm --remote me@host`.
 
 The window's `ssh` asks nothing, as there is nowhere to answer. So the machine
 must take a key or an agent, not a password, and its host key must already be
 known: connect once by hand (`ssh me@host`) and accept it. A machine whose key
 has changed is refused. Nothing is forwarded.
 
-A remote window shows and types, and that is all the other machine has of
-this one, and its clipboard if its `clipboard_read` is `"allow"`. A new
-shell is given the daemon's environment and the home
+Of a workspace on a remote the window shows and types, and that is all the
+other machine has of this one, and its clipboard if its `clipboard_read` is
+`"allow"`. A new shell is given the daemon's environment and the home
 directory there, not this machine's. Pickers that a program in the shell asks
 for (`npick`) are refused, as they would run here; your own key bindings'
-pickers still open, and are about this machine. The workspace picker lists
-no folders of `workspaces.new_roots`, which are this machine's: it lists
-those in the remote's home folder, and a remote's page its own `new_roots`.
+pickers still open, and are about this machine. The workspace picker's first
+page lists the folders of `workspaces.new_roots`, which are this machine's,
+and a remote's page its own `new_roots`.
 A folder chosen there is the one folder the window names for a new shell on
 that machine: its daemon listed it. A new pane beside one there is started
 by that pane's number, and the daemon there starts it in the folder that
@@ -364,7 +360,7 @@ with Lua's `io.open(path, "wb")`.
 ## Pasting a picture into a shell on another machine
 
 A picture copied on this machine can be pasted into a shell that runs on
-another (a `--remote` window): it is sent there as a file, and the file's path
+another (a workspace on a remote): it is sent there as a file, and the file's path
 is typed at the prompt. Claude Code there takes the path as an attached image.
 It needs the session daemon, and works the same in a window on this machine.
 The bundled module gives the action:
@@ -416,7 +412,7 @@ waits until it has gone.
 
 A program in a pane's shell can be given the text on the clipboard of the
 machine the window is on, even when the shell runs on another machine (a
-`--remote` window). This is how an editor there pastes what you copied here:
+workspace on a remote). This is how an editor there pastes what you copied here:
 
 ```sh
 nterm-daemon clipboard paste        # the text, as it is

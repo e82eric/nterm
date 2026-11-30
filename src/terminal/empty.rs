@@ -53,7 +53,7 @@ impl TerminalView {
     /// What the status bar shows in place of a pane's status.
     pub(super) fn empty_status(&self) -> PaneStatus<'static> {
         let palette = crate::colors::palette();
-        let status = crate::session::status(&crate::session::home());
+        let status = crate::session::status(&crate::session::Place::Here);
         PaneStatus {
             label: page(&status, !self.asked.is_empty()).label(),
             accent: palette.muted_text,
@@ -89,7 +89,7 @@ impl TerminalView {
             return;
         }
         // A window just opened has yet to ask for its daemon.
-        let home = crate::session::home();
+        let home = crate::session::Place::Here;
         let now = crate::session::status(&home);
         if now == Status::Idle {
             crate::session::connect(&home);
@@ -139,21 +139,12 @@ impl TerminalView {
                 }
             }
             Page::Unavailable { lost, reason } => {
-                // A daemon on this machine is lost only by ending. One on
-                // another is lost with the connection, and may well be there.
-                let remote = crate::session::remote().map(|remote| remote.name);
-                let title = match (&remote, lost) {
-                    (Some(name), true) => format!("The connection to {name} was lost"),
-                    (Some(name), false) => format!("{name} cannot be reached"),
-                    (None, true) => "The session daemon has gone".into(),
-                    (None, false) => "The session daemon cannot be reached".into(),
+                // A daemon on this machine is lost only by ending.
+                let (title, detail) = match lost {
+                    true => ("The session daemon has gone", "The shells it was running ended with it."),
+                    false => ("The session daemon cannot be reached", reason.as_str()),
                 };
-                let detail = match (&remote, lost) {
-                    (Some(_), true) => "Its shells run on there, unless it has gone too.",
-                    (None, true) => "The shells it was running ended with it.",
-                    (_, false) => reason.as_str(),
-                };
-                let below = say(ui, content, &title, detail);
+                let below = say(ui, content, title, detail);
                 if retry(ui, content, below) {
                     crate::session::connect(&home);
                     ctx.request_repaint();

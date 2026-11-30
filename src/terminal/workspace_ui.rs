@@ -1433,11 +1433,6 @@ impl TerminalView {
             }
         }
         self.drop_floats(removed.iter().flat_map(|w| w.floats.ids().to_vec()).collect::<Vec<_>>());
-        // What is drawn next is without them: with none left, the window
-        // asks what to show.
-        if !removed.is_empty() {
-            self.context.request_repaint();
-        }
     }
     /// Moves a tiled pane's terminal into its workspace's floats and shows it.
     /// Returns the workspace and the new float ID, which there is none of
@@ -1999,7 +1994,6 @@ impl TerminalView {
         for (float, pane) in exited {
             self.close_float_pane(float, pane);
         }
-
     }
     pub(super) fn update_workspaces(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         let ctx = ui.ctx().clone();

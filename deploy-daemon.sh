@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build nterm-daemon and npick and install them for this user, so that an
-# nterm window on another machine can run its shells here: `nterm --remote`
-# runs `ssh HOST nterm-daemon --relay`. The counterpart of deploy.sh for a
+# nterm window on another machine can run its shells here: a remote of its
+# configuration runs `ssh HOST nterm-daemon --relay`. The counterpart of deploy.sh for a
 # machine that runs shells and shows none.
 #
 # Usage: deploy-daemon.sh [--skip-build] [PREFIX]

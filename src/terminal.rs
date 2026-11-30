@@ -76,7 +76,6 @@ pub(crate) struct TerminalView {
     peek_rest: miniature::Rest,
     /// The `key_tables` entry whose keys are active, if any.
     key_table: Option<String>,
-
     /// The picker of workspaces and sessions, while it is open. It is the
     /// window's and not a pane's: it is about no pane, and a window with no
     /// terminal shows it too.
@@ -155,8 +154,8 @@ impl TerminalView {
         // The window starts with no terminal: what it shows first depends on
         // what the session daemon holds, and the daemon is reached while the
         // window is already up.
-        crate::session::connect(&crate::session::home());
-        let view = Self::without_panes(
+        crate::session::connect(&crate::session::Place::Here);
+        Ok(Self::without_panes(
             app,
             egui_ctx,
             proxy,
@@ -166,8 +165,7 @@ impl TerminalView {
             reload_source,
             std::rc::Rc::new(picker_bindings),
             floating_padding,
-        );
-        Ok(view)
+        ))
     }
 
     /// A view for another window, sharing this window's settings. As a
@@ -219,7 +217,6 @@ impl TerminalView {
             peek: None,
             peek_rest: Default::default(),
             key_table: None,
-
             window_picker: None,
             window_picker_rows: String::new(),
             window_picker_page: None,
@@ -256,13 +253,13 @@ impl TerminalView {
     /// Where the current workspace's shells run, which is where a new pane
     /// of it is made.
     pub(super) fn current_place(&self) -> crate::session::Place {
-        self.workspaces.current().map_or_else(crate::session::home, |w| w.place.clone())
+        self.workspaces.current().map_or(crate::session::Place::Here, |w| w.place.clone())
     }
 
     /// Where a workspace's shells run.
     pub(super) fn place_of(&self, workspace: u64) -> crate::session::Place {
         let found = self.workspaces.iter().find(|w| w.id == workspace);
-        found.map_or_else(crate::session::home, |w| w.place.clone())
+        found.map_or(crate::session::Place::Here, |w| w.place.clone())
     }
 
     /// `spawn` for a new shell, which starts where the active pane's shell

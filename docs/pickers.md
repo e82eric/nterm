@@ -443,8 +443,8 @@ what it likes with it: see `prompt` in [picker-pipe.md](picker-pipe.md).
 modules `nterm.files`, `nterm.history` and `nterm.ripgrep` (see
 [picker-pipe.md](picker-pipe.md) for what each takes). The daemon lists and
 searches where the pane's shell is and the window draws the rows, so it works
-the same in a window on another machine (`--remote`), where the other kinds
-would read that window's own files. The parameters it is opened with are the
+the same for a shell on another machine (a workspace on a remote), where the
+other kinds would read the window's own files. The parameters it is opened with are the
 daemon picker's: `app:push_picker("Ripgrep", { pattern = item.value })` gives
 `Ripgrep` its pattern, and `cwd` is the shell's working directory when the
 shell reports it. Enter runs the `action` callback with the row as `item`, or

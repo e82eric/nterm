@@ -1521,12 +1521,8 @@ impl Bindings {
         workspaces.appearance.validate()?;
         self.workspace_appearance = workspaces.appearance;
         self.default_layout = workspaces.default_layout;
-        // The folders are this machine's. A remote window's shells are not:
-        // it lists the folders in the remote's home, which its daemon knows.
-        self.new_workspace_roots = match crate::session::remote() {
-            Some(_) => vec![crate::session::HOME_ROOT.into()],
-            None => workspaces.new_roots,
-        };
+        // The folders are this machine's: a remote's are its entry's.
+        self.new_workspace_roots = workspaces.new_roots;
         self.new_workspace_depth = workspaces.new_depth.max(1);
         Ok(self)
     }

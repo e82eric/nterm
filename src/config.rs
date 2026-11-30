@@ -361,7 +361,7 @@ struct AppConfig {
     theme_colors: std::collections::BTreeMap<String, crate::colors::UiOverrides>,
     floating: FloatingConfig,
     status_bar: StatusBarConfig,
-    /// The machines `--remote NAME` knows by name.
+    /// The other machines a workspace can be on, by name.
     remotes: std::collections::BTreeMap<String, RemoteConfig>,
     workspaces: crate::terminal::workspace::Config,
     picker_defaults: crate::picker::config::PickerDefaults,
@@ -463,8 +463,8 @@ struct RemoteConfig {
 }
 
 impl RemoteConfig {
-    /// The remote `--remote name` asked for. A name `remotes` does not have
-    /// is the machine's address, with nothing else said of it.
+    /// The remote the configuration calls `name`. One it gives no address
+    /// is reached by its name.
     fn named(self, name: &str) -> Result<crate::session::Remote, String> {
         let remote = crate::session::Remote {
             name: name.to_owned(),
@@ -998,7 +998,6 @@ pub(crate) fn prepare_with_reload(
     let program = incoming.next().unwrap_or_else(|| "nterm".into());
     let mut remaining = Vec::new();
     let mut explicit = None;
-    let mut remote = None;
     while let Some(arg) = incoming.next() {
         // nterm is not started with a command. Said, not passed on: the
         // terminal library would take `-e` as a command of its own to run.
@@ -1006,6 +1005,14 @@ pub(crate) fn prepare_with_reload(
             return Err(format!(
                 "{arg} is not taken: nterm is not started with a command. --command, or terminal.command in the configuration, says what every shell of this machine runs."
             ));
+        }
+        // Nor on another machine. Said before a name after it is read as
+        // anything.
+        if arg == "--remote" || arg.starts_with("--remote=") {
+            return Err(
+                "--remote is not taken: a window is not started on another machine. Each of `remotes` in the configuration has a row in the workspaces picker; Enter on it shows that machine's sessions and folders."
+                    .into(),
+            );
         }
         // nterm's own, like `--lua-config`: the terminal library is not shown it.
         let session = if arg == "--session" {
@@ -1018,20 +1025,6 @@ pub(crate) fn prepare_with_reload(
                 return Err(format!("--session: {}", nterm_session::SESSION_NAME_RULE));
             }
             crate::session::choose(session);
-            continue;
-        }
-        let named = if arg == "--remote" {
-            Some(incoming.next().ok_or("--remote requires a name or an address")?)
-        } else {
-            arg.strip_prefix("--remote=").map(str::to_owned)
-        };
-        if let Some(named) = named {
-            // Checked now as an address, which is what it is unless the
-            // configuration knows it as a name.
-            RemoteConfig::default().named(&named).map_err(|_| {
-                "--remote requires a name from `remotes`, or an address as ssh takes it"
-            })?;
-            remote = Some(named);
             continue;
         }
         let path = if arg == "--lua-config" {
@@ -1071,18 +1064,9 @@ pub(crate) fn prepare_with_reload(
                             "terminal.session_daemon is no longer used: every pane's shell runs in the session daemon. Remove it from the configuration.".into(),
                         );
                     }
-                    // Before the rest is made, which differs for a remote.
                     let mut remotes = Vec::new();
                     for (name, known) in std::mem::take(&mut config.remotes) {
                         remotes.push(known.named(&name)?);
-                    }
-                    if let Some(name) = remote.take() {
-                        let known = remotes.iter().find(|known| known.name == name).cloned();
-                        let known = match known {
-                            Some(known) => known,
-                            None => RemoteConfig::default().named(&name)?,
-                        };
-                        crate::session::set_remote(known);
                     }
                     crate::session::set_remotes(remotes);
                     crate::session::set_clipboard_read(config.terminal.clipboard_read != Some(Access::Deny));
@@ -1132,10 +1116,7 @@ pub(crate) fn prepare_with_reload(
         Ok(None) => {}
         Err(error) => issues.push(format!("Lua configuration was not loaded. Using defaults for Lua settings.\nFix the configuration and restart the app.\n\n{error}")),
     }
-    // No configuration read it: it is an address.
-    if let Some(name) = remote {
-        crate::session::set_remote(RemoteConfig::default().named(&name)?);
-    }
+
     // Ghostty loads its normal files first, then these arguments. Explicit
     // command-line values come last and override the Lua configuration.
     if prepared.iter().any(|arg| arg.starts_with("--font-family="))
@@ -4207,16 +4188,6 @@ mod tests {
         assert!(parse("return { remotes = { vm = { clipboard_read = true } } }").is_err());
         assert!(parse("return { remotes = { vm = { clipboard_read = 'ask' } } }").is_err());
 
-        // On the command line, refused before anything is asked of ssh.
-        for bad in [
-            vec!["app", "--remote"],
-            vec!["app", "--remote="],
-            vec!["app", "--remote=-oProxyCommand=calc"],
-            vec!["app", "--remote", "two words"],
-        ] {
-            let args = bad.iter().map(|arg| arg.to_string()).collect();
-            assert!(prepare_args(args).unwrap_err().contains("--remote"), "{bad:?}");
-        }
     }
 
     #[test]
@@ -4232,6 +4203,12 @@ mod tests {
             let said = passed_on(&["app", arg, "child"]).unwrap_err();
             assert!(said.starts_with(arg) && said.contains("not started with a command"), "{said}");
         }
+        // Nor is a window started on another machine, however it is asked.
+        for bad in [vec!["app", "--remote", "vm"], vec!["app", "--remote=vm"], vec!["app", "--remote"]] {
+            assert!(passed_on(&bad).unwrap_err().starts_with("--remote is not taken"), "{bad:?}");
+        }
+        let named = passed_on(&["app", "--lua-config", "--remote"]);
+        assert!(!named.is_err_and(|said| said.contains("is not taken")));
         // After an option nterm passes on it is refused too: nterm reads
         // no value for one. As the value of one of its own it is that.
         assert!(passed_on(&["app", "--command", "-e"]).unwrap_err().contains("not started with a command"));

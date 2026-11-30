@@ -1,7 +1,7 @@
 //! `nterm-daemon clipboard paste`: the text on the clipboard of the machine
 //! of the window showing this shell's pane, for an editor in the shell to
-//! paste. That may be another machine than this one, in a `--remote`
-//! window. Not the daemon: a program in a pane's shell, which reaches the
+//! paste. That may be another machine than this one, for a workspace on
+//! a remote. Not the daemon: a program in a pane's shell, which reaches the
 //! window through the daemon that runs the shell (see
 //! `nterm_session::shell`). The window's configuration says whether it may.
 

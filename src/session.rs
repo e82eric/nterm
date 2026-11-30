@@ -111,12 +111,12 @@ pub(crate) fn choose(session: String) {
 /// its own, so no folder of this machine is sent to another.
 pub(crate) const HOME_ROOT: &str = "~";
 
-/// A daemon on another machine, which `--remote NAME` asks for. The window
-/// reaches it by running `ssh`, whose input and output are the connection:
-/// see `nterm_session::relay`.
+/// A daemon on another machine, which the configuration's `remotes` names.
+/// The window reaches it by running `ssh`, whose input and output are the
+/// connection: see `nterm_session::relay`.
 ///
-/// Such a window only shows and types. It starts no daemon here, and `ssh`
-/// is what vouches for the one there. What that daemon sends is drawn and
+/// Of its workspaces a window only shows and types. `ssh` is what vouches
+/// for the daemon there. What that daemon sends is drawn and
 /// nothing more: nothing here is run or opened because it asked. And what is
 /// true of this machine only is not sent: its environment, its directories,
 /// the command its shells are started with.
@@ -270,9 +270,6 @@ pub(crate) fn reload_clipboard_read(here: bool, remotes: &std::collections::BTre
     set_clipboard_read(here);
     let allowed = |remote: &mut Remote| remote.clipboard_read = remotes.get(&remote.name).copied().unwrap_or(false);
     REMOTES.lock().unwrap().iter_mut().for_each(allowed);
-    if let Some(remote) = REMOTE.lock().unwrap().as_mut() {
-        allowed(remote);
-    }
 }
 
 /// Whether a program in a shell of `place` may read the clipboard here, and
@@ -302,44 +299,9 @@ pub(crate) fn set_remotes(remotes: Vec<Remote>) {
     *REMOTES.lock().unwrap() = remotes;
 }
 
-/// Every remote a workspace can be on: those the configuration names, and
-/// the one the window was started for if it is none of them.
+/// Every remote a workspace can be on: those the configuration names.
 pub(crate) fn remotes() -> Vec<Remote> {
-    let mut remotes = REMOTES.lock().unwrap().clone();
-    if let Some(started) = remote()
-        && !remotes.iter().any(|remote| remote.name == started.name)
-    {
-        remotes.insert(0, started);
-    }
-    remotes
-}
-
-/// The place the window was started for: `--remote NAME`'s, or this machine.
-pub(crate) fn home() -> Place {
-    match remote() {
-        Some(remote) => Place::Remote(remote.name),
-        None => Place::Here,
-    }
-}
-
-static REMOTE: Mutex<Option<Remote>> = Mutex::new(None);
-
-/// `--remote NAME`: this window's shells are on that machine.
-pub(crate) fn set_remote(remote: Remote) {
-    *REMOTE.lock().unwrap() = Some(remote);
-}
-
-/// The other machine the window was started for, if it was for one.
-pub(crate) fn remote() -> Option<Remote> {
-    REMOTE.lock().unwrap().clone()
-}
-
-/// What the window is called: a remote one says where its shells are.
-pub(crate) fn window_title() -> String {
-    match remote() {
-        Some(remote) => format!("nterm \u{2014} {}", remote.name),
-        None => "nterm".into(),
-    }
+    REMOTES.lock().unwrap().clone()
 }
 
 // Defined by the pane, which is what the surface tells of a title or a
@@ -1061,12 +1023,11 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
         Place::Here => None,
         place => Some(place.remote().ok_or_else(|| other("that remote is not known".into()))?),
     };
-    // A remote's daemon is the one its entry names. `--session` names this
-    // machine's, and that of the remote the window was started for.
+    // A remote's daemon is the one its entry names, or the one every
+    // machine has. `--session` names this machine's.
     let session = match &remote {
-        Some(remote) if remote.session.is_some() => remote.session.clone().unwrap_or_default(),
-        Some(_) if client.place != home() => DEFAULT_SESSION.to_owned(),
-        _ => session,
+        Some(remote) => remote.session.clone().unwrap_or_else(|| DEFAULT_SESSION.to_owned()),
+        None => session,
     };
     for attempt in 0..2 {
         let connection = match &remote {
