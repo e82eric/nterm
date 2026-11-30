@@ -190,7 +190,7 @@ and built-in picker bindings you still want.
 | Source type | Candidates | Acceptance |
 | --- | --- | --- |
 | `Scrollback` | Frozen logical lines, or matches extracted with `regex`. | `Navigate` enters copy mode; `SendInput` pastes text. |
-| `FileSystem` | Paths under configured `roots`, with depth and file/directory filters. | Paste the raw path without quoting or Enter. |
+| `FileSystem` | The configured `roots` and the paths under them, with depth and file/directory filters. | Paste the raw path without quoting or Enter. |
 | `Items` | An `items` Lua provider or JSON items from a named pipe request. | Paste the selected value by default. |
 | `Command` | Lines streamed from an executable's stdout. | Paste the selected line by default. |
 | `File` | Lines of a text file, optionally newest first. | Paste the selected line. |

@@ -2229,7 +2229,9 @@ fn a_picker_of_folders_and_the_ways_a_ui_ends_one() {
     assert_eq!((label.as_str(), query.as_str()), ("Directories", "b"));
     assert_eq!(asker.told()["type"], "opened");
     assert_eq!(ui.query(picker, 0, "b").texts(), ["b"]);
-    assert_eq!(ui.query(picker, 1, "").texts(), ["a", "b"]);
+    // With nothing typed, the folder it looks under too: `.`, as its
+    // rows are from it.
+    assert_eq!(ui.query(picker, 1, "").texts(), [".", "a", "b"]);
 
     // Closed with nothing chosen.
     ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
@@ -2898,6 +2900,7 @@ fn the_pickers_of_the_machines_file_are_opened_by_name_as_the_daemons_own_are() 
                     items = { { text = "One", value = "1" }, { text = "Two", value = "2" } } },
           Here = { type = "FileSystem", files_only = true, relative = true, preview_visible = false },
           Under = { type = "FileSystem", directories_only = true, preview_visible = false },
+          Beside = { type = "FileSystem", directories_only = true, relative = true, preview_visible = false },
           items = { type = "Items" },
         } }"#),
     );
@@ -2960,21 +2963,31 @@ fn the_pickers_of_the_machines_file_are_opened_by_name_as_the_daemons_own_are() 
     let opened = ask(&mut ui, "Here", params(&[("cwd", &cwd)]));
     let Control::PickerOpen { picker, preview, .. } = opened else { panic!("{opened:?}") };
     assert_eq!(preview, Some(false));
-    let found = ui.query(picker, 0, "gam");
+    // The folder it is opened in is not a file, and is not one of them.
+    let all = ui.query(picker, 0, "");
+    assert!(all.texts().iter().all(|file| *file != "." && !file.is_empty()), "{:?}", all.texts());
+    let found = ui.query(picker, 1, "gam");
     assert_eq!(found.texts().len(), 1);
     let shown = ui.preview(picker, 1, found.serial, found.rows[0].0);
     let Control::PickerPreviewed { text, .. } = shown else { unreachable!() };
     assert_eq!(text, "b/gamma.rs");
     ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
 
-    // Folders under where it is opened, and not that folder: a picker of
-    // a program's own lists what is in the folders it names.
+    // Folders: the one it is opened in, which is the first with nothing
+    // typed, and those under it.
     let opened = ask(&mut ui, "Under", params(&[("cwd", &cwd)]));
     let Control::PickerOpen { picker, .. } = opened else { panic!("{opened:?}") };
     let found = ui.query(picker, 0, "");
+    assert_eq!(std::path::Path::new(&found.rows[0].1), std::path::Path::new(&cwd), "{:?}", found.rows);
     let under = found.texts();
     assert!(under.iter().any(|folder| std::path::Path::new(folder).ends_with("b")), "{under:?}");
-    assert!(under.iter().all(|folder| std::path::Path::new(folder) != std::path::Path::new(&cwd)), "{under:?}");
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    // As they are from it, the one it is opened in is `.`.
+    let opened = ask(&mut ui, "Beside", params(&[("cwd", &cwd)]));
+    let Control::PickerOpen { picker, .. } = opened else { panic!("{opened:?}") };
+    let found = ui.query(picker, 0, "");
+    assert_eq!(found.rows[0].1, ".", "{:?}", found.rows);
+    assert!(found.texts().contains(&"b"), "{:?}", found.texts());
     ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
 
     // A program in the shell opens them as it does the daemon's own.
