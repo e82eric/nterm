@@ -102,7 +102,7 @@ stay, and its row offers to connect again: its shells are still there.
 - `session` is which daemon there, for a machine that runs several. Without
   it, the one called `default`. `nterm --session NAME` picks this machine's
   daemon; a remote's is its `session`.
-- `new_roots` are folders there: each folder inside one is listed on the
+- `new_roots` are folders there: each, and each folder inside one, is listed on the
   remote's page, found by its daemon, and starts a workspace there in it.
   Without it, `{ "~" }`: the home folder there, which its daemon reads `~` as.
   `new_depth` is how many levels inside them; without it,
@@ -296,8 +296,10 @@ Unknown actions, missing or ambiguous targets, and duplicate shortcuts fail
 configuration validation.
 
 Picker, preview, search, quick-select, and copy-mode controls retain their local
-bindings. Top-level bindings do not intercept modal query input. Window and
-floating-pane actions remain available in ordinary overlays; the command palette
+bindings. Top-level bindings do not intercept modal query input. A key typed
+with Alt held that nothing takes types nothing into a picker's query or a
+prompt; AltGr characters still type. Window and
+floating-pane actions, and what opens the command palette, remain available in ordinary overlays; the command palette
 keeps its input modal. Search and quick select can still be focused or toggled
 using their configured bindings while active. In query and hint overlays, bindings
 without Ctrl or Alt are left to local text input. `ExitCopyMode` is available only
@@ -473,7 +475,8 @@ Recoverable errors and fallback warnings are retained in a session history
 (200 records, 16 KiB details per record). Repeated failures aggregate. They also
 write to stderr and retain their existing toast or local picker/preview feedback.
 Choose **Show messages** or **Error history** in the command palette, or click
-the bar's configuration issue count, to open the messages picker. It lists
+the bar's configuration issue count, to open the messages picker over the
+window, also in a window with no workspace. It lists
 persistent configuration issues, then the history, newest first; the preview
 shows the selected message in full, and Enter closes the picker. To copy a
 message, focus the preview and press Ctrl+Shift+C. Reopen the picker to refresh its snapshot.

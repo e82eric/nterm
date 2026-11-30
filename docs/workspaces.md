@@ -15,9 +15,11 @@ workspaces take the next index, n+1. A Lua `index` above n+1 would leave a gap
 and is an error. Selecting an index past the last workspace does
 nothing but report an error. Indexes can change, so use stable IDs for
 automation. New workspaces automatically
-start with one terminal pane. Closing their last tiled pane removes the
-workspace, closing its floating panes, and selects the last-used remaining
-workspace when available. Closing
+start with one terminal pane. Closing the last tiled pane of a workspace
+with no floating pane removes the workspace, and the window goes to the one
+before it in the list, or else to the one that is first then. With floating
+panes, the panes of the float that shows, or else of its first float, become
+its tiled panes, and the workspace stays. Closing
 the final pane in the final workspace leaves its native window open, asking
 what to show next, as a new window does. Closing a native window leaves its
 shells running in the session daemon.
@@ -33,7 +35,8 @@ not shown here, and typing it finds nothing. The current workspace's folders
 have `*` before them, and a workspace or session whose shells are on a
 remote has `@` and the remote's name after them, as
 `*C:/src/nterm-plexer3, C:/src/swm@vm`. Enter accepts the selected workspace;
-Escape dismisses the picker.
+Escape dismisses the picker, except in a window with no workspace, where it
+does nothing on the first page.
 
 The workspace picker lists, in groups and each under its title: Attached,
 this window's workspaces (on any machine); Detached, the sessions waiting in
@@ -62,7 +65,11 @@ not listed, and the row `local` says how it is: `connecting…`, `connection
 lost`, or `cannot be reached` with the reason in the row's last column. Enter
 on it connects, starting the daemon if none runs. The remotes' rows and
 sessions are there all the same. A window with no workspace always shows this
-picker, except while it waits for a workspace it has asked for.
+picker, except while it waits for a workspace it has asked for. Only the
+window's own keys work there (a new window, a configuration reload, what
+opens the command palette, the theme picker or the messages); every other key
+is the picker's. Those three open over it, and when one closes the picker is
+back on its first page.
 
 As the picker opens it connects to every remote it is not connected to, once,
 to list the sessions waiting there. It does not wait for them: a remote's
@@ -318,7 +325,7 @@ the same names as `app:set_workspace_layout`.
 | `app:get_workspaces()` | Workspace descriptions in index order |
 | `app:get_workspace(id?)` | Description, current by default; nil for missing ID |
 | `app:select_workspace(id)` | Switch workspace |
-| `app:remove_workspace(id)` | Remove a workspace without tiled panes; its floating panes close |
+| `app:remove_workspace(id)` | Remove a workspace without tiled panes; its floating panes close, their daemon asked to end them. The window goes to the workspace before it in the list, or else the first |
 | `app:set_workspace_layout(id,layout)` | `tile`, `tile_reversed`, `monocle`, `deck`, `horizontal_grid`, `grid` |
 | `app:set_workspace_appearance(options)` | Change window defaults |
 | `app:set_workspace_style(id,options)` | Set per-workspace appearance; omitted fields use standard defaults |
@@ -336,6 +343,11 @@ optional `appearance`, ordered `floats`, and `visible_float`. IDs are window-loc
 that window's lifetime. Workspace indexes are positions that change when an
 earlier workspace is removed; Lua operations
 take IDs unless a method explicitly accepts an options table.
+
+In a window with no workspace, `app:get_workspaces()` and `app:get_panes()`
+give empty lists and `app:get_workspace()` gives nil. `app:create_pane`
+without a `workspace`, `app:create_floating_pane` and
+`app:toggle_floating_pane` fail with `the window has no workspace`.
 
 ## Windows
 
@@ -374,7 +386,9 @@ has closed.
 
 Each workspace owns its floating panes, with one visible at a time. The actions below act on the current
 workspace's floats. Hidden panes, and floats of other workspaces, keep their
-shells running. Floats close with their workspace. The default shortcuts are:
+shells running. Ending a workspace closes its floats with it; detaching one
+leaves them running in its session. When its last tiled pane closes, a
+float's panes become the tiled ones, as said above. The default shortcuts are:
 
 | Shortcut | Action |
 | --- | --- |

@@ -1198,8 +1198,8 @@ impl TerminalView {
     /// Ask the daemon that keeps the workspace of pane `id` to close that
     /// pane: it goes from the workspace there and its shell is ended, and
     /// it goes from here when the daemon says. False when it is not
-    /// asked: no daemon keeps the workspace, the connection to the one
-    /// that does is lost, or it was asked and would not. It is asked
+    /// asked: the pane is no pane of a daemon's, the connection to its
+    /// daemon is lost, or it was asked and would not. It is asked
     /// once: a pane whose shell has ended is closed again every frame
     /// until it has gone.
     fn ask_to_close(&mut self, id: u64) -> bool {

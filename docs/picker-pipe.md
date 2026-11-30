@@ -20,7 +20,10 @@ picker_pipe = {
 `named` is an exact allowlist. `files` is a custom picker defined in Lua `pickers`,
 such as the FileSystem example in [Custom pickers in Lua](pickers.md#custom-pickers-in-lua);
 built-ins use their `builtin.` names. `allow_stream` permits candidates sent
-directly from the shell.
+directly from the shell. The command palette, the theme picker and the
+messages picker open over the window, not in a pane: a request for one, by
+its built-in name or a picker of the configuration that is one, is answered
+with the error code `open_failed`.
 
 ## Open a configured picker by name
 

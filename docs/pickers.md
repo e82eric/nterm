@@ -152,10 +152,15 @@ mode depends on the target pane's state. Empty Items sources without a provider
 and Command sources requiring unresolved request parameters are omitted. Lua factories
 run only when their picker is selected.
 
-The palette uses the normal picker layout and opens within the active pane.
-Pane actions target that pane; choosing an action closes the picker before dispatching it. Terminal
-input is blocked while the palette is open. Close another picker, search, or quick
-select overlay before opening the palette.
+The command palette, the theme picker and the messages picker open over the
+window, or in the active pane's area with `scope = "Pane"`. They open in a
+window with no workspace too, where the palette lists only the actions that
+need none. Pane actions target the active pane; choosing an action closes the
+picker before dispatching it. Terminal input is blocked while one is open. The
+palette opens over another picker, search or quick select, which is there
+still when it closes. A pane cannot open any of the three: `npick`, Lua
+`app:replace_picker` and `app:push_picker`, and a factory that returns one are
+refused, with `Could not open picker`.
 
 Define it and its shortcut alongside other pickers in the returned Lua table:
 
@@ -395,7 +400,7 @@ terminal and pastes the matched text without pressing Enter, including when the
 picker was opened from copy mode.
 
 `FileSystem` supports `roots` (a list of directory paths), `max_depth`, `files_only`,
-and `directories_only`. Empty or omitted roots use the application's working
+and `directories_only`. Each root is a row too, unless `files_only`. Empty or omitted roots use the application's working
 directory, which may differ from the shell's current directory. Relative roots
 are resolved against the application working directory. `max_depth = 1` scans
 immediate children; zero or omission means unlimited depth. File and directory
@@ -822,6 +827,8 @@ configured style, unless the picker binds that key itself.
 A picker can define local Lua keybindings in `keys`. They take precedence over
 the picker's default shortcuts and receive `(app, item, params)`, just like an
 acceptance callback. The selected item is captured before the callback runs.
+The command palette, the theme picker and the messages picker run no Lua
+`keys`: ones written for them are accepted and do nothing.
 Callbacks leave the picker open unless they call `app:close_picker()`:
 
 ```lua
