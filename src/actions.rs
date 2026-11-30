@@ -171,6 +171,44 @@ impl AppAction {
         })
     }
 
+    /// Whether it does anything in a window with no workspace: what is the
+    /// window's own, and what the rows of the picker of workspaces do
+    /// there. Every other action is about a workspace or a pane of one.
+    pub(crate) fn without_workspace(&self) -> bool {
+        match self {
+            Self::NewWindow
+            | Self::ReloadConfig
+            | Self::ApplyTheme(_)
+            | Self::CreateWorkspaceIn(..)
+            | Self::AttachSession(_)
+            | Self::PlacePage(_)
+            | Self::EndSession(_) => true,
+            Self::Workspace(_)
+            | Self::SelectWorkspaceId(_)
+            | Self::RenameWorkspacePrompt(_)
+            | Self::DetachWorkspaceId(_)
+            | Self::EndWorkspaceId(_)
+            | Self::RenameWorkspace { .. }
+            | Self::ShowMessages
+            | Self::OpenErrorLog
+            | Self::OpenThemePicker
+            | Self::RestoreFloatingPane(_)
+            | Self::CreateFloatingPane
+            | Self::ToggleFloatingPane
+            | Self::OpenPicker(_)
+            | Self::OpenSearch
+            | Self::EnterCopyMode
+            | Self::ExitCopyMode
+            | Self::OpenQuickSelect(_)
+            | Self::PreviousCommand
+            | Self::NextCommand
+            | Self::ScrollLineUp
+            | Self::ScrollLineDown
+            | Self::EnterKeyTable(_)
+            | Self::ExitKeyTable
+            | Self::Lua(_) => false,
+        }
+    }
     pub(crate) fn is_global(&self) -> bool {
         matches!(
             self,
@@ -464,6 +502,54 @@ pub(crate) struct LuaAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// What a window with no workspace does: what is its own, and what
+    /// its picker's rows ask. Nothing that is about a workspace or a pane.
+    #[test]
+    fn a_window_with_no_workspace_does_only_what_needs_none() {
+        use crate::session::Place;
+        let does = [
+            AppAction::NewWindow,
+            AppAction::ReloadConfig,
+            AppAction::ApplyTheme("dark".into()),
+            AppAction::CreateWorkspaceIn(Place::Here, "C:/src".into()),
+            AppAction::AttachSession("a".into()),
+            AppAction::PlacePage(Place::Here),
+            AppAction::EndSession("a".into()),
+        ];
+        let does_not = [
+            AppAction::Workspace(WorkspaceAction::CreateWorkspace),
+            AppAction::Workspace(WorkspaceAction::DetachWorkspace),
+            AppAction::SelectWorkspaceId(1),
+            AppAction::RenameWorkspacePrompt(1),
+            AppAction::DetachWorkspaceId(1),
+            AppAction::EndWorkspaceId(1),
+            AppAction::RenameWorkspace { id: 1, name: "a".into() },
+            AppAction::ShowMessages,
+            AppAction::OpenErrorLog,
+            AppAction::OpenThemePicker,
+            AppAction::RestoreFloatingPane(1),
+            AppAction::CreateFloatingPane,
+            AppAction::ToggleFloatingPane,
+            AppAction::OpenPicker("files".into()),
+            AppAction::OpenSearch,
+            AppAction::EnterCopyMode,
+            AppAction::ExitCopyMode,
+            AppAction::OpenQuickSelect(None),
+            AppAction::PreviousCommand,
+            AppAction::NextCommand,
+            AppAction::ScrollLineUp,
+            AppAction::ScrollLineDown,
+            AppAction::EnterKeyTable("resize".into()),
+            AppAction::ExitKeyTable,
+            AppAction::Lua("f".into()),
+        ];
+        for action in does {
+            assert!(action.without_workspace(), "{action:?}");
+        }
+        for action in does_not {
+            assert!(!action.without_workspace(), "{action:?}");
+        }
+    }
     #[test]
     fn a_row_command_says_what_it_did_to_which_row() {
         let row = |label: &str, name: &str, action| Entry {

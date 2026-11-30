@@ -466,7 +466,7 @@ impl RemoteConfig {
     /// The remote the configuration calls `name`. One it gives no address
     /// is reached by its name.
     fn named(self, name: &str) -> Result<crate::session::Remote, String> {
-        if name == crate::terminal::workspace_ui::LOCAL {
+        if name == crate::session::LOCAL {
             return Err(format!("remotes.{name}: the name {name} is this machine's"));
         }
         let remote = crate::session::Remote {

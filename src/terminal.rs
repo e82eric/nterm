@@ -90,9 +90,6 @@ pub(crate) struct TerminalView {
     /// machine's sessions and folders.
     window_picker_page: Option<crate::session::Place>,
     window_folders: Option<(std::sync::Arc<crate::picker::FolderRows>, Option<std::sync::Arc<crate::session::Folders>>)>,
-    /// What that picker was last told to say, and when: new rows take it
-    /// away, and it is said again while it would still have been showing.
-    picker_said: Option<(String, std::time::Instant)>,
 }
 
 /// Window state that a pane's pickers show: the command palette's float and
@@ -130,6 +127,14 @@ impl TerminalView {
             let first = || self.current().and_then(|_| self.tiled.first().map(|(_, p)| p));
             self.focused_id().and_then(|id| self.tiled_ref(id)).or_else(first)
         }
+    }
+    /// What the keys are read against: the active pane's state, if there
+    /// is one, and the window's picker, which takes the keys a pane's
+    /// would.
+    pub(super) fn action_context(&self) -> crate::actions::ActionContext {
+        let mut context = self.active_pane_opt().map_or_else(Default::default, |pane| pane.action_context());
+        context.picker |= self.window_picker.is_some();
+        context
     }
     fn show_error(&mut self, title: &str, error: String) {
         crate::error_log::error("terminal", title, &error);
@@ -221,7 +226,6 @@ impl TerminalView {
             window_picker_rows: String::new(),
             window_picker_page: None,
             window_folders: None,
-            picker_said: None,
             picker_bindings,
             floating_padding,
             floating: Default::default(),
@@ -494,6 +498,12 @@ impl TerminalView {
         ctx: &egui::Context,
         gl: &glow::Context,
     ) {
+        // A window with no workspace does what is its own and what its
+        // picker's rows ask, and nothing else: there is nothing for the
+        // rest to be done to, and nothing is said of it.
+        if self.workspaces.is_empty() && !action.without_workspace() {
+            return;
+        }
         match action {
             AppAction::Workspace(action) => self.workspace_action(action, ctx, gl),
             AppAction::EnterKeyTable(name) => self.key_table = Some(name),
@@ -582,10 +592,7 @@ impl TerminalView {
             AppAction::NewWindow => {
                 self.new_windows += 1;
             }
-            // The floats are a workspace's: with none there is nothing
-            // to do, and nothing to say.
-            AppAction::RestoreFloatingPane(_) | AppAction::CreateFloatingPane | AppAction::ToggleFloatingPane
-                if self.workspaces.current().is_none() => {}
+
             AppAction::RestoreFloatingPane(id) => {
                 if self.floats().contains(id) {
                     self.change_floats(|floats| floats.show(id));

@@ -48,6 +48,15 @@ impl TerminalView {
             ctx.request_repaint();
             return;
         }
+        // The window's own shortcuts, which need no workspace: a new
+        // window, the configuration read again. The keys they do not take
+        // are the picker's.
+        let context = self.action_context();
+        let allowed = |action: &crate::actions::AppAction, mods| action.without_workspace() && context.allows(action, mods);
+        let (shortcut, _) = ui.input_mut(|i| self.picker_bindings.consume_when(&mut i.events, allowed));
+        if let Some(action) = shortcut {
+            self.execute_action(action, false, &ctx, gl);
+        }
         self.key_table = None;
         // A workspace was asked for, and its daemon has yet to answer: the
         // window waits, with no picker. Its answer, its refusal or the

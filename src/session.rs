@@ -220,6 +220,10 @@ pub(crate) enum Place {
     Remote(String),
 }
 
+/// What this machine is called where places are listed: no remote can be
+/// called so.
+pub(crate) const LOCAL: &str = "local";
+
 impl Place {
     /// What is known of the remote, if it is one.
     fn remote(&self) -> Option<Remote> {

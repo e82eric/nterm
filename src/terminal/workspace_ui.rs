@@ -59,8 +59,7 @@ const PICKER_HEIGHT: f32 = 0.75;
 /// How many rows the picker of workspaces shows: twice what others do, as
 /// its groups and their titles share them.
 const PICKER_ROWS: usize = 14;
-/// How long a picker says what it was told to: `nfm_egui`'s notice.
-const PICKER_NOTICE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// A picker over rows that each run an action, placed like the workspace
 /// picker. Its preview is room left empty, for the selected
 /// workspace to be drawn in.
@@ -450,20 +449,22 @@ fn place_state(status: &crate::session::Status) -> (String, String) {
     (state.to_owned(), why)
 }
 
-/// What this machine is called in the picker: no remote can be called so.
-pub(crate) const LOCAL: &str = "local";
-
-/// The row of `place`, whose connection is as `status` says, on a page of
+/// The row of `place`, whose connection is as `status` says, on `page` of
 /// the picker of workspaces: it says how the place is, and Enter on it
-/// connects to it and goes to its page. `own` is whether the page is that
-/// place's: this machine's the first, a remote's its own. The place whose
-/// page it is has no row while it is connected: its sessions and folders
-/// are there.
-fn place_row(place: &crate::session::Place, status: &crate::session::Status, own: bool) -> Option<crate::actions::Entry> {
+/// connects to it and goes to its page. The first page (`None`) is this
+/// machine's own, and a remote's page the remote's. The place whose page
+/// it is has no row while it is connected: its sessions and folders are
+/// there.
+fn place_row(
+    place: &crate::session::Place,
+    status: &crate::session::Status,
+    page: Option<&crate::session::Place>,
+) -> Option<crate::actions::Entry> {
+    let own = page.unwrap_or(&crate::session::Place::Here) == place;
     if own && *status == crate::session::Status::Connected {
         return None;
     }
-    let name = place.name().unwrap_or(LOCAL);
+    let name = place.name().unwrap_or(crate::session::LOCAL);
     let (state, why) = place_state(status);
     Some(crate::actions::Entry {
         id: format!("place.{name}"),
@@ -526,7 +527,7 @@ impl TerminalView {
         // has the remote's own while it is not: with no session to list
         // and no daemon to find it folders, the page would say nothing of
         // why.
-        use crate::session::{Place, Status};
+        use crate::session::Status;
         let remotes = crate::session::remotes();
         let mut starts = Vec::new();
         for place in session_places(page.as_ref(), remotes.iter().map(|remote| remote.name.as_str())) {
@@ -538,8 +539,7 @@ impl TerminalView {
                 entries.extend(super::restore::session_rows(&listing));
                 of.push_str(&super::restore::session_rows_key(&listing));
             }
-            let own = page.as_ref().map_or(place == Place::Here, |page| *page == place);
-            starts.extend(place_row(&place, &status, own));
+            starts.extend(place_row(&place, &status, page.as_ref()));
         }
         // After them the picker lists the folders a new workspace can be
         // started in, which the daemon of the page's place finds: see
@@ -671,12 +671,6 @@ impl TerminalView {
         if of != self.window_picker_rows {
             self.window_picker_rows = of;
             picker.set_entries(ctx, rows);
-            // New rows take away what the picker was saying.
-            if let Some((said, at)) = &self.picker_said
-                && at.elapsed() < PICKER_NOTICE
-            {
-                picker.notify(ctx, said.clone());
-            }
         }
         let action = picker.show_scoped(ctx, content, None, true)?;
         // Its rows run no Lua.
@@ -700,11 +694,8 @@ impl TerminalView {
             };
             match done {
                 Ok(()) => {
-                    if let Some(said) = said {
-                        if let Some(picker) = self.window_picker.as_mut() {
-                            picker.notify(ctx, said.clone());
-                        }
-                        self.picker_said = Some((said, std::time::Instant::now()));
+                    if let (Some(said), Some(picker)) = (said, self.window_picker.as_mut()) {
+                        picker.notify(ctx, said);
                     }
                 }
                 Err(error) => self.show_error("Workspace action failed", error),
@@ -2020,9 +2011,7 @@ impl TerminalView {
             }
             (input.action, true)
         } else {
-            let mut context = self.active_pane_opt().map_or_else(crate::actions::ActionContext::default, |pane| pane.action_context());
-            // The window's picker takes the keys a pane's would.
-            context.picker |= self.window_picker.is_some();
+            let context = self.action_context();
             ui.input_mut(|i| {
                 self.picker_bindings
                     .consume_when(&mut i.events, |a, m| context.allows(a, m))
@@ -2336,8 +2325,8 @@ mod tests {
     fn a_place_has_a_row_unless_the_page_is_its_own_and_it_is_connected() {
         use crate::actions::AppAction;
         use crate::session::{Place, Status};
-        let row = |place: &Place, status: Status, own| {
-            super::place_row(place, &status, own).map(|row| {
+        let row = |place: &Place, status: Status, page: Option<&Place>| {
+            super::place_row(place, &status, page).map(|row| {
                 assert!(matches!(&row.action, AppAction::PlacePage(to) if to == place));
                 assert_eq!(row.cells.len(), 5);
                 (row.id, row.cells[0].clone(), row.cells[1].clone(), row.cells[4].clone())
@@ -2346,17 +2335,17 @@ mod tests {
         let said = |id: &str, name: &str, state: &str, why: &str| Some((id.to_owned(), name.to_owned(), state.to_owned(), why.to_owned()));
         let unreached = || Status::Unavailable("no daemon:\n it would not start \n".into());
         // This machine, on the first page.
-        assert_eq!(row(&Place::Here, Status::Connected, true), None);
-        assert_eq!(row(&Place::Here, Status::Idle, true), said("place.local", "local", "not connected", ""));
-        assert_eq!(row(&Place::Here, Status::Connecting, true), said("place.local", "local", "connecting\u{2026}", ""));
-        assert_eq!(row(&Place::Here, Status::Lost, true), said("place.local", "local", "connection lost", ""));
-        assert_eq!(row(&Place::Here, unreached(), true), said("place.local", "local", "cannot be reached", "it would not start"));
+        assert_eq!(row(&Place::Here, Status::Connected, None), None);
+        assert_eq!(row(&Place::Here, Status::Idle, None), said("place.local", "local", "not connected", ""));
+        assert_eq!(row(&Place::Here, Status::Connecting, None), said("place.local", "local", "connecting\u{2026}", ""));
+        assert_eq!(row(&Place::Here, Status::Lost, None), said("place.local", "local", "connection lost", ""));
+        assert_eq!(row(&Place::Here, unreached(), None), said("place.local", "local", "cannot be reached", "it would not start"));
         // A remote, on the first page and on its own.
         let vm = Place::Remote("vm".into());
-        assert_eq!(row(&vm, Status::Connected, false), said("place.vm", "vm", "connected", ""));
-        assert_eq!(row(&vm, unreached(), false), said("place.vm", "vm", "cannot be reached", "it would not start"));
-        assert_eq!(row(&vm, Status::Connected, true), None);
-        assert_eq!(row(&vm, Status::Lost, true), said("place.vm", "vm", "connection lost", ""));
+        assert_eq!(row(&vm, Status::Connected, None), said("place.vm", "vm", "connected", ""));
+        assert_eq!(row(&vm, unreached(), None), said("place.vm", "vm", "cannot be reached", "it would not start"));
+        assert_eq!(row(&vm, Status::Connected, Some(&vm)), None);
+        assert_eq!(row(&vm, Status::Lost, Some(&vm)), said("place.vm", "vm", "connection lost", ""));
     }
 
     #[test]
