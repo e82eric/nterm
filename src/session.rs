@@ -122,7 +122,7 @@ pub(crate) const HOME_ROOT: &str = "~";
 /// the command its shells are started with.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Remote {
-    /// As the command line gave it.
+    /// As `remotes` names it.
     pub(crate) name: String,
     /// What `ssh` is given to find the machine.
     pub(crate) address: String,

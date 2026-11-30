@@ -37,8 +37,9 @@ Escape dismisses the picker.
 
 The workspace picker lists, in groups and each under its title: Attached,
 this window's workspaces (on any machine); Detached, the sessions waiting in
-this machine's daemon and in each remote's; Remotes, a row for each of
-`remotes`; and Folders, the folders a workspace can be started in:
+this machine's daemon and in each remote's; Machines, a row for each of
+`remotes`, and one called `local` for this machine while its daemon is not
+connected; and Folders, the folders a workspace can be started in:
 
 ```lua
 workspaces = {
@@ -56,6 +57,13 @@ typing more finds the rest. Until the daemon answers what was typed, the
 folders it gave last stay as they are. Enter on one makes a workspace on this
 machine, called after the folder, whose first shell starts there.
 
+While this machine's daemon is not connected, its sessions and folders are
+not listed, and the row `local` says how it is: `connecting…`, `connection
+lost`, or `cannot be reached` with the reason in the row's last column. Enter
+on it connects, starting the daemon if none runs. The remotes' rows and
+sessions are there all the same. A window with no workspace always shows this
+picker, except while it waits for a workspace it has asked for.
+
 As the picker opens it connects to every remote it is not connected to, once,
 to list the sessions waiting there. It does not wait for them: a remote's
 sessions are added when it answers, each called by its folders and `@` and the
@@ -68,8 +76,9 @@ Enter on a remote's row connects to it and shows its page: the window's
 workspaces on that machine, the sessions waiting there, and its own folders,
 from `remotes.NAME.new_roots` (its home folder without them), found by its
 daemon. Enter on one of those makes a workspace on that machine, in that
-folder. If it cannot be reached, the page says why. Escape goes back to the
-first page. See [Remotes](configuration.md#remotes).
+folder. While it is not connected its page has its row, which says why, and
+no folders; Enter on the row tries again. Escape goes back to the first page.
+See [Remotes](configuration.md#remotes).
 
 Ctrl+Alt+Shift+W makes a workspace where the current one is, its first shell
 where the active pane is.

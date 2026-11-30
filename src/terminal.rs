@@ -526,7 +526,8 @@ impl TerminalView {
             // connected to.
             AppAction::PlacePage(place) => {
                 crate::session::connect(&place);
-                self.window_picker_page = Some(place);
+                // This machine's are on the first page.
+                self.window_picker_page = (place != crate::session::Place::Here).then_some(place);
                 self.open_workspace_picker(ctx);
             }
             AppAction::ReloadConfig => match self.reload_source.reload() {

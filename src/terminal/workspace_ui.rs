@@ -431,10 +431,10 @@ fn looks_at(status: &crate::session::Status) -> bool {
     matches!(status, Status::Idle | Status::Unavailable(_) | Status::Lost)
 }
 
-/// What a remote's row says of the connection to it: its state, in a few
+/// What a place's row says of the connection to it: its state, in a few
 /// words, as every row's state is, and why it cannot be reached when it
 /// cannot. The reason is the last line of what was said, and can be long.
-fn remote_state(status: &crate::session::Status) -> (String, String) {
+fn place_state(status: &crate::session::Status) -> (String, String) {
     use crate::session::Status;
     let state = match status {
         Status::Connected => "connected",
@@ -448,6 +448,32 @@ fn remote_state(status: &crate::session::Status) -> (String, String) {
         _ => String::new(),
     };
     (state.to_owned(), why)
+}
+
+/// What this machine is called in the picker: no remote can be called so.
+pub(crate) const LOCAL: &str = "local";
+
+/// The row of `place`, whose connection is as `status` says, on a page of
+/// the picker of workspaces: it says how the place is, and Enter on it
+/// connects to it and goes to its page. `own` is whether the page is that
+/// place's: this machine's the first, a remote's its own. The place whose
+/// page it is has no row while it is connected: its sessions and folders
+/// are there.
+fn place_row(place: &crate::session::Place, status: &crate::session::Status, own: bool) -> Option<crate::actions::Entry> {
+    if own && *status == crate::session::Status::Connected {
+        return None;
+    }
+    let name = place.name().unwrap_or(LOCAL);
+    let (state, why) = place_state(status);
+    Some(crate::actions::Entry {
+        id: format!("place.{name}"),
+        label: String::new(),
+        shortcut: None,
+        // Why is in the last column, under what runs: however long, it
+        // makes no column before it wider.
+        cells: vec![name.to_owned(), state, String::new(), String::new(), why],
+        action: AppAction::PlacePage(place.clone()),
+    })
 }
 
 impl TerminalView {
@@ -491,12 +517,18 @@ impl TerminalView {
             entries.retain(|_| on_page.next().unwrap_or(false));
             of.push_str(&format!("{page:?}"));
         }
-        // The sessions that no window shows, of each place the page lists,
-        // once the window is connected to its daemon. Until it is, there
-        // are none of that place: the first page looks at every remote as
-        // it opens, and each one's are added when it answers.
+        // Each place the page lists: the sessions there that no window
+        // shows, once the window is connected to its daemon, and its row.
+        // Until it is connected there are none of that place: the first
+        // page looks at every remote as it opens, and each one's are
+        // added when it answers. The first page has a row for each remote,
+        // and for this machine while it is not connected; a remote's page
+        // has the remote's own while it is not: with no session to list
+        // and no daemon to find it folders, the page would say nothing of
+        // why.
         use crate::session::{Place, Status};
         let remotes = crate::session::remotes();
+        let mut starts = Vec::new();
         for place in session_places(page.as_ref(), remotes.iter().map(|remote| remote.name.as_str())) {
             let status = crate::session::status(&place);
             of.push_str(&format!("{place:?}{status:?}"));
@@ -506,34 +538,8 @@ impl TerminalView {
                 entries.extend(super::restore::session_rows(&listing));
                 of.push_str(&super::restore::session_rows_key(&listing));
             }
-        }
-        // The first page has a row for each remote, which goes to its page.
-        // And the page of a remote that is not connected has the remote's
-        // own row: it has no session to list and no daemon to find it
-        // folders, and with no row it would say nothing of why. Its row
-        // says how the remote is, and asks for it again.
-        let mut starts = Vec::new();
-        for remote in remotes {
-            let place = Place::Remote(remote.name.clone());
-            let status = crate::session::status(&place);
-            let listed = match &page {
-                None => true,
-                Some(page) => *page == place && status != Status::Connected,
-            };
-            if !listed {
-                continue;
-            }
-            of.push_str(&format!("{}{status:?}", remote.name));
-            let (state, why) = remote_state(&status);
-            starts.push(crate::actions::Entry {
-                id: format!("place.{}", remote.name),
-                label: String::new(),
-                shortcut: None,
-                // Why is in the last column, under what runs: however
-                // long, it makes no column before it wider.
-                cells: vec![remote.name, state, String::new(), String::new(), why],
-                action: AppAction::PlacePage(place),
-            });
+            let own = page.as_ref().map_or(place == Place::Here, |page| *page == place);
+            starts.extend(place_row(&place, &status, own));
         }
         // After them the picker lists the folders a new workspace can be
         // started in, which the daemon of the page's place finds: see
@@ -583,18 +589,12 @@ impl TerminalView {
         // the daemon of the page's place finds: see `show_window_picker`.
         let (place, roots, _) = self.page_folders();
         if let Some(folders) = self.window_picker.as_mut().and_then(|picker| picker.list_folders(place)) {
-            if roots.is_empty() {
-                // None are looked for, so it has all it will list.
-                folders.set(&[], true);
-            } else {
+            // It has none until a search of them answers: with no roots
+            // none are looked for, and with no connection none can be.
+            folders.set(&[], true);
+            if !roots.is_empty() {
                 self.window_folders = Some((folders, None));
             }
-        }
-        // One opened again as a window empties says what emptied it.
-        if let (Some(picker), Some((said, at))) = (self.window_picker.as_mut(), &self.picker_said)
-            && at.elapsed() < PICKER_NOTICE
-        {
-            picker.notify(ctx, said.clone());
         }
         ctx.request_repaint();
     }
@@ -651,9 +651,12 @@ impl TerminalView {
         picker.set_cursor_scroll_padding(padding);
         // The folders it lists are found by the daemon of the page's place,
         // for what is typed. Asked for once there is a connection, and again
-        // over a new one.
+        // over a new one. Those found over one that has gone go with it.
         if let Some((rows, search)) = &mut self.window_folders {
             if !search.as_ref().is_some_and(|search| search.live()) {
+                if search.take().is_some() {
+                    rows.set(&[], true);
+                }
                 let (place, roots, depth) = folders;
                 let to = rows.clone();
                 let found = move |found: Vec<String>, done| to.set(&found, done);
@@ -2327,14 +2330,43 @@ mod tests {
         }
     }
 
+    /// A place has a row unless the page is its own and it is connected:
+    /// this machine's is the first page, where it is called `local`.
     #[test]
-    fn a_remotes_row_says_its_state_shortly_and_why_apart() {
+    fn a_place_has_a_row_unless_the_page_is_its_own_and_it_is_connected() {
+        use crate::actions::AppAction;
+        use crate::session::{Place, Status};
+        let row = |place: &Place, status: Status, own| {
+            super::place_row(place, &status, own).map(|row| {
+                assert!(matches!(&row.action, AppAction::PlacePage(to) if to == place));
+                assert_eq!(row.cells.len(), 5);
+                (row.id, row.cells[0].clone(), row.cells[1].clone(), row.cells[4].clone())
+            })
+        };
+        let said = |id: &str, name: &str, state: &str, why: &str| Some((id.to_owned(), name.to_owned(), state.to_owned(), why.to_owned()));
+        let unreached = || Status::Unavailable("no daemon:\n it would not start \n".into());
+        // This machine, on the first page.
+        assert_eq!(row(&Place::Here, Status::Connected, true), None);
+        assert_eq!(row(&Place::Here, Status::Idle, true), said("place.local", "local", "not connected", ""));
+        assert_eq!(row(&Place::Here, Status::Connecting, true), said("place.local", "local", "connecting\u{2026}", ""));
+        assert_eq!(row(&Place::Here, Status::Lost, true), said("place.local", "local", "connection lost", ""));
+        assert_eq!(row(&Place::Here, unreached(), true), said("place.local", "local", "cannot be reached", "it would not start"));
+        // A remote, on the first page and on its own.
+        let vm = Place::Remote("vm".into());
+        assert_eq!(row(&vm, Status::Connected, false), said("place.vm", "vm", "connected", ""));
+        assert_eq!(row(&vm, unreached(), false), said("place.vm", "vm", "cannot be reached", "it would not start"));
+        assert_eq!(row(&vm, Status::Connected, true), None);
+        assert_eq!(row(&vm, Status::Lost, true), said("place.vm", "vm", "connection lost", ""));
+    }
+
+    #[test]
+    fn a_places_row_says_its_state_shortly_and_why_apart() {
         use crate::session::Status;
         let failed = Status::Unavailable("ssh said:\n  the nterm on linux is another build \n".into());
-        let said = super::remote_state(&failed);
+        let said = super::place_state(&failed);
         assert_eq!(said, ("cannot be reached".into(), "the nterm on linux is another build".into()));
-        assert_eq!(super::remote_state(&Status::Connected), ("connected".into(), String::new()));
-        assert_eq!(super::remote_state(&Status::Lost), ("connection lost".into(), String::new()));
+        assert_eq!(super::place_state(&Status::Connected), ("connected".into(), String::new()));
+        assert_eq!(super::place_state(&Status::Lost), ("connection lost".into(), String::new()));
     }
 
     #[test]

@@ -710,7 +710,7 @@ impl PickerSource {
             .expect("valid command palette schema");
         let mut structured = StructuredStreamingStore::new(schema);
         // What is typed finds a window's own workspaces before the sessions
-        // no window shows, and those before the remotes. The picker shows
+        // no window shows, and those before the machines. The picker shows
         // each group's title before its rows.
         if workspaces {
             structured.set_group_titles(WORKSPACE_GROUPS.map(String::from).to_vec());
@@ -1065,7 +1065,7 @@ macro_rules! delegate_snapshot {
 }
 /// The titles of the groups of the rows of a picker of workspaces, by the
 /// number of the group: see `PickerSource::rows`.
-const WORKSPACE_GROUPS: [&str; 3] = ["Attached", "Detached", "Remotes"];
+const WORKSPACE_GROUPS: [&str; 3] = ["Attached", "Detached", "Machines"];
 /// What a picker of workspaces calls the folders it lists after its rows.
 const FOLDERS_GROUP: &str = "Folders";
 /// The search of rows that were found and put in order by a search
@@ -1521,7 +1521,7 @@ mod grouped_rows_tests {
         let found: Vec<_> =
             output.results.iter().map(|result| (result.node_index, title(result.node_index))).collect();
         let titled = |row, title: &str| (row, Some(title.to_owned()));
-        assert_eq!(found, [titled(2, "Attached"), titled(1, "Detached"), titled(0, "Remotes")]);
+        assert_eq!(found, [titled(2, "Attached"), titled(1, "Detached"), titled(0, "Machines")]);
         // The titles say what the rows are: the columns have no names over them.
         assert_eq!(snapshot.header(""), None);
         // The rows of a command palette are in no groups, and keep their names.

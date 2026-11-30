@@ -466,6 +466,9 @@ impl RemoteConfig {
     /// The remote the configuration calls `name`. One it gives no address
     /// is reached by its name.
     fn named(self, name: &str) -> Result<crate::session::Remote, String> {
+        if name == crate::terminal::workspace_ui::LOCAL {
+            return Err(format!("remotes.{name}: the name {name} is this machine's"));
+        }
         let remote = crate::session::Remote {
             name: name.to_owned(),
             address: self.address.unwrap_or_else(|| name.to_owned()),
@@ -4137,7 +4140,7 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_is_a_name_from_the_configuration_or_an_address() {
+    fn a_remote_is_what_the_configuration_names() {
         let config = parse(
             r#"return { remotes = {
                 vm = { address = "me@10.0.0.5", command = "pwsh.exe -NoLogo",
@@ -4157,9 +4160,9 @@ mod tests {
         assert_eq!(bare.address, "bare");
         assert_eq!((bare.directory.as_deref(), bare.session.as_deref()), (Some(r"C:\src"), Some("work")));
         assert!(remotes.remove("unnamed").unwrap().named("unnamed").unwrap_err().contains("session"));
-        // A name the configuration does not have is an address too.
-        let unknown = RemoteConfig::default().named("me@host").unwrap();
-        assert_eq!((unknown.address.as_str(), unknown.command), ("me@host", None));
+        // None is called what this machine is.
+        let error = RemoteConfig::default().named("local").unwrap_err();
+        assert_eq!(error, "remotes.local: the name local is this machine's");
         let error = remotes.remove("bad").unwrap().named("bad").unwrap_err();
         assert!(error.starts_with("remotes.bad: address"), "{error}");
         assert!(parse("return { remotes = { vm = { adress = 'x' } } }").is_err());
@@ -4187,7 +4190,6 @@ mod tests {
         assert!(named("{ clipboard_read = 'allow' }").unwrap().clipboard_read);
         assert!(parse("return { remotes = { vm = { clipboard_read = true } } }").is_err());
         assert!(parse("return { remotes = { vm = { clipboard_read = 'ask' } } }").is_err());
-
     }
 
     #[test]

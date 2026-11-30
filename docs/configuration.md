@@ -88,7 +88,6 @@ daemon too old to say, the label starts with the remote's name. The picker's row
 say which machine of each workspace. When a connection is lost, that machine's workspaces close, the others
 stay, and its row offers to connect again: its shells are still there.
 
-
 - `address` is what `ssh` is given: `user@host`, or a `Host` of your ssh
   configuration. Without it, the remote's name is used.
 - `command` is what a new shell there is started with. Without it, that
@@ -101,7 +100,8 @@ stay, and its row offers to connect again: its shells are still there.
 - `directory` is where a new shell there starts, in which `~` is the home
   folder there. Without it, the home directory.
 - `session` is which daemon there, for a machine that runs several. Without
-  it, the one called `default`.
+  it, the one called `default`. `nterm --session NAME` picks this machine's
+  daemon; a remote's is its `session`.
 - `new_roots` are folders there: each folder inside one is listed on the
   remote's page, found by its daemon, and starts a workspace there in it.
   Without it, `{ "~" }`: the home folder there, which its daemon reads `~` as.
@@ -111,6 +111,8 @@ stay, and its row offers to connect again: its shells are still there.
   there may read this machine's clipboard, as an editor's paste does (see
   [Pasting the clipboard](#pasting-the-clipboard)). Without it, `"deny"`.
 
+A remote cannot be called `local`: that is this machine's name in the
+workspace picker.
 
 The window's `ssh` asks nothing, as there is nowhere to answer. So the machine
 must take a key or an agent, not a password, and its host key must already be
