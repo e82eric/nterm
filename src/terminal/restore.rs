@@ -35,21 +35,6 @@ fn waits(session: &SessionInfo) -> Option<&Saved> {
     if session.shown { None } else { Some(&session.layout) }
 }
 
-/// What the rows `session_rows` gives are of: which sessions there are to
-/// take, and which shells each has. Rows are given to an open picker again
-/// when this changes. It leaves out what a shell is called and where it
-/// is, which change on their own: those are shown as they were when the
-/// rows were last given, so that a picker's selection is not taken back to
-/// its first row for a new title.
-pub(super) fn session_rows_key(listing: &crate::session::Listing) -> String {
-    let key = |session: &SessionInfo| {
-        waits(session)?;
-        let panes: Vec<u32> = session.panes.iter().map(|pane| pane.pane).collect();
-        Some(format!("{:?}{panes:?}", session.id))
-    };
-    listing.sessions.iter().filter_map(key).collect()
-}
-
 /// How many panes a row says there are: the tiled ones, then those in each
 /// float, as `3 + 1 + 2`.
 pub(super) fn counted(tiled: usize, floats: impl IntoIterator<Item = usize>) -> String {
@@ -771,24 +756,18 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_of_the_sessions_and_their_shells_not_of_what_the_shells_say() {
-        let key = |sessions| session_rows_key(&crate::session::Listing::of(sessions));
-        let named = |name: &str| Saved { name: Some(name.into()), ..layout(&[1], &[]) };
-        let was = key(vec![session("a", named("build"), &[pane(1, Some("idle"))])]);
-        // A shell's new title, or directory, is not a reason for new rows.
+    fn a_sessions_row_says_what_its_shells_say_now() {
+        let rows = |sessions| session_rows(&crate::session::Listing::of(sessions));
+        let was = rows(vec![session("a", layout(&[1], &[]), &[pane(1, Some("idle"))])]);
+        // A shell's new title is in the row, which is the same row.
+        let titled = rows(vec![session("a", layout(&[1], &[]), &[pane(1, Some("compiling"))])]);
+        assert_eq!((titled.len(), &titled[0].id), (1, &was[0].id));
+        assert_ne!(titled[0].cells, was[0].cells);
+        assert!(titled[0].cells.iter().any(|cell| cell.contains("compiling")));
+        // And so is the directory it has gone to.
         let mut moved = pane(1, Some("compiling"));
         moved.pwd = Some("file://host/C:/src".into());
-        assert_eq!(key(vec![session("a", named("build"), &[moved])]), was);
-        // Neither is another name, which no row says.
-        assert_eq!(key(vec![session("a", named("test"), &[pane(1, None)])]), was);
-        // Another shell, or another session, is.
-        let two = [pane(1, None), pane(2, None)];
-        assert_ne!(key(vec![session("a", named("build"), &two)]), was);
-        let other = session("b", layout(&[3], &[]), &[pane(3, None)]);
-        let both = vec![session("a", named("build"), &[pane(1, None)]), other];
-        assert_ne!(key(both), was);
-        // One that is shown is no row, and neither is its key.
-        let taken = SessionInfo { shown: true, ..session("a", named("build"), &[pane(1, None)]) };
-        assert_eq!(key(vec![taken]), "");
+        let moved = rows(vec![session("a", layout(&[1], &[]), &[moved])]);
+        assert_ne!(moved[0].cells, titled[0].cells);
     }
 }

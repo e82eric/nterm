@@ -89,9 +89,6 @@ enum WindowPicker {
         /// Its page: a remote's, or none for the first, with the window's
         /// workspaces and this machine's sessions and folders.
         page: Option<crate::session::Place>,
-        /// What the rows it was last given are of; see
-        /// `workspace_picker_rows`.
-        rows_of: String,
         /// The folders it lists after its rows, and the search for them
         /// that a daemon does, once one has been asked.
         folders: Option<(std::sync::Arc<crate::picker::FolderRows>, Option<std::sync::Arc<crate::session::Folders>>)>,

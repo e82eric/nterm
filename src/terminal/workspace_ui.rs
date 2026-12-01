@@ -475,12 +475,12 @@ fn place_row(
 impl TerminalView {
     /// The rows of the picker of workspaces and sessions: this window's
     /// workspaces, the sessions the daemon holds that no window shows, and
-    /// a new one. With them, what they are rows of: an open picker is given
-    /// its rows again when that changes, and not for a waiting shell's new
-    /// title or directory, which its row shows as they were. Rows given
-    /// again leave the selection where it is in the list, whatever row
-    /// comes to be there.
-    pub(super) fn workspace_picker_rows(&self, page: Option<&crate::session::Place>) -> (Vec<crate::actions::Entry>, String) {
+    /// a new one. An open picker is given them each time it is shown, and
+    /// takes them when they are not the rows it has: a shell's new title
+    /// or directory is in its row as soon as the window knows it. Rows it
+    /// takes leave what is typed, and the selection where it is in the
+    /// list, whatever row comes to be there.
+    pub(super) fn workspace_picker_rows(&self, page: Option<&crate::session::Place>) -> Vec<crate::actions::Entry> {
         let options = workspace_picker_options(&self.workspaces, self.workspaces.current_id());
         let mut entries = match options.source {
             crate::picker::config::Source::Workspaces(entries) => entries,
@@ -492,12 +492,6 @@ impl TerminalView {
             let floats = floats.map(|float| float.panes.len());
             entry.cells[3] = super::restore::counted(workspace.panes.len(), floats);
         }
-        // So far all a workspace's row says is the user's doing, with which
-        // is current and which machine its shells are on. What they call
-        // themselves and the folders they are in is left out of what the
-        // rows are of, as for a session: see `session_rows_key`.
-        let mut of: String =
-            entries.iter().map(|row| format!("{:?}{:?}", row.label, row.cells)).collect();
         for (entry, workspace) in entries.iter_mut().zip(&self.workspaces) {
             let panes = workspace.panes.iter().filter_map(|id| self.tiled_ref(*id));
             let titles: Vec<String> = panes.clone().map(|pane| pane.title()).collect();
@@ -510,7 +504,6 @@ impl TerminalView {
         if let Some(page) = page {
             let mut on_page = self.workspaces.iter().map(|workspace| workspace.place == *page);
             entries.retain(|_| on_page.next().unwrap_or(false));
-            of.push_str(&format!("{page:?}"));
         }
         // Each place the page lists: the sessions there that no window
         // shows, once the window is connected to its daemon, and its row.
@@ -526,12 +519,10 @@ impl TerminalView {
         let mut starts = Vec::new();
         for place in session_places(page, remotes.iter().map(|remote| remote.name.as_str())) {
             let status = crate::session::status(&place);
-            of.push_str(&format!("{place:?}{status:?}"));
             if status == Status::Connected
                 && let Some(listing) = crate::session::sessions(&place)
             {
                 entries.extend(super::restore::session_rows(&listing));
-                of.push_str(&super::restore::session_rows_key(&listing));
             }
             starts.extend(place_row(&place, &status, page));
         }
@@ -539,7 +530,7 @@ impl TerminalView {
         // started in, which the daemon of the page's place finds: see
         // `open_workspace_picker`.
         entries.extend(starts);
-        (entries, of)
+        entries
     }
 
     /// Open the picker of workspaces and sessions on `page`: a remote's,
@@ -559,7 +550,7 @@ impl TerminalView {
                 }
             }
         }
-        let (rows, of) = self.workspace_picker_rows(page.as_ref());
+        let rows = self.workspace_picker_rows(page.as_ref());
         let mut picker = Box::new(crate::picker::Picker::start_replacing(
             std::ptr::null_mut(),
             None,
@@ -582,7 +573,7 @@ impl TerminalView {
             folders.set(&[], true);
             (!roots.is_empty()).then_some((folders, None))
         });
-        self.window_picker = Some(WindowPicker::Workspaces { picker, page, rows_of: of, folders });
+        self.window_picker = Some(WindowPicker::Workspaces { picker, page, folders });
         ctx.request_repaint();
     }
 
@@ -650,9 +641,9 @@ impl TerminalView {
             return None;
         };
         let page = page.clone();
-        let (rows, of) = self.workspace_picker_rows(page.as_ref());
+        let rows = self.workspace_picker_rows(page.as_ref());
         let listed = self.page_folders(page.as_ref());
-        let Some(WindowPicker::Workspaces { picker, rows_of, folders, .. }) = self.window_picker.as_mut() else {
+        let Some(WindowPicker::Workspaces { picker, folders, .. }) = self.window_picker.as_mut() else {
             return None;
         };
         // The folders it lists are found by the daemon of the page's place,
@@ -672,12 +663,9 @@ impl TerminalView {
                 search.typed(picker.typed());
             }
         }
-        // The daemon says when the sessions change. Rows of what the picker
-        // already has rows of are left alone.
-        if of != *rows_of {
-            *rows_of = of;
-            picker.set_entries(ctx, rows);
-        }
+        // The daemon says when the sessions change, and a shell when its
+        // title does. Rows that are what the picker has are left alone.
+        picker.set_entries(ctx, rows);
         let action = picker.show_scoped(ctx, content, None, true)?;
         // Its rows run no Lua.
         if matches!(action, crate::picker::Action::Custom(_)) {
