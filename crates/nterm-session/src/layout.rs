@@ -282,6 +282,13 @@ impl Workspace {
         made
     }
 
+    /// The float that shows, or with none showing the one that did last:
+    /// the one a toggle shows, and what is done to no float in particular
+    /// is done to.
+    pub fn shown_last(&self) -> Option<GroupId> {
+        self.floats.last().map(|float| float.id)
+    }
+
     /// Every pane the workspace holds, tiled and floating.
     pub fn members(&self) -> Vec<PaneId> {
         self.groups().flat_map(|group| group.arranged.panes.iter().copied()).collect()
@@ -384,7 +391,7 @@ impl Workspace {
         if self.floats[index].arranged.panes.is_empty() {
             let gone = self.floats.remove(index);
             if self.visible == Some(gone.id) {
-                self.visible = self.floats.last().map(|float| float.id);
+                self.visible = self.shown_last();
             }
         }
         true

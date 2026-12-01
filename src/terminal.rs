@@ -111,20 +111,11 @@ impl TerminalView {
         Ok(())
     }
 
-    /// The visible float, else the focused tiled pane, if the window has
-    /// a terminal at all.
-    fn active_pane_opt(&self) -> Option<&TerminalPane> {
-        if let Some(pane) = self.visible_float_pane() {
-            Some(pane)
-        } else {
-            self.focused_id().and_then(|id| self.here(id))
-        }
-    }
     /// What the keys are read against: the active pane's state, if there
     /// is one, and the window's picker, which takes the keys a pane's
     /// would.
     pub(super) fn action_context(&self) -> crate::actions::ActionContext {
-        let mut context = self.active_pane_opt().map_or_else(Default::default, |pane| pane.action_context());
+        let mut context = self.active_pane().and_then(|at| self.terminal(at)).map_or_else(Default::default, |pane| pane.action_context());
         context.picker |= self.window_picker.is_some();
         // Its rows are every action: none is run by a key over it.
         context.palette |= matches!(&self.window_picker, Some(WindowPicker::Over(picker)) if picker.is_command_palette());
@@ -257,7 +248,7 @@ impl TerminalView {
     /// is unless it names a directory: see `pane::beside`.
     fn beside_active(&self, spawn: pane::SpawnOptions) -> pane::SpawnOptions {
         let place = spawn.place.clone().unwrap_or_else(|| self.current_place());
-        pane::beside(self.active_pane_opt(), spawn, &place)
+        pane::beside(self.active_pane().and_then(|at| self.terminal(at)), spawn, &place)
     }
 
     /// How many windows were asked for since the last call, for the app to
@@ -306,17 +297,11 @@ impl TerminalView {
         acquired
     }
 
-    /// The pane that gets input: the one the float that shows has focus
-    /// on, else the tiled pane with focus.
+    /// The pane that gets input: the one with focus in the group the
+    /// keys act in.
     fn active_pane(&self) -> Option<workspace::PaneAt> {
-        let shown = self.current()?;
-        let group = shown.visible_float().map_or(shown.tiled(), |float| &float.arranged);
-        Some(workspace::PaneAt { workspace: shown.id, pane: group.focused? })
-    }
-    /// The tiled pane with focus in the workspace the window shows.
-    fn focused_tiled(&self) -> Option<workspace::PaneAt> {
-        let shown = self.current()?;
-        Some(workspace::PaneAt { workspace: shown.id, pane: shown.tiled().focused? })
+        let (workspace, pane) = (self.workspaces.current_id()?, self.active_group()?.focused?);
+        Some(workspace::PaneAt { workspace, pane })
     }
     fn run_picker_callback(&mut self, origin: workspace::PaneAt, gl: &glow::Context, ctx: &egui::Context) {
         let Some(pane) = self.terminal_mut(origin) else {
@@ -370,8 +355,8 @@ impl TerminalView {
         // showed last.
         let meant = |view: &Self, target: Option<u64>| -> Result<Option<FloatAt>, String> {
             match target {
-                Some(target) => view.whose_float(target).map(Some).ok_or_else(|| NO_FLOAT.into()),
-                None => Ok(view.current().and_then(|w| Some(FloatAt { workspace: w.id, float: w.layout.floats.last()?.id }))),
+                Some(target) => view.workspaces.whose_float(target).map(Some).ok_or_else(|| NO_FLOAT.into()),
+                None => Ok(view.current().and_then(|w| Some(FloatAt { workspace: w.id, float: w.layout.shown_last()? }))),
             }
         };
         // `focused` when it shows in the workspace the window shows, so
@@ -401,7 +386,7 @@ impl TerminalView {
                 let Some(shown) = self.workspaces.current() else {
                     return Err(workspace_ui::NO_WORKSPACE.into());
                 };
-                let (id, last) = (shown.id, shown.layout.floats.last().map(|float| float.id));
+                let (id, last) = (shown.id, shown.layout.shown_last());
                 match (shown.layout.visible, last) {
                     (Some(_), _) => self.show_float(id, None),
                     (None, Some(last)) => self.show_float(id, Some(last)),
@@ -420,8 +405,11 @@ impl TerminalView {
                     Some(workspace) => {
                         let owner = self.workspaces.iter().find(|w| w.id == workspace).ok_or("workspace does not exist")?;
                         let float = match target {
-                            Some(target) => self.whose_float(target).map(|at| at.float).filter(|float| owner.float(*float).is_some()),
-                            None => owner.layout.floats.last().map(|float| float.id),
+                            Some(target) => {
+                                let float = u32::try_from(target).ok().map(nterm_session::layout::GroupId);
+                                float.filter(|float| owner.float(*float).is_some())
+                            }
+                            None => owner.layout.shown_last(),
                         };
                         float.map(|float| FloatAt { workspace, float })
                     }
@@ -442,7 +430,7 @@ impl TerminalView {
             }
             Request::Close(target) => {
                 if let Some(at) = meant(self, target)? {
-                    if !self.close_floats([at]) {
+                    if !self.close_float(at) {
                         return Err(workspace_ui::NOT_ASKED.into());
                     }
                 }
@@ -452,7 +440,7 @@ impl TerminalView {
                 // The pane a script means by its number: see `whose`. The
                 // float is not here to describe until its daemon says it
                 // is.
-                let at = u32::try_from(pane).ok().and_then(|pane| self.whose(pane)).ok_or("pane does not exist")?;
+                let at = u32::try_from(pane).ok().and_then(|pane| self.workspaces.whose(pane)).ok_or("pane does not exist")?;
                 self.float_tiled(at)?;
                 serde_json::Value::Null
             }
@@ -499,7 +487,11 @@ impl TerminalView {
                     self.show_error("Workspace action failed", error);
                 }
             }
-            AppAction::EndWorkspaceId(id) => self.end_workspace(id),
+            AppAction::EndWorkspaceId(id) => {
+                if let Err(error) = self.end_workspace(id) {
+                    self.show_error("Workspace action failed", error);
+                }
+            }
             AppAction::EndSession(held) => self.end_session(&held),
             AppAction::AttachSession(held) => {
                 if let Err(error) = self.attach_session(&held) {
@@ -556,17 +548,13 @@ impl TerminalView {
             AppAction::NewWindow => {
                 self.new_windows += 1;
             }
-            AppAction::RestoreFloatingPane(id) => {
-                // A row of the palette: one of the floats of the workspace
-                // the window shows.
-                let float = u32::try_from(id).ok().map(nterm_session::layout::GroupId);
-                let shown = self.current().filter(|w| float.is_some_and(|float| w.float(float).is_some()));
-                if let Some(shown) = shown.map(|w| w.id) {
-                    self.show_float(shown, float);
+            AppAction::RestoreFloatingPane(at) => {
+                if self.float(at).is_some() {
+                    self.show_float(at.workspace, Some(at.float));
                 } else {
                     self.show_notice(
                         "Floating pane closed",
-                        format!("Pane {id} is no longer available"),
+                        format!("Pane {} is no longer available", at.float),
                     );
                 }
             }
@@ -599,7 +587,9 @@ impl TerminalView {
                 let origin = if floating_target {
                     self.active_pane()
                 } else {
-                    self.focused_tiled()
+                    // The tiled pane with focus, also behind a float.
+                    let tiled = self.workspaces.current_id().zip(self.focused_id());
+                    tiled.map(|(workspace, pane)| workspace::PaneAt { workspace, pane })
                 };
                 if let Some(lua_action) = lua_action {
                     let selection = origin
@@ -727,6 +717,7 @@ impl TerminalView {
         };
         // Also when its layout shows one of them at a time.
         let (shown, floating) = (floating.id, &floating.arranged);
+        let Some(workspace) = self.workspaces.current_id() else { return };
         let several = floating.panes.len() > 1;
         let hides_panes = match floating.layout {
             workspace::Layout::Monocle => floating.panes.len() > 1,
@@ -763,7 +754,7 @@ impl TerminalView {
                         let highlight = focus == Some(*id) && overlay.is_none();
                         inside.paint_frame(painter, *pane_rect, highlight);
                     }
-                    if let Some(terminal) = self.here(*id) {
+                    if let Some(terminal) = self.terminal(workspace::PaneAt { workspace, pane: *id }) {
                         painter.add(egui::PaintCallback {
                             rect: style.content_rect(*pane_rect),
                             callback: terminal.paint_callback(),
@@ -853,7 +844,7 @@ impl TerminalView {
     /// is at the bottom.
     fn open_over(&mut self, ctx: &egui::Context, options: crate::picker::config::Options) {
         let cursor_row = match options.position {
-            crate::picker::config::Position::Cursor => self.active_pane_opt().and_then(|pane| pane.picker_cursor_row()),
+            crate::picker::config::Position::Cursor => self.active_pane().and_then(|at| self.terminal(at)).and_then(|pane| pane.picker_cursor_row()),
             _ => None,
         };
         self.close_window_picker();
@@ -913,7 +904,7 @@ impl TerminalView {
         let elsewhere = place
             .name()
             .map(|name| crate::session::who_at(&place).unwrap_or_else(|| name.to_owned()));
-        let mut status = match self.active_pane_opt() {
+        let mut status = match self.active_pane().and_then(|at| self.terminal(at)) {
             Some(pane) => pane.status(&self.command_label),
             None => self.empty_status(),
         };
@@ -1111,9 +1102,9 @@ impl TerminalView {
         // A key table shows the focused terminal's size instead, and its
         // hints fill the space up to it.
         let searching =
-            self.active_pane_opt().is_some_and(|pane| pane.search_active()) && table.is_none();
+            self.active_pane().and_then(|at| self.terminal(at)).is_some_and(|pane| pane.search_active()) && table.is_none();
         let detail = if table.is_some() {
-            let (columns, rows) = self.active_pane_opt().map_or((0, 0), |pane| pane.grid_size());
+            let (columns, rows) = self.active_pane().and_then(|at| self.terminal(at)).map_or((0, 0), |pane| pane.grid_size());
             Some(format!("{columns}×{rows}"))
         } else {
             status.detail.filter(|_| !searching)

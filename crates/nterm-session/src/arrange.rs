@@ -690,5 +690,4 @@ mod tests {
             assert_eq!(&serde_json::from_str::<Act>(&text).unwrap(), act, "{text}");
         }
     }
-
 }

@@ -32,7 +32,9 @@ pub(crate) enum AppAction {
     OpenErrorLog,
     OpenThemePicker,
     ApplyTheme(String),
-    RestoreFloatingPane(u64),
+    /// A row of the palette: that float, of the workspace the palette
+    /// was opened in.
+    RestoreFloatingPane(crate::terminal::workspace::FloatAt),
     CreateFloatingPane,
     ToggleFloatingPane,
     OpenPicker(String),
@@ -336,7 +338,8 @@ pub(crate) struct Entry {
     pub(crate) action: AppAction,
 }
 
-pub(crate) fn floating_pane_entry(id: u64, title: &str, active: bool) -> Entry {
+pub(crate) fn floating_pane_entry(at: crate::terminal::workspace::FloatAt, title: &str, active: bool) -> Entry {
+    let id = at.float;
     let label = title;
     // Titles may contain controls; keep each palette item on one display line.
     let label: String = label
@@ -357,7 +360,7 @@ pub(crate) fn floating_pane_entry(id: u64, title: &str, active: bool) -> Entry {
         ),
         shortcut: None,
         cells: Vec::new(),
-        action: AppAction::RestoreFloatingPane(id),
+        action: AppAction::RestoreFloatingPane(at),
     }
 }
 
@@ -592,10 +595,16 @@ mod tests {
     }
     #[test]
     fn floating_entries_use_stable_ids_and_titles_and_mark_active() {
+        use crate::terminal::workspace::FloatAt;
+        let floating_pane_entry = |float, title, active| {
+            let at = FloatAt { workspace: 3, float: nterm_session::layout::GroupId(float) };
+            floating_pane_entry(at, title, active)
+        };
         let named = floating_pane_entry(7, "tools", true);
         assert_eq!(named.id, "floating.restore.7");
         assert_eq!(named.label, "Restore floating pane 7 — tools (active)");
-        assert_eq!(named.action, AppAction::RestoreFloatingPane(7));
+        let seven = FloatAt { workspace: 3, float: nterm_session::layout::GroupId(7) };
+        assert_eq!(named.action, AppAction::RestoreFloatingPane(seven));
         assert_eq!(
             floating_pane_entry(8, "nvim README.md", false).label,
             "Restore floating pane 8 — nvim README.md"

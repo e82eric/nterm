@@ -1,13 +1,14 @@
 # Workspaces and layouts
 
-Each native window owns independent indexed workspaces. A workspace remembers its
-ordered terminal panes, focused pane, and layout. Switching
-workspaces or layouts preserves the running terminals and scrollback. Each
-workspace also owns its floating panes: floating shortcuts, cycling, and the
-palette's restore entries only see the current workspace's floats, and each
-workspace remembers which of its floats was visible. Switching away hides the
-overlay; returning shows that workspace's float again without restarting the
-terminal.
+Each native window owns independent indexed workspaces. A workspace has its
+ordered terminal panes, focused pane, and layout, which the session daemon
+that runs its shells keeps: the window shows them as that daemon says they
+are. Switching workspaces or layouts preserves the running terminals and
+scrollback. Each workspace also has its floating panes: floating shortcuts,
+cycling, and the palette's restore entries only see the current workspace's
+floats, and its daemon keeps which of its floats is visible. Switching away
+hides the overlay; returning shows that workspace's float again without
+restarting the terminal.
 
 Indexes are positions: workspaces are always numbered 1…n, and removing one
 renumbers the workspaces after it, like tmux's `renumber-windows`. New
@@ -120,7 +121,7 @@ floating panes, copy mode, and pickers remain available.
 | Ctrl+Alt+1…9,0 | Select workspace index 1…10 |
 | Ctrl+Alt+W | Workspace picker; type an index, arrows and Enter to select |
 | Ctrl+Alt+C | Create terminal pane (in the visible float while one is visible) |
-| Ctrl+Shift+W | Close the visible float, or else the focused terminal pane (`ClosePane`) |
+| Ctrl+Shift+W | Close the focused pane: of the visible float, which goes with its last pane, or else of the tiled panes (`ClosePane`) |
 | Ctrl+Alt+H/J/K/L | Focus left/down/up/right |
 | Ctrl+Alt+Shift+H/J/K/L | Move pane left/down/up/right |
 | Ctrl+Alt+Enter | Promote focused pane to main |
@@ -400,15 +401,16 @@ Floating panes open above a workspace's tiled panes. Press
 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> to show or hide one; the first press
 creates it, and hiding it keeps its shell running. While visible, it receives
 keyboard, paste, and mouse input. Exiting its shell, or pressing
-<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd>, closes only that floating pane.
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd>, closes the pane of it that has
+focus, and nothing else; the float goes with its last pane.
 
 The command palette includes a restore entry for each of the current workspace's
-floating panes, including hidden ones. Entries always show its stable ID,
-followed by its explicit name
-or current terminal title, and mark the visible pane as active. Labels are
-captured when the palette opens; selecting an entry restores that pane by ID.
-If its shell exits while the palette is open, selection reports that the pane
-has closed.
+floating panes, including hidden ones. Entries always show its ID,
+followed by its current terminal title, and mark the visible pane as active.
+Labels are captured when the palette opens; selecting an entry restores that
+float of the workspace the palette was opened in. If it has gone while the
+palette was open, selection reports that the pane has closed, by the float's
+ID.
 
 Each workspace owns its floating panes, with one visible at a time. The actions below act on the current
 workspace's floats. Hidden panes, and floats of other workspaces, keep their
@@ -419,7 +421,7 @@ float's panes become the tiled ones, as said above. The default shortcuts are:
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+Shift+E | `ToggleFloatingPane` |
-| Ctrl+Shift+W | `ClosePane` (closes the visible float) |
+| Ctrl+Shift+W | `ClosePane` (closes the visible float's focused pane) |
 
 These action names can also be assigned in Lua `keys`. Toggle hides the visible
 float or shows the one that was shown last, creating one if none exist. `CreatePane`

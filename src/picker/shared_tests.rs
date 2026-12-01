@@ -1346,6 +1346,7 @@ fn dynamic_preview_switches_between_native_file_image_and_text_and_caches_comman
 
 #[test]
 fn floating_palette_selection_returns_id_instead_of_display_label() {
+    let float = |id| crate::terminal::workspace::FloatAt { workspace: 4, float: nterm_session::layout::GroupId(id) };
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
         std::ptr::null_mut(),
@@ -1355,8 +1356,8 @@ fn floating_palette_selection_returns_id_instead_of_display_label() {
         ctx.clone(),
         config::Options {
             source: config::Source::CommandPalette(vec![
-                crate::actions::floating_pane_entry(7, "tools", false),
-                crate::actions::floating_pane_entry(12, "nvim", true),
+                crate::actions::floating_pane_entry(float(7), "tools", false),
+                crate::actions::floating_pane_entry(float(12), "nvim", true),
             ]),
             params: [("query".into(), "tools".into())].into(),
             ..Default::default()
@@ -1372,8 +1373,8 @@ fn floating_palette_selection_returns_id_instead_of_display_label() {
     assert!(matches!(
         action,
         Some(Action::Execute(
-            crate::actions::AppAction::RestoreFloatingPane(7)
-        ))
+            crate::actions::AppAction::RestoreFloatingPane(at)
+        )) if at == float(7)
     ));
 }
 

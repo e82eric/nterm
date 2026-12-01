@@ -339,7 +339,7 @@ impl TerminalView {
             }
         }
         let shown: Vec<PaneId> = self.workspaces[at].terminals.keys().copied().collect();
-        if let Some(pane) = members.iter().find(|pane| taken && !shown.contains(pane)) {
+        if taken && let Some(pane) = members.iter().find(|pane| !shown.contains(pane)) {
             return Err(format!("its daemon told nothing of pane {pane}"));
         }
         // Its tiled panes and its floats, which of them shows, what it is
@@ -370,16 +370,17 @@ impl TerminalView {
         Ok(())
     }
 
-    /// End every shell in a workspace, and its session with them. A window
-    /// this leaves without a terminal asks what to show next.
-    pub(super) fn end_workspace(&mut self, id: u64) {
-        let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
-        let floats: Vec<_> = workspace.layout.floats.iter().map(|float| workspace::FloatAt { workspace: id, float: float.id }).collect();
-        let panes = workspace.tiled().panes.clone();
-        let _ = self.close_floats(floats);
-        for pane in panes {
-            let _ = self.close_tiled(workspace::PaneAt { workspace: id, pane });
+    /// End every shell in a workspace, and its session with them: its
+    /// daemon is asked to close each of its panes, tiled or a float's. A
+    /// window this leaves without a terminal asks what to show next. Says
+    /// so when its daemon could not be asked.
+    pub(super) fn end_workspace(&mut self, id: u64) -> Result<(), String> {
+        let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return Ok(()) };
+        let mut asked = true;
+        for pane in workspace.layout.members() {
+            asked &= self.ask_to_close(workspace::PaneAt { workspace: id, pane });
         }
+        if asked { Ok(()) } else { Err(super::workspace_ui::NOT_ASKED.into()) }
     }
 
     /// End every shell of a session nothing shows. Whether anything does

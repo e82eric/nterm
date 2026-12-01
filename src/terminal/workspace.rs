@@ -337,7 +337,7 @@ impl Workspace {
     /// round and round. None with no float.
     pub fn float_beside(&self, next: bool) -> Option<GroupId> {
         let made = self.layout.made_first();
-        let from = self.layout.visible.or(self.layout.floats.last().map(|float| float.id));
+        let from = self.layout.shown_last();
         let at = made.iter().position(|float| Some(float.id) == from)?;
         let step = if next { 1 } else { made.len() - 1 };
         Some(made[(at + step) % made.len()].id)
@@ -514,6 +514,24 @@ impl Workspaces {
         self.check();
         self.list.last_mut().unwrap()
     }
+    /// The tiled pane that is meant by its number alone, which is how a
+    /// script says it: that of the current workspace if it has one so
+    /// numbered, or else of the first workspace in the list that has.
+    /// Only for what a script asks: the window itself knows which
+    /// workspace a pane it means is in, and says so.
+    pub(super) fn whose(&self, pane: PaneId) -> Option<PaneAt> {
+        let has = |w: &&Workspace| w.tiled().panes.contains(&pane);
+        let found = self.current().filter(has).or_else(|| self.list.iter().find(has))?;
+        Some(PaneAt { workspace: found.id, pane })
+    }
+    /// The float that is meant by its number alone, as `whose` is for a
+    /// pane, and only for what a script asks too.
+    pub(super) fn whose_float(&self, id: u64) -> Option<FloatAt> {
+        let float = GroupId(u32::try_from(id).ok()?);
+        let has = |w: &&Workspace| w.float(float).is_some();
+        let found = self.current().filter(has).or_else(|| self.list.iter().find(has))?;
+        Some(FloatAt { workspace: found.id, float })
+    }
     /// Take workspace `id` out, and number the rest again. If it was the
     /// current one, the one before it in the list is, or else the one
     /// that is first then.
@@ -636,14 +654,37 @@ mod tests {
         assert_eq!(named_after(r"C:\", &others).as_deref(), Some("C:"));
         assert_eq!(named_after("/", &others), None);
     }
-    /// What a script is told of a workspace: these keys, the tiled panes
-    /// and the name being what its daemon said.
+    /// Two daemons number their own panes and floats: a number alone is
+    /// the current workspace's if it has one, else the first's that has.
+    #[test]
+    fn a_number_alone_means_the_current_workspaces_or_else_the_first_that_has_one() {
+        let float = |id, pane| nterm_session::layout::Group { id: GroupId(id), arranged: Group { panes: vec![pane], focused: Some(pane), layout: Layout::Tile } };
+        let with = |id, panes: &[PaneId], floats: Vec<nterm_session::layout::Group>| {
+            let mut w = Workspace::of(id, id as usize, panes);
+            w.layout.floats = floats;
+            w
+        };
+        // Both have pane 1 and float 2; only the second has pane 5 and
+        // float 9, and pane 6 is a float's, which is not a tiled pane.
+        let list = || vec![with(1, &[1, 3], vec![float(2, 4)]), with(2, &[1, 5], vec![float(2, 6), float(9, 7)])];
+        let pane = |workspace, pane| Some(PaneAt { workspace, pane });
+        let floats = |workspace, id| Some(FloatAt { workspace, float: GroupId(id) });
+        for current in [1, 2] {
+            let workspaces = Workspaces::of(list(), current, None);
+            assert_eq!((workspaces.whose(1), workspaces.whose_float(2)), (pane(current, 1), floats(current, 2)));
+            assert_eq!((workspaces.whose(3), workspaces.whose(5)), (pane(1, 3), pane(2, 5)));
+            assert_eq!(workspaces.whose_float(9), floats(2, 9));
+            assert_eq!((workspaces.whose(6), workspaces.whose(8), workspaces.whose_float(1)), (None, None, None));
+            assert_eq!(workspaces.whose_float(u64::from(u32::MAX) + 3), None);
+        }
+        assert_eq!((Workspaces::default().whose(1), Workspaces::default().whose_float(2)), (None, None));
+    }
     #[test]
     fn the_float_beside_one_is_the_next_made_round_and_round() {
         let mut w = Workspace::of(1, 1, &[1]);
         assert_eq!((w.float_beside(true), w.float_beside(false)), (None, None));
         let float = |id, pane| nterm_session::layout::Group { id: GroupId(id), arranged: Group { panes: vec![pane], focused: Some(pane), layout: Layout::Tile } };
-        // Made 3, 5, 8; 5 showed last and none shows now.
+        // Made 3, 5, 8; 5 showed last, and none shows now.
         w.layout.floats = vec![float(8, 4), float(3, 2), float(5, 3)];
         assert_eq!((w.float_beside(true), w.float_beside(false)), (Some(GroupId(8)), Some(GroupId(3))));
         // From the one that shows, and round from the last to the first.
