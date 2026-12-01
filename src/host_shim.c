@@ -340,6 +340,9 @@ NtermHost *nterm_host_create(
         free(host);
         return NULL;
     }
+    // A surface is made thinking it has focus, and a pane has none until
+    // its window says so: as `host->focused` and the pane itself start.
+    ghostty_surface_set_focus(host->surface, false);
     host->next = app->hosts;
     app->hosts = host;
     return host;
