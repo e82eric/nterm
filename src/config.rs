@@ -2327,6 +2327,10 @@ mod tests {
                 "unknown action \"ResizeLeft\"",
             ),
             (
+                "return {keys={{key='x',mods='CTRL|SHIFT',action='RemoveWorkspace'}}}",
+                "unknown action \"RemoveWorkspace\"",
+            ),
+            (
                 "return {key_tables={move={far='ALT'}}}",
                 "\"move\": H with ALT is bound, so far = \"ALT\" never applies",
             ),

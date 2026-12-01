@@ -349,7 +349,7 @@ the same names as `app:set_workspace_layout`.
 | `app:focus_pane(id)` | Switch workspace and focus pane |
 | `app:focus_direction(dir)` | Same as `FocusLeft`/`Right`/`Up`/`Down`; `dir` is `"left"`, `"right"`, `"up"`, or `"down"` |
 | `app:move_pane_direction(dir)` | Same as `MoveLeft`/`Right`/`Up`/`Down` |
-| `app:close_pane(id)` | Close terminal; remove empty workspace. The window stays open after its final pane. An error when the workspace's session daemon cannot be asked: the connection to it is lost, and the workspace goes from the window with it |
+| `app:close_pane(id)` | Ask the pane's session daemon to close it and end its shell; a workspace left with no pane goes with it. The window stays open after its final pane. An error when the workspace's session daemon cannot be asked: the connection to it is lost, and the workspace goes from the window with it |
 | `app:float_pane(id)` | Turn a tiled pane into a floating pane in its workspace. Nothing; the float appears when its daemon answers |
 | `app:tile_floating_pane(id?)` | Turn the current workspace's float (default: last focused) into a tiled pane after the focused pane; returns `{id,workspace}` |
 

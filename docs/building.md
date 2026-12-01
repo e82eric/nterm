@@ -94,7 +94,8 @@ format is reported as another build of nterm on that machine, with shells or
 without, and one of another protocol refuses the window as above; that
 machine needs this build's `nterm-daemon`.
 
-Nothing in nterm ends a daemon. End that `nterm-daemon` process, which ends
+A window ends no daemon that has shells, and there is no command to end
+one. End that `nterm-daemon` process, which ends
 its shells, or end its shells from a window of its own build: a daemon with
 no shells and no window exits by itself. A window opened after that starts
 its own. `nterm --session NAME` uses a daemon of that name meanwhile.

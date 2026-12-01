@@ -1172,8 +1172,7 @@ impl TerminalView {
     /// Ask the daemon that keeps the workspace of pane `id` to close that
     /// pane: it goes from the workspace there and its shell is ended, and
     /// it goes from here when the daemon says. False when it is not
-    /// asked: the pane is no pane of a daemon's, or the connection to its
-    /// daemon is lost.
+    /// asked: the connection to its daemon is lost.
     fn ask_to_close(&mut self, id: u64) -> bool {
         match self.ask_about(id, |pane| nterm_session::layout::Change::Close { pane }) {
             Some((request, _)) => {
@@ -1261,8 +1260,9 @@ impl TerminalView {
             self.change_group(Act::Focus { pane: id });
         }
     }
-    /// Closes floats in any workspace. Their terminals are released next
-    /// frame, after this frame's paint callbacks.
+    /// Asks for floats in any workspace to be closed: the daemon that keeps
+    /// a float's workspace is asked to close each of its panes, and they go
+    /// from here when it says.
     pub(super) fn close_floats(&mut self, ids: impl IntoIterator<Item = u64>) {
         for id in ids {
             // By the daemon that keeps the float's workspace. The float
@@ -1276,7 +1276,8 @@ impl TerminalView {
                 floats.visible().filter(|_| shown).map(|next| (w.id, next))
             });
             let asked: Vec<bool> = panes.iter().map(|pane| self.ask_to_close(*pane)).collect();
-            if asked.iter().all(|asked| *asked) {
+            // A float this window has nothing of is asked nothing about.
+            if !asked.is_empty() && asked.iter().all(|asked| *asked) {
                 if let Some((_, next)) = next.filter(|(workspace, _)| Some(*workspace) == self.workspaces.current_id()) {
                     self.change_floats(|floats| floats.show(next));
                 }
@@ -1297,7 +1298,8 @@ impl TerminalView {
             }
         }
     }
-    /// Closes one pane of a float, and the float with its last.
+    /// Asks for one pane of a float to be closed, and with its last pane
+    /// for the float.
     pub(super) fn close_float_pane(&mut self, float: u64, pane: u64) {
         let Some(entry) = self.floating.get_mut(float) else {
             return;
