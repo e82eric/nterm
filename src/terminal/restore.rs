@@ -113,7 +113,7 @@ pub(super) fn session_rows(listing: &crate::session::Listing) -> Vec<crate::acti
                 at_place(&name, &listing.place),
                 "detached".into(),
                 saved.tiled.arranged.layout.tag().to_owned(),
-                counted(saved.tiled.arranged.panes.len(), saved.floats.iter().map(|float| float.arranged.panes.len())),
+                counted(saved.tiled.arranged.panes.len(), made_first(&saved.floats).into_iter().map(|float| float.arranged.panes.len())),
                 running,
             ],
             action: AppAction::AttachSession(held),
@@ -139,6 +139,15 @@ fn place(pwd: &str) -> String {
 pub(super) fn appearance(saved: &Saved) -> Option<Appearance> {
     let read = serde_json::from_value::<Appearance>(saved.appearance.clone()?).ok();
     read.filter(|appearance| appearance.validate().is_ok())
+}
+
+/// A layout's floats in the order they were made, which is that of the
+/// numbers their daemon knows them by: it keeps them in the order they
+/// last showed.
+fn made_first(floats: &[nterm_session::layout::Group]) -> Vec<&nterm_session::layout::Group> {
+    let mut made: Vec<_> = floats.iter().collect();
+    made.sort_by_key(|float| float.id);
+    made
 }
 
 /// Whether pane `described`, which a daemon tells this window of with a
@@ -375,9 +384,13 @@ impl TerminalView {
             let ids = self.workspaces[at].floats.ids().iter();
             ids.filter_map(|id| Some((*id, self.floating.get(*id)?.group))).collect()
         };
-        let theirs: Vec<GroupId> = layout.floats.iter().map(|float| float.id).collect();
         let mut kept: Vec<(GroupId, u64)> = Vec::new();
-        for (float, mine) in layout.floats.iter().zip(paired(&mine, &theirs)) {
+        // In the order they were made, which is the order they are
+        // counted and gone through here: the layout has them in the order
+        // they last showed.
+        let made = made_first(&layout.floats);
+        let theirs: Vec<GroupId> = made.iter().map(|float| float.id).collect();
+        for (float, mine) in made.into_iter().zip(paired(&mine, &theirs)) {
             let panes = here(&float.arranged.panes);
             let Some(first) = panes.first().copied() else { continue };
             let focused = float.arranged.focused.and_then(|pane| shown.get(&pane)).copied().or(Some(first));
@@ -421,6 +434,10 @@ impl TerminalView {
             Some(_) => {}
             None => floats.hide(),
         }
+        // And which showed last, for the one to show again: its daemon's
+        // order.
+        let here = |float: &nterm_session::layout::Group| kept.iter().find(|(known, _)| *known == float.id).map(|(_, id)| *id);
+        floats.shown_last(layout.floats.iter().filter_map(here).collect());
 
         // What it is called, and how it is drawn.
         let workspace = &mut self.workspaces[at];

@@ -112,7 +112,9 @@ pub struct Workspace {
     /// The tiled panes. It has none only in a workspace with no pane at
     /// all.
     pub tiled: Group,
-    /// The floats, each with a pane.
+    /// The floats, each with a pane, in the order they last showed: the
+    /// one that shows, or that did last, is the last. The order they were
+    /// made in is that of their `id`s.
     pub floats: Vec<Group>,
     /// The float that shows.
     pub visible: Option<GroupId>,
@@ -341,10 +343,10 @@ impl Workspace {
 
     /// Take `pane` out of the workspace. Focus in its group goes to the
     /// pane that takes its place, or the last. A float goes with its last
-    /// pane, and then no float shows if it was the one that did. When that
-    /// leaves floats and no tiled pane, the float that shows, or else the
-    /// first, is the tiled panes: see `settle`. False when the workspace
-    /// has no such pane.
+    /// pane, and if it was the one that showed, the float that showed
+    /// last before it shows. When that leaves floats and no tiled pane,
+    /// the float that shows, or else the first made, is the tiled panes:
+    /// see `settle`. False when the workspace has no such pane.
     pub fn remove(&mut self, pane: PaneId) -> bool {
         let found = self.take(pane);
         self.settle();
@@ -352,7 +354,8 @@ impl Workspace {
     }
 
     /// Take `pane` out of its group, and its float with it when it is the
-    /// last there. False when the workspace has no such pane.
+    /// last there: the float that showed last of those left shows then, if
+    /// the one that went did. False when the workspace has no such pane.
     fn take(&mut self, pane: PaneId) -> bool {
         let take = |arranged: &mut crate::arrange::Group<PaneId>| {
             let Some(at) = arranged.panes.iter().position(|inside| *inside == pane) else { return false };
@@ -369,21 +372,33 @@ impl Workspace {
         if self.floats[index].arranged.panes.is_empty() {
             let gone = self.floats.remove(index);
             if self.visible == Some(gone.id) {
-                self.visible = None;
+                self.visible = self.floats.last().map(|float| float.id);
             }
         }
         true
     }
 
     /// In a workspace with floats and no tiled pane, the float that shows,
-    /// or else the first, is the tiled panes from then on: the group it
-    /// was, with its panes, its focus and its arrangement. No float shows.
+    /// or else the first made, is the tiled panes from then on: the group
+    /// it was, with its panes, its focus and its arrangement. No float
+    /// shows.
     fn settle(&mut self) {
         if self.tiled.arranged.panes.is_empty() && !self.floats.is_empty() {
             let shows = self.floats.iter().position(|float| self.visible == Some(float.id));
-            self.tiled = self.floats.remove(shows.unwrap_or(0));
+            let first = (0..self.floats.len()).min_by_key(|at| self.floats[*at].id).unwrap_or(0);
+            self.tiled = self.floats.remove(shows.unwrap_or(first));
             self.visible = None;
         }
+    }
+
+    /// Float `id` shows, and is the one that showed last. False when the
+    /// workspace has no such float.
+    fn show(&mut self, id: GroupId) -> bool {
+        let Some(at) = self.floats.iter().position(|float| float.id == id) else { return false };
+        let float = self.floats.remove(at);
+        self.floats.push(float);
+        self.visible = Some(id);
+        true
     }
 
     /// Make tiled `pane` a float: see `Change::Float`. `new_group` gives
@@ -425,8 +440,8 @@ impl Workspace {
             return false;
         };
         float.arranged.focused = Some(pane);
-        self.visible = Some(float.id);
-        true
+        let id = float.id;
+        self.show(id)
     }
 
     /// Make a change that needs nothing but the layout. Says why not
@@ -452,7 +467,7 @@ impl Workspace {
                     return Err(format!("group {id} is not a float"));
                 }
                 self.group_mut(*id)?;
-                self.visible = Some(*id);
+                self.show(*id);
             }
             Change::Close { pane } => {
                 if !self.remove(*pane) {
@@ -525,6 +540,15 @@ mod tests {
     }
 
     /// The panes and the pane with focus of a group.
+    /// The floats' ids in the order they are kept: that they last showed in.
+    fn order(workspace: &Workspace) -> Vec<u32> {
+        workspace.floats.iter().map(|float| float.id.0).collect()
+    }
+
+    fn float(workspace: &Workspace, id: u32) -> &Group {
+        workspace.floats.iter().find(|float| float.id == GroupId(id)).expect("the float")
+    }
+
     fn of(group: &Group) -> (Vec<PaneId>, Option<PaneId>) {
         (group.arranged.panes.clone(), group.arranged.focused)
     }
@@ -645,16 +669,18 @@ mod tests {
         assert_eq!((workspace.tiled.arranged.focused, workspace.visible), (Some(4), None));
         // In a float: the float shows, and is known by what it was.
         assert!(workspace.focus(2));
-        assert_eq!((workspace.tiled.arranged.focused, workspace.floats[0].clone()), (Some(4), group(2, &[2, 3], 2, Mode::Tile)));
+        assert_eq!((workspace.tiled.arranged.focused, float(&workspace, 2).clone()), (Some(4), group(2, &[2, 3], 2, Mode::Tile)));
         assert_eq!(workspace.visible, Some(GroupId(2)));
         // And the other float is still told from it, wherever focus is
         // in either.
         for (pane, shows) in [(6, 3), (3, 2), (5, 3)] {
             assert_eq!(apply(&mut workspace, &Change::Focus { pane }), Ok(()));
             assert_eq!(workspace.visible, Some(GroupId(shows)));
-            assert_eq!(workspace.floats.iter().map(|float| float.id).collect::<Vec<_>>(), [GroupId(2), GroupId(3)]);
+            // The one that shows is the last of them, and they are the
+            // groups they were.
+            assert_eq!(order(&workspace), [5 - shows, shows]);
         }
-        assert_eq!((of(&workspace.floats[0]), of(&workspace.floats[1])), ((vec![2, 3], Some(3)), (vec![5, 6], Some(5))));
+        assert_eq!((of(float(&workspace, 2)), of(float(&workspace, 3))), ((vec![2, 3], Some(3)), (vec![5, 6], Some(5))));
         assert!(!workspace.focus(9));
         let text = serde_json::to_string(&Change::Focus { pane: 4 }).unwrap();
         assert_eq!(text, r#"{"change":"focus","pane":4}"#);
@@ -708,9 +734,11 @@ mod tests {
         // And in a float, which is the group it was, and shows still.
         assert!(workspace.remove(5));
         assert_eq!((workspace.floats[0].clone(), workspace.visible), (group(2, &[4], 4, Mode::Tile), Some(GroupId(2))));
-        // With its last pane the float goes, and none shows.
+        // With its last pane the float goes, and the one left shows: it
+        // is the one that showed last of those there are.
         assert!(workspace.remove(4));
-        assert_eq!((workspace.floats.len(), workspace.visible), (1, None));
+        assert_eq!((workspace.floats.len(), workspace.visible), (1, Some(GroupId(3))));
+        assert_eq!(apply(&mut workspace, &Change::ShowFloat { float: None }), Ok(()));
         assert!(!workspace.remove(9));
         assert_eq!(workspace.check(), Ok(()));
         // The last tiled pane: the float that shows is the tiled panes,
@@ -724,7 +752,7 @@ mod tests {
         assert_eq!(workspace.check(), Ok(()));
         let gone = Change::Act { group: GroupId(1), act: Act::SetMode { mode: Mode::Deck } };
         assert_eq!(apply(&mut workspace, &gone), Err("the workspace has no group 1".into()));
-        // With none showing, it is the first.
+        // With none showing, it is the first made: see the test of floats.
         for pane in [7, 8] {
             assert_eq!(apply(&mut workspace, &Change::Close { pane }), Ok(()));
         }
@@ -733,6 +761,52 @@ mod tests {
         assert_eq!(apply(&mut workspace, &Change::Close { pane: 6 }), Ok(()));
         assert!(workspace.is_empty() && workspace.members().is_empty());
         assert!(apply(&mut workspace, &Change::Close { pane: 6 }).is_err());
+    }
+
+    #[test]
+    fn the_float_that_showed_last_shows_when_the_one_that_shows_goes() {
+        // Three floats, made as 2, 3 and 4, and shown in the order 2, 4, 3.
+        let floats = vec![group(2, &[2], 2, Mode::Tile), group(3, &[3, 30], 3, Mode::Tile), group(4, &[4], 4, Mode::Tile)];
+        let mut three = workspace(group(1, &[1], 1, Mode::Tile), floats, None);
+        for shown in [2, 4, 3] {
+            assert_eq!(apply(&mut three, &Change::ShowFloat { float: Some(GroupId(shown)) }), Ok(()));
+        }
+        assert_eq!((order(&three), three.visible), (vec![2, 4, 3], Some(GroupId(3))));
+        // Put away and shown again by a pane of it having focus: the
+        // order is as it was, and so it is when a pane of the one that
+        // shows goes and others of it are left.
+        assert_eq!(apply(&mut three, &Change::ShowFloat { float: None }), Ok(()));
+        assert_eq!((order(&three), three.visible), (vec![2, 4, 3], None));
+        assert_eq!(apply(&mut three, &Change::Focus { pane: 30 }), Ok(()));
+        assert!(three.remove(30));
+        assert_eq!((order(&three), three.visible), (vec![2, 4, 3], Some(GroupId(3))));
+        // A float that does not show goes: nothing else changes.
+        let mut other = three.clone();
+        assert!(other.remove(2));
+        assert_eq!((order(&other), other.visible), (vec![4, 3], Some(GroupId(3))));
+        // The one that shows goes, closed or its shell ended, which are
+        // one thing to a layout: the one that showed before it shows.
+        assert!(three.remove(3));
+        assert_eq!((order(&three), three.visible), (vec![2, 4], Some(GroupId(4))));
+        assert_eq!(apply(&mut three, &Change::Close { pane: 4 }), Ok(()));
+        assert_eq!((order(&three), three.visible), (vec![2], Some(GroupId(2))));
+        assert_eq!(three.check(), Ok(()));
+        // With none showing, none shows after one goes.
+        let mut hidden = other.clone();
+        assert_eq!(apply(&mut hidden, &Change::ShowFloat { float: None }), Ok(()));
+        assert!(hidden.remove(3));
+        assert_eq!((order(&hidden), hidden.visible), (vec![4], None));
+        // A pane of the one that shows made a tiled pane: none shows, as
+        // before, and a float it leaves is the last still.
+        let mut tiled = workspace(group(1, &[1], 1, Mode::Tile), vec![group(2, &[2], 2, Mode::Tile), group(3, &[3, 30], 3, Mode::Tile)], Some(3));
+        assert_eq!(apply(&mut tiled, &Change::Tile { pane: 30 }), Ok(()));
+        assert_eq!((order(&tiled), tiled.visible), (vec![2, 3], None));
+        // The last tiled pane goes with no float showing: the float that
+        // was made first is the tiled panes, whichever showed last.
+        let floats = vec![group(5, &[5], 5, Mode::Tile), group(2, &[2], 2, Mode::Grid), group(4, &[4], 4, Mode::Tile)];
+        let mut promoted = workspace(group(1, &[1], 1, Mode::Tile), floats, None);
+        assert!(promoted.remove(1));
+        assert_eq!((promoted.tiled.clone(), order(&promoted), promoted.visible), (group(2, &[2], 2, Mode::Grid), vec![5, 4], None));
     }
 
     #[test]

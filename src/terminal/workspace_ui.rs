@@ -1239,22 +1239,11 @@ impl TerminalView {
     /// from here when it says.
     pub(super) fn close_floats(&mut self, ids: impl IntoIterator<Item = u64>) {
         for id in ids {
-            // By the daemon that keeps the float's workspace. The float
-            // that shows next is the one that would here: the one that
-            // last did.
+            // By the daemon that keeps the float's workspace, which says
+            // which float shows when this one has gone.
             let panes = self.floating.get(id).map(|float| float.panes.clone()).unwrap_or_default();
-            let next = self.workspaces.iter().find(|w| w.floats.contains(id)).and_then(|w| {
-                let mut floats = w.floats.clone();
-                let shown = floats.visible() == Some(id);
-                floats.remove(id);
-                floats.visible().filter(|_| shown).map(|next| (w.id, next))
-            });
-            let asked: Vec<bool> = panes.iter().map(|pane| self.ask_to_close(*pane)).collect();
-            // A float this window has nothing of is asked nothing about.
-            if !asked.is_empty() && asked.iter().all(|asked| *asked) {
-                if let Some((_, next)) = next.filter(|(workspace, _)| Some(*workspace) == self.workspaces.current_id()) {
-                    self.change_floats(|floats| floats.show(next));
-                }
+            for pane in panes {
+                self.ask_to_close(pane);
             }
         }
     }

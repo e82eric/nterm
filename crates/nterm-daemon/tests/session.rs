@@ -997,11 +997,22 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     // beside it runs.
     ui.send(Control::LayoutChange { request: 23, session: "w".into(), change: float(None), window: 0 });
     let changed = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
-    let Control::LayoutChanged { changes, panes: added, .. } = changed else { unreachable!() };
+    let Control::LayoutChanged { changes, layout, panes: added, .. } = changed else { unreachable!() };
     assert_eq!(changes, 3);
     let runs = one(&added).expect("the float's pane as it runs").command;
     assert_ne!(runs, SHELL);
     assert!(if cfg!(windows) { runs.to_ascii_lowercase().ends_with("cmd.exe") } else { runs.is_empty() }, "{runs:?}");
+
+    // A float whose shell ends while it shows: the float that showed last
+    // before it shows then, and nobody asked for that.
+    let stays = layout.floats[0].id;
+    ui.send(Control::LayoutChange { request: 24, session: "w".into(), change: float(Some(says)), window: 0 });
+    let shown = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    let Control::LayoutChanged { layout, request: Some(24), .. } = shown else { panic!("{shown:?}") };
+    assert_eq!((layout.floats.len(), layout.floats[0].id, layout.visible == Some(stays)), (2, stays, false));
+    let gone = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    let Control::LayoutChanged { layout, request: None, .. } = gone else { panic!("{gone:?}") };
+    assert_eq!((layout.floats.len(), layout.visible), (1, Some(stays)));
     ui.shutdown();
 }
 

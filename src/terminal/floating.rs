@@ -108,6 +108,12 @@ impl Floats {
     pub fn hide(&mut self) {
         self.visible = None;
     }
+    /// The floats in the order they last showed, as their daemon keeps
+    /// them: the last is the one `last` gives.
+    pub fn shown_last(&mut self, order: Vec<u64>) {
+        debug_assert!(order.iter().all(|id| self.contains(*id)));
+        self.recent = order;
+    }
     pub fn cycle(&mut self, next: bool) {
         if self.is_empty() {
             return;

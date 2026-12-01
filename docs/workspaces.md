@@ -416,9 +416,10 @@ adds a pane to the float that is shown; `CreateFloatingPane` (command palette,
 no default shortcut) adds a float at any time. While a float is
 shown, the focus actions and `app:focus_direction` pick another pane of it.
 With none that way, they treat the floats like a Monocle layout: down or right
-shows the next float in creation order, up or left the previous one, wrapping around. Closing the visible pane restores the most recently
-focused remaining pane; closing a hidden pane leaves the current visibility
-unchanged. A shell exiting removes its pane in the same way.
+shows the next float in creation order, up or left the previous one, wrapping around. When the float that is shown goes, closed or its shell ended, the float that was
+shown last before it is shown; a hidden float that goes leaves what is shown
+unchanged. The daemon that keeps the workspace chooses, so every window that
+shows the workspace later sees the same float.
 
 Named actions and picker selection callbacks support:
 
