@@ -810,7 +810,7 @@ mod tests {
         );
 
         let layout = crate::layout::Workspace::new(crate::layout::GroupId(1), 1, Default::default());
-        let change = crate::layout::Change::AddFloat { command: None, args: Vec::new(), cwd: None, beside: Some(1) };
+        let change = crate::layout::Change::AddFloat { command: None, cwd: None, beside: Some(1) };
         round_trip(Control::LayoutChange { request: 3, session: "a".into(), change: change.clone(), window: 2 }.into());
         round_trip(Control::WindowClosed { window: 2 }.into());
         round_trip(Control::EndSession { request: 5, session: "a".into(), window: 2 }.into());

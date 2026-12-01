@@ -1118,7 +1118,6 @@ impl TerminalView {
         let spec = asks.ok_or(UNREACHED)?;
         let change = nterm_session::layout::Change::Make {
             command: spec.command,
-            args: Vec::new(),
             note: Some(asked.note()),
             cwd: spec.cwd,
             beside: spawn.beside,
@@ -1146,7 +1145,6 @@ impl TerminalView {
         let Some(spec) = asks else { return false };
         let change = nterm_session::layout::Change::AddFloat {
             command: Some(spec.command),
-            args: Vec::new(),
             cwd: spec.cwd,
             beside: spawn.beside,
         };
@@ -1180,7 +1178,6 @@ impl TerminalView {
         let after = after.and_then(number);
         let change = nterm_session::layout::Change::AddPane {
             command: spec.command,
-            args: Vec::new(),
             cwd: spec.cwd,
             beside: spawn.beside,
             group,

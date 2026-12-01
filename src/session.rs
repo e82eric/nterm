@@ -2800,7 +2800,6 @@ mod tests {
         };
         let make = nterm_session::layout::Change::Make {
             command: "cmd.exe /d /q /k".into(),
-            args: Vec::new(),
             note: None,
             cwd: None,
             beside: None,

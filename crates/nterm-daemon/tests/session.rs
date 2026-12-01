@@ -393,7 +393,7 @@ impl Ui {
         let name = format!("{OWN}{}", MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let change = nterm_session::layout::Change::Make {
             command: command.into(),
-            args: Vec::new(), note: None,
+            note: None,
             cwd: cwd.map(Into::into),
             beside,
             mode: Default::default(),
@@ -419,7 +419,6 @@ impl Ui {
         use nterm_session::layout::Change;
         let make = Change::Make {
             command: SHELL.into(),
-            args: Vec::new(),
             note: None,
             cwd: None,
             beside: None,
@@ -888,7 +887,7 @@ fn errors_are_reported_and_the_daemon_carries_on() {
     nowhere.cells.cell_width = 0;
     let make = nterm_session::layout::Change::Make {
         command: SHELL.into(),
-        args: Vec::new(), note: None,
+        note: None,
         cwd: None,
         beside: None,
         mode: Default::default(),
@@ -926,7 +925,6 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     let mut ui = Ui::connect(&session);
     let make = Change::Make {
         command: SHELL.into(),
-        args: Vec::new(),
         note: None,
         cwd: None,
         beside: None,
@@ -940,7 +938,7 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     let made = ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
     let Control::LayoutChanged { changes: 0, request: Some(19), added: Some(first), .. } = &made else { panic!("{made:?}") };
     let a = first.pane;
-    let float = |command: Option<&str>| Change::AddFloat { command: command.map(Into::into), args: Vec::new(), cwd: None, beside: Some(a) };
+    let float = |command: Option<&str>| Change::AddFloat { command: command.map(Into::into), cwd: None, beside: Some(a) };
 
     // A workspace the daemon does not keep has nothing to add to.
     ui.send(Control::LayoutChange { request: 20, session: "none".into(), change: float(None), window: 0 });
@@ -985,18 +983,6 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     let runs = added.expect("the float's pane as it runs").command;
     assert_ne!(runs, SHELL);
     assert!(if cfg!(windows) { runs.to_ascii_lowercase().ends_with("cmd.exe") } else { runs.is_empty() }, "{runs:?}");
-
-    // A program and its arguments are written as this machine reads a line.
-    let words = Change::AddFloat {
-        command: None,
-        args: vec![os!("cmd.exe", "echo").to_owned(), os!("/c", "a;b").to_owned(), "two words".to_owned()],
-        cwd: None,
-        beside: Some(a),
-    };
-    ui.send(Control::LayoutChange { request: 24, session: "w".into(), change: words, window: 0 });
-    let changed = ui.control(|c| matches!(c, Control::LayoutChanged { added: Some(_), .. }));
-    let Control::LayoutChanged { added, .. } = changed else { unreachable!() };
-    assert_eq!(added.unwrap().command, os!(r#"cmd.exe /c "two words""#, "echo 'a;b' 'two words'"));
     ui.shutdown();
 }
 
@@ -1007,7 +993,7 @@ fn a_workspace_is_made_around_a_new_pane_and_one_with_no_shell_goes_with_it() {
     let mut ui = Ui::connect(&session);
     let make = |command: &str| Change::Make {
         command: command.into(),
-        args: Vec::new(), note: None,
+        note: None,
         cwd: None,
         beside: None,
         mode: Mode::Grid,
@@ -1081,7 +1067,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
         inner_gap: 0.0,
         float: Rect { left: 100.0, top: 100.0, right: 504.0, bottom: 404.0 },
     };
-    let make_in = |mode: Mode, space: Space| Change::Make { command: SHELL.into(), args: Vec::new(), note: None, cwd: None, beside: None, mode, name: None, appearance: None, space };
+    let make_in = |mode: Mode, space: Space| Change::Make { command: SHELL.into(), note: None, cwd: None, beside: None, mode, name: None, appearance: None, space };
     let make = |mode: Mode| make_in(mode, space);
 
     // The workspace's first pane has the whole space it is made in, and
@@ -1096,7 +1082,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
 
     // A second shares the space with it, and is the size it has there.
-    let add = |focus: bool| Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: Some(first), group: tiled, after: None, focus };
+    let add = |focus: bool| Change::AddPane { command: SHELL.into(), cwd: None, beside: Some(first), group: tiled, after: None, focus };
     ui.send(Control::LayoutChange { request: 4, session: "w".into(), change: add(true), window: 0 });
     let Control::LayoutChanged { layout, added, .. } = ui.control(answered) else { panic!() };
     let info = added.expect("the pane as it runs");
@@ -1114,7 +1100,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     ui.send(Control::Space { session: "w".into(), space, window: 0 });
     ui.frame(|frame| matches!(frame, Frame::Resized { pane, cols: 49, .. } if *pane == first));
     // And a float is the size of the space a float has.
-    let float = Change::AddFloat { command: None, args: Vec::new(), cwd: None, beside: Some(first) };
+    let float = Change::AddFloat { command: None, cwd: None, beside: Some(first) };
     ui.send(Control::LayoutChange { request: 5, session: "w".into(), change: float, window: 0 });
     let Control::LayoutChanged { added, .. } = ui.control(answered) else { panic!() };
     let info = added.expect("the float's pane as it runs");
@@ -1124,7 +1110,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     ui.send(Control::LayoutChange { request: 6, session: "one at a time".into(), change: make(Mode::Monocle), window: 0 });
     let Control::LayoutChanged { added, layout, .. } = ui.control(answered) else { panic!() };
     let shown = added.expect("the pane as it runs").pane;
-    let behind = Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: None, group: layout.tiled.id, after: None, focus: false };
+    let behind = Change::AddPane { command: SHELL.into(), cwd: None, beside: None, group: layout.tiled.id, after: None, focus: false };
     ui.send(Control::LayoutChange { request: 7, session: "one at a time".into(), change: behind, window: 0 });
     let Control::LayoutChanged { layout, added, .. } = ui.control(answered) else { panic!() };
     let info = added.expect("the pane as it runs");
@@ -1157,10 +1143,10 @@ fn a_session_is_listed_with_its_panes_as_they_are_laid_out_and_a_hidden_floats_p
     // A tiled pane, then a float, then another tiled pane, which is made
     // the main one: made in the order a, f, b and laid out b, a, and f.
     let (a, tiled) = ui.workspace("w", size(80, 24));
-    let f = ui.added("w", Change::AddFloat { command: Some(SHELL.into()), args: Vec::new(), cwd: None, beside: Some(a) });
+    let f = ui.added("w", Change::AddFloat { command: Some(SHELL.into()), cwd: None, beside: Some(a) });
     let hidden = ui.asked("w", Change::ShowFloat { float: None });
     assert!(matches!(hidden, Control::LayoutChanged { .. }), "{hidden:?}");
-    let b = ui.added("w", Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: Some(a), group: tiled, after: None, focus: true });
+    let b = ui.added("w", Change::AddPane { command: SHELL.into(), cwd: None, beside: Some(a), group: tiled, after: None, focus: true });
     let Control::LayoutChanged { layout, .. } = ui.asked("w", Change::Act { group: tiled, act: Act::MoveToMain }) else {
         panic!("not moved")
     };
@@ -1194,7 +1180,7 @@ fn a_close_asked_for_a_pane_the_daemon_said_had_gone_is_refused() {
     let session = session("late-close");
     let mut ui = Ui::connect(&session);
     let (a, tiled) = ui.workspace("w", size(80, 24));
-    let (f, with_float) = ui.made("w", Change::AddFloat { command: Some(SHELL.into()), args: Vec::new(), cwd: None, beside: Some(a) });
+    let (f, with_float) = ui.made("w", Change::AddFloat { command: Some(SHELL.into()), cwd: None, beside: Some(a) });
     // The tiled pane's shell ends: the float's pane is the tiled one.
     ui.input(a, "exit\r");
     let gone = ui.control(|c| matches!(c, Control::LayoutChanged { request: None, change: Some(Change::Close { pane }), .. } if *pane == a));
@@ -1217,7 +1203,7 @@ fn a_group_is_known_by_one_number_whichever_workspace_it_is_in_and_whoever_shows
     use nterm_session::layout::Change;
     let session = session("groups");
     let mut ui = Ui::connect(&session);
-    let float = |beside| Change::AddFloat { command: Some(SHELL.into()), args: Vec::new(), cwd: None, beside: Some(beside) };
+    let float = |beside| Change::AddFloat { command: Some(SHELL.into()), cwd: None, beside: Some(beside) };
     // Two workspaces, each with a float: four groups, no two the same.
     let (a, first) = ui.workspace("w", size(80, 24));
     let (_, with_float) = ui.made("w", float(a));
@@ -1248,8 +1234,8 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     // Two tiled panes and a float, the first with focus and no float
     // showing.
     let (a, tiled) = ui.workspace("w", size(80, 24));
-    let b = ui.added("w", Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: Some(a), group: tiled, after: None, focus: false });
-    let (c, with_float) = ui.made("w", Change::AddFloat { command: Some(SHELL.into()), args: Vec::new(), cwd: None, beside: Some(a) });
+    let b = ui.added("w", Change::AddPane { command: SHELL.into(), cwd: None, beside: Some(a), group: tiled, after: None, focus: false });
+    let (c, with_float) = ui.made("w", Change::AddFloat { command: Some(SHELL.into()), cwd: None, beside: Some(a) });
     let float = with_float.floats[0].id;
     ui.send(Control::LayoutChange { request: 28, session: "w".into(), change: Change::ShowFloat { float: None }, window: 0 });
     ui.control(|c| matches!(c, Control::LayoutChanged { request: Some(28), .. }));
@@ -1308,7 +1294,6 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     // asked of, and the note the asker sent with it.
     let noted = Change::Make {
         command: String::new(),
-        args: Vec::new(),
         note: Some("mine".into()),
         cwd: None,
         beside: None,
@@ -1334,7 +1319,7 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
         (42, Change::Act { group: float, act: Act::MoveToMain }),
         (43, Change::ShowFloat { float: Some(float) }),
         (44, Change::ShowFloat { float: Some(tiled) }),
-        (45, Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: None, group: float, after: None, focus: true }),
+        (45, Change::AddPane { command: SHELL.into(), cwd: None, beside: None, group: float, after: None, focus: true }),
     ] {
         let refused = ask(&mut ui, request, "w", stale);
         assert!(matches!(refused, Control::Error { request: Some(r), .. } if r == request), "{refused:?}");
@@ -1437,7 +1422,6 @@ fn a_shell_is_not_started_in_a_folder_that_is_named_and_is_not_there() {
     // shell runs.
     let make = |cwd: &str| Change::Make {
         command: SHELL.into(),
-        args: Vec::new(),
         note: None,
         cwd: Some(cwd.into()),
         beside: None,
@@ -1460,9 +1444,9 @@ fn a_shell_is_not_started_in_a_folder_that_is_named_and_is_not_there() {
     // Nothing was begun for what was refused: its pane is the first.
     let (a, tiled) = ui.workspace("w", size(80, 24));
     assert_eq!(a, 1);
-    let pane = Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: Some(gone.into()), beside: Some(a), group: tiled, after: None, focus: true };
+    let pane = Change::AddPane { command: SHELL.into(), cwd: Some(gone.into()), beside: Some(a), group: tiled, after: None, focus: true };
     refused(ui.asked("w", pane));
-    let float = Change::AddFloat { command: Some(SHELL.into()), args: Vec::new(), cwd: Some(gone.into()), beside: Some(a) };
+    let float = Change::AddFloat { command: Some(SHELL.into()), cwd: Some(gone.into()), beside: Some(a) };
     refused(ui.asked("w", float));
     assert_eq!(ui.panes().iter().map(|pane| pane.pane).collect::<Vec<_>>(), [a]);
     let listed = ui.sessions("the one workspace", |told| told.len() == 1);
@@ -1599,7 +1583,7 @@ fn a_workspace_is_changed_by_the_ui_that_shows_it_and_no_other() {
     let shown = |ui: &mut Ui, what: &str, shown: bool| {
         ui.sessions(what, |told| told.iter().any(|told| told.id == "w" && told.shown == shown));
     };
-    let add = |group| Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: None, group, after: None, focus: false };
+    let add = |group| Change::AddPane { command: SHELL.into(), cwd: None, beside: None, group, after: None, focus: false };
     let panes = |answer: Control| match answer {
         Control::LayoutChanged { layout, .. } => layout.tiled.arranged.panes,
         other => panic!("{other:?}"),
@@ -1695,7 +1679,7 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
         })
     };
     let named = || Change::SetName { name: Some("theirs".into()) };
-    let add = |group| Change::AddPane { command: SHELL.into(), args: Vec::new(), cwd: None, beside: None, group, after: None, focus: false };
+    let add = |group| Change::AddPane { command: SHELL.into(), cwd: None, beside: None, group, after: None, focus: false };
 
     // The window that made a workspace shows it: the UI's window 0 here.
     // Another window of the same UI changes nothing of it, on the same
@@ -1745,7 +1729,6 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
     // waits, and is not the UI's other windows' for that.
     let make = Change::Make {
         command: SHELL.into(),
-        args: Vec::new(),
         note: None,
         cwd: None,
         beside: None,
@@ -2092,7 +2075,7 @@ fn uis_are_told_of_the_sessions_as_they_change() {
     let called = |session: &SessionInfo| session.layout.name.clone().unwrap_or_default();
     let panes = |told: &SessionInfo| told.panes.iter().map(|pane| pane.pane).collect::<Vec<_>>();
     let (b, tiled) = ui.workspace("two", size(80, 24));
-    let a = ui.added("two", Change::AddPane { command: shell.into(), args: Vec::new(), cwd: None, beside: Some(b), group: tiled, after: None, focus: false });
+    let a = ui.added("two", Change::AddPane { command: shell.into(), cwd: None, beside: Some(b), group: tiled, after: None, focus: false });
     ui.send(Control::LayoutChange { request: 1, session: "two".into(), change: Change::SetName { name: Some("second layout".into()) }, window: 0 });
     let told = ui.sessions("a session, and the other shell's", |told| {
         told.len() == 2 && told.iter().any(|session| session.id == "two" && called(session) == "second layout")

@@ -125,11 +125,9 @@ pub enum Change {
     /// A float of one new pane, which shows.
     ///
     /// What a new pane runs is the same for every change that adds one,
-    /// this, `AddPane` and `Make`: the program and arguments `args`,
-    /// which the daemon writes as one line as its machine reads one; or
-    /// with none, the line `command`; or with none or an empty one, what
-    /// the UI that asks said its shells run, in `Control::Hello`; or with
-    /// that empty too, the machine's own shell.
+    /// this, `AddPane` and `Make`: the line `command`; or with none or an
+    /// empty one, what the UI that asks said its shells run, in
+    /// `Control::Hello`; or with that empty too, the machine's own shell.
     ///
     /// And so is where its shell starts: in `cwd`, when one is named; or
     /// else in the folder the shell of pane `beside` is in, when a pane
@@ -142,8 +140,6 @@ pub enum Change {
     AddFloat {
         #[serde(default)]
         command: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        args: Vec<String>,
         #[serde(default)]
         cwd: Option<String>,
         #[serde(default)]
@@ -156,8 +152,6 @@ pub enum Change {
     /// such group any more.
     AddPane {
         command: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        args: Vec<String>,
         #[serde(default)]
         cwd: Option<String>,
         #[serde(default)]
@@ -184,8 +178,6 @@ pub enum Change {
     /// workspace it is told of was for.
     Make {
         command: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        args: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
         #[serde(default)]
@@ -618,14 +610,13 @@ mod tests {
         workspace.add_float(5, GroupId(2));
         assert_eq!((workspace.floats[0].clone(), workspace.visible), (group(2, &[5], 5, Mode::Tile), Some(GroupId(2))));
         assert_eq!((workspace.check(), workspace.members()), (Ok(()), vec![1, 5]));
-        let change = Change::AddFloat { command: Some("yazi".into()), args: Vec::new(), cwd: None, beside: Some(1) };
+        let change = Change::AddFloat { command: Some("yazi".into()), cwd: None, beside: Some(1) };
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         assert_eq!(serde_json::from_str::<Change>(r#"{"change":"swap","a":1}"#).unwrap(), Change::Unknown);
         // A workspace is made by the daemon, around a pane it starts.
         let change = Change::Make {
             command: "sh".into(),
-            args: Vec::new(),
             note: Some("n".into()),
             cwd: None,
             beside: None,
@@ -691,7 +682,7 @@ mod tests {
         let before = workspace.clone();
         assert_eq!(workspace.add_pane(9, GroupId(9), None, true), Err("the workspace has no group 9".into()));
         assert_eq!(workspace, before);
-        let change = Change::AddPane { command: "sh".into(), args: Vec::new(), cwd: None, beside: Some(1), group: GroupId(1), after: Some(1), focus: true };
+        let change = Change::AddPane { command: "sh".into(), cwd: None, beside: Some(1), group: GroupId(1), after: Some(1), focus: true };
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         assert!(text.contains(r#""group":1,"#), "{text}");

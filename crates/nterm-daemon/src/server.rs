@@ -385,10 +385,7 @@ impl Session {
     /// of one whose shell does not start is not used again.
     /// What a pane client `client` asks for runs: see `Change::AddFloat`.
     /// Empty is the machine's own shell.
-    fn runs(&self, client: u64, command: Option<String>, args: &[String]) -> String {
-        if !args.is_empty() {
-            return nterm_session::words::command_line(args);
-        }
+    fn runs(&self, client: u64, command: Option<String>) -> String {
         let usual = || self.defaults.lock().unwrap().get(&client).and_then(|(command, _)| command.clone());
         command.filter(|command| !command.trim().is_empty()).or_else(usual).unwrap_or_default()
     }
@@ -468,14 +465,14 @@ impl Session {
         let client = who.client;
         let unknown = || format!("there is no workspace {name:?} here");
         // A workspace is made around one new pane.
-        if let Change::Make { command, args, note: _, cwd, beside, mode, name: called, appearance, space } = change {
+        if let Change::Make { command, note: _, cwd, beside, mode, name: called, appearance, space } = change {
             if name.is_empty() {
                 return Err("a workspace needs a name".into());
             }
             if !space.sound() {
                 return Err(unsound(name, &space));
             }
-            let command = self.runs(client, Some(command), &args);
+            let command = self.runs(client, Some(command));
             let folder = self.starts_in(client, cwd, beside)?;
             let mut sessions = self.sessions.lock().unwrap();
             if sessions.contains_key(name) {
@@ -523,13 +520,13 @@ impl Session {
         // What is asked of the panes, before the sessions are held: the
         // shell of a pane the change adds, and where it starts.
         let (shell, change) = match change {
-            Change::AddFloat { command, args, cwd, beside } => {
-                let shell = (self.runs(client, command, &args), self.starts_in(client, cwd.clone(), beside)?);
-                (Some(shell), Change::AddFloat { command: None, args: Vec::new(), cwd, beside })
+            Change::AddFloat { command, cwd, beside } => {
+                let shell = (self.runs(client, command), self.starts_in(client, cwd.clone(), beside)?);
+                (Some(shell), Change::AddFloat { command: None, cwd, beside })
             }
-            Change::AddPane { command, args, cwd, beside, group, after, focus } => {
-                let shell = (self.runs(client, Some(command.clone()), &args), self.starts_in(client, cwd.clone(), beside)?);
-                (Some(shell), Change::AddPane { command, args, cwd, beside, group, after, focus })
+            Change::AddPane { command, cwd, beside, group, after, focus } => {
+                let shell = (self.runs(client, Some(command.clone())), self.starts_in(client, cwd.clone(), beside)?);
+                (Some(shell), Change::AddPane { command, cwd, beside, group, after, focus })
             }
             change => (None, change),
         };
@@ -698,7 +695,7 @@ impl Session {
         let Some((who, name)) = held.filter(|(who, _)| who.client == client) else {
             return Err("the pane is in no workspace".into());
         };
-        let change = nterm_session::layout::Change::AddFloat { command, args: Vec::new(), cwd, beside: Some(beside) };
+        let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
         log(format_args!("workspace {name}: a picker over pane {beside} asks for {change:?}"));
         let (changes, layout, added) = self.change_layout(who, &name, change.clone()).inspect_err(|error| {
             log(format_args!("workspace {name}: the float was not added: {error}"));
