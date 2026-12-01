@@ -478,7 +478,9 @@ impl TerminalView {
             }
             Request::Float(pane) => {
                 // The float is not here until the daemon says it is.
-                let (workspace, id) = self.float_tiled(pane)?;
+                // The pane a script means by its number: see `whose`.
+                let at = self.whose(pane).ok_or("pane does not exist")?;
+                let (workspace, id) = self.float_tiled(at)?;
                 serde_json::to_value(describe(self, workspace, id)).unwrap()
             }
             Request::Tile(target) => {

@@ -456,7 +456,7 @@ impl TerminalView {
         let panes = workspace.panes.clone();
         let _ = self.close_floats(floats);
         for pane in panes {
-            let _ = self.close_tiled(pane);
+            let _ = self.close_tiled(workspace::PaneAt { workspace: id, pane });
         }
     }
 

@@ -772,13 +772,13 @@ impl TerminalView {
         let workspace = self.workspaces.current_id()?;
         self.terminal_mut(PaneAt { workspace, pane })
     }
-    /// The pane that is meant by its number alone, as a script says it:
-    /// that of the workspace the window shows if it has a pane so
-    /// numbered, or else of the first workspace in the window's list that
-    /// has. `tiled` for a tiled pane only; a float's pane counts
-    /// otherwise.
-    pub(super) fn whose(&self, pane: PaneId, tiled: bool) -> Option<PaneAt> {
-        let has = |w: &&Workspace| if tiled { w.panes.contains(&pane) } else { w.terminals.contains_key(&pane) };
+    /// The tiled pane that is meant by its number alone, which is how a
+    /// script says it: that of the workspace the window shows if it has
+    /// one so numbered, or else of the first workspace in the window's
+    /// list that has. Only for what a script asks: the window itself
+    /// knows which workspace a pane it means is in, and says so.
+    pub(super) fn whose(&self, pane: PaneId) -> Option<PaneAt> {
+        let has = |w: &&Workspace| w.panes.contains(&pane);
         let found = self.current().filter(has).or_else(|| self.workspaces.iter().find(has))?;
         Some(PaneAt { workspace: found.id, pane })
     }
@@ -1318,9 +1318,9 @@ impl TerminalView {
     /// Moves a tiled pane's terminal into its workspace's floats and shows it.
     /// Returns the workspace and the new float ID, which there is none of
     /// yet when the daemon that keeps the workspace was asked.
-    pub(super) fn float_tiled(&mut self, id: PaneId) -> Result<(u64, Option<u64>), String> {
-        let at = self.whose(id, true).ok_or("pane does not exist")?;
-        if self.workspaces.iter().any(|w| w.id == at.workspace && w.panes.len() == 1) {
+    pub(super) fn float_tiled(&mut self, at: PaneAt) -> Result<(u64, Option<u64>), String> {
+        let tiled = self.workspaces.iter().find(|w| w.id == at.workspace).filter(|w| w.panes.contains(&at.pane));
+        if tiled.ok_or("pane does not exist")?.panes.len() == 1 {
             return Err("a workspace needs at least one tiled pane".into());
         }
         if self.ask_about(at, |pane| nterm_session::layout::Change::Float { pane }).is_some() {
@@ -1341,10 +1341,11 @@ impl TerminalView {
         }
         Err(NOT_ASKED.into())
     }
-    /// Asks for the tiled pane a script means by `id` to be closed: see
-    /// `whose`.
-    pub(super) fn close_tiled(&mut self, id: PaneId) -> Result<(), String> {
-        let at = self.whose(id, true).ok_or("pane does not exist")?;
+    /// Asks for a tiled pane to be closed.
+    pub(super) fn close_tiled(&mut self, at: PaneAt) -> Result<(), String> {
+        if !self.workspaces.iter().any(|w| w.id == at.workspace && w.panes.contains(&at.pane)) {
+            return Err("pane does not exist".into());
+        }
         if self.ask_to_close(at) { Ok(()) } else { Err(NOT_ASKED.into()) }
     }
     pub(super) fn host_request(
@@ -1432,11 +1433,12 @@ impl TerminalView {
                 Ok(Value::Null)
             }
             Request::ClosePane(id) => {
-                self.close_tiled(id)?;
+                let at = self.whose(id).ok_or("pane does not exist")?;
+                self.close_tiled(at)?;
                 Ok(Value::Null)
             }
             Request::FocusPane(id) => {
-                let target = self.whose(id, true).ok_or("pane does not exist")?.workspace;
+                let target = self.whose(id).ok_or("pane does not exist")?.workspace;
                 self.select_workspace(target)?;
                 if self.focused_id() != Some(id) {
                     self.change_group_of(target, None, Act::Focus { pane: id });
@@ -1540,15 +1542,15 @@ impl TerminalView {
                         if let Some(pane) = self.float_pane_id(float) {
                             self.close_float_pane(float, pane);
                         }
-                    } else if let Some(id) = self.focused_id() {
-                        self.close_tiled(id)?;
+                    } else if let Some(pane) = self.focused_id() {
+                        self.close_tiled(PaneAt { workspace: current, pane })?;
                     }
                 }
                 FloatOrTilePane => {
                     if let Some(id) = self.floats().visible() {
                         self.tile_float(id)?;
-                    } else if let Some(id) = self.focused_id() {
-                        self.float_tiled(id)?;
+                    } else if let Some(pane) = self.focused_id() {
+                        self.float_tiled(PaneAt { workspace: current, pane })?;
                     }
                 }
                 MoveToMain => {
