@@ -141,11 +141,6 @@ pub(super) fn appearance(saved: &Saved) -> Option<Appearance> {
     read.filter(|appearance| appearance.validate().is_ok())
 }
 
-/// For each float a daemon says a workspace has, `theirs`, the float here
-/// that is it, of `mine`: the floats of that workspace here, each with the
-/// group its daemon knows it by. None for one this window has yet to
-/// make. Never among the floats of another workspace: another daemon
-/// gives its groups the same numbers.
 /// Whether pane `described`, which a daemon tells this window of with a
 /// layout whose panes are `members`, is to have a terminal made here: it
 /// is a pane of the layout, and `here` has none for it.
@@ -153,6 +148,11 @@ fn fresh(members: &[u32], here: impl Fn(u32) -> bool, described: u32) -> bool {
     members.contains(&described) && !here(described)
 }
 
+/// For each float a daemon says a workspace has, `theirs`, the float here
+/// that is it, of `mine`: the floats of that workspace here, each with the
+/// group its daemon knows it by. None for one this window has yet to
+/// make. Never among the floats of another workspace: another daemon
+/// gives its groups the same numbers.
 fn paired(mine: &[(u64, GroupId)], theirs: &[GroupId]) -> Vec<Option<u64>> {
     theirs.iter().map(|group| mine.iter().find(|(_, known)| known == group).map(|(id, _)| *id)).collect()
 }
