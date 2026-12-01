@@ -24,6 +24,40 @@ use super::{
 use crate::{actions::AppAction, graphics as glow};
 use std::time::{Duration, Instant};
 
+/// A waiting session, for drawing it small.
+#[derive(Default)]
+struct Waiting {
+    /// Its tiled panes as its daemon lays them out; their ids are the
+    /// daemon's pane numbers.
+    tiled: Group,
+    /// The float that was showing: how its panes are laid out, their ids
+    /// the daemon's pane numbers too.
+    float: Option<Group>,
+    /// How it is drawn, as its daemon says, if it says and that can be
+    /// drawn.
+    appearance: Option<Appearance>,
+    /// The shells to look at: the tiled ones, and those of the float that
+    /// was showing.
+    shells: Vec<crate::session::Adopt>,
+}
+
+/// Session `id` of `listing`, waiting in its daemon, as the daemon last
+/// described it. `None` when it is not waiting.
+fn waiting(listing: &crate::session::Listing, id: &str) -> Option<Waiting> {
+    let saved = listing.sessions.iter().find(|session| session.id == id).and_then(super::restore::waits)?;
+    // A group as its daemon has it, its pane ids the daemon's pane numbers.
+    let group = |arranged: &nterm_session::arrange::Group<u32>| Group {
+        panes: arranged.panes.iter().map(|pane| u64::from(*pane)).collect(),
+        focused: arranged.focused.map(u64::from),
+        layout: arranged.layout,
+    };
+    let float = saved.visible.and_then(|id| saved.floats.iter().find(|float| float.id == id));
+    let inside: &[u32] = float.map_or(&[], |float| &float.arranged.panes);
+    let shells = saved.tiled.arranged.panes.iter().chain(inside).filter_map(|pane| listing.adopt(*pane)).collect();
+    let float = float.map(|float| group(&float.arranged));
+    Some(Waiting { tiled: group(&saved.tiled.arranged), float, appearance: super::restore::appearance(saved), shells })
+}
+
 /// The gap around the miniature inside the preview, in points.
 const MARGIN: f32 = 6.0;
 /// How much of what is behind a floating pane still shows, as in the window.
@@ -47,7 +81,7 @@ pub(super) struct Peek {
     /// The session's tiled panes as its daemon lays them out. Their ids are
     /// the daemon's pane numbers.
     tiled: Group,
-    /// How the session is drawn, if it says: see `restore::Waiting`.
+    /// How the session is drawn, if it says: see `Waiting`.
     appearance: Option<Appearance>,
     panes: Vec<Looking>,
     /// The float that was showing, its panes among `panes`. Its pane ids
@@ -325,8 +359,8 @@ impl TerminalView {
     fn open_peek(&mut self, held: &crate::session::Held, gl: &glow::Context) -> Peek {
         // One that waits no more has nothing to look at.
         let listing = crate::session::sessions(&held.place);
-        let waiting = listing.and_then(|listing| super::restore::waiting(&listing, &held.id));
-        let super::restore::Waiting { tiled, float, appearance, shells } = waiting.unwrap_or_default();
+        let waiting = listing.and_then(|listing| waiting(&listing, &held.id));
+        let Waiting { tiled, float, appearance, shells } = waiting.unwrap_or_default();
         let mut panes = Vec::new();
         for shell in shells {
             let number = shell.info.pane;
@@ -392,6 +426,47 @@ impl TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::restore::tests::{group as daemons, pane, session};
+    use nterm_session::layout::{GroupId, Mode, Workspace as Saved};
+    use nterm_session::protocol::{PaneInfo, SessionInfo};
+
+    #[test]
+    fn a_waiting_session_is_drawn_as_its_daemon_has_it() {
+        let saved = Saved {
+            tiled: daemons(3, &[1, 2, 3, 4], 4, Mode::Deck),
+            floats: vec![daemons(8, &[7], 7, Mode::Tile), daemons(5, &[5, 6], 6, Mode::Grid)],
+            visible: Some(GroupId(5)),
+            name: None,
+            appearance: Some(serde_json::json!({"inner_gap": 20})),
+        };
+        assert_eq!(saved.check(), Ok(()));
+        let panes: Vec<PaneInfo> = (1..=7).map(|number| pane(number, None)).collect();
+        let of = |saved: &Saved, shown| {
+            let info = SessionInfo { shown, ..session("a", saved.clone(), &panes) };
+            waiting(&crate::session::Listing::of(vec![info]), "a")
+        };
+        // Its groups are the daemon's: the pane with focus is the one it
+        // says, and nothing is moved to show it.
+        let found = of(&saved, false).unwrap();
+        let here = |panes: &[u64], focused, layout| Group { panes: panes.to_vec(), focused: Some(focused), layout };
+        assert_eq!(found.tiled, here(&[1, 2, 3, 4], 4, Mode::Deck));
+        // The float that shows, which its daemon says by its group, and
+        // not the hidden one, whose shell is not looked at either.
+        assert_eq!(found.float, Some(here(&[5, 6], 6, Mode::Grid)));
+        let looked: Vec<u32> = found.shells.iter().map(|shell| shell.info.pane).collect();
+        assert_eq!(looked, [1, 2, 3, 4, 5, 6]);
+        // Drawn as the session says, where it says and that can be drawn.
+        assert_eq!(found.appearance.map(|appearance| appearance.inner_gap), Some(20.0));
+        let invalid = Saved { appearance: Some(serde_json::json!({"inner_gap": 1e9})), ..saved.clone() };
+        assert!(of(&invalid, false).unwrap().appearance.is_none());
+        // With no float showing there is none to draw, and its shells are
+        // not looked at.
+        let hidden = of(&Saved { visible: None, ..saved.clone() }, false).unwrap();
+        assert_eq!((hidden.float, hidden.shells.len()), (None, 4));
+        // One a window shows is not waiting, and neither is one not there.
+        assert!(of(&saved, true).is_none());
+        assert!(waiting(&crate::session::Listing::of(Vec::new()), "a").is_none());
+    }
 
     #[test]
     fn the_miniature_keeps_the_workspace_shape_in_the_middle_of_the_preview() {
