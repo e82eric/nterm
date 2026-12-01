@@ -103,7 +103,7 @@ impl std::fmt::Display for GroupId {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Group {
     pub id: GroupId,
-    pub arranged: crate::arrange::Group<PaneId>,
+    pub arranged: crate::arrange::Group,
 }
 
 /// One workspace: its tiled panes, and its floats.
@@ -223,7 +223,7 @@ pub enum Change {
     /// float. Refused when the workspace has no such group any more.
     Act {
         group: GroupId,
-        act: crate::arrange::Act<PaneId>,
+        act: crate::arrange::Act,
     },
     /// The float that shows: `float`, or none. Refused for a group that
     /// is not a float of the workspace: one that is gone, or its tiled
@@ -369,7 +369,7 @@ impl Workspace {
     /// last there: the float that showed last of those left shows then, if
     /// the one that went did. False when the workspace has no such pane.
     fn take(&mut self, pane: PaneId) -> bool {
-        let take = |arranged: &mut crate::arrange::Group<PaneId>| {
+        let take = |arranged: &mut crate::arrange::Group| {
             let Some(at) = arranged.panes.iter().position(|inside| *inside == pane) else { return false };
             arranged.panes.remove(at);
             if arranged.focused == Some(pane) {

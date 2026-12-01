@@ -4,19 +4,16 @@
 //! session daemon decides with this and a window draws with it, so they
 //! agree. Each layout is one type implementing `Arrange`.
 //!
-//! A group is of panes by whatever names them: a window's own numbers for
-//! its panes, or the daemon's.
+//! A group is of panes by the numbers their daemon knows them by, which
+//! a window knows them by too.
 use crate::layout::Mode;
+use crate::protocol::PaneId;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 /// The share of a group's space its first part has: the main pane's, or
 /// the first half of a grid.
 const FIRST_SHARE: f32 = 0.5;
-
-/// What names a pane.
-pub trait Id: Copy + Ord + std::fmt::Debug + 'static {}
-impl<T: Copy + Ord + std::fmt::Debug + 'static> Id for T {}
 
 /// A rectangle on the screen, in points.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,7 +191,7 @@ impl Area {
         }
     }
     /// Divides `rect` equally among `ids` along `axis`, with a gap between.
-    fn partition<P: Id>(&self, rect: Rect, ids: &[P], axis: Axis) -> Vec<(P, Rect)> {
+    fn partition(&self, rect: Rect, ids: &[PaneId], axis: Axis) -> Vec<(PaneId, Rect)> {
         let horizontal = axis == Axis::X;
         let panes = ids.len().max(1);
         let each = (length(rect, axis) - self.gap * (panes - 1) as f32).max(0.0) / panes as f32;
@@ -226,7 +223,7 @@ struct Splits {
 }
 
 impl Splits {
-    fn rectangles<P: Id>(&self, w: &Group<P>, area: &Area) -> Vec<(P, Rect)> {
+    fn rectangles(&self, w: &Group, area: &Area) -> Vec<(PaneId, Rect)> {
         let (first, second) = area.split(self.axis);
         let across = self.axis.cross();
         let [a, b] = &self.groups;
@@ -239,14 +236,14 @@ impl Splits {
 /// A layout's behavior. `Group` checks the shared preconditions first:
 /// every method sees at least two panes, and `index` is the focused pane's
 /// position in `w.panes`.
-trait Arrange<P: Id> {
+trait Arrange {
     /// How the layout divides space, or `None` when nothing is split. The
     /// default `rectangles` follows it.
-    fn splits(&self, _w: &Group<P>) -> Option<Splits> {
+    fn splits(&self, _w: &Group) -> Option<Splits> {
         None
     }
     /// Where each visible pane goes. The default lays out `splits`.
-    fn rectangles(&self, w: &Group<P>, area: &Area) -> Vec<(P, Rect)> {
+    fn rectangles(&self, w: &Group, area: &Area) -> Vec<(PaneId, Rect)> {
         match self.splits(w) {
             Some(splits) => splits.rectangles(w, area),
             None => vec![(w.panes[0], area.rect)],
@@ -254,14 +251,14 @@ trait Arrange<P: Id> {
     }
     /// Reorders panes so the focused one is on screen, after focus, layout,
     /// or pane order changes. The default does nothing.
-    fn reveal(&self, _w: &mut Group<P>) {}
+    fn reveal(&self, _w: &mut Group) {}
     /// The pane a motion from the focused pane reaches. The default is the
     /// nearest visible pane in that direction.
-    fn target(&self, w: &Group<P>, index: usize, motion: Motion, rects: &[(P, Rect)]) -> Option<usize> {
+    fn target(&self, w: &Group, index: usize, motion: Motion, rects: &[(PaneId, Rect)]) -> Option<usize> {
         spatial_target(w, index, motion, rects)
     }
     /// Moves focus and returns whether anything changed.
-    fn focus(&self, w: &mut Group<P>, index: usize, motion: Motion, rects: &[(P, Rect)]) -> bool {
+    fn focus(&self, w: &mut Group, index: usize, motion: Motion, rects: &[(PaneId, Rect)]) -> bool {
         let Some(target) = self.target(w, index, motion, rects) else {
             return false;
         };
@@ -271,7 +268,7 @@ trait Arrange<P: Id> {
     }
     /// Moves the focused pane and returns whether anything changed. The
     /// default swaps it with `target`, keeping focus on it.
-    fn move_pane(&self, w: &mut Group<P>, index: usize, motion: Motion, rects: &[(P, Rect)]) -> bool {
+    fn move_pane(&self, w: &mut Group, index: usize, motion: Motion, rects: &[(PaneId, Rect)]) -> bool {
         let Some(target) = self.target(w, index, motion, rects) else {
             return false;
         };
@@ -279,14 +276,14 @@ trait Arrange<P: Id> {
         true
     }
     /// The focused pane's 1-based number in the status bar.
-    fn pane_number(&self, w: &Group<P>, index: usize) -> usize {
+    fn pane_number(&self, w: &Group, index: usize) -> usize {
         let _ = w;
         index + 1
     }
 }
 
 /// What arranges panes in a layout.
-fn arrange<P: Id>(mode: Mode) -> &'static dyn Arrange<P> {
+fn arrange(mode: Mode) -> &'static dyn Arrange {
     match mode {
         Mode::Tile => &Tile { main: Side::First },
         Mode::TileReversed => &Tile { main: Side::Second },
@@ -301,8 +298,8 @@ fn arrange<P: Id>(mode: Mode) -> &'static dyn Arrange<P> {
 struct Tile {
     main: Side,
 }
-impl<P: Id> Arrange<P> for Tile {
-    fn splits(&self, w: &Group<P>) -> Option<Splits> {
+impl Arrange for Tile {
+    fn splits(&self, w: &Group) -> Option<Splits> {
         let (main, stack) = (0..1, 1..w.panes.len());
         Some(Splits {
             axis: Axis::X,
@@ -319,8 +316,8 @@ impl<P: Id> Arrange<P> for Tile {
 struct Grid {
     split: Axis,
 }
-impl<P: Id> Arrange<P> for Grid {
-    fn splits(&self, w: &Group<P>) -> Option<Splits> {
+impl Arrange for Grid {
+    fn splits(&self, w: &Group) -> Option<Splits> {
         let half = w.panes.len() / 2;
         Some(Splits { axis: self.split, groups: [0..half, half..w.panes.len()] })
     }
@@ -329,11 +326,11 @@ impl<P: Id> Arrange<P> for Grid {
 /// The focused pane alone. Focus and moves follow list order, since hidden
 /// panes have no screen position.
 struct Monocle;
-impl<P: Id> Arrange<P> for Monocle {
-    fn rectangles(&self, w: &Group<P>, area: &Area) -> Vec<(P, Rect)> {
+impl Arrange for Monocle {
+    fn rectangles(&self, w: &Group, area: &Area) -> Vec<(PaneId, Rect)> {
         vec![(w.focused.unwrap_or(w.panes[0]), area.rect)]
     }
-    fn target(&self, w: &Group<P>, index: usize, motion: Motion, _: &[(P, Rect)]) -> Option<usize> {
+    fn target(&self, w: &Group, index: usize, motion: Motion, _: &[(PaneId, Rect)]) -> Option<usize> {
         Some(order_target(w.panes.len(), index, motion))
     }
 }
@@ -344,7 +341,7 @@ impl<P: Id> Arrange<P> for Monocle {
 pub struct Deck;
 impl Deck {
     /// Rotates the deck while focus stays on the selected side.
-    pub fn cycle<P: Id>(w: &mut Group<P>, forward: bool) {
+    pub fn cycle(w: &mut Group, forward: bool) {
         let n = w.panes.len();
         if n < 2 {
             return;
@@ -371,15 +368,15 @@ impl Deck {
         }
     }
 }
-impl<P: Id> Arrange<P> for Deck {
+impl Arrange for Deck {
     /// Only the main pane and the visible stack pane are laid out, one per
     /// side.
-    fn splits(&self, _w: &Group<P>) -> Option<Splits> {
+    fn splits(&self, _w: &Group) -> Option<Splits> {
         Some(Splits { axis: Axis::X, groups: [0..1, 1..2] })
     }
     /// Rotates the stack so a focused hidden pane comes to slot 1, as SWM
     /// does on arrange. Rotating keeps the stack's cyclic order.
-    fn reveal(&self, w: &mut Group<P>) {
+    fn reveal(&self, w: &mut Group) {
         if let Some(position) = w.panes.iter().position(|id| Some(*id) == w.focused)
             && position > 1
         {
@@ -388,7 +385,7 @@ impl<P: Id> Arrange<P> for Deck {
     }
     /// As in SWM: right from the main pane and left from the stack swap the
     /// two visible panes; up/down cycle the deck.
-    fn move_pane(&self, w: &mut Group<P>, index: usize, motion: Motion, _: &[(P, Rect)]) -> bool {
+    fn move_pane(&self, w: &mut Group, index: usize, motion: Motion, _: &[(PaneId, Rect)]) -> bool {
         match motion {
             Motion::Down => Self::cycle(w, true),
             Motion::Up => Self::cycle(w, false),
@@ -399,7 +396,7 @@ impl<P: Id> Arrange<P> for Deck {
         true
     }
     /// Up/down cycle the deck; left focuses the main pane, right the stack.
-    fn focus(&self, w: &mut Group<P>, index: usize, motion: Motion, _: &[(P, Rect)]) -> bool {
+    fn focus(&self, w: &mut Group, index: usize, motion: Motion, _: &[(PaneId, Rect)]) -> bool {
         match motion {
             Motion::Down => Self::cycle(w, true),
             Motion::Up => Self::cycle(w, false),
@@ -417,7 +414,7 @@ impl<P: Id> Arrange<P> for Deck {
     }
     /// Cycling rotates `panes`, so number panes by creation order instead;
     /// IDs only increase.
-    fn pane_number(&self, w: &Group<P>, index: usize) -> usize {
+    fn pane_number(&self, w: &Group, index: usize) -> usize {
         let id = w.panes[index];
         w.panes.iter().filter(|p| **p < id).count() + 1
     }
@@ -428,7 +425,7 @@ fn order_target(panes: usize, index: usize, motion: Motion) -> usize {
 }
 /// The nearest visible pane in the motion's direction, topmost or leftmost
 /// on a tie, or list order when the focused pane is not on screen.
-fn spatial_target<P: Id>(w: &Group<P>, index: usize, motion: Motion, rects: &[(P, Rect)]) -> Option<usize> {
+fn spatial_target(w: &Group, index: usize, motion: Motion, rects: &[(PaneId, Rect)]) -> Option<usize> {
     let focused = w.panes[index];
     let Some((_, from)) = rects.iter().find(|(id, _)| *id == focused) else {
         return Some(order_target(w.panes.len(), index, motion));
@@ -462,18 +459,18 @@ fn spatial_target<P: Id>(w: &Group<P>, index: usize, motion: Motion, rects: &[(P
 /// with focus, and the layout. A workspace has one for its tiled panes,
 /// and each of its floats is one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Group<P: Ord> {
-    pub panes: Vec<P>,
-    pub focused: Option<P>,
+pub struct Group {
+    pub panes: Vec<PaneId>,
+    pub focused: Option<PaneId>,
     pub layout: Mode,
 }
-impl<P: Ord> Default for Group<P> {
+impl Default for Group {
     fn default() -> Self {
         Self { panes: Vec::new(), focused: None, layout: Mode::Tile }
     }
 }
-impl<P: Id> Group<P> {
-    pub fn focus(&mut self, id: P) {
+impl Group {
+    pub fn focus(&mut self, id: PaneId) {
         self.focused = Some(id);
         self.reveal();
     }
@@ -485,7 +482,7 @@ impl<P: Id> Group<P> {
     /// focus, layout, or pane order changes.
     fn reveal(&mut self) {
         if self.panes.len() >= 2 {
-            arrange::<P>(self.layout).reveal(self);
+            arrange(self.layout).reveal(self);
         }
     }
     fn focused_index(&self) -> Option<usize> {
@@ -493,7 +490,7 @@ impl<P: Id> Group<P> {
     }
     /// Where each visible pane goes, as decided by the layout. A single pane
     /// fills the area in every layout.
-    pub fn rects(&self, within: &Within) -> Vec<(P, Rect)> {
+    pub fn rects(&self, within: &Within) -> Vec<(PaneId, Rect)> {
         if self.panes.is_empty() {
             return Vec::new();
         }
@@ -501,12 +498,12 @@ impl<P: Id> Group<P> {
         if let [only] = self.panes[..] {
             return vec![(only, area.rect)];
         }
-        arrange::<P>(self.layout).rectangles(self, &area)
+        arrange(self.layout).rectangles(self, &area)
     }
     /// Where pane `pane` goes: where it is, or for one the layout keeps
     /// behind another, where it is once it has focus. None for a pane the
     /// group has not.
-    pub fn rect_of(&self, pane: P, within: &Within) -> Option<Rect> {
+    pub fn rect_of(&self, pane: PaneId, within: &Within) -> Option<Rect> {
         let of = |group: &Self| group.rects(within).into_iter().find(|(id, _)| *id == pane).map(|(_, rect)| rect);
         of(self).or_else(|| {
             let mut shown = self.clone();
@@ -517,11 +514,11 @@ impl<P: Id> Group<P> {
     }
     /// Moves focus, or with `moving` moves the focused pane. `rects` are this
     /// group's current rectangles. Returns whether anything changed.
-    pub fn step(&mut self, motion: Motion, moving: bool, rects: &[(P, Rect)]) -> bool {
+    pub fn step(&mut self, motion: Motion, moving: bool, rects: &[(PaneId, Rect)]) -> bool {
         let Some(index) = self.focused_index().filter(|_| self.panes.len() >= 2) else {
             return false;
         };
-        let arrange = arrange::<P>(self.layout);
+        let arrange = arrange(self.layout);
         if !moving {
             return arrange.focus(self, index, motion, rects);
         }
@@ -531,7 +528,7 @@ impl<P: Id> Group<P> {
     }
     /// Which ways the move keys can move the focused pane, given this
     /// group's current `rects`: left, right, up and down.
-    pub fn sides(&self, rects: &[(P, Rect)]) -> [bool; 4] {
+    pub fn sides(&self, rects: &[(PaneId, Rect)]) -> [bool; 4] {
         [Motion::Left, Motion::Right, Motion::Up, Motion::Down].map(|motion| self.clone().step(motion, true, rects))
     }
     /// Moves the focused pane as far as it goes toward `motion`, laid out
@@ -568,12 +565,12 @@ impl<P: Id> Group<P> {
     }
     /// The focused pane's number for the status bar, or 0 without focus.
     pub fn pane_number(&self) -> usize {
-        self.focused_index().map_or(0, |index| arrange::<P>(self.layout).pane_number(self, index))
+        self.focused_index().map_or(0, |index| arrange(self.layout).pane_number(self, index))
     }
 
     /// Do `act` to the group, laid out `within`: what a motion reaches
     /// depends on it. Returns whether anything changed.
-    pub fn act(&mut self, act: &Act<P>, within: &Within) -> bool {
+    pub fn act(&mut self, act: &Act, within: &Within) -> bool {
         let before = self.clone();
         match act {
             Act::Focus { pane } => {
@@ -605,9 +602,9 @@ impl<P: Id> Group<P> {
 /// whether it would change anything.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "act", rename_all = "snake_case")]
-pub enum Act<P> {
+pub enum Act {
     /// Focus goes to `pane`, which is in the group.
-    Focus { pane: P },
+    Focus { pane: PaneId },
     SetMode { mode: Mode },
     /// Focus goes one pane in a direction, or with `moving` the pane with
     /// focus does, in the group as it is laid out where it is shown: the
@@ -619,25 +616,11 @@ pub enum Act<P> {
     /// The pane with focus is the first.
     MoveToMain,
 }
-impl<P: Copy> Act<P> {
-    /// The same of panes by other names, which `name` gives. `None` when
-    /// a pane has none.
-    pub fn of<Q>(&self, name: impl Fn(P) -> Option<Q>) -> Option<Act<Q>> {
-        Some(match self {
-            Self::Focus { pane } => Act::Focus { pane: name(*pane)? },
-            Self::SetMode { mode } => Act::SetMode { mode: *mode },
-            Self::Navigate { motion, moving } => Act::Navigate { motion: *motion, moving: *moving },
-            Self::MoveFar { motion } => Act::MoveFar { motion: *motion },
-            Self::MoveToMain => Act::MoveToMain,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn group(layout: Mode, panes: &[u32], focused: u32) -> Group<u32> {
+    fn group(layout: Mode, panes: &[u32], focused: u32) -> Group {
         let mut group = Group { layout, panes: panes.to_vec(), ..Group::default() };
         group.focus(focused);
         group
@@ -700,20 +683,12 @@ mod tests {
     }
 
     #[test]
-    fn an_act_is_the_same_of_panes_by_other_names_and_in_a_message() {
-        let acts: Vec<Act<u64>> = vec![
-            Act::Focus { pane: 10 },
-            Act::Navigate { motion: Motion::Up, moving: true },
-            Act::MoveToMain,
-        ];
-        let name = |pane: u64| u32::try_from(pane / 10).ok().filter(|number| *number < 3);
+    fn an_act_is_read_as_it_was_written() {
+        let acts = [Act::Focus { pane: 10 }, Act::Navigate { motion: Motion::Up, moving: true }, Act::MoveToMain];
         for act in &acts {
-            let named = act.of(name).unwrap();
-            let text = serde_json::to_string(&named).unwrap();
-            assert_eq!(serde_json::from_str::<Act<u32>>(&text).unwrap(), named, "{text}");
+            let text = serde_json::to_string(act).unwrap();
+            assert_eq!(&serde_json::from_str::<Act>(&text).unwrap(), act, "{text}");
         }
-        assert_eq!(acts[0].of(name), Some(Act::Focus { pane: 1 }));
-        // A pane with no name there.
-        assert_eq!(Act::Focus { pane: 90u64 }.of(name), None);
     }
+
 }

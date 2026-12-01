@@ -1005,7 +1005,7 @@ impl TerminalView {
     /// the workspace is asked to, and the group is so here once it says:
     /// see `apply_layout_changes`. Says whether it would change anything,
     /// and nothing when there is no such group.
-    pub(super) fn change_group_of(&mut self, workspace: u64, float: Option<u64>, act: Act<PaneId>) -> Option<bool> {
+    pub(super) fn change_group_of(&mut self, workspace: u64, float: Option<u64>, act: Act) -> Option<bool> {
         let mut after = match float {
             Some(float) => self.floating.get(float)?.value.clone(),
             None => self.workspaces.iter().find(|w| w.id == workspace)?.group.clone(),
@@ -1025,7 +1025,7 @@ impl TerminalView {
         Some(changed)
     }
     /// The same, of the group the keys act in.
-    pub(super) fn change_group(&mut self, act: Act<PaneId>) -> bool {
+    pub(super) fn change_group(&mut self, act: Act) -> bool {
         let Some(current) = self.workspaces.current_id() else { return false };
         let float = self.floats().visible().filter(|float| self.floating.get(*float).is_some());
         match self.change_group_of(current, float, act.clone()) {
@@ -1038,7 +1038,7 @@ impl TerminalView {
     /// group of it: its float `float`, or its tiled panes. False when it
     /// is not asked: the connection to the daemon that keeps the
     /// workspace is lost.
-    fn ask_for_act(&mut self, workspace: u64, float: Option<u64>, act: &Act<PaneId>) -> bool {
+    fn ask_for_act(&mut self, workspace: u64, float: Option<u64>, act: &Act) -> bool {
         let Some(owner) = self.to_ask(workspace) else { return false };
         let session = &owner.session;
         // The group as its daemon knows it. A float that has gone from

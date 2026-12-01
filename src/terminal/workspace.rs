@@ -186,7 +186,7 @@ impl Appearance {
 /// for its tiled panes, and each of its floats is one. What is done to one
 /// is the session daemon's to say as much as a window's: see
 /// `nterm_session::arrange`.
-pub(crate) type Group = nterm_session::arrange::Group<PaneId>;
+pub(crate) type Group = nterm_session::arrange::Group;
 /// A pane of this window: the workspace here that has it, and the number
 /// its daemon knows it by. The number alone does not say which pane: each
 /// daemon numbers its own, and two workspaces kept by two daemons can
