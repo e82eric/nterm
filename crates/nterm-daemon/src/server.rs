@@ -688,7 +688,8 @@ impl Session {
     /// Add a float to the workspace pane `beside` is in, for a picker over
     /// that pane which client `client` shows, and tell the client how the
     /// workspace is laid out then. Or why not: no workspace has the pane,
-    /// or the float could not be added.
+    /// no window shows its workspace, a window of another client shows
+    /// it, or the float could not be added.
     fn add_float_beside(
         self: &Arc<Self>,
         client: u64,
@@ -699,12 +700,14 @@ impl Session {
         let _in_order = self.news.lock().unwrap();
         // For the window that shows the pane's workspace, which the
         // picker is in: one of this client's.
-        let held = {
+        let (who, name) = {
             let sessions = self.sessions.lock().unwrap();
-            holding(&sessions, beside).cloned().and_then(|name| Some((sessions[&name].shows()?, name)))
-        };
-        let Some((who, name)) = held.filter(|(who, _)| who.client == client) else {
-            return Err("the pane is in no workspace".into());
+            let name = holding(&sessions, beside).cloned().ok_or("the pane is in no workspace")?;
+            let who = sessions[&name].shows().ok_or("no window shows the pane's workspace")?;
+            if who.client != client {
+                return Err("the pane's workspace is shown over another connection".into());
+            }
+            (who, name)
         };
         let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
         log(format_args!("workspace {name}: a picker over pane {beside} asks for {change:?}"));

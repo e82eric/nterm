@@ -3413,11 +3413,15 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
         &file,
         r#"local rows = { { text = "Types", value = "types" }, { text = "Fails", value = "fails" },
           { text = "Next", value = "next" }, { text = "Lost", value = "lost" },
-          { text = "Nowhere", value = "nowhere" } }
+          { text = "Nowhere", value = "nowhere" }, { text = "Waits", value = "waits" } }
         return { pickers = {
           Acts = { type = "Items", items = rows, action = function(app, item, params)
             if item.value == "fails" then error("no such branch", 0) end
             if item.value == "nowhere" then app:create_floating_pane({ cwd = "GONE" }) return end
+            if item.value == "waits" then
+              local go repeat go = io.open(params.cwd .. "/go") until go
+              go:close() app:create_floating_pane() return
+            end
             if item.value == "next" then app:replace_picker("Shows") return end
             if item.value == "lost" then app:replace_picker("Nowhere") return end
             app:send_text("echo " .. item.value .. " " .. params.word)
@@ -3526,6 +3530,21 @@ fn the_machines_file_says_what_is_done_with_the_row_a_ui_chose() {
     ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
     let (status, result) = asker.result();
     assert_eq!((status.as_str(), &result["selected"][0]["value"]), ("accepted", &serde_json::json!("types")));
+
+    // A float asked for when no window shows the pane's workspace any
+    // more, which waits: the window closed while the action ran. The
+    // note says that, and not that the pane is in no workspace.
+    let picker = open(&mut ui, 8, "Acts");
+    let found = ui.query(picker, 0, "waits");
+    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
+    ui.send(Control::WindowClosed { window: 0 });
+    // Answered once the daemon has heard the window close.
+    ui.panes();
+    std::fs::write(tree.0.join("go"), "").unwrap();
+    let said = ui.control(|c| matches!(c, Control::Note { .. }));
+    let Control::Note { title, message, error: true, .. } = said else { panic!("{said:?}") };
+    assert_eq!(title.as_deref(), Some("Could not open floating pane"));
+    assert_eq!(message, "no window shows the pane's workspace");
     ui.shutdown();
     assert!(daemon.wait().unwrap().success());
 }
