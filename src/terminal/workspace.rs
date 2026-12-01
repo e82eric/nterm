@@ -186,10 +186,16 @@ impl Appearance {
 /// is the session daemon's to say as much as a window's: see
 /// `nterm_session::arrange`.
 pub(crate) type Group = nterm_session::arrange::Group<u64>;
-#[derive(Clone, Debug, Serialize)]
+#[derive(Serialize)]
 pub(crate) struct Workspace {
     pub id: u64,
     pub index: usize,
+    /// The terminal of each of its panes, the tiled ones and its floats',
+    /// by the pane's id in this window. They are the workspace's: they
+    /// leave the window with it, through `TerminalView::release`, which
+    /// destroys them; a terminal is not destroyed by being dropped.
+    #[serde(skip)]
+    pub(super) terminals: Vec<(u64, super::TerminalPane)>,
     /// Its tiled panes. A workspace is used as its group wherever only the
     /// panes and their layout matter.
     #[serde(flatten)]
@@ -266,6 +272,7 @@ impl Workspace {
         Self {
             id,
             index,
+            terminals: Vec::new(),
             group: Group::default(),
             tiled_id,
             appearance: None,

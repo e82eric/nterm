@@ -201,26 +201,27 @@ impl TerminalView {
         Ok(())
     }
 
-    /// A pane here for each shell of a session its daemon has let this
-    /// window show, in no group yet: `follow` puts them where the layout
-    /// has them. Gives the panes made.
+    /// A pane, in the workspace at `at`, for each shell of the session its
+    /// daemon has let this window show as that workspace, in no group
+    /// yet: `follow` puts them where the layout has them. Why one could
+    /// not be made, if one could not.
     fn adopt_all(
         &mut self,
+        at: usize,
         place: &crate::session::Place,
         layout: &Saved,
         gl: &glow::Context,
-    ) -> (Vec<u64>, Option<String>) {
+    ) -> Option<String> {
         // What the daemon last listed of each shell: its size, title and
         // folder. A session is taken from a row of that list, so the list
         // has its shells; with one it has not, the session is not shown
         // and is left to wait. One that has ended since goes with the
         // news of that.
         let listing = crate::session::sessions(place);
-        let mut made = Vec::new();
         // Why a pane of the layout has none here, if one has not.
         let mut failed = None;
         for number in layout.members() {
-            let here = self.tiled.iter().any(|(_, pane)| pane.session_pane() == Some(number) && pane.place() == *place);
+            let here = self.workspaces[at].terminals.iter().any(|(_, pane)| pane.session_pane() == Some(number));
             if here {
                 continue;
             }
@@ -229,11 +230,13 @@ impl TerminalView {
                 None => Err("its session daemon has not listed the shell".to_string()),
             };
             match pane {
-                Ok(pane) => made.push(self.add_terminal(pane)),
+                Ok(pane) => {
+                    self.add_terminal(at, pane);
+                }
                 Err(error) => failed = Some(error),
             }
         }
-        (made, failed)
+        failed
     }
 
     /// Take up what the daemons have changed in the layouts of the
@@ -314,8 +317,7 @@ impl TerminalView {
                 // A session that is not shown here is not taken up here.
                 let Some(at) = shown(&self.workspaces) else { continue };
                 // A session taken has its shells running: a pane for each.
-                let (adopted, failed) =
-                    if news.taken { self.adopt_all(&place, &news.layout, gl) } else { (Vec::new(), None) };
+                let failed = if news.taken { self.adopt_all(at, &place, &news.layout, gl) } else { None };
                 self.follow(at, &news.layout, news.added, gl);
                 // One not all of whose shells could be shown is left to
                 // wait, whole: its daemon lays out every pane of it, so
@@ -323,16 +325,9 @@ impl TerminalView {
                 // the wrong size, and a shell running that nothing here
                 // shows or can close.
                 if news.taken && (failed.is_some() || self.workspaces[at].panes.is_empty()) {
-                    // Its floats go with their panes: none is left for the
-                    // workspace to be made of. And the panes made for it
-                    // that the layout put nowhere.
+                    // With its floats and every pane made for it.
                     let id = self.workspaces[at].id;
                     self.leave(id, true);
-                    for pane in adopted {
-                        if let Some(pane) = self.take_terminal(pane) {
-                            self.closed_panes.push(pane);
-                        }
-                    }
                     let why = failed.unwrap_or_else(|| "it has no pane".into());
                     self.show_error("Session could not be shown", format!("A terminal for one of its shells could not be made: {why}. It is left as it was."));
                     self.context.request_repaint();
@@ -365,8 +360,8 @@ impl TerminalView {
     ) {
         let place = self.workspaces[at].place.clone();
         let mut shown: HashMap<u32, u64> = HashMap::new();
-        for (id, pane) in &self.tiled {
-            if let Some(number) = pane.session_pane().filter(|_| pane.place() == place) {
+        for (id, pane) in &self.workspaces[at].terminals {
+            if let Some(number) = pane.session_pane() {
                 shown.insert(number, *id);
             }
         }
@@ -382,7 +377,7 @@ impl TerminalView {
             };
             match made {
                 Ok(pane) => {
-                    shown.insert(added, self.add_terminal(pane));
+                    shown.insert(added, self.add_terminal(at, pane));
                 }
                 Err(error) => {
                     // Its shell runs with nothing here to show it: its
@@ -397,11 +392,6 @@ impl TerminalView {
         }
         // The panes here of those the daemon says: a group is as it says.
         let here = |numbers: &[u32]| -> Vec<u64> { numbers.iter().filter_map(|number| shown.get(number).copied()).collect() };
-        let before: Vec<u64> = {
-            let workspace = &self.workspaces[at];
-            let floats = workspace.floats.ids().iter().filter_map(|float| self.floating.get(*float));
-            workspace.panes.iter().copied().chain(floats.flat_map(|float| float.panes.clone())).collect()
-        };
 
         // The floats: each is the one of this workspace here that its
         // daemon knows as the same group, or new.
@@ -461,23 +451,16 @@ impl TerminalView {
         workspace.name = layout.name.as_deref().and_then(workspace::named);
         workspace.appearance = appearance(layout);
 
-        // The panes the workspace had and has no more are closed. A pane
-        // stays in the workspace it was made in, so none of them should
-        // be in another: one that is, is left to the group that has it
-        // rather than closed under it.
+        // The terminals of the workspace that are a pane of it no more
+        // are destroyed: its panes are those its groups have.
         let workspace = &self.workspaces[at];
         let floats = workspace.floats.ids().iter().filter_map(|float| self.floating.get(*float));
         let after: Vec<u64> =
             workspace.panes.iter().copied().chain(floats.flat_map(|float| float.panes.clone())).collect();
-        for id in before.into_iter().filter(|id| !after.contains(id)) {
-            let elsewhere = self.workspaces.iter().any(|w| w.panes.contains(&id))
-                || self.floating.entries.iter().any(|float| float.panes.contains(&id));
-            if !elsewhere {
-                if let Some(pane) = self.take_terminal(id) {
-                    self.closed_panes.push(pane);
-                }
-            }
-        }
+        let terminals = std::mem::take(&mut self.workspaces[at].terminals);
+        let (kept, gone): (Vec<_>, Vec<_>) = terminals.into_iter().partition(|(id, _)| after.contains(id));
+        self.workspaces[at].terminals = kept;
+        self.closed_panes.extend(gone.into_iter().map(|(_, pane)| pane));
     }
 
     /// Take a workspace out of this window and leave its session

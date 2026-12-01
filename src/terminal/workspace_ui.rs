@@ -757,13 +757,10 @@ impl TerminalView {
         self.current()?.focused
     }
     pub(super) fn tiled_ref(&self, id: u64) -> Option<&super::TerminalPane> {
-        self.tiled.iter().find(|(i, _)| *i == id).map(|(_, p)| p)
+        self.workspaces.iter().flat_map(|w| &w.terminals).find(|(i, _)| *i == id).map(|(_, p)| p)
     }
     pub(super) fn tiled_mut(&mut self, id: u64) -> Option<&mut super::TerminalPane> {
-        self.tiled
-            .iter_mut()
-            .find(|(i, _)| *i == id)
-            .map(|(_, p)| p)
+        self.workspaces.iter_mut().flat_map(|w| &mut w.terminals).find(|(i, _)| *i == id).map(|(_, p)| p)
     }
     /// Go to workspace `id`: the one way the current workspace is
     /// changed for another of the window's. The window's picker goes as
@@ -823,19 +820,14 @@ impl TerminalView {
     pub(super) fn visible_float_pane(&self) -> Option<&super::TerminalPane> {
         self.float_pane(self.floats().visible()?)
     }
-    /// Keeps a terminal as a pane of this window and returns its new id.
-    /// Which group shows it is for the caller to say.
-    pub(super) fn add_terminal(&mut self, pane: super::TerminalPane) -> u64 {
+    /// Keeps a terminal as a pane of the workspace at `at` and returns its
+    /// new id. Which group of the workspace shows it is for the caller to
+    /// say.
+    pub(super) fn add_terminal(&mut self, at: usize, pane: super::TerminalPane) -> u64 {
         let id = self.next_pane;
         self.next_pane += 1;
-        self.tiled.push((id, pane));
+        self.workspaces[at].terminals.push((id, pane));
         id
-    }
-    /// Takes a terminal out of this window. Its group is for the caller to
-    /// take it out of.
-    pub(super) fn take_terminal(&mut self, id: u64) -> Option<super::TerminalPane> {
-        let at = self.tiled.iter().position(|(i, _)| *i == id)?;
-        Some(self.tiled.remove(at).1)
     }
     /// The group the pane keys act on: the shown float's, or else the
     /// workspace's tiled panes. None with no workspace.
@@ -888,7 +880,7 @@ impl TerminalView {
         for workspace in &self.workspaces {
             let Some(space) = self.space_of(workspace.appearance.as_ref()) else { continue };
             let told = (space.cells.cell_width, space.cells.cell_height);
-            let panes = workspace.panes.iter().filter_map(|id| self.tiled.iter().find(|(of, _)| of == id));
+            let panes = workspace.panes.iter().filter_map(|id| workspace.terminals.iter().find(|(of, _)| of == id));
             let own = panes.map(|(_, pane)| pane.cells()).find(|own| own.0 != 0 && *own != told);
             if let Some(own) = own {
                 differs = Some([own.0, own.1, told.0, told.1]);
@@ -1176,23 +1168,16 @@ impl TerminalView {
     }
     /// A connection to a daemon that has been lost takes its workspaces
     /// here with it, whole: every pane on it is lost at once, has nothing
-    /// more to show, and is known to no connection its place has next. So
-    /// does a pane on it that is in no workspace. No daemon is told.
+    /// more to show, and is known to no connection its place has next. No
+    /// daemon is told.
     fn close_lost(&mut self) {
-        let lost: Vec<u64> = self.tiled.iter().filter(|(_, pane)| pane.lost()).map(|(id, _)| *id).collect();
-        if lost.is_empty() {
+        let lost = |w: &&Workspace| w.terminals.iter().any(|(_, pane)| pane.lost());
+        let gone: Vec<u64> = self.workspaces.iter().filter(lost).map(|w| w.id).collect();
+        if gone.is_empty() {
             return;
         }
-        let in_float = |float: &u64| self.floating.get(*float).is_some_and(|entry| entry.panes.iter().any(|pane| lost.contains(pane)));
-        let held = |w: &&workspace::Workspace| w.panes.iter().any(|pane| lost.contains(pane)) || w.floats.ids().iter().any(in_float);
-        let gone: Vec<u64> = self.workspaces.iter().filter(held).map(|w| w.id).collect();
         for id in gone {
             self.leave(id, false);
-        }
-        for id in lost {
-            if let Some(pane) = self.take_terminal(id) {
-                self.closed_panes.push(pane);
-            }
         }
         self.context.request_repaint();
     }
@@ -1295,15 +1280,10 @@ impl TerminalView {
             let leave = nterm_session::layout::Change::Leave;
             crate::session::change_layout(&workspace.place, self.asks_as, workspace.session.clone(), leave);
         }
-        let mut panes = workspace.group.panes;
         for float in workspace.floats.ids() {
-            panes.extend(self.floating.remove(*float).map(|group| group.panes).unwrap_or_default());
+            self.floating.remove(*float);
         }
-        for pane in panes {
-            if let Some(pane) = self.take_terminal(pane) {
-                self.closed_panes.push(pane);
-            }
-        }
+        self.closed_panes.extend(workspace.terminals.into_iter().map(|(_, pane)| pane));
     }
     /// Asks for one pane of a float to be closed, and with its last pane
     /// for the float.
@@ -1893,7 +1873,7 @@ impl TerminalView {
             available.max,
         );
         let content = egui::Rect::from_min_max(available.min, status.right_top());
-        for (_, pane) in &mut self.tiled {
+        for (_, pane) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
             pane.workspace_bounds = Some(content);
         }
         let Some(shown) = self.current() else { return };
@@ -1936,7 +1916,7 @@ impl TerminalView {
             }
         }
         let target_id = target.and_then(|pane| self.pane_id(pane));
-        for (id, p) in &mut self.tiled {
+        for (id, p) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
             if target_id != Some(*id) {
                 p.set_active(&ctx, false, focused_window);
             }
@@ -2051,7 +2031,7 @@ impl TerminalView {
         {
             let origin_id = origin.and_then(|pane| self.pane_id(pane));
             let mut asked = Vec::new();
-            for (id, p) in &mut self.tiled {
+            for (id, p) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
                 p.handle_pipe_requests(&ctx, &bindings, origin_id == Some(*id));
                 asked.extend(p.pipe_panes.drain(..).map(|pane| (*id, pane)));
             }
@@ -2132,7 +2112,7 @@ impl TerminalView {
             &float_rects,
             float_focus,
         );
-        for (_, p) in &mut self.tiled {
+        for (_, p) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
             p.drain_clipboard(&ctx);
             p.answer_laters(&ctx);
         }

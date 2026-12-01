@@ -20,7 +20,6 @@ use pane::TerminalPane;
 pub(crate) struct TerminalView {
     /// Tiled terminals across all workspaces, by tiled ID. Which workspace
     /// each belongs to is in `Workspace::panes`.
-    tiled: Vec<(u64, TerminalPane)>,
     closed_panes: Vec<TerminalPane>,
     workspaces: workspace::Workspaces,
     /// What this window is to a daemon it asks to make a workspace: sent
@@ -130,7 +129,7 @@ impl TerminalView {
         } else {
             // A window with no workspace has no pane that is the active
             // one, whatever terminal it holds still.
-            let first = || self.current().and_then(|_| self.tiled.first().map(|(_, p)| p));
+            let first = || self.current().and_then(|_| self.workspaces.iter().flat_map(|w| &w.terminals).next().map(|(_, p)| p));
             self.focused_id().and_then(|id| self.tiled_ref(id)).or_else(first)
         }
     }
@@ -214,7 +213,6 @@ impl TerminalView {
             messages: crate::messages::Messages::new(issues),
             toasts: Default::default(),
             context: context.clone(),
-            tiled: Vec::new(),
             closed_panes: Vec::new(),
             asks_as: crate::session::window_opened(),
             asked: Vec::new(),
@@ -319,7 +317,7 @@ impl TerminalView {
 
     pub(crate) fn acquire_frames(&mut self) -> bool {
         let mut acquired = false;
-        for (_, pane) in &mut self.tiled {
+        for (_, pane) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
             acquired |= pane.acquire_frame();
         }
         acquired |= self.acquire_peek_frames();
@@ -554,7 +552,7 @@ impl TerminalView {
                         }
                     }
                     if config.font_family.is_some() || config.font_size.is_some() {
-                        for (_, pane) in &mut self.tiled {
+                        for (_, pane) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
                             pane.refresh_picker_font(ctx);
                         }
                     }
@@ -562,7 +560,7 @@ impl TerminalView {
                     #[cfg(any(windows, unix))]
                     {
                         let policy = &self.picker_bindings.pipe_policy;
-                        for (_, pane) in &self.tiled {
+                        for (_, pane) in self.workspaces.iter().flat_map(|w| &w.terminals) {
                             pane.set_pipe_policy(policy);
                         }
                     }
@@ -1182,8 +1180,10 @@ impl TerminalView {
         for mut pane in self.closed_panes.drain(..) {
             pane.destroy();
         }
-        for (_, mut pane) in self.tiled.drain(..) {
-            pane.destroy();
+        for workspace in self.workspaces.iter_mut() {
+            for (_, mut pane) in workspace.terminals.drain(..) {
+                pane.destroy();
+            }
         }
     }
 }
