@@ -146,6 +146,13 @@ pub(super) fn appearance(saved: &Saved) -> Option<Appearance> {
 /// group its daemon knows it by. None for one this window has yet to
 /// make. Never among the floats of another workspace: another daemon
 /// gives its groups the same numbers.
+/// Whether pane `described`, which a daemon tells this window of with a
+/// layout whose panes are `members`, is to have a terminal made here: it
+/// is a pane of the layout, and `here` has none for it.
+fn fresh(members: &[u32], here: impl Fn(u32) -> bool, described: u32) -> bool {
+    members.contains(&described) && !here(described)
+}
+
 fn paired(mine: &[(u64, GroupId)], theirs: &[GroupId]) -> Vec<Option<u64>> {
     theirs.iter().map(|group| mine.iter().find(|(_, known)| known == group).map(|(id, _)| *id)).collect()
 }
@@ -199,44 +206,6 @@ impl TerminalView {
         // A window with nothing to show waits for this, and says so.
         self.asked.push(ticket);
         Ok(())
-    }
-
-    /// A pane, in the workspace at `at`, for each shell of the session its
-    /// daemon has let this window show as that workspace, in no group
-    /// yet: `follow` puts them where the layout has them. Why one could
-    /// not be made, if one could not.
-    fn adopt_all(
-        &mut self,
-        at: usize,
-        place: &crate::session::Place,
-        layout: &Saved,
-        gl: &glow::Context,
-    ) -> Option<String> {
-        // What the daemon last listed of each shell: its size, title and
-        // folder. A session is taken from a row of that list, so the list
-        // has its shells; with one it has not, the session is not shown
-        // and is left to wait. One that has ended since goes with the
-        // news of that.
-        let listing = crate::session::sessions(place);
-        // Why a pane of the layout has none here, if one has not.
-        let mut failed = None;
-        for number in layout.members() {
-            let here = self.workspaces[at].terminals.iter().any(|(_, pane)| pane.session_pane() == Some(number));
-            if here {
-                continue;
-            }
-            let pane = match listing.as_ref().and_then(|listing| listing.adopt(number)) {
-                Some(adopt) => self.create_pane(gl, &crate::session::Start::Adopt(Box::new(adopt)), place),
-                None => Err("its session daemon has not listed the shell".to_string()),
-            };
-            match pane {
-                Ok(pane) => {
-                    self.add_terminal(at, pane);
-                }
-                Err(error) => failed = Some(error),
-            }
-        }
-        failed
     }
 
     /// Take up what the daemons have changed in the layouts of the
@@ -316,19 +285,16 @@ impl TerminalView {
                 }
                 // A session that is not shown here is not taken up here.
                 let Some(at) = shown(&self.workspaces) else { continue };
-                // A session taken has its shells running: a pane for each.
-                let failed = if news.taken { self.adopt_all(at, &place, &news.layout, gl) } else { None };
-                self.follow(at, &news.layout, news.added, gl);
-                // One not all of whose shells could be shown is left to
-                // wait, whole: its daemon lays out every pane of it, so
-                // one shown without a pane would have its other panes
-                // the wrong size, and a shell running that nothing here
-                // shows or can close.
-                if news.taken && (failed.is_some() || self.workspaces[at].panes.is_empty()) {
+                // A session taken is kept only if every pane of it has a
+                // terminal here. One not all of whose shells could be
+                // shown is left to wait, whole: its daemon lays out every
+                // pane of it, so one shown without a pane would have its
+                // other panes the wrong size, and a shell running that
+                // nothing here shows or can close.
+                if let Err(why) = self.follow(at, &news.layout, news.panes, news.taken, gl) {
                     // With its floats and every pane made for it.
                     let id = self.workspaces[at].id;
                     self.leave(id, true);
-                    let why = failed.unwrap_or_else(|| "it has no pane".into());
                     self.show_error("Session could not be shown", format!("A terminal for one of its shells could not be made: {why}. It is left as it was."));
                     self.context.request_repaint();
                     continue;
@@ -347,17 +313,23 @@ impl TerminalView {
     }
 
     /// Make the workspace at `at` what its daemon says it is: `layout`,
-    /// in which `added` is a pane whose shell it has just started. A pane the
-    /// layout has and this window does not is made here if it is that one,
-    /// and a pane of the workspace that the layout does not have is closed
-    /// here: a group is what its daemon says it is.
+    /// of which `described` are the panes its daemon tells this window of
+    /// first: one whose shell it has just started, or every pane of a
+    /// session `taken`. Each of them the layout has and this window does
+    /// not is made here, and a pane of the workspace that the layout does
+    /// not have is closed here: a group is what its daemon says it is.
+    ///
+    /// A pane just added that cannot be shown is closed, by its daemon.
+    /// For a session taken, why a pane of it has no terminal here, if one
+    /// has none: the session is then not to be kept.
     fn follow(
         &mut self,
         at: usize,
         layout: &Saved,
-        added: Option<nterm_session::protocol::PaneInfo>,
+        described: Vec<crate::session::Adopt>,
+        taken: bool,
         gl: &glow::Context,
-    ) {
+    ) -> Result<(), String> {
         let place = self.workspaces[at].place.clone();
         let mut shown: HashMap<u32, u64> = HashMap::new();
         for (id, pane) in &self.workspaces[at].terminals {
@@ -365,31 +337,35 @@ impl TerminalView {
                 shown.insert(number, *id);
             }
         }
-        // The pane a change added, when nothing here was made for it.
-        let new = |added: &nterm_session::protocol::PaneInfo| {
-            !shown.contains_key(&added.pane) && layout.members().contains(&added.pane)
-        };
-        if let Some(info) = added.filter(new) {
-            let added = info.pane;
-            let made = match crate::session::added(&place, info) {
-                Some(adopt) => self.create_pane(gl, &crate::session::Start::Added(Box::new(adopt)), &place),
-                None => Err("the session daemon cannot be reached".to_string()),
-            };
-            match made {
+        let members = layout.members();
+        let mut failed = None;
+        for adopt in described {
+            let number = adopt.info.pane;
+            if !fresh(&members, |pane| shown.contains_key(&pane), number) {
+                continue;
+            }
+            match self.create_pane(gl, &crate::session::Start::Adopt(Box::new(adopt)), &place) {
                 Ok(pane) => {
-                    shown.insert(added, self.add_terminal(at, pane));
+                    shown.insert(number, self.add_terminal(at, pane));
                 }
+                Err(error) if taken => failed = Some(error),
                 Err(error) => {
                     // Its shell runs with nothing here to show it: its
                     // daemon is asked to close it, as any pane of the
                     // workspace is closed.
                     let session = self.workspaces[at].session.clone();
-                    let close = nterm_session::layout::Change::Close { pane: added };
+                    let close = nterm_session::layout::Change::Close { pane: number };
                     let _ = crate::session::change_layout(&place, self.asks_as, session, close);
                     self.window_error(format!("A new pane could not be shown: {error}"));
                 }
             }
         }
+        let without = members.iter().find(|pane| !shown.contains_key(pane));
+        let whole = match (taken, failed, without) {
+            (false, ..) | (true, None, None) => Ok(()),
+            (true, Some(error), _) => Err(error),
+            (true, None, Some(pane)) => Err(format!("its daemon told nothing of pane {pane}")),
+        };
         // The panes here of those the daemon says: a group is as it says.
         let here = |numbers: &[u32]| -> Vec<u64> { numbers.iter().filter_map(|number| shown.get(number).copied()).collect() };
 
@@ -458,9 +434,10 @@ impl TerminalView {
         let after: Vec<u64> =
             workspace.panes.iter().copied().chain(floats.flat_map(|float| float.panes.clone())).collect();
         let terminals = std::mem::take(&mut self.workspaces[at].terminals);
-        let (kept, gone): (Vec<_>, Vec<_>) = terminals.into_iter().partition(|(id, _)| after.contains(id));
-        self.workspaces[at].terminals = kept;
+        let (here, gone): (Vec<_>, Vec<_>) = terminals.into_iter().partition(|(id, _)| after.contains(id));
+        self.workspaces[at].terminals = here;
         self.closed_panes.extend(gone.into_iter().map(|(_, pane)| pane));
+        whole
     }
 
     /// Take a workspace out of this window and leave its session
@@ -505,6 +482,22 @@ pub(super) mod tests {
     use super::*;
     use nterm_session::layout::{Group, Mode};
     use nterm_session::protocol::{PaneInfo, SessionInfo, Size};
+
+    #[test]
+    fn a_pane_its_daemon_describes_gets_a_terminal_when_the_layout_has_it_and_the_window_has_not() {
+        // A session taken: every pane of it is described, and the window
+        // has none of them. Taken again by news that came twice, or a
+        // pane it was told of before: nothing is made a second time.
+        let members = [3, 1, 7];
+        let none = |_: u32| false;
+        let has_one = |pane: u32| pane == 1;
+        assert!(members.iter().all(|pane| fresh(&members, none, *pane)));
+        assert_eq!(members.map(|pane| fresh(&members, has_one, pane)), [true, false, true]);
+        // One described that the layout has not, having gone from it
+        // before the news was taken up, gets none.
+        assert!(!fresh(&members, none, 9));
+        assert!(!fresh(&[], none, 1));
+    }
 
     pub(in crate::terminal) fn pane(number: u32, title: Option<&str>) -> PaneInfo {
         PaneInfo {

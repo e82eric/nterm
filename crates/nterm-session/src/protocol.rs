@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 45;
+pub const PROTOCOL_VERSION: u32 = 46;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -370,12 +370,15 @@ pub enum Control {
         request: Option<u32>,
         #[serde(default)]
         change: Option<crate::layout::Change>,
-        /// The pane the change added. Its shell runs: the daemon started
-        /// it at the size the pane has where the UI shows the session
-        /// (see `Space`). The UI takes it as it takes any shell that
-        /// runs, with `Ready`.
-        #[serde(default)]
-        added: Option<PaneInfo>,
+        /// The panes of `layout` this tells the window of first, each with
+        /// its shell as it is now. The one a `Make`, `AddPane` or
+        /// `AddFloat` added: its shell runs, started at the size the pane
+        /// has where the UI shows the session (see `Space`). For `Show`,
+        /// every pane of the session, tiled and its floats', in the order
+        /// of `members`: one whose shell has ended is among them, and news
+        /// that it has gone from the layout follows. None for any other
+        /// change. The window takes each with `Ready`.
+        panes: Vec<PaneInfo>,
     },
     /// From the UI whose window `window` shows session `session`: where
     /// it shows it now, and how its terminals fit cells. A UI says where
@@ -760,25 +763,6 @@ impl From<Control> for Frame {
 mod tests {
     use super::*;
 
-    /// What a daemon of protocol 45 wrote while `PaneInfo` still said
-    /// whether a UI had asked for the pane's screen (`attached`) is read
-    /// as it was written. What is written now is that without the field,
-    /// which the reader of then took for false when it was not there.
-    #[test]
-    fn a_daemon_of_protocol_45_is_read_as_it_was_written() {
-        let layout = r#"{"tiled":{"id":1,"arranged":{"panes":[1],"focused":1,"layout":"tile"}},"floats":[{"id":2,"arranged":{"panes":[3],"focused":3,"layout":"monocle"}}],"visible":2,"name":"n","appearance":null}"#;
-        let sessions = r#"{"type":"sessions","sessions":[{"id":"w","panes":[{"pane":1,"pid":10,"creation_time":20,"command":"sh","size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"exited":null,"attached":true,"title":"t","pwd":null}],"layout":<layout>,"shown":true}]}"#;
-        let changed = r#"{"type":"layout_changed","session":"w","window":2,"changes":3,"layout":<layout>,"request":4,"change":{"change":"add_pane","command":"sh","cwd":null,"beside":1,"group":1,"after":null,"focus":true},"added":{"pane":3,"pid":11,"creation_time":21,"command":"sh","size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"exited":null,"attached":false,"title":null,"pwd":null}}"#;
-        for then in [sessions, changed] {
-            let then = then.replace("<layout>", layout);
-            let Frame::Control(control) = Frame::decode(&[&[KIND_CONTROL], then.as_bytes()].concat()).unwrap() else {
-                panic!("not a control: {then}")
-            };
-            let now = then.replace(r#","attached":true"#, "").replace(r#","attached":false"#, "");
-            assert_eq!(serde_json::to_string(&control).unwrap(), now);
-        }
-    }
-
     fn round_trip(frame: Frame) {
         let bytes = frame.encode();
         assert_eq!(Frame::read(&mut bytes.as_slice()).unwrap(), frame);
@@ -822,7 +806,16 @@ mod tests {
             layout,
             request: Some(3),
             change: Some(change),
-            added: None,
+            panes: vec![PaneInfo {
+                pane: 4,
+                pid: 10,
+                creation_time: 20,
+                command: "sh".into(),
+                size: Size { cols: 80, rows: 24, cell_width: 8, cell_height: 16 },
+                exited: None,
+                title: Some("t".into()),
+                pwd: None,
+            }],
         };
         round_trip(changed.into());
     }

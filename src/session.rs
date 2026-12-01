@@ -320,10 +320,8 @@ unsafe extern "C" {
 /// here for one that runs.
 #[derive(Clone, Debug)]
 pub(crate) enum Start {
-    /// Take the one the daemon has added and started: see
-    /// `Control::LayoutChanged`.
-    Added(Box<Adopt>),
-    /// Take this one, which the daemon is running with nothing showing it.
+    /// Take this one, which the daemon is running and has told this
+    /// window of with the layout it is in: see `Control::LayoutChanged`.
     Adopt(Box<Adopt>),
     /// Only look at this one, which the daemon is running: the pane is
     /// given its screen, and again when it asks. It has no shell, sends
@@ -332,11 +330,12 @@ pub(crate) enum Start {
     Look(Box<Adopt>),
 }
 
-/// A shell to take, as a listing gave it.
+/// A shell to take or to look at, as its daemon described it: in news of
+/// a layout, or in a listing.
 #[derive(Clone, Debug)]
 pub(crate) struct Adopt {
     pub(crate) info: PaneInfo,
-    /// The connection whose listing this came from.
+    /// The connection it was described over.
     daemon: u64,
 }
 
@@ -350,12 +349,6 @@ pub(crate) struct Listing {
     daemon: u64,
     /// The place whose daemon holds them.
     pub(crate) place: Place,
-}
-
-/// What a pane needs to take the shell `info`, which the daemon of `place`
-/// has just said it added. None when that daemon has gone.
-pub(crate) fn added(place: &Place, info: PaneInfo) -> Option<Adopt> {
-    Some(Adopt { info, daemon: daemon(place)?.number })
 }
 
 impl Listing {
@@ -462,8 +455,10 @@ pub(crate) struct LayoutNews {
     pub(crate) layout: nterm_session::layout::Workspace,
     /// What `change_layout` gave for the change that was asked for.
     pub(crate) request: Option<Ticket>,
-    /// The pane the change added, whose shell the daemon has started.
-    pub(crate) added: Option<PaneInfo>,
+    /// The panes of the layout that the daemon tells this window of
+    /// first, each to be taken over the connection the news came on: the
+    /// one the change added, or every pane of a session taken.
+    pub(crate) panes: Vec<Adopt>,
     /// What was sent with the `Change::Make` or `Change::Show` that asked
     /// for the session, as its daemon sent it back.
     pub(crate) note: Option<String>,
@@ -1663,7 +1658,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     wake_ui();
                 }
             }
-            Frame::Control(Control::LayoutChanged { session, window, layout, request, added, change, .. }) => {
+            Frame::Control(Control::LayoutChanged { session, window, layout, request, panes, change, .. }) => {
                 let request = request.map(|request| Ticket { connection: daemon.number, request });
                 use nterm_session::layout::Change;
                 // A session left is shown here no more: there is nothing
@@ -1673,7 +1668,8 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 }
                 let note = change.as_ref().and_then(|change| change.note()).map(str::to_owned);
                 let taken = matches!(change, Some(Change::Show { .. }));
-                let news = LayoutNews { session, window, layout, request, added, note, taken };
+                let panes = panes.into_iter().map(|info| Adopt { info, daemon: daemon.number }).collect();
+                let news = LayoutNews { session, window, layout, request, panes, note, taken };
                 // It is for the window its daemon says, to take up. One
                 // that has closed takes up nothing: its daemon has been
                 // told, and the sessions it showed wait.
@@ -2136,13 +2132,13 @@ impl Link {
         let Some(daemon) = daemon(place) else {
             return Err("the session daemon cannot be reached".into());
         };
-        let (Start::Added(shell) | Start::Adopt(shell) | Start::Look(shell)) = start;
+        let (Start::Adopt(shell) | Start::Look(shell)) = start;
         if shell.daemon != daemon.number {
             let pane = shell.info.pane;
             return Err(format!("shell {pane} was in a daemon that has gone"));
         }
         let want = match start {
-            Start::Added(_) | Start::Adopt(_) => Want::Adopt(shell.info.clone()),
+            Start::Adopt(_) => Want::Adopt(shell.info.clone()),
             Start::Look(_) => Want::Look(shell.info.clone()),
         };
         let link = Arc::new(Link {
@@ -2815,8 +2811,15 @@ mod tests {
             shown(true);
             let theirs = until("the grant", || Some(layout_changes(here, other)).filter(|news| !news.is_empty()));
             assert!(theirs.len() == 1 && theirs[0].taken);
+            // Its answer says every pane of the session, to be taken over
+            // this connection: nothing of them is looked up in a list.
+            let told: Vec<PaneId> = theirs[0].panes.iter().map(|adopt| adopt.info.pane).collect();
+            assert_eq!(told, theirs[0].layout.members());
+            assert!(theirs[0].panes.iter().all(|adopt| adopt.daemon == daemon().unwrap().number));
             let before = layout_changes(here, maker);
             assert!(before.len() == 1 && !before[0].taken && before[0].layout.name.as_deref() == Some("before"));
+            // A change that adds no pane tells of none.
+            assert!(before[0].panes.is_empty());
             // It waits again when that window closes: its daemon is told,
             // and nothing it has said for the window is kept.
             window_closed(other);
