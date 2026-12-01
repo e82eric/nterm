@@ -19,38 +19,21 @@
 use super::{
     TerminalPane, TerminalView,
     layout::Laid as _,
-    workspace::{Appearance, Group},
 };
 use crate::{actions::AppAction, graphics as glow};
-use nterm_session::protocol::PaneId;
+use nterm_session::{layout::Workspace as Saved, protocol::PaneId};
 use std::time::{Duration, Instant};
 
-/// A waiting session, for drawing it small.
-#[derive(Default)]
-struct Waiting {
-    /// Its tiled panes as its daemon lays them out; their ids are the
-    /// daemon's pane numbers.
-    tiled: Group,
-    /// The float that was showing: how its panes are laid out, their ids
-    /// the daemon's pane numbers too.
-    float: Option<Group>,
-    /// How it is drawn, as its daemon says, if it says and that can be
-    /// drawn.
-    appearance: Option<Appearance>,
-    /// The shells to look at: the tiled ones, and those of the float that
-    /// was showing.
-    shells: Vec<crate::session::Look>,
-}
-
-/// Session `id` of `listing`, waiting in its daemon, as the daemon last
-/// described it. `None` when it is not waiting.
-fn waiting(listing: &crate::session::Listing, id: &str) -> Option<Waiting> {
+/// Session `id` of `listing`, waiting in its daemon: how its daemon last
+/// said it is laid out, and the shells to look at to draw it, which are
+/// the tiled ones and those of the float that shows. `None` when it is
+/// not waiting.
+fn to_look_at(listing: &crate::session::Listing, id: &str) -> Option<(Saved, Vec<crate::session::Look>)> {
     let saved = listing.sessions.iter().find(|session| session.id == id).and_then(super::restore::waits)?;
     let float = saved.visible.and_then(|id| saved.floats.iter().find(|float| float.id == id));
-    let inside: &[u32] = float.map_or(&[], |float| &float.arranged.panes);
+    let inside: &[PaneId] = float.map_or(&[], |float| &float.arranged.panes);
     let shells = saved.tiled.arranged.panes.iter().chain(inside).filter_map(|pane| listing.look(*pane)).collect();
-    let float = float.map(|float| float.arranged.clone());
-    Some(Waiting { tiled: saved.tiled.arranged.clone(), float, appearance: super::workspace::appearance(saved), shells })
+    Some((saved.clone(), shells))
 }
 
 /// The gap around the miniature inside the preview, in points.
@@ -73,15 +56,13 @@ const FIRST: [u32; 2] = [640, 480];
 
 /// The waiting session whose row is selected, and the panes looking at it.
 pub(super) struct Peek {
-    /// The session's tiled panes as its daemon lays them out. Their ids are
-    /// the daemon's pane numbers.
-    tiled: Group,
-    /// How the session is drawn, if it says: see `Waiting`.
-    appearance: Option<Appearance>,
+    /// How its daemon said the session is laid out when the panes were
+    /// made. None for one that waited no more by then, which has no
+    /// panes either.
+    layout: Option<Saved>,
+    /// A pane for each shell of its tiled panes and of the float that
+    /// shows.
     panes: Vec<Looking>,
-    /// The float that was showing, its panes among `panes`. Its pane ids
-    /// are the daemon's pane numbers too.
-    float: Option<Group>,
     asked: Instant,
 }
 
@@ -254,94 +235,94 @@ impl TerminalView {
         self.refresh_peek(ctx);
         let Some((action, preview)) = selected else { return };
         let Some(frame) = fit(preview, content.size()) else { return };
-        let palette = crate::colors::palette();
         // Above the picker, which is drawn in its own layer.
         let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("workspace-miniature"));
         let painter = ctx.layer_painter(layer);
+        match action {
+            // A workspace of this window, by the frames its own terminals
+            // keep.
+            AppAction::SelectWorkspaceId(id) => {
+                let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
+                let terminal = |pane| Some((workspace.terminals.get(&pane)?, None));
+                self.draw(&painter, content, frame, &workspace.layout, terminal);
+            }
+            // A waiting session, by those of the panes looking at it.
+            AppAction::AttachSession(_) => {
+                let new = self.peek.as_ref();
+                let ready = new.is_some_and(Peek::ready);
+                let peek = shown(new, ready, self.peek_rest.left.as_ref());
+                let Some(peek) = peek.filter(|peek| !peek.panes.is_empty()) else { return };
+                let Some(layout) = &peek.layout else { return };
+                // Each only at the size of the pane it looks at: a frame
+                // of another is from before it had that size, and one
+                // with no pixels yet has no frame to show either.
+                let terminal = |number| {
+                    let looking = peek.panes.iter().find(|looking| looking.number == number)?;
+                    Some((&looking.pane, Some(looking.pixels.unwrap_or_default())))
+                };
+                self.draw(&painter, content, frame, layout, terminal);
+            }
+            _ => {}
+        }
+    }
+
+    /// Draw a workspace laid out as `layout` small: what the window
+    /// draws in `content`, in `frame`. `terminal` gives the terminal
+    /// whose last frame is drawn for a pane, and the only size of frame
+    /// that is to be drawn for it, if only one is.
+    fn draw<'a>(
+        &self,
+        painter: &egui::Painter,
+        content: egui::Rect,
+        frame: egui::Rect,
+        layout: &Saved,
+        terminal: impl Fn(PaneId) -> Option<(&'a TerminalPane, Option<[u32; 2]>)>,
+    ) {
+        let palette = crate::colors::palette();
         let outline = |rect: egui::Rect, focused: bool| {
             let color = if focused { palette.accent } else { palette.border };
             painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, color), egui::StrokeKind::Inside);
         };
-        // A pane's frame keeps its own shape wherever it is put. `wanted`
-        // for a pane that is to be drawn only at one size: a frame of
-        // another is from before it had the size of the pane it looks at.
-        let draw = |pane: Option<&TerminalPane>, rect: egui::Rect, wanted: Option<[u32; 2]>| {
-            // A pane that has never been shown has nothing to draw.
-            if let Some((callback, size)) = pane.and_then(|pane| pane.miniature())
+        // A pane's frame keeps its own shape wherever it is put. A pane
+        // that has never been shown has nothing to draw.
+        let draw = |pane: PaneId, rect: egui::Rect| {
+            let Some((terminal, wanted)) = terminal(pane) else { return };
+            if let Some((callback, size)) = terminal.miniature()
                 && wanted.is_none_or(|wanted| wanted == size)
             {
                 painter.add(egui::PaintCallback { rect: keep_shape(rect, size), callback });
             }
         };
-        let backdrop = || painter.rect_filled(frame.expand(MARGIN / 2.0), 2.0, palette.background);
-        // A float, over the tiled panes, which it dims as in the window, with
-        // its panes laid out in it, drawn as `style`: as its workspace is,
-        // however many tiled panes that has. `pane` draws one of them in
-        // its place.
-        let float = |padding, group: &Group, style: &Appearance, pane: &dyn Fn(PaneId, egui::Rect)| {
-            let whole = Self::floating_rect(content, padding);
+        // As the window draws it when it is the current one, or will when
+        // it has taken it.
+        let own = super::workspace::appearance(layout);
+        let own = self.appearance_of(own.as_ref());
+        let floating = layout.visible.and_then(|id| layout.floats.iter().find(|float| float.id == id));
+        painter.rect_filled(frame.expand(MARGIN / 2.0), 2.0, palette.background);
+        let tiled = &layout.tiled.arranged;
+        for (pane, rect) in tiled.rectangles(content, false, own) {
+            let rect = place(rect, content, frame).shrink(0.5);
+            if rect.width() < 1.0 || rect.height() < 1.0 {
+                continue;
+            }
+            draw(pane, rect);
+            outline(rect, floating.is_none() && tiled.focused == Some(pane));
+        }
+        // The float that shows, over the tiled panes, which it dims as in
+        // the window, with its panes laid out in it.
+        if let Some(group) = floating.map(|float| &float.arranged) {
+            let whole = Self::floating_rect(content, self.floating_padding);
             painter.rect_filled(frame, 0.0, palette.background.gamma_multiply(DIM));
             painter.rect_filled(place(whole, content, frame), 0.0, palette.background);
             let several = group.panes.len() > 1;
-            for (id, rect) in group.rectangles(whole, true, style) {
+            for (pane, rect) in group.rectangles(whole, true, own) {
                 let rect = place(rect, content, frame);
-                pane(id, rect);
+                draw(pane, rect);
                 if several {
-                    outline(rect, group.focused == Some(id));
+                    outline(rect, group.focused == Some(pane));
                 }
             }
             outline(place(whole, content, frame), !several);
-        };
-        let tile = |rect: egui::Rect| {
-            let rect = place(rect, content, frame).shrink(0.5);
-            (rect.width() >= 1.0 && rect.height() >= 1.0).then_some(rect)
-        };
-        match action {
-            AppAction::SelectWorkspaceId(id) => {
-                let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
-                let floating = workspace.visible_float();
-                // As the window draws it when it is the current one.
-                let own = workspace.appearance();
-                let own = self.appearance_of(own.as_ref());
-                backdrop();
-                for (pane, rect) in workspace.tiled().rectangles(content, false, own) {
-                    let Some(rect) = tile(rect) else { continue };
-                    draw(workspace.terminals.get(&pane), rect, None);
-                    outline(rect, floating.is_none() && workspace.tiled().focused == Some(pane));
-                }
-                if let Some(floating) = floating {
-                    float(self.floating_padding, &floating.arranged, own, &|pane, rect| draw(workspace.terminals.get(&pane), rect, None));
-                }
-            }
-            AppAction::AttachSession(_) => {
-                let new = self.peek.as_ref();
-                let ready = new.is_some_and(Peek::ready);
-                let peek = shown(new, ready, self.peek_rest.left.as_ref());
-                let Some(peek) = peek.filter(|peek| !peek.panes.is_empty()) else {
-                    return;
-                };
-                let looking = |number: PaneId| peek.panes.iter().find(|looking| looking.number == number);
-                // One with no pixels yet has no frame to show either.
-                let wanted = |looking: &Looking| Some(looking.pixels.unwrap_or_default());
-                // As the window that takes it will draw it.
-                let own = self.appearance_of(peek.appearance.as_ref());
-                backdrop();
-                for (pane, rect) in peek.tiled.rectangles(content, false, &own) {
-                    let Some(rect) = tile(rect) else { continue };
-                    if let Some(looking) = looking(pane) {
-                        draw(Some(&looking.pane), rect, wanted(looking));
-                    }
-                    outline(rect, peek.float.is_none() && peek.tiled.focused == Some(pane));
-                }
-                if let Some(group) = &peek.float {
-                    float(self.floating_padding, group, own, &|pane, rect| {
-                        if let Some(looking) = looking(pane) {
-                            draw(Some(&looking.pane), rect, wanted(looking));
-                        }
-                    });
-                }
-            }
-            _ => {}
         }
     }
 
@@ -351,17 +332,16 @@ impl TerminalView {
     fn open_peek(&mut self, held: &crate::session::Held, gl: &glow::Context) -> Peek {
         // One that waits no more has nothing to look at.
         let listing = crate::session::sessions(&held.place);
-        let waiting = listing.and_then(|listing| waiting(&listing, &held.id));
-        let Waiting { tiled, float, appearance, shells } = waiting.unwrap_or_default();
+        let (layout, shells) = listing.and_then(|listing| to_look_at(&listing, &held.id)).unzip();
         let mut panes = Vec::new();
-        for shell in shells {
+        for shell in shells.unwrap_or_default() {
             let number = shell.info().pane;
             let grid = [shell.info().size.cols, shell.info().size.rows];
             let look = crate::session::Start::Look(Box::new(shell));
             let Ok(pane) = self.create_pane(gl, &look, &held.place) else { continue };
             panes.push(Looking { number, grid, pixels: None, pane });
         }
-        Peek { tiled, float, appearance, panes, asked: Instant::now() }
+        Peek { layout, panes, asked: Instant::now() }
     }
 
     /// Keep the looking panes at their sizes, which is also what lets each
@@ -419,7 +399,7 @@ impl TerminalView {
 mod tests {
     use super::*;
     use super::super::restore::tests::{group as daemons, pane, session};
-    use nterm_session::layout::{GroupId, Mode, Workspace as Saved};
+    use nterm_session::layout::{GroupId, Mode};
     use nterm_session::protocol::{PaneInfo, SessionInfo};
 
     #[test]
@@ -435,29 +415,28 @@ mod tests {
         let panes: Vec<PaneInfo> = (1..=7).map(|number| pane(number, None)).collect();
         let of = |saved: &Saved, shown| {
             let info = SessionInfo { shown, ..session("a", saved.clone(), &panes) };
-            waiting(&crate::session::Listing::of(vec![info]), "a")
+            to_look_at(&crate::session::Listing::of(vec![info]), "a")
         };
-        // Its groups are the daemon's: the pane with focus is the one it
-        // says, and nothing is moved to show it.
-        let found = of(&saved, false).unwrap();
-        let here = |panes: &[PaneId], focused, layout| Group { panes: panes.to_vec(), focused: Some(focused), layout };
-        assert_eq!(found.tiled, here(&[1, 2, 3, 4], 4, Mode::Deck));
-        // The float that shows, which its daemon says by its group, and
-        // not the hidden one, whose shell is not looked at either.
-        assert_eq!(found.float, Some(here(&[5, 6], 6, Mode::Grid)));
-        let looked: Vec<u32> = found.shells.iter().map(|shell| shell.info().pane).collect();
-        assert_eq!(looked, [1, 2, 3, 4, 5, 6]);
+        // It is laid out as its daemon says, whole: nothing is moved to
+        // show it.
+        let (layout, shells) = of(&saved, false).unwrap();
+        assert_eq!(layout, saved);
+        // The shells of the tiled panes and of the float that shows,
+        // which its daemon says by its group, and not the hidden one's.
+        let looked = |shells: &[crate::session::Look]| shells.iter().map(|shell| shell.info().pane).collect::<Vec<_>>();
+        assert_eq!(looked(&shells), [1, 2, 3, 4, 5, 6]);
         // Drawn as the session says, where it says and that can be drawn.
-        assert_eq!(found.appearance.map(|appearance| appearance.inner_gap), Some(20.0));
+        let drawn = super::super::workspace::appearance;
+        assert_eq!(drawn(&layout).map(|appearance| appearance.inner_gap), Some(20.0));
         let invalid = Saved { appearance: Some(serde_json::json!({"inner_gap": 1e9})), ..saved.clone() };
-        assert!(of(&invalid, false).unwrap().appearance.is_none());
-        // With no float showing there is none to draw, and its shells are
-        // not looked at.
-        let hidden = of(&Saved { visible: None, ..saved.clone() }, false).unwrap();
-        assert_eq!((hidden.float, hidden.shells.len()), (None, 4));
+        assert!(drawn(&of(&invalid, false).unwrap().0).is_none());
+        // With no float showing none is drawn, and its shells are not
+        // looked at.
+        let (hidden, shells) = of(&Saved { visible: None, ..saved.clone() }, false).unwrap();
+        assert_eq!((hidden.visible, looked(&shells)), (None, vec![1, 2, 3, 4]));
         // One a window shows is not waiting, and neither is one not there.
         assert!(of(&saved, true).is_none());
-        assert!(waiting(&crate::session::Listing::of(Vec::new()), "a").is_none());
+        assert!(to_look_at(&crate::session::Listing::of(Vec::new()), "a").is_none());
     }
 
     #[test]
