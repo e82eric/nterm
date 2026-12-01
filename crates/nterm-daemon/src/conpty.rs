@@ -326,7 +326,8 @@ pub fn spawn(
         if directory.is_none() || !missing || create(home.as_ref()) == 0 {
             return Err(io::Error::new(error.kind(), format!("cannot start {command:?}: {error}")));
         }
-        crate::log::log(format_args!("{cwd:?} is no folder any more: {command:?} starts in the home folder"));
+        let instead = if home.is_some() { "the home folder" } else { "the daemon's own folder" };
+        crate::log::log(format_args!("{cwd:?} is no folder any more: {command:?} starts in {instead}"));
     }
     unsafe {
         CloseHandle(process.hThread);

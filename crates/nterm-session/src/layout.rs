@@ -451,10 +451,10 @@ impl Workspace {
             }
             Change::ShowFloat { float: None } => self.visible = None,
             Change::ShowFloat { float: Some(id) } => {
-                let tiled = self.tiled.id;
-                if self.group_mut(*id)?.id == tiled {
+                if *id == self.tiled.id {
                     return Err(format!("group {id} is not a float"));
                 }
+                self.group_mut(*id)?;
                 self.visible = Some(*id);
             }
             Change::Close { pane } => {
@@ -533,10 +533,20 @@ mod tests {
     }
 
     /// Make `change`, which makes no group, and see that the workspace is
-    /// sound after it, made or refused.
+    /// sound after it, and as it was when the change is refused.
     fn apply(workspace: &mut Workspace, change: &Change) -> Result<(), String> {
-        let done = workspace.apply(change, &space(), || panic!("{change:?} makes no group"));
+        apply_with(workspace, change, || panic!("{change:?} makes no group"))
+    }
+
+    /// As `apply`, for a change that may make a group, which `new_group`
+    /// gives the number of.
+    fn apply_with(workspace: &mut Workspace, change: &Change, new_group: impl FnOnce() -> GroupId) -> Result<(), String> {
+        let before = workspace.clone();
+        let done = workspace.apply(change, &space(), new_group);
         assert_eq!(workspace.check(), Ok(()), "after {change:?}");
+        if done.is_err() {
+            assert_eq!(*workspace, before, "after {change:?} was refused");
+        }
         done
     }
 
@@ -667,10 +677,19 @@ mod tests {
         // One it is to go after that is in another group, or nowhere: last.
         assert_eq!(workspace.add_pane(8, GroupId(2), Some(1), false), Ok(()));
         assert_eq!(of(&workspace.floats[0]), (vec![2, 7, 3, 8], Some(7)));
+        // In a float that does not show, which does not show for it: the
+        // one that shows still does, or none.
+        workspace.add_float(10, GroupId(5));
+        for shows in [Some(GroupId(5)), None] {
+            workspace.visible = shows;
+            assert_eq!(workspace.add_pane(11 + shows.map_or(0, |id| id.0), GroupId(2), None, true), Ok(()));
+            assert_eq!((workspace.visible, workspace.check()), (shows, Ok(())));
+        }
+        assert_eq!(of(&workspace.floats[0]), (vec![2, 7, 3, 8, 16, 11], Some(11)));
         assert_eq!(workspace.check(), Ok(()));
         // In a group there is not, it is refused, and nothing is changed.
         let before = workspace.clone();
-        assert_eq!(workspace.add_pane(9, GroupId(3), None, true), Err("the workspace has no group 3".into()));
+        assert_eq!(workspace.add_pane(9, GroupId(9), None, true), Err("the workspace has no group 9".into()));
         assert_eq!(workspace, before);
         let change = Change::AddPane { command: "sh".into(), args: Vec::new(), cwd: None, beside: Some(1), group: GroupId(1), after: Some(1), focus: true };
         let text = serde_json::to_string(&change).unwrap();
@@ -741,11 +760,7 @@ mod tests {
             next.set(next.get() + 1);
             GroupId(next.get())
         };
-        let change = |workspace: &mut Workspace, change: Change| {
-            let done = workspace.apply(&change, &space(), new);
-            assert_eq!(workspace.check(), Ok(()), "after {change:?}");
-            done
-        };
+        let change = |workspace: &mut Workspace, change: Change| apply_with(workspace, &change, new);
         // A float of its own, which shows; focus goes on beside it.
         assert_eq!(change(&mut workspace, Change::Float { pane: 1 }), Ok(()));
         assert_eq!(of(&workspace.tiled), (vec![2, 3], Some(2)));

@@ -562,7 +562,12 @@ impl Session {
             }
             (Some(saved), None) => {
                 let space = space.expect("it is shown");
-                saved.layout.apply(&change, &space, || self.new_group()).map(|()| (saved, None))
+                // As with a pane: changed whole, or not at all.
+                let mut layout = saved.layout.clone();
+                layout.apply(&change, &space, || self.new_group()).map(|()| {
+                    saved.layout = layout;
+                    (saved, None)
+                })
             }
         };
         // A pane that has gone from the layout is none of the session's.

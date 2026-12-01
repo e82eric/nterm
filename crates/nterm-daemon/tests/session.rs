@@ -1187,12 +1187,6 @@ fn a_group_is_known_by_one_number_whichever_workspace_it_is_in_and_whoever_shows
     let shown = ui.asked("w", Change::Show { note: None, space: space(size(80, 24)) });
     let Control::LayoutChanged { layout, .. } = shown else { panic!("{shown:?}") };
     assert_eq!(layout, with_float);
-    // What is sent of it: as a UI of this version reads it.
-    let listed = ui.sessions("the workspace shown", |told| told.iter().any(|told| told.id == "w" && told.shown));
-    let entry = serde_json::to_string(listed.iter().find(|told| told.id == "w").unwrap()).unwrap();
-    println!("a Sessions entry: {entry}");
-    let changed = Control::LayoutChanged { session: "w".into(), window: 0, changes: 3, layout, request: Some(901), change: Some(Change::Leave), added: None };
-    println!("a LayoutChanged: {}", serde_json::to_string(&changed).unwrap());
     ui.shutdown();
 }
 
