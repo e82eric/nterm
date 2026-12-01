@@ -535,8 +535,13 @@ impl Ui {
         }
     }
 
+    /// Have the daemon end, and see it go. A UI that went as soon as it
+    /// had asked could be written to first: the daemon then finds it gone
+    /// and reads no more of what it sent.
     fn shutdown(mut self) {
         self.send(Control::Shutdown);
+        let deadline = Instant::now() + WAIT;
+        while self.frames.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok() {}
     }
 }
 
@@ -870,6 +875,8 @@ fn errors_are_reported_and_the_daemon_carries_on() {
         }
         let Some(Control::LayoutChanged { added: Some(info), .. }) = answer else { panic!("{answer:?}") };
         assert_eq!(exited, Some(Control::Exited { pane: info.pane, code: 127 }));
+        // The pane goes once its shell has: it is listed until then.
+        ui.until_gone(info.pane);
     }
     ui.send(Control::Snapshot { request: 10, pane: 999 });
     let error = ui.control(|c| matches!(c, Control::Error { request: Some(10), .. }));
@@ -894,7 +901,8 @@ fn errors_are_reported_and_the_daemon_carries_on() {
         matches!(c, Control::LayoutChanged { request: Some(12), .. } | Control::Error { request: Some(12), .. })
     });
     assert!(matches!(error, Control::Error { request: Some(12), .. }), "{error:?}");
-    assert!(ui.panes().is_empty(), "nothing was started");
+    let panes = ui.panes();
+    assert!(panes.is_empty(), "nothing was started: {panes:?}");
 
     // The directory the UI names is the shell's, and its environment is the
     // daemon's own, which here is this test's.
