@@ -952,17 +952,9 @@ impl TerminalView {
         style: &workspace::Appearance,
     ) -> Vec<(u64, egui::Rect)> {
         match self.visible_float() {
-            Some(float) => Self::group_rects(float, rect, style),
+            Some(float) => float.rectangles(rect, true, style),
             None => Vec::new(),
         }
-    }
-    /// Where each pane of a float's `group` goes, in the float's `rect`.
-    pub(super) fn group_rects(
-        group: &workspace::Group,
-        rect: egui::Rect,
-        style: &workspace::Appearance,
-    ) -> Vec<(u64, egui::Rect)> {
-        group.rectangles(rect, true, style)
     }
     /// A new pane in the group pane `from` is in, a float's or a workspace's
     /// tiled panes, wherever that is shown or not. It starts where `from`
@@ -1895,6 +1887,7 @@ impl TerminalView {
         let focused_window = ui.input(|i| i.viewport().focused.unwrap_or(false));
         let picker_active = self.window_picker.is_some();
         let rects = shown.rectangles(content, false, &style);
+        let framed = shown.spaced(content, false, &style);
         let floating_rect = self.floating_rect_for(content);
         self.say_space(content, floating_rect, scale);
         // The shown float's panes, which are what a press can reach then.
@@ -1953,7 +1946,7 @@ impl TerminalView {
             if r.width() < 1.0 || r.height() < 1.0 {
                 continue;
             }
-            if style.inner_gap > 0.0 || style.outer_gap > 0.0 {
+            if framed {
                 let highlight = focus == Some(*id) && !floating_active && !overlaid;
                 style.paint_frame(ui.painter(), *r, highlight);
             }

@@ -288,7 +288,7 @@ impl TerminalView {
             painter.rect_filled(frame, 0.0, palette.background.gamma_multiply(DIM));
             painter.rect_filled(place(whole, content, frame), 0.0, palette.background);
             let several = group.panes.len() > 1;
-            for (id, rect) in Self::group_rects(group, whole, style) {
+            for (id, rect) in group.rectangles(whole, true, style) {
                 let rect = place(rect, content, frame);
                 pane(id, rect);
                 if several {

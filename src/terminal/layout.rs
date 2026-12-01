@@ -35,6 +35,9 @@ pub(super) trait Laid {
     /// Which ways the move keys can move the focused pane: left, right, up
     /// and down.
     fn move_sides(&self, bounds: Rect, float: bool, style: &Appearance) -> [bool; 4];
+    /// Whether there is space around its panes, where their frames are
+    /// painted: not around one tiled pane, whatever gaps `style` has.
+    fn spaced(&self, bounds: Rect, float: bool, style: &Appearance) -> bool;
     #[cfg(test)]
     fn navigate(&mut self, motion: Motion, moving: bool, rects: &[(u64, Rect)]) -> bool;
     #[cfg(test)]
@@ -46,6 +49,10 @@ impl Laid for Group {
     }
     fn move_sides(&self, bounds: Rect, float: bool, style: &Appearance) -> [bool; 4] {
         self.sides(&self.rects(&within(self, bounds, float, style)))
+    }
+    fn spaced(&self, bounds: Rect, float: bool, style: &Appearance) -> bool {
+        let within = within(self, bounds, float, style);
+        within.inner_gap > 0.0 || within.outer_gap > 0.0
     }
     #[cfg(test)]
     fn navigate(&mut self, motion: Motion, moving: bool, rects: &[(u64, Rect)]) -> bool {
@@ -77,7 +84,12 @@ mod tests {
         let tiled = Rect::from_min_size(egui::pos2(3.0, 5.0), egui::vec2(1000.0, 800.0));
         let float = Rect::from_min_size(egui::pos2(103.0, 85.0), egui::vec2(800.0, 640.0));
         let said = |rect: Rect| arrange::Rect { left: rect.left(), top: rect.top(), right: rect.right(), bottom: rect.bottom() };
+        // As the window passes it for the tiled panes: the gaps it was
+        // given, also for one pane.
         let style = Appearance { outer_gap: 6.0, inner_gap: 4.0, ..Appearance::default() };
+        for panes in [1, 2, 3] {
+            assert_eq!((style.tiled(panes).outer_gap, style.tiled(panes).inner_gap), (6.0, 4.0));
+        }
         let space = Space {
             cells: Cells { scale: 1.0, cell_width: 9, cell_height: 18, edge_x: 0, edge_y: 0, padding: 0.0 },
             bounds: said(tiled),
@@ -90,9 +102,17 @@ mod tests {
                 let group = workspace(layout, panes, 1);
                 let drawn = group.rectangles(if floats { float } else { tiled }, floats, &style);
                 assert_eq!(told(&drawn), group.rects(&space.within(floats, panes.len())), "{layout:?} {floats} {panes:?}");
-                // One pane is all of the space, a float's too.
+                // One pane is all of the space, a float's too, and one
+                // tiled pane has no frame painted around it.
                 if let [only] = panes {
                     assert_eq!(drawn, [(*only, if floats { float } else { tiled })]);
+                }
+                if !floats {
+                    assert_eq!(group.spaced(tiled, false, &style.tiled(panes.len())), panes.len() > 1);
+                }
+                // A float's panes are a gap in from its edge.
+                if floats && panes.len() == 2 && layout != Layout::Monocle {
+                    assert_eq!((drawn[0].1.left(), drawn[0].1.top()), (float.left() + 4.0, float.top() + 4.0), "{layout:?}");
                 }
             }
         }
