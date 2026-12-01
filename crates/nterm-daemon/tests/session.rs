@@ -530,6 +530,16 @@ impl Ui {
     }
 }
 
+/// A test that fails does not reach where it ends its daemon: the daemon
+/// is ended for it. A UI that only goes leaves its daemon as it is.
+impl Drop for Ui {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = Frame::Control(Control::Shutdown).write(&mut self.writer);
+        }
+    }
+}
+
 fn daemon_pid(ui: &Ui) -> u32 {
     match &ui.welcome {
         Control::Welcome { pid, .. } => *pid,
@@ -579,6 +589,7 @@ fn lifecycle(session: &str) {
     // Ready for its screen, then type.
     ui.send(Control::Ready { pane: pane.pane });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    ui.prompt();
     ui.input(pane.pane, "echo first-marker\r");
     ui.until_text("the echoed line", |text| text.contains("\nfirst-marker"));
 
@@ -659,6 +670,7 @@ fn a_ui_through_a_relay() {
     let pane = ui.spawn(SHELL, size(80, 24));
     ui.send(Control::Ready { pane: pane.pane });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    ui.prompt();
     ui.input(pane.pane, "echo through-the-relay\r");
     ui.until_text("the echoed line", |text| text.contains("\nthrough-the-relay"));
     // The whole terminal, as one large frame.
@@ -789,6 +801,7 @@ fn a_pane_goes_from_one_ui_to_another() {
     let pane = first.spawn(SHELL, size(80, 24));
     first.send(Control::Ready { pane: pane.pane });
     first.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    first.prompt();
     first.input(pane.pane, "echo seen-by-first\r");
     first.until_text("the first UI's copy", |text| text.contains("\nseen-by-first"));
 
@@ -832,7 +845,7 @@ fn errors_are_reported_and_the_daemon_carries_on() {
         assert_eq!(exited, Control::Exited { pane: info.pane, code: 127 });
     }
     ui.send(Control::Snapshot { request: 10, pane: 999 });
-    let error = ui.control(|c| matches!(c, Control::Error { .. }));
+    let error = ui.control(|c| matches!(c, Control::Error { request: Some(10), .. }));
     assert!(matches!(error, Control::Error { request: Some(10), .. }), "{error:?}");
 
     // A pane has the size it has where its workspace is shown: none is
@@ -850,7 +863,9 @@ fn errors_are_reported_and_the_daemon_carries_on() {
         space: nowhere,
     };
     ui.send(Control::LayoutChange { request: 12, session: "unsaid".into(), change: make, window: 0 });
-    let error = ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }));
+    let error = ui.control(|c| {
+        matches!(c, Control::LayoutChanged { request: Some(12), .. } | Control::Error { request: Some(12), .. })
+    });
     assert!(matches!(error, Control::Error { request: Some(12), .. }), "{error:?}");
     assert!(ui.panes().is_empty(), "nothing was started");
 
@@ -1514,6 +1529,7 @@ fn a_ready_is_answered_with_the_screen_for_the_ui_that_shows_the_pane() {
     // what the shell writes still comes to it.
     second.send(Control::Ready { pane: pane.pane });
     assert!(!screened(&mut second));
+    first.prompt();
     first.input(pane.pane, "echo still-the-firsts\r");
     first.until_text("what follows the screen", |text| text.contains("\nstill-the-firsts"));
     // Once, for having been ready twice: the second took the place of
@@ -1795,8 +1811,15 @@ impl Ui {
     fn shell(&mut self) -> PaneId {
         let pane = self.spawn(SHELL, size(200, 24)).pane;
         self.show(pane);
-        self.until_text("the prompt", |text| text.trim_end().ends_with('>'));
+        self.prompt();
         pane
+    }
+
+    /// Read until the shell of the pane this UI shows is at its prompt.
+    /// What is typed before then shows before the prompt, and what the
+    /// shell answers follows the prompt on its line.
+    fn prompt(&mut self) {
+        self.until_text("the prompt", |text| text.trim_end().ends_with('>'));
     }
 
     fn show(&mut self, pane: PaneId) {
@@ -2078,6 +2101,7 @@ fn ordered_resizes(name: &str) {
     let pane = ui.spawn(SHELL, size(80, 24));
     ui.send(Control::Ready { pane: pane.pane });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    ui.prompt();
     // More than a screen of lines, some of them longer than the screen is
     // wide, so there is history and there are wrapped lines.
     ui.input(
