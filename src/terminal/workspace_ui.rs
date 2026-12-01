@@ -1223,10 +1223,9 @@ impl TerminalView {
     /// Asks for a tiled pane to be a float of its workspace, which shows.
     /// The float is there when its daemon says.
     pub(super) fn float_tiled(&mut self, at: PaneAt) -> Result<(), String> {
-        let tiled = self.workspaces.iter().find(|w| w.id == at.workspace).filter(|w| w.tiled().panes.contains(&at.pane));
-        if tiled.ok_or("pane does not exist")?.tiled().panes.len() == 1 {
-            return Err("a workspace needs at least one tiled pane".into());
-        }
+        // Refused here as its daemon would refuse it.
+        let workspace = self.workspaces.iter().find(|w| w.id == at.workspace).ok_or("pane does not exist")?;
+        workspace.layout.may_float(at.pane)?;
         if self.ask_about(at, |pane| nterm_session::layout::Change::Float { pane }).is_some() {
             return Ok(());
         }

@@ -422,15 +422,22 @@ impl Workspace {
         true
     }
 
-    /// Make tiled `pane` a float: see `Change::Float`. `new_group` gives
-    /// what the float is known by, and is not asked when it is refused.
-    pub fn float(&mut self, pane: PaneId, new_group: impl FnOnce() -> GroupId) -> Result<(), String> {
+    /// Whether tiled `pane` may be made a float: it is a tiled pane of
+    /// the workspace, and not its last one. Says why not.
+    pub fn may_float(&self, pane: PaneId) -> Result<(), String> {
         if !self.tiled.arranged.panes.contains(&pane) {
             return Err(format!("the workspace has no tiled pane {pane}"));
         }
         if self.tiled.arranged.panes.len() == 1 {
             return Err("a workspace needs at least one tiled pane".into());
         }
+        Ok(())
+    }
+
+    /// Make tiled `pane` a float: see `Change::Float`. `new_group` gives
+    /// what the float is known by, and is not asked when it is refused.
+    pub fn float(&mut self, pane: PaneId, new_group: impl FnOnce() -> GroupId) -> Result<(), String> {
+        self.may_float(pane)?;
         self.take(pane);
         self.add_float(pane, new_group());
         Ok(())
