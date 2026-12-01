@@ -351,11 +351,11 @@ the same names as `app:set_workspace_layout`.
 | `app:move_pane_direction(dir)` | Same as `MoveLeft`/`Right`/`Up`/`Down` |
 | `app:close_pane(id)` | Ask the pane's session daemon to close it and end its shell; a workspace left with no pane goes with it. The window stays open after its final pane. An error when the workspace's session daemon cannot be asked: the connection to it is lost, and the workspace goes from the window with it |
 | `app:float_pane(id)` | Turn a tiled pane into a floating pane in its workspace. Nothing; the float appears when its daemon answers |
-| `app:tile_floating_pane(id?)` | Turn the current workspace's float (default: last focused) into a tiled pane after the focused pane; returns `{id,workspace}` |
+| `app:tile_floating_pane(id?)` | Turn a float (default: the current workspace's that shows or showed last) into a tiled pane of its workspace after the focused pane; returns the pane's `{id,workspace}` |
 
 Workspace descriptions include `id`, `index`, ordered `panes`, `focused`, `layout`,
-optional `appearance`, ordered `floats`, and `visible_float`. Workspace and float
-IDs are window-local and valid for that window's lifetime.
+optional `appearance`, `floats` in the order they were made, and `visible_float`.
+Workspace IDs are window-local and valid for that window's lifetime.
 
 A pane ID is the number the session daemon that keeps the pane knows it by. A
 pane keeps it for as long as its shell runs, through a detach and in whichever
@@ -364,7 +364,9 @@ workspaces kept by two daemons (one here and one on a remote, or two remotes)
 can each have a pane 1. `app:focus_pane`, `app:close_pane` and `app:float_pane`
 mean the pane of that number in the current workspace if it has one, and
 otherwise in the first workspace, in index order, that has; `app:get_panes()`
-gives each pane's workspace beside its ID. Workspace indexes are positions that change when an
+gives each pane's workspace beside its ID. A float's ID is its daemon's number
+for it in the same way, and is meant in the same way when it is said alone:
+see [Floating panes](#floating-panes). Workspace indexes are positions that change when an
 earlier workspace is removed; Lua operations
 take IDs unless a method explicitly accepts an options table.
 
@@ -458,23 +460,29 @@ keys = {
 daemon has started its shell. All options are optional; omitted command and working
 directory use the normal terminal defaults. `command` is a Ghostty command
 string.
-IDs are stable, monotonically increasing within a window, and never reused.
+A float's ID is the number the session daemon that keeps its workspace knows
+the float by. The float keeps it through a detach and in whichever window shows
+its workspace next. Each daemon numbers its own, so floats of two workspaces
+kept by two daemons can have the same ID. An ID said alone means the float of
+that number in the current workspace if it has one, and otherwise in the first
+workspace, in index order, that has.
 
 `app:get_floating_pane(id, workspace_id?)` returns a description or
-`nil`; with no target it returns the last focused floating pane. It searches the
-current workspace unless given a workspace ID; to search every workspace, loop
-over `app:get_workspaces()`. `app:get_floating_panes(workspace_id?)` returns a
+`nil`; with no target it returns the current workspace's float that shows or
+showed last. With a workspace ID it looks in that workspace only.
+`app:get_floating_panes(workspace_id?)` returns a
 workspace's descriptions in creation order. Descriptions are snapshots; `focused`
 means the pane is the window's terminal input target, even if the OS window
 itself is unfocused.
 
 `app:restore_floating_pane(id)`, `app:toggle_floating_pane()`, and
 `app:close_floating_pane(id)` ask the daemon that keeps the workspace, and the
-change is here when it answers; they act on
-the current workspace's floats. `app:tile_floating_pane` and `app:float_pane`
+change is here when it answers. Without an ID they act on the current
+workspace's floats; a float of another workspace that is restored shows when
+the window goes to that workspace. `app:tile_floating_pane` and `app:float_pane`
 move terminals between floating and tiled; see
 [Lua automation and appearance](#lua-automation-and-appearance).
-Close without a target closes the last focused pane, including when hidden.
+Close without a target closes the float that shows or showed last, including when hidden.
 Restore or explicit close of a missing pane raises a Lua error; lookup returns
 `nil`. For creation, option errors and a daemon that cannot be asked are raised
 at once (`pcall`); a refusal by the daemon is shown later. `app:close_floating_pane`

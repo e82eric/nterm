@@ -1,7 +1,7 @@
 //! Window-local workspaces. Layout geometry and behavior live in `layout`.
 #[cfg(test)]
 use super::layout::{Laid as _, Motion};
-use nterm_session::protocol::PaneId;
+use nterm_session::{layout::GroupId, protocol::PaneId};
 use serde::{Deserialize, Serialize};
 
 /// How a group of panes is arranged: the session daemon keeps it with the
@@ -196,6 +196,14 @@ pub(crate) struct PaneAt {
     pub workspace: u64,
     pub pane: PaneId,
 }
+/// A float of this window: the workspace here that has it, and what its
+/// daemon knows the float's group by. As with a pane, the group alone
+/// does not say which float: each daemon numbers its own groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FloatAt {
+    pub workspace: u64,
+    pub float: GroupId,
+}
 pub(crate) struct Workspace {
     pub id: u64,
     pub index: usize,
@@ -205,12 +213,11 @@ pub(crate) struct Workspace {
     /// destroys them; a terminal is not destroyed by being dropped.
     pub(super) terminals: std::collections::BTreeMap<PaneId, super::TerminalPane>,
     /// How its daemon last said the workspace is laid out: its tiled
-    /// panes, what it is called and how it is drawn are read from this,
-    /// and nothing of them is kept beside it. It changes only by its
+    /// panes, its floats and which of them shows, what it is called and
+    /// how it is drawn are read from this, and nothing of them is kept
+    /// beside it. It changes only by its
     /// daemon's word: see `TerminalView::follow`.
     pub layout: nterm_session::layout::Workspace,
-    /// Its floats, as this window keeps them.
-    pub floats: super::floating::Floats,
     /// The name its session daemon keeps the workspace by, with its shells
     /// and how they are laid out. A workspace is here because a daemon
     /// keeps it.
@@ -267,7 +274,8 @@ pub(crate) fn named_after(cwd: &str, others: &[Workspace]) -> Option<String> {
 }
 /// As a script is told of it: its number and place in the list, its
 /// tiled panes with their focus and layout, its look and name, and its
-/// floats.
+/// floats in the order they were made, each by what its daemon knows
+/// its group by.
 impl Serialize for Workspace {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
@@ -278,12 +286,14 @@ impl Serialize for Workspace {
             tiled: &'a Group,
             appearance: Option<Appearance>,
             name: Option<String>,
-            #[serde(flatten)]
-            floats: &'a super::floating::Floats,
+            floats: Vec<u32>,
+            visible_float: Option<u32>,
         }
-        let Self { id, index, floats, .. } = self;
+        let Self { id, index, .. } = self;
+        let floats = self.layout.made_first().iter().map(|float| float.id.0).collect();
+        let visible_float = self.layout.visible.map(|float| float.0);
         let (appearance, name) = (self.appearance(), self.name());
-        Described { id: *id, index: *index, tiled: self.tiled(), appearance, name, floats }.serialize(serializer)
+        Described { id: *id, index: *index, tiled: self.tiled(), appearance, name, floats, visible_float }.serialize(serializer)
     }
 }
 impl Workspace {
@@ -294,7 +304,6 @@ impl Workspace {
             index,
             terminals: Default::default(),
             layout,
-            floats: Default::default(),
             session: session.into(),
             place: Default::default(),
             told: None,
@@ -313,6 +322,24 @@ impl Workspace {
     /// not be shown, until its daemon has closed it as it was asked to.
     pub fn tiled(&self) -> &Group {
         &self.layout.tiled.arranged
+    }
+    /// Its float `id`, if it has one.
+    pub fn float(&self, id: GroupId) -> Option<&nterm_session::layout::Group> {
+        self.layout.floats.iter().find(|float| float.id == id)
+    }
+    /// The float that shows, when the workspace is the one shown.
+    pub fn visible_float(&self) -> Option<&nterm_session::layout::Group> {
+        self.float(self.layout.visible?)
+    }
+    /// The float after the one that shows, or that showed last, in the
+    /// order they were made, or with `next` false the one before it:
+    /// round and round. None with no float.
+    pub fn float_beside(&self, next: bool) -> Option<GroupId> {
+        let made = self.layout.made_first();
+        let from = self.layout.visible.or(self.layout.floats.last().map(|float| float.id));
+        let at = made.iter().position(|float| Some(float.id) == from)?;
+        let step = if next { 1 } else { made.len() - 1 };
+        Some(made[(at + step) % made.len()].id)
     }
     /// What the user called it.
     pub fn name(&self) -> Option<String> {
@@ -506,9 +533,9 @@ impl Workspaces {
         Some(removed)
     }
     /// Take out the workspaces without tiled panes, in their order, and
-    /// number the rest again. The removed ones are returned: their floats
-    /// are the caller's to take out of the window.
-    #[must_use = "the floats of removed workspaces are still in the window"]
+    /// number the rest again. The removed ones are returned: their
+    /// terminals are the caller's to destroy.
+    #[must_use = "the terminals of removed workspaces are not destroyed by being dropped"]
     pub(super) fn prune(&mut self) -> Vec<Workspace> {
         let gone: Vec<u64> = self.list.iter().filter(|w| w.gone()).map(|w| w.id).collect();
         gone.into_iter().filter_map(|id| self.remove(id)).collect()
@@ -611,18 +638,41 @@ mod tests {
     /// What a script is told of a workspace: these keys, the tiled panes
     /// and the name being what its daemon said.
     #[test]
+    fn the_float_beside_one_is_the_next_made_round_and_round() {
+        let mut w = Workspace::of(1, 1, &[1]);
+        assert_eq!((w.float_beside(true), w.float_beside(false)), (None, None));
+        let float = |id, pane| nterm_session::layout::Group { id: GroupId(id), arranged: Group { panes: vec![pane], focused: Some(pane), layout: Layout::Tile } };
+        // Made 3, 5, 8; 5 showed last and none shows now.
+        w.layout.floats = vec![float(8, 4), float(3, 2), float(5, 3)];
+        assert_eq!((w.float_beside(true), w.float_beside(false)), (Some(GroupId(8)), Some(GroupId(3))));
+        // From the one that shows, and round from the last to the first.
+        w.layout.floats = vec![float(3, 2), float(5, 3), float(8, 4)];
+        w.layout.visible = Some(GroupId(8));
+        assert_eq!((w.float_beside(true), w.float_beside(false)), (Some(GroupId(3)), Some(GroupId(5))));
+        // One float is beside itself.
+        w.layout.floats.truncate(1);
+        w.layout.visible = None;
+        assert_eq!(w.float_beside(true), Some(GroupId(3)));
+    }
+    /// What a script is told of a workspace: these keys, the tiled panes
+    /// and the name being what its daemon said.
+    #[test]
     fn a_workspace_is_described_to_a_script_by_these_keys() {
         let mut w = Workspace::of(7, 2, &[4, 9]);
         w.layout.name = Some(" notes ".into());
         w.layout.tiled.arranged.layout = Layout::Deck;
-        w.floats.add(30);
+        // Floats in the order they last showed: a script is told of them
+        // in the order they were made.
+        let float = |id, pane| nterm_session::layout::Group { id: GroupId(id), arranged: Group { panes: vec![pane], focused: Some(pane), layout: Layout::Tile } };
+        w.layout.floats = vec![float(30, 5), float(12, 6)];
+        w.layout.visible = Some(GroupId(12));
         let described = serde_json::to_value(&w).unwrap();
         let mut keys: Vec<&str> = described.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, ["appearance", "floats", "focused", "id", "index", "layout", "name", "panes", "visible_float"]);
         let expected = serde_json::json!({
             "id": 7, "index": 2, "panes": [4, 9], "focused": 4, "layout": "deck", "appearance": null,
-            "name": "notes", "floats": [30], "visible_float": 30,
+            "name": "notes", "floats": [12, 30], "visible_float": 12,
         });
         assert_eq!(described, expected);
     }
@@ -780,19 +830,13 @@ mod tests {
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (None, None));
     }
     #[test]
-    fn pruned_workspaces_are_returned_with_their_floats_and_the_last_one_too() {
-        let mut first = Workspace::of(1, 1, &[10]);
-        first.floats.add(100);
-        let mut second = Workspace::of(2, 2, &[]);
-        second.floats.add(200);
-        second.floats.add(201);
+    fn pruned_workspaces_are_returned_and_the_last_one_too() {
+        let (first, second) = (Workspace::of(1, 1, &[10]), Workspace::of(2, 2, &[]));
         let mut workspaces = Workspaces::of(vec![first, second], 1, Some(2));
-        let floats: Vec<u64> = workspaces.prune().iter().flat_map(|w| w.floats.ids().to_vec()).collect();
-        assert_eq!(floats, vec![200, 201]);
-        // The last one is returned as any is, with its floats.
+        assert_eq!(workspaces.prune().iter().map(|w| w.id).collect::<Vec<_>>(), [2]);
+        // The last one is returned as any is.
         workspaces[0].layout.tiled.arranged.panes.retain(|pane| *pane != 10);
-        let last = workspaces.prune();
-        assert_eq!(last.iter().map(|w| (w.id, w.floats.ids().to_vec())).collect::<Vec<_>>(), vec![(1, vec![100])]);
+        assert_eq!(workspaces.prune().iter().map(|w| w.id).collect::<Vec<_>>(), [1]);
         assert!(workspaces.is_empty());
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (None, None));
     }

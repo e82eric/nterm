@@ -299,7 +299,7 @@ impl TerminalView {
         match action {
             AppAction::SelectWorkspaceId(id) => {
                 let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
-                let floating = workspace.floats.visible().and_then(|id| self.floating.get(id));
+                let floating = workspace.visible_float();
                 // As the window draws it when it is the current one.
                 let own = workspace.appearance();
                 let own = self.appearance_of(own.as_ref());
@@ -310,7 +310,7 @@ impl TerminalView {
                     outline(rect, floating.is_none() && workspace.tiled().focused == Some(pane));
                 }
                 if let Some(floating) = floating {
-                    float(self.floating_padding, &floating.value, own, &|pane, rect| draw(workspace.terminals.get(&pane), rect, None));
+                    float(self.floating_padding, &floating.arranged, own, &|pane, rect| draw(workspace.terminals.get(&pane), rect, None));
                 }
             }
             AppAction::AttachSession(_) => {

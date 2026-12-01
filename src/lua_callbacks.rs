@@ -428,17 +428,14 @@ mod tests {
 
     #[test]
     fn floating_api_returns_live_ids_and_expires_with_action() {
-        use crate::terminal::floating::{Floats, Panes, Request};
+        use crate::terminal::floating::{Description, Request};
         // A one-workspace host: workspace 1 owns every float, and has two
         // already. What a callback asks for is asked of the daemon, and is
         // done when that answers, after the callback has returned: nothing
         // here changes while it runs.
-        let mut panes = Panes::default();
-        let mut floats = Floats::default();
-        for _ in 0..2 {
-            let id = panes.insert(nterm_session::layout::GroupId(1), ());
-            floats.add(id);
-        }
+        // Floats 1 and 2, of which 2 shows and showed last.
+        let floats = [1u64, 2];
+        let describe = |id: u64| Description { id, workspace: 1, visible: id == 2, focused: id == 2 };
         let mut asked: Vec<&str> = Vec::new();
         let mut made: Vec<(Option<String>, Option<String>)> = Vec::new();
         let callback = callback(
@@ -476,24 +473,23 @@ mod tests {
         );
         let mut dispatch = |request| {
             let resolve = |target: Option<u64>| match target {
-                Some(target) => panes.resolve(target, &floats),
-                None => floats.last(),
+                Some(target) => floats.contains(&target).then_some(target),
+                None => floats.last().copied(),
             };
             let result = match request {
                 Request::Create(options) => {
-                    panes.validate_create(&options)?;
+                    options.validate()?;
                     asked.push("create");
                     made.push((options.command, options.cwd));
                     serde_json::Value::Null
                 }
                 Request::Get { target, workspace } => {
                     let id = (workspace.unwrap_or(1) == 1).then(|| resolve(target)).flatten();
-                    serde_json::to_value(id.and_then(|id| panes.description(id, 1, &floats, true)))
-                        .unwrap()
+                    serde_json::to_value(id.map(describe)).unwrap()
                 }
                 Request::List { workspace } => {
                     assert_eq!(workspace.unwrap_or(1), 1);
-                    serde_json::to_value(panes.descriptions(1, &floats, true)).unwrap()
+                    serde_json::to_value(floats.map(describe)).unwrap()
                 }
                 Request::Restore(target) => {
                     resolve(Some(target)).ok_or("missing pane")?;
@@ -535,7 +531,6 @@ mod tests {
         );
         assert_eq!(asked, ["create", "create", "restore", "toggle", "close one", "close", "tile", "float"]);
         assert_eq!(made, [(Some("pwsh.exe".into()), Some("C:\\src".into())), (None, None)]);
-        assert!(panes.get(1).is_some() && panes.get(2).is_some());
     }
     #[test]
     fn a_float_that_cannot_be_asked_for_is_an_error_at_once_and_options_are_strict() {

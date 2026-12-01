@@ -50,7 +50,6 @@ pub(crate) struct TerminalView {
     /// Shared so per-frame borrows can clone it cheaply; copy-on-write edits.
     picker_bindings: std::rc::Rc<crate::picker::config::Bindings>,
     floating_padding: Option<crate::config::FloatingPadding>,
-    floating: floating::Panes<workspace::Group>,
     /// How many windows the app is to open after this window's frame; see
     /// `post_requests`. A frame cannot open one itself: that needs the
     /// event loop, which the app holds.
@@ -103,14 +102,6 @@ impl WindowPicker {
             Self::Workspaces { picker, .. } | Self::Over(picker) => picker,
         }
     }
-}
-
-/// A terminal in this window: a tiled pane, or the pane a float has focus
-/// on by the float's id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PaneRef {
-    Tiled(workspace::PaneAt),
-    Floating(u64),
 }
 
 impl TerminalView {
@@ -225,7 +216,6 @@ impl TerminalView {
             window_picker: None,
             picker_bindings,
             floating_padding,
-            floating: Default::default(),
             new_windows: 0,
             requests_posted: false,
             proxy,
@@ -316,29 +306,20 @@ impl TerminalView {
         acquired
     }
 
-    /// The terminal that gets input: the visible float, else the focused
-    /// tiled pane.
-    fn active_pane(&self) -> Option<PaneRef> {
-        self.floats().visible().map(PaneRef::Floating).or_else(|| self.focused_tiled())
+    /// The pane that gets input: the one the float that shows has focus
+    /// on, else the tiled pane with focus.
+    fn active_pane(&self) -> Option<workspace::PaneAt> {
+        let shown = self.current()?;
+        let group = shown.visible_float().map_or(shown.tiled(), |float| &float.arranged);
+        Some(workspace::PaneAt { workspace: shown.id, pane: group.focused? })
     }
     /// The tiled pane with focus in the workspace the window shows.
-    fn focused_tiled(&self) -> Option<PaneRef> {
+    fn focused_tiled(&self) -> Option<workspace::PaneAt> {
         let shown = self.current()?;
-        Some(PaneRef::Tiled(workspace::PaneAt { workspace: shown.id, pane: shown.tiled().focused? }))
+        Some(workspace::PaneAt { workspace: shown.id, pane: shown.tiled().focused? })
     }
-    /// The pane a reference is to.
-    fn pane_id(&self, pane: PaneRef) -> Option<workspace::PaneAt> {
-        match pane {
-            PaneRef::Tiled(at) => Some(at),
-            PaneRef::Floating(id) => self.float_pane_at(id),
-        }
-    }
-    fn pane_mut(&mut self, pane: PaneRef) -> Option<&mut TerminalPane> {
-        let at = self.pane_id(pane)?;
-        self.terminal_mut(at)
-    }
-    fn run_picker_callback(&mut self, origin: PaneRef, gl: &glow::Context, ctx: &egui::Context) {
-        let Some(pane) = self.pane_mut(origin) else {
+    fn run_picker_callback(&mut self, origin: workspace::PaneAt, gl: &glow::Context, ctx: &egui::Context) {
+        let Some(pane) = self.terminal_mut(origin) else {
             return;
         };
         let Some(pane::PendingCallback {
@@ -365,7 +346,7 @@ impl TerminalView {
                     )
                 });
         let bindings = self.picker_bindings.clone();
-        if let Some(pane) = self.pane_mut(origin) {
+        if let Some(pane) = self.terminal_mut(origin) {
             pane.finish_picker_callback(
                 result,
                 generation,
@@ -381,31 +362,33 @@ impl TerminalView {
         request: floating::Request,
         gl: &glow::Context,
     ) -> Result<serde_json::Value, String> {
-        use floating::{CreateOptions, Request};
-        // Targets resolve among the current workspace's floats; no target
-        // means its most recently focused float.
-        let target_id =
-            |view: &Self, target: Option<u64>| -> Result<Option<u64>, String> {
-                match target {
-                    Some(target) => view
-                        .floating
-                        .resolve(target, view.floats())
-                        .map(Some)
-                        .ok_or_else(|| "floating pane does not exist".into()),
-                    None => Ok(view.floats().last()),
-                }
-            };
-        let describe = |view: &Self, workspace: u64, id: Option<u64>| {
-            let floats = &view.workspaces.iter().find(|w| w.id == workspace)?.floats;
-            view.floating
-                .description(id?, workspace, floats, Some(workspace) == view.workspaces.current_id())
+        use floating::{CreateOptions, Description, Request};
+        use workspace::FloatAt;
+        const NO_FLOAT: &str = "floating pane does not exist";
+        // The float a script means: by its number, see `whose_float`, or
+        // with none the one of the current workspace that shows or
+        // showed last.
+        let meant = |view: &Self, target: Option<u64>| -> Result<Option<FloatAt>, String> {
+            match target {
+                Some(target) => view.whose_float(target).map(Some).ok_or_else(|| NO_FLOAT.into()),
+                None => Ok(view.current().and_then(|w| Some(FloatAt { workspace: w.id, float: w.layout.floats.last()?.id }))),
+            }
+        };
+        // `focused` when it shows in the workspace the window shows, so
+        // that it is where what is typed goes.
+        let describe = |view: &Self, at: FloatAt| -> Option<Description> {
+            let owner = view.workspaces.iter().find(|w| w.id == at.workspace)?;
+            owner.float(at.float)?;
+            let visible = owner.layout.visible == Some(at.float);
+            let focused = visible && Some(at.workspace) == view.workspaces.current_id();
+            Some(Description { id: at.float.0.into(), workspace: at.workspace, visible, focused })
         };
         let result = match request {
             Request::Create(options) => {
                 if self.workspaces.current().is_none() {
                     return Err(workspace_ui::NO_WORKSPACE.into());
                 }
-                self.floating.validate_create(&options)?;
+                options.validate()?;
                 // By the daemon that keeps the workspace: the float is
                 // here when it says so, and until then is not to describe.
                 let spawn = self.beside_active(options.spawn());
@@ -415,75 +398,68 @@ impl TerminalView {
                 serde_json::Value::Null
             }
             Request::Toggle => {
-                if self.workspaces.current().is_none() {
+                let Some(shown) = self.workspaces.current() else {
                     return Err(workspace_ui::NO_WORKSPACE.into());
-                }
-                if self.floats().visible().is_some() {
-                    self.change_floats(|floats| floats.hide());
-                } else if let Some(id) = self.floats().last() {
-                    self.change_floats(|floats| floats.show(id));
-                } else {
-                    return self.floating_request(Request::Create(CreateOptions::default()), gl);
+                };
+                let (id, last) = (shown.id, shown.layout.floats.last().map(|float| float.id));
+                match (shown.layout.visible, last) {
+                    (Some(_), _) => self.show_float(id, None),
+                    (None, Some(last)) => self.show_float(id, Some(last)),
+                    (None, None) => return self.floating_request(Request::Create(CreateOptions::default()), gl),
                 }
                 serde_json::Value::Null
             }
             Request::Restore(target) => {
-                let id = target_id(self, Some(target))?.unwrap();
-                self.change_floats(|floats| floats.show(id));
-                let current = self.workspaces.current_id();
-                serde_json::to_value(current.and_then(|current| describe(self, current, Some(id)))).unwrap()
+                let at = meant(self, Some(target))?.ok_or(NO_FLOAT)?;
+                self.show_float(at.workspace, Some(at.float));
+                serde_json::to_value(describe(self, at)).unwrap()
             }
             Request::Get { target, workspace } => {
-                let Some(workspace) = workspace.or(self.workspaces.current_id()) else {
-                    return Ok(serde_json::Value::Null);
+                let at = match workspace {
+                    // In the workspace that is said, and no other.
+                    Some(workspace) => {
+                        let owner = self.workspaces.iter().find(|w| w.id == workspace).ok_or("workspace does not exist")?;
+                        let float = match target {
+                            Some(target) => self.whose_float(target).map(|at| at.float).filter(|float| owner.float(*float).is_some()),
+                            None => owner.layout.floats.last().map(|float| float.id),
+                        };
+                        float.map(|float| FloatAt { workspace, float })
+                    }
+                    None => meant(self, target).ok().flatten(),
                 };
-                let floats = &self
-                    .workspaces
-                    .iter()
-                    .find(|w| w.id == workspace)
-                    .ok_or("workspace does not exist")?
-                    .floats;
-                let id = match target {
-                    Some(target) => self.floating.resolve(target, floats),
-                    None => floats.last(),
-                };
-                serde_json::to_value(describe(self, workspace, id)).unwrap()
+                serde_json::to_value(at.and_then(|at| describe(self, at))).unwrap()
             }
             Request::List { workspace } => {
                 let Some(workspace) = workspace.or(self.workspaces.current_id()) else {
                     return Ok(serde_json::json!([]));
                 };
-                let w = self
-                    .workspaces
-                    .iter()
-                    .find(|w| w.id == workspace)
-                    .ok_or("workspace does not exist")?;
-                serde_json::to_value(self.floating.descriptions(
-                    workspace,
-                    &w.floats,
-                    Some(workspace) == self.workspaces.current_id(),
-                ))
-                .unwrap()
+                let owner = self.workspaces.iter().find(|w| w.id == workspace).ok_or("workspace does not exist")?;
+                // In the order they were made.
+                let floats = owner.layout.made_first().into_iter();
+                let described: Vec<Description> =
+                    floats.filter_map(|float| describe(self, FloatAt { workspace, float: float.id })).collect();
+                serde_json::to_value(described).unwrap()
             }
             Request::Close(target) => {
-                if let Some(id) = target_id(self, target)? {
-                    if !self.close_floats([id]) {
+                if let Some(at) = meant(self, target)? {
+                    if !self.close_floats([at]) {
                         return Err(workspace_ui::NOT_ASKED.into());
                     }
                 }
                 serde_json::Value::Null
             }
             Request::Float(pane) => {
-                // The float is not here until the daemon says it is.
-                // The pane a script means by its number: see `whose`.
+                // The pane a script means by its number: see `whose`. The
+                // float is not here to describe until its daemon says it
+                // is.
                 let at = u32::try_from(pane).ok().and_then(|pane| self.whose(pane)).ok_or("pane does not exist")?;
-                let (workspace, id) = self.float_tiled(at)?;
-                serde_json::to_value(describe(self, workspace, id)).unwrap()
+                self.float_tiled(at)?;
+                serde_json::Value::Null
             }
             Request::Tile(target) => {
-                let id = target_id(self, target)?.ok_or("floating pane does not exist")?;
-                let pane = self.tile_float(id)?;
-                serde_json::json!({"id": pane, "workspace": self.workspaces.current_id()})
+                let at = meant(self, target)?.ok_or(NO_FLOAT)?;
+                let pane = self.tile_float(at)?;
+                serde_json::json!({"id": pane, "workspace": at.workspace})
             }
         };
         self.context.request_repaint();
@@ -581,8 +557,12 @@ impl TerminalView {
                 self.new_windows += 1;
             }
             AppAction::RestoreFloatingPane(id) => {
-                if self.floats().contains(id) {
-                    self.change_floats(|floats| floats.show(id));
+                // A row of the palette: one of the floats of the workspace
+                // the window shows.
+                let float = u32::try_from(id).ok().map(nterm_session::layout::GroupId);
+                let shown = self.current().filter(|w| float.is_some_and(|float| w.float(float).is_some()));
+                if let Some(shown) = shown.map(|w| w.id) {
+                    self.show_float(shown, float);
                 } else {
                     self.show_notice(
                         "Floating pane closed",
@@ -623,7 +603,7 @@ impl TerminalView {
                 };
                 if let Some(lua_action) = lua_action {
                     let selection = origin
-                        .and_then(|o| self.pane_mut(o))
+                        .and_then(|o| self.terminal_mut(o))
                         .map(|p| p.selected_text())
                         .unwrap_or_default();
                     let callback = lua_action.callback.clone();
@@ -631,12 +611,12 @@ impl TerminalView {
                         .with_host(&mut |request| self.host_request(request, gl), || {
                             callback.call_action(selection)
                         });
-                    if let Some(pane) = origin.and_then(|o| self.pane_mut(o)) {
+                    if let Some(pane) = origin.and_then(|o| self.terminal_mut(o)) {
                         pane.finish_lua_action(result, ctx);
                     }
                 } else {
                     let bindings = self.picker_bindings.clone();
-                    if let Some(pane) = origin.and_then(|o| self.pane_mut(o)) {
+                    if let Some(pane) = origin.and_then(|o| self.terminal_mut(o)) {
                         if let Some(entry) = entry {
                             pane.open_picker(ctx, entry, None, &bindings);
                         } else if let Some(definition) = quick_select {
@@ -746,6 +726,7 @@ impl TerminalView {
             return;
         };
         // Also when its layout shows one of them at a time.
+        let (shown, floating) = (floating.id, &floating.arranged);
         let several = floating.panes.len() > 1;
         let hides_panes = match floating.layout {
             workspace::Layout::Monocle => floating.panes.len() > 1,
@@ -794,10 +775,12 @@ impl TerminalView {
                         Self::paint_pane_dots(painter, *pane_rect, number, count);
                     }
                 }
-                let ids = self.floats().ids();
-                if ids.len() > 1 {
-                    let position = ids.iter().position(|id| *id == floating.id).unwrap_or(0) + 1;
-                    Self::paint_pane_dots(painter, rect, position, ids.len());
+                // Where the float is among the workspace's, in the order
+                // they were made.
+                let made = self.current().map(|w| w.layout.made_first()).unwrap_or_default();
+                if made.len() > 1 {
+                    let position = made.iter().position(|float| float.id == shown).unwrap_or(0) + 1;
+                    Self::paint_pane_dots(painter, rect, position, made.len());
                 }
                 // The overlay, drawn last, over the terminal: on the float
                 // when the keys act on it, or else on the pane they act on.
@@ -1023,7 +1006,7 @@ impl TerminalView {
         // is shown, so the controls to its left keep their place. A visible
         // float fills it; its number is in the tooltip.
         if self.workspaces.current().is_some() {
-            let count = self.floats().ids().len();
+            let count = self.current().map_or(0, |w| w.layout.floats.len());
             let visible = self
                 .visible_float()
                 .map(|p| p.id.to_string());
@@ -1156,7 +1139,7 @@ impl TerminalView {
                 egui::pos2(label_rect.right() + 8.0, rect.top()),
                 egui::pos2(right_edge, rect.bottom()),
             );
-            if let Some(p) = self.active_pane().and_then(|p| self.pane_mut(p)) {
+            if let Some(p) = self.active_pane().and_then(|p| self.terminal_mut(p)) {
                 p.show_search_bar(ui.ctx(), search_rect);
             }
         }
@@ -1174,7 +1157,6 @@ impl TerminalView {
         // the window has closed: other windows of this program keep the
         // connection up. One it asked for and has not heard of waits too.
         crate::session::window_closed(self.asks_as);
-        self.floating.entries.clear();
         for mut pane in self.closed_panes.drain(..) {
             pane.destroy();
         }
