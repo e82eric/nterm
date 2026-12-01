@@ -1,6 +1,6 @@
 //! A program and its arguments as one command line, as the machine that
-//! is to run it reads one. Only that machine knows how: a daemon is sent
-//! the words, and writes the line itself.
+//! is to run it reads one. Only that machine knows how: a program that
+//! runs there, such as npick, writes the line itself from the words.
 
 /// `args` as one command line for this machine: one a Windows program
 /// splits itself, or one `sh` reads.

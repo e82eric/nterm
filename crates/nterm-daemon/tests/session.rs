@@ -1784,9 +1784,17 @@ fn a_look_is_sent_the_screen_and_takes_nothing() {
     let listed = second.panes();
     assert_eq!(listed[0].size, size(80, 24));
 
-    // So another UI can have it.
+    // So another UI can have it, and what the pane prints then goes to
+    // that one alone: none of it has come to the one that looked by the
+    // time it is sent the list it asks for after.
     first.send(Control::Ready { pane: pane.pane });
     first.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    first.prompt();
+    first.input(pane.pane, "echo after-the-look\r");
+    first.until_text("the echoed line", |text| text.contains("\nafter-the-look"));
+    second.send(Control::List { request: 8 });
+    let next = second.frame(|frame| matches!(frame, Frame::Output { .. } | Frame::Control(Control::Panes { .. })));
+    assert!(matches!(next, Frame::Control(Control::Panes { .. })), "one that looked was sent the pane's output");
 
     // A pane that is not there is nothing to one only looking.
     second.send(Control::Peek { pane: pane.pane + 100, look: 7 });
@@ -2101,10 +2109,10 @@ fn uis_are_told_of_the_sessions_as_they_change() {
     let again = Change::Show { note: None, space: space(size(80, 24)) };
     assert!(matches!(ui.asked("two", again), Control::LayoutChanged { .. }));
 
-    // A shell nothing shows changes its title: nothing was asked of the
-    // daemon, and the UIs are told. It is typed by the UI that shows the
-    // pane's workspace, which need not have asked for the pane's screen:
-    // what another types goes nowhere.
+    // A shell whose screen nobody asked for changes its title: nothing was
+    // asked of the daemon, and the UIs are told. It is typed by the UI that
+    // shows the pane's workspace, which need not have asked for the pane's
+    // screen: what another types goes nowhere.
     other.input(b, "exit\r");
     ui.input(b, os!("title later\r", "printf '\\033]0;later\\007'\r"));
     other.sessions("the title", |told| {
