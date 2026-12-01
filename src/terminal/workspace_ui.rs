@@ -81,7 +81,6 @@ pub(super) fn entry_picker(entries: Vec<crate::actions::Entry>) -> crate::picker
 /// strings; `parse` converts them once and they stay typed from then on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceAction {
-    RemoveWorkspace,
     /// Ask for a name for the workspace.
     RenameWorkspace,
     /// Take the workspace out of the window; its shells stay in the daemon.
@@ -124,7 +123,6 @@ pub(crate) enum WorkspaceAction {
 impl WorkspaceAction {
     /// The actions without an index argument, in command palette order.
     pub(crate) const ALL: &[Self] = &[
-        Self::RemoveWorkspace,
         Self::RenameWorkspace,
         Self::DetachWorkspace,
         Self::EndWorkspace,
@@ -178,7 +176,6 @@ impl WorkspaceAction {
         use WorkspaceAction::*;
         match self {
             SelectWorkspace(index) => format!("SelectWorkspace:{index}").into(),
-            RemoveWorkspace => "RemoveWorkspace".into(),
             RenameWorkspace => "RenameWorkspace".into(),
             DetachWorkspace => "DetachWorkspace".into(),
             EndWorkspace => "EndWorkspace".into(),
@@ -261,8 +258,7 @@ impl WorkspaceAction {
         match self {
             FocusLeft | FocusRight | FocusUp | FocusDown | MoveLeft | MoveRight | MoveUp
             | MoveDown | MoveFarLeft | MoveFarRight | MoveFarUp | MoveFarDown => true,
-            RemoveWorkspace
-            | RenameWorkspace
+            RenameWorkspace
             | DetachWorkspace
             | EndWorkspace
             | WorkspacePicker
@@ -1439,23 +1435,6 @@ impl TerminalView {
                 self.select_workspace(id)?;
                 Ok(Value::Null)
             }
-            Request::Remove(id) => {
-                let w = self
-                    .workspaces
-                    .iter()
-                    .find(|w| w.id == id)
-                    .ok_or("workspace does not exist")?;
-                if !w.panes.is_empty() {
-                    return Err("move or close panes before removing a workspace".into());
-                }
-                // Floats close with their workspace: their daemon is
-                // asked to end them, and they go from here with it.
-                let floats = w.floats.ids().to_vec();
-                self.close_floats(floats.clone());
-                self.drop_floats(floats);
-                self.workspaces.remove(id);
-                Ok(Value::Null)
-            }
             Request::SetLayout(id, layout) => {
                 self.change_group_of(id, None, Act::SetMode { mode: layout })
                     .ok_or("workspace does not exist")?;
@@ -1553,9 +1532,6 @@ impl TerminalView {
                     self.select_workspace(id)?;
                 }
                 WorkspacePicker => self.open_workspace_picker(ctx, None),
-                RemoveWorkspace => {
-                    self.workspace_request(Request::Remove(current), gl)?;
-                }
                 RenameWorkspace => self.rename_workspace_prompt(current, ctx),
                 DetachWorkspace => self.detach_workspace(current)?,
                 EndWorkspace => self.end_workspace(current),

@@ -159,9 +159,9 @@ connection indicator. Index 10 is displayed as `0`, matching its shortcut.
 is started from a folder row of the workspace picker, or from Lua with
 `app:create_workspace`.
 
-The command palette also exposes remove, previous/next/
+The command palette also exposes previous/next/
 last workspace, tile-reversed, and horizontal-grid. Bind their
-action names in Lua: `RemoveWorkspace`, `NextWorkspace`,
+action names in Lua: `NextWorkspace`,
 `PreviousWorkspace`, `LastWorkspace`,
 `SetTileReversed`, and `SetHorizontalGrid`.
 
@@ -341,7 +341,6 @@ the same names as `app:set_workspace_layout`.
 | `app:get_workspaces()` | Workspace descriptions in index order |
 | `app:get_workspace(id?)` | Description, current by default; nil for missing ID |
 | `app:select_workspace(id)` | Switch workspace |
-| `app:remove_workspace(id)` | Remove a workspace without tiled panes; its floating panes close, their daemon asked to end them. The window goes to the workspace before it in the list, or else the first |
 | `app:set_workspace_layout(id,layout)` | `tile`, `tile_reversed`, `monocle`, `deck`, `horizontal_grid`, `grid` |
 | `app:set_workspace_appearance(options)` | Change window defaults |
 | `app:set_workspace_style(id,options)` | Set per-workspace appearance; omitted fields use standard defaults |

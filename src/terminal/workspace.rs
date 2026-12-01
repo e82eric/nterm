@@ -504,7 +504,6 @@ pub(crate) enum Request {
     List,
     Get(Option<u64>),
     Select(u64),
-    Remove(u64),
     SetLayout(u64, Layout),
     CreatePane(CreatePaneOptions),
     ClosePane(u64),

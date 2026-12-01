@@ -306,7 +306,7 @@ mod tests {
                 app:move_pane_direction("left")
                 assert(not pcall(function() app:focus_direction("sideways") end))
                 app:close_pane(pane.id)
-                app:remove_workspace(w.id)
+                assert(app.remove_workspace == nil)
                 assert(not pcall(function() app:create_workspace {unknown=true} end))
                 assert(app.rename_workspace == nil)
                 assert(not pcall(function() app:create_workspace {name='build'} end))
@@ -344,7 +344,7 @@ mod tests {
                 || callback.call_action(String::new()),
             )
             .unwrap();
-        assert_eq!(calls.len(), 13);
+        assert_eq!(calls.len(), 12);
         use crate::terminal::workspace::Direction;
         assert!(matches!(
             calls[9],
@@ -916,7 +916,6 @@ impl UserData for App {
             ("get_workspaces", "List"),
             ("get_workspace", "Get"),
             ("select_workspace", "Select"),
-            ("remove_workspace", "Remove"),
             ("set_workspace_layout", "SetLayout"),
             ("set_workspace_style", "SetAppearance"),
             ("create_pane", "CreatePane"),
