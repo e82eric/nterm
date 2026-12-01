@@ -228,8 +228,8 @@ pub(crate) struct SpawnOptions {
 /// started by its pane's number, and that daemon looks the folder up: a
 /// window names no folder for a shell on another machine, and has not seen
 /// one a shell it has just taken over reports until it next does. A pane
-/// whose connection to its daemon is lost has no number there, and the new
-/// shell starts in what that pane last reported, on this machine.
+/// whose connection to its daemon is lost has no number there, and goes
+/// with its workspace: nothing is named for a shell beside it.
 pub(super) fn beside(
     pane: Option<&TerminalPane>,
     spawn: SpawnOptions,
@@ -237,28 +237,22 @@ pub(super) fn beside(
 ) -> SpawnOptions {
     let Some(pane) = pane else { return spawn };
     let daemon = pane.session_pane().map(|id| (id, pane.place()));
-    start_beside(spawn, place, daemon, || pane.pwd())
+    start_beside(spawn, place, daemon)
 }
 
-/// `beside`, for a pane that is `daemon`'s pane and place if it is in one,
-/// and whose shell last reported `pwd`.
+/// `beside`, for a pane that is `daemon`'s pane and place, if its
+/// connection is not lost.
 fn start_beside(
     mut spawn: SpawnOptions,
     place: &crate::session::Place,
     daemon: Option<(nterm_session::protocol::PaneId, crate::session::Place)>,
-    pwd: impl FnOnce() -> Option<String>,
 ) -> SpawnOptions {
     if spawn.cwd.is_some() || spawn.there.is_some() {
         return spawn;
     }
-    match daemon {
-        Some((id, of)) if of == *place => spawn.beside = Some(id),
-        // Another daemon's pane is not one of this one's.
-        Some(_) => {}
-        None if *place == crate::session::Place::Here => {
-            spawn.cwd = pwd().filter(|pwd| std::path::Path::new(pwd).is_dir());
-        }
-        None => {}
+    // Another daemon's pane is not one of this one's.
+    if let Some((id, _)) = daemon.filter(|(_, of)| of == place) {
+        spawn.beside = Some(id);
     }
     spawn
 }
@@ -4113,13 +4107,11 @@ mod beside_tests {
     use crate::session::Place;
 
     #[test]
-    fn a_shell_beside_a_pane_starts_where_that_pane_s_daemon_says_or_where_it_reported() {
+    fn a_shell_beside_a_pane_starts_where_that_pane_s_daemon_says() {
         let vm = Place::Remote("vm".into());
         let here = Place::Here;
-        let folder = std::env::temp_dir().to_string_lossy().into_owned();
-        let reported = || Some(folder.clone());
         let start = |place: &Place, daemon: Option<(u32, Place)>| {
-            let spawn = start_beside(SpawnOptions::default(), place, daemon, reported);
+            let spawn = start_beside(SpawnOptions::default(), place, daemon);
             (spawn.beside, spawn.cwd)
         };
         // In a daemon, by the pane's number, on either machine: no folder is
@@ -4128,16 +4120,13 @@ mod beside_tests {
         assert_eq!(start(&here, Some((3, here.clone()))), (Some(3), None));
         // Another daemon's pane is no pane of this one.
         assert_eq!(start(&vm, Some((3, here.clone()))), (None, None));
-        // A shell of the window's own: what it reported, on this machine only.
-        assert_eq!(start(&here, None), (None, Some(folder.clone())));
-        assert_eq!(start(&vm, None), (None, None));
-        let gone = start_beside(SpawnOptions::default(), &here, None, || Some(r"C:\no-such-nterm".into()));
-        assert_eq!(gone.cwd, None);
+        // One whose connection is lost names nothing.
+        assert_eq!((start(&here, None), start(&vm, None)), ((None, None), (None, None)));
         // A folder named, or one of a remote's, is kept.
         let named = SpawnOptions { cwd: Some(r"C:\src".into()), ..Default::default() };
-        let named = start_beside(named, &here, Some((3, here.clone())), reported);
+        let named = start_beside(named, &here, Some((3, here.clone())));
         assert_eq!((named.beside, named.cwd.as_deref()), (None, Some(r"C:\src")));
         let listed = SpawnOptions { there: Some(r"C:\work".into()), ..Default::default() };
-        assert_eq!(start_beside(listed, &vm, Some((12, vm.clone())), reported).beside, None);
+        assert_eq!(start_beside(listed, &vm, Some((12, vm.clone()))).beside, None);
     }
 }

@@ -680,22 +680,22 @@ mod tests {
         third.panes = vec![30];
         // The second, come to from the third.
         let mut workspaces = Workspaces::of(vec![first, second, third], 2, Some(3));
-        workspaces[1].remove(20);
+        workspaces[1].panes.retain(|pane| *pane != 20);
         assert!(workspaces.prune().is_empty());
         assert_eq!(workspaces.len(), 3);
         assert_eq!(workspaces.current_id(), Some(2));
         // The one before it, not the one it was come to from.
-        workspaces[1].remove(21);
+        workspaces[1].panes.retain(|pane| *pane != 21);
         assert_eq!(workspaces.prune().len(), 1);
         assert_eq!(workspaces.len(), 2);
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(1), Some(3)));
         // The first has none before it: the one that is first then.
-        workspaces[0].remove(10);
+        workspaces[0].panes.retain(|pane| *pane != 10);
         assert_eq!(workspaces.prune().len(), 1);
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(3), None));
         assert_eq!((workspaces.len(), workspaces[0].index), (1, 1));
         // The last goes too, and the window has no workspace.
-        workspaces[0].remove(30);
+        workspaces[0].panes.retain(|pane| *pane != 30);
         assert_eq!(workspaces.prune().len(), 1);
         assert!(workspaces.is_empty());
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (None, None));
@@ -739,7 +739,7 @@ mod tests {
         let floats: Vec<u64> = workspaces.prune().iter().flat_map(|w| w.floats.ids().to_vec()).collect();
         assert_eq!(floats, vec![200, 201]);
         // The last one is returned as any is, with its floats.
-        workspaces[0].remove(10);
+        workspaces[0].panes.retain(|pane| *pane != 10);
         let last = workspaces.prune();
         assert_eq!(last.iter().map(|w| (w.id, w.floats.ids().to_vec())).collect::<Vec<_>>(), vec![(1, vec![100])]);
         assert!(workspaces.is_empty());
@@ -755,7 +755,7 @@ mod tests {
             })
             .collect();
         let mut workspaces = Workspaces::of(list, 30, Some(20));
-        workspaces[0].remove(1);
+        workspaces[0].panes.retain(|pane| *pane != 1);
         assert_eq!(workspaces.prune().len(), 1);
         let numbered: Vec<_> = workspaces.iter().map(|w| (w.id, w.index)).collect();
         assert_eq!(numbered, vec![(20, 1), (30, 2)]);
@@ -820,15 +820,6 @@ mod tests {
                 }
             }
         }
-    }
-    #[test]
-    fn removing_focus_selects_a_neighbor_without_reordering() {
-        let mut w = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
-        w.panes = vec![1, 2, 3];
-        w.focused = Some(2);
-        w.remove(2);
-        assert_eq!(w.panes, vec![1, 3]);
-        assert_eq!(w.focused, Some(3));
     }
     #[test]
     fn deck_exposes_focused_stack_and_monocle_only_focus() {

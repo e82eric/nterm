@@ -197,9 +197,6 @@ mod tests {
         assert_eq!(rects(&w)[1].0, 4);
         assert!(w.navigate(Motion::Right, false, &r));
         assert_eq!(w.focused, Some(4));
-        // Closing the visible stack pane shows the next one.
-        w.remove(4);
-        assert_eq!((w.panes[1], w.focused), (5, Some(5)));
     }
     #[test]
     fn deck_numbers_panes_by_creation_order_through_cycling() {

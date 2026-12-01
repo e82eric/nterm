@@ -488,14 +488,6 @@ impl<P: Id> Group<P> {
             arrange::<P>(self.layout).reveal(self);
         }
     }
-    pub fn remove(&mut self, id: P) {
-        let position = self.panes.iter().position(|p| *p == id).unwrap_or(0);
-        self.panes.retain(|p| *p != id);
-        if self.focused == Some(id) {
-            self.focused = self.panes.get(position.min(self.panes.len().saturating_sub(1))).copied();
-        }
-        self.reveal();
-    }
     fn focused_index(&self) -> Option<usize> {
         self.panes.iter().position(|id| Some(*id) == self.focused)
     }

@@ -1269,23 +1269,20 @@ impl TerminalView {
     /// frame, after this frame's paint callbacks.
     pub(super) fn close_floats(&mut self, ids: impl IntoIterator<Item = u64>) {
         for id in ids {
-            // By the daemon that keeps the float's workspace, if it knows
-            // every pane of it. The float that shows next is the one that
-            // would here: the one that last did.
+            // By the daemon that keeps the float's workspace. The float
+            // that shows next is the one that would here: the one that
+            // last did.
             let panes = self.floating.get(id).map(|float| float.panes.clone()).unwrap_or_default();
-            let known = |pane: &u64| self.tiled_ref(*pane).is_some_and(|pane| pane.session_pane().is_some());
-            if !panes.is_empty() && panes.iter().all(known) {
-                let next = self.workspaces.iter().find(|w| w.floats.contains(id)).and_then(|w| {
-                    let mut floats = w.floats.clone();
-                    let shown = floats.visible() == Some(id);
-                    floats.remove(id);
-                    floats.visible().filter(|_| shown).map(|next| (w.id, next))
-                });
-                let asked: Vec<bool> = panes.iter().map(|pane| self.ask_to_close(*pane)).collect();
-                if asked.iter().all(|asked| *asked) {
-                    if let Some((_, next)) = next.filter(|(workspace, _)| Some(*workspace) == self.workspaces.current_id()) {
-                        self.change_floats(|floats| floats.show(next));
-                    }
+            let next = self.workspaces.iter().find(|w| w.floats.contains(id)).and_then(|w| {
+                let mut floats = w.floats.clone();
+                let shown = floats.visible() == Some(id);
+                floats.remove(id);
+                floats.visible().filter(|_| shown).map(|next| (w.id, next))
+            });
+            let asked: Vec<bool> = panes.iter().map(|pane| self.ask_to_close(*pane)).collect();
+            if asked.iter().all(|asked| *asked) {
+                if let Some((_, next)) = next.filter(|(workspace, _)| Some(*workspace) == self.workspaces.current_id()) {
+                    self.change_floats(|floats| floats.show(next));
                 }
             }
         }

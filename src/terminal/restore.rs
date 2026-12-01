@@ -502,26 +502,8 @@ impl TerminalView {
     /// stays, as one whose last pane was closed does, and asks what to
     /// show next: see `empty`.
     pub(super) fn detach_workspace(&mut self, id: u64) -> Result<(), String> {
-        let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else {
+        if !self.workspaces.iter().any(|w| w.id == id) {
             return Err("workspace does not exist".into());
-        };
-        let kept = |pane: Option<&super::TerminalPane>| {
-            pane.is_some_and(|pane| pane.session_pane().is_some())
-        };
-        let all_kept = workspace.panes.iter().all(|pane| kept(self.tiled_ref(*pane)))
-            && workspace
-                .floats
-                .ids()
-                .iter()
-                .all(|float| {
-                    self.floating.get(*float).is_some_and(|entry| {
-                        entry.panes.iter().all(|pane| kept(self.tiled_ref(*pane)))
-                    })
-                });
-        if !all_kept {
-            return Err("This workspace's shells are not in the session daemon, \
-                        so they cannot be left running."
-                .into());
         }
         // Gone from here and left in the daemon, which is told: nothing
         // shows it then, and it can be taken.
