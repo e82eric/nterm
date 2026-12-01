@@ -39,12 +39,9 @@ pub(crate) struct TerminalView {
     /// cell is, where they are not the same, as last written to the log:
     /// see `check_cells`.
     cells_differ: Option<[u32; 4]>,
-    /// The panes a daemon has been asked to close, by what `change_layout`
-    /// gave: each is asked for once, and goes when the daemon says.
-    closing: std::collections::HashMap<crate::session::Ticket, u64>,
-    /// The panes a daemon would not close, which the window closes: their
-    /// workspace is one the daemon keeps no more.
-    unclosed: std::collections::HashSet<u64>,
+    /// What `change_layout` gave for each close a daemon has been asked
+    /// for and has not answered: one it refuses is logged and not said.
+    closing: std::collections::HashSet<crate::session::Ticket>,
     next_pane: u64,
     messages: crate::messages::Messages,
     /// The window's own notices and errors, shown over the workspace.
@@ -225,7 +222,6 @@ impl TerminalView {
             drawn: None,
             cells_differ: None,
             closing: Default::default(),
-            unclosed: Default::default(),
             workspaces: workspace::Workspaces::default(),
             next_pane: 1,
             command_label,

@@ -110,7 +110,6 @@ struct WakeState {
     /// The window the pane is in, which native threads wake.
     window_id: egui_winit::winit::window::WindowId,
     frame_ready_pending: AtomicBool,
-    close: AtomicBool,
     title: std::sync::Mutex<String>,
     /// The shell's working directory from OSC 7, if it reported one.
     pwd: std::sync::Mutex<Option<String>>,
@@ -180,7 +179,8 @@ extern "C" fn nterm_frame_ready(userdata: *mut c_void) {
 extern "C" fn nterm_close(userdata: *mut c_void) {
     crate::native_error::ffi_boundary("handle native callback nterm_close", || {
         let state = unsafe { &*(userdata.cast::<WakeState>()) };
-        state.close.store(true, Ordering::Release);
+        // Its daemon says that the shell has ended, and takes the pane
+        // out of its workspace: nothing is kept of it here.
         crate::app::wake(&state.context);
     });
 }
@@ -821,7 +821,6 @@ impl TerminalPane {
             proxy,
             window_id: window.id,
             frame_ready_pending: AtomicBool::new(false),
-            close: AtomicBool::new(false),
             title: std::sync::Mutex::new(String::new()),
             // Not known until the shell reports it.
             pwd: std::sync::Mutex::new(None),
@@ -861,9 +860,6 @@ impl TerminalPane {
         Ok(Self::new(host, wake, session, gl))
     }
 
-    pub(super) fn should_close(&self) -> bool {
-        self.wake.close.load(Ordering::Acquire)
-    }
     /// Whether the connection to the daemon this pane's shell is in has
     /// been lost: see `Link::lost`. The pane has nothing more to show.
     pub(super) fn lost(&self) -> bool {

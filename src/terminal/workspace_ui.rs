@@ -1176,75 +1176,41 @@ impl TerminalView {
     /// Ask the daemon that keeps the workspace of pane `id` to close that
     /// pane: it goes from the workspace there and its shell is ended, and
     /// it goes from here when the daemon says. False when it is not
-    /// asked: the pane is no pane of a daemon's, the connection to its
-    /// daemon is lost, or it was asked and would not. It is asked
-    /// once: a pane whose shell has ended is closed again every frame
-    /// until it has gone.
+    /// asked: the pane is no pane of a daemon's, or the connection to its
+    /// daemon is lost.
     fn ask_to_close(&mut self, id: u64) -> bool {
-        if self.unclosed.contains(&id) {
-            return false;
-        }
-        if self.closing.values().any(|asked| *asked == id) {
-            return true;
-        }
         match self.ask_about(id, |pane| nterm_session::layout::Change::Close { pane }) {
             Some((request, _)) => {
-                self.closing.insert(request, id);
+                self.closing.insert(request);
                 true
             }
             None => false,
         }
     }
-    /// Whether the daemon that keeps the workspace of pane `id` is there
-    /// to say so: it then takes out a pane whose shell has ended, and the
-    /// pane goes from here when it says.
-    fn daemon_closes(&self, id: u64) -> bool {
-        if self.tiled_ref(id).and_then(|pane| pane.session_pane()).is_none() {
-            return false;
-        }
-        let owner = self.workspaces.iter().find(|w| {
-            let in_float = |float: &u64| {
-                self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id))
-            };
-            w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
-        });
-        let Some(owner) = owner else { return false };
-        matches!(crate::session::status(&owner.place), crate::session::Status::Connected)
-    }
-    /// Close every pane here whose connection to its daemon has been
-    /// lost, wherever it is: in a group, shown or in a workspace not yet
-    /// looked at; waiting to be put in one; or the first of a workspace
-    /// that waits to be made. None of them has anything more to show, and
-    /// the connection its place has next knows none of them.
+    /// A connection to a daemon that has been lost takes its workspaces
+    /// here with it, whole: every pane on it is lost at once, has nothing
+    /// more to show, and is known to no connection its place has next. So
+    /// does a pane on it that is in no workspace. No daemon is told.
     fn close_lost(&mut self) {
         let lost: Vec<u64> = self.tiled.iter().filter(|(_, pane)| pane.lost()).map(|(id, _)| *id).collect();
         if lost.is_empty() {
             return;
         }
-        for id in lost {
-            // From its group, as when its daemon keeps its workspace no
-            // more; one in no group only goes.
-            self.close_refused(id);
+        let in_float = |float: &u64| self.floating.get(*float).is_some_and(|entry| entry.panes.iter().any(|pane| lost.contains(pane)));
+        let held = |w: &&workspace::Workspace| w.panes.iter().any(|pane| lost.contains(pane)) || w.floats.ids().iter().any(in_float);
+        let gone: Vec<u64> = self.workspaces.iter().filter(held).map(|w| w.id).collect();
+        let mut panes = lost;
+        for id in gone {
+            let Some(workspace) = self.workspaces.remove(id) else { continue };
+            self.drop_floats(workspace.floats.ids().to_vec());
+            panes.extend(&workspace.panes);
+        }
+        for id in panes {
             if let Some(pane) = self.take_terminal(id) {
                 self.closed_panes.push(pane);
             }
         }
-        self.prune_workspaces();
         self.context.request_repaint();
-    }
-    /// Close pane `id` here, its daemon not being there to: the
-    /// connection to it was lost. What a daemon that answers would not
-    /// close is left to what that daemon says of the workspace.
-    pub(super) fn close_refused(&mut self, id: u64) {
-        self.unclosed.insert(id);
-        let float = self.floating.entries.iter().find(|float| float.panes.contains(&id)).map(|float| float.id);
-        match float {
-            Some(float) => self.close_float_pane(float, id),
-            None => {
-                let _ = self.close_tiled(id);
-            }
-        }
-        self.unclosed.remove(&id);
     }
     /// Ask the daemon that keeps the workspace of pane `id` for the change
     /// `change` gives for the pane's number there. The request and the
@@ -1320,10 +1286,8 @@ impl TerminalView {
                     if let Some((_, next)) = next.filter(|(workspace, _)| Some(*workspace) == self.workspaces.current_id()) {
                         self.change_floats(|floats| floats.show(next));
                     }
-                    continue;
                 }
             }
-            self.drop_floats([id]);
         }
     }
     /// Take floats out of this window, with their terminals, and ask no
@@ -1348,16 +1312,7 @@ impl TerminalView {
         if entry.panes.len() <= 1 {
             return self.close_floats([float]);
         }
-        if self.ask_to_close(pane) {
-            return;
-        }
-        let Some(entry) = self.floating.get_mut(float) else {
-            return;
-        };
-        entry.value.remove(pane);
-        if let Some(pane) = self.take_terminal(pane) {
-            self.closed_panes.push(pane);
-        }
+        self.ask_to_close(pane);
     }
     /// Workspaces whose last tiled pane has gone go too. One whose daemon
     /// has floats of still is not such a one: the daemon makes a float's
@@ -1419,19 +1374,7 @@ impl TerminalView {
         if !self.workspaces.iter().any(|w| w.panes.contains(&id)) {
             return Err("pane does not exist".into());
         }
-        if self.ask_to_close(id) {
-            return Ok(());
-        }
-        for w in &mut self.workspaces {
-            w.remove(id);
-        }
-        self.prune_workspaces();
-        if let Some(i) = self.tiled.iter().position(|(i, _)| *i == id) {
-            let (_, p) = self.tiled.remove(i);
-            self.closed_panes.push(p);
-        }
-        self.context.request_repaint();
-        Ok(())
+        if self.ask_to_close(id) { Ok(()) } else { Err(NOT_ASKED.into()) }
     }
     pub(super) fn host_request(
         &mut self,
@@ -1908,36 +1851,14 @@ impl TerminalView {
     }
     /// Pane lifecycle work before building a frame: releases terminals closed
     /// during the previous frame, whose paint callbacks have run or been
-    /// dropped by now, then closes panes whose shell exited. Those are released
-    /// before the next frame, like any other close.
+    /// dropped by now, then closes what a lost connection held. Those are
+    /// released before the next frame, like any other close. A pane whose
+    /// shell has ended is taken out by its daemon, which says so.
     pub(crate) fn before_frame(&mut self) {
         for mut p in self.closed_panes.drain(..) {
             p.destroy();
         }
         self.close_lost();
-        let exited: Vec<_> = self
-            .workspaces
-            .iter()
-            .flat_map(|w| w.panes.iter())
-            .filter(|id| self.tiled_ref(**id).is_some_and(|p| p.should_close()))
-            .copied()
-            // Its daemon takes it out of the workspace, and says so.
-            .filter(|id| !self.daemon_closes(*id))
-            .collect();
-        for id in exited {
-            let _ = self.close_tiled(id);
-        }
-        let exited: Vec<(u64, u64)> = self
-            .floating
-            .entries
-            .iter()
-            .flat_map(|float| float.panes.iter().map(|pane| (float.id, *pane)))
-            .filter(|(_, pane)| self.tiled_ref(*pane).is_some_and(|p| p.should_close()))
-            .filter(|(_, pane)| !self.daemon_closes(*pane))
-            .collect();
-        for (float, pane) in exited {
-            self.close_float_pane(float, pane);
-        }
     }
     pub(super) fn update_workspaces(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         let ctx = ui.ctx().clone();

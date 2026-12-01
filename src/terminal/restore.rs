@@ -243,14 +243,8 @@ impl TerminalView {
     /// has one when its daemon says there is one. Called every frame.
     pub(super) fn apply_layout_changes(&mut self, gl: &glow::Context) {
         // What was asked over a connection that has been lost is never
-        // answered: it is as if its daemon had refused it.
-        let lost = |asked: &crate::session::Ticket| !asked.awaited();
-        let unanswered: Vec<_> = self.closing.keys().copied().filter(lost).collect();
-        for asked in unanswered {
-            if let Some(pane) = self.closing.remove(&asked) {
-                self.close_refused(pane);
-            }
-        }
+        // answered: its panes go with their workspaces, see `close_lost`.
+        self.closing.retain(|asked| asked.awaited());
         // Nor is a workspace asked for over one made.
         let before = self.asked.len();
         self.asked.retain(|asked| asked.awaited());
@@ -278,9 +272,9 @@ impl TerminalView {
                 // workspace, and that is what is taken up here: nothing
                 // is closed here for the refusal, and nothing is said but
                 // in the log.
-                if let Some(pane) = self.closing.remove(&refused.ticket) {
+                if self.closing.remove(&refused.ticket) {
                     crate::session::window_log(format_args!(
-                        "window {}: the daemon of {} would not close pane {pane}: {}",
+                        "window {}: the daemon of {} would not close a pane: {}",
                         self.asks_as,
                         crate::session::place_logged(&place),
                         refused.message
