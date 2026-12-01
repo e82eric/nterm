@@ -369,6 +369,23 @@ impl Ui {
         beside: Option<PaneId>,
         size: Size,
     ) -> Result<PaneInfo, Control> {
+        let name = self.start(request, command, cwd, beside, size);
+        let answer = self.control(|c| match c {
+            Control::LayoutChanged { request: r, .. } | Control::Error { request: r, .. } => *r == Some(request),
+            _ => false,
+        });
+        match answer {
+            Control::LayoutChanged { added: Some(info), .. } => {
+                self.own.insert(info.pane, name);
+                Ok(info)
+            }
+            other => Err(other),
+        }
+    }
+
+    /// Ask as `started` does, and wait for nothing: the workspace asked
+    /// for, which is the shell's own.
+    fn start(&mut self, request: u32, command: &str, cwd: Option<&str>, beside: Option<PaneId>, size: Size) -> String {
         static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let name = format!("{OWN}{}", MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let change = nterm_session::layout::Change::Make {
@@ -382,17 +399,7 @@ impl Ui {
             space: space(size),
         };
         self.send(Control::LayoutChange { request, session: name.clone(), change, window: 0 });
-        let answer = self.control(|c| match c {
-            Control::LayoutChanged { request: r, .. } | Control::Error { request: r, .. } => *r == Some(request),
-            _ => false,
-        });
-        match answer {
-            Control::LayoutChanged { added: Some(info), .. } => {
-                self.own.insert(info.pane, name);
-                Ok(info)
-            }
-            other => Err(other),
-        }
+        name
     }
 
     /// Have pane `pane`, which `started` started, be `size`, as a UI does:
@@ -815,6 +822,7 @@ fn a_pane_goes_from_one_ui_to_another() {
     second.send(Control::Ready { pane: pane.pane });
     second.frame(|frame| matches!(frame, Frame::Screen { .. }));
     second.until_text("the screen it starts from", |text| text.contains("\nseen-by-first"));
+    second.prompt();
     second.input(pane.pane, "echo only-second\r");
     second.until_text("output after the attach", |text| text.contains("\nonly-second"));
     first.panes();
@@ -824,6 +832,7 @@ fn a_pane_goes_from_one_ui_to_another() {
     // workspace, and not for another.
     first.close(pane.pane);
     first.panes();
+    second.prompt();
     second.input(pane.pane, "echo still-here\r");
     second.until_text("a shell another UI asked to close", |text| text.contains("\nstill-here"));
     second.close(pane.pane);
@@ -838,14 +847,25 @@ fn errors_are_reported_and_the_daemon_carries_on() {
     let session = session("errors");
     let mut ui = Ui::connect(&session);
     // A command that does not start: no pane is added.
-    let answer = ui.started(9, "no-such-program-nterm.exe", None, None, size(80, 24));
+    ui.start(9, "no-such-program-nterm.exe", None, None, size(80, 24));
+    let answered = |c: &Control| {
+        matches!(c, Control::LayoutChanged { request: Some(9), .. } | Control::Error { request: Some(9), .. })
+    };
     if cfg!(windows) {
-        assert!(matches!(answer, Err(Control::Error { request: Some(9), .. })), "{answer:?}");
+        let answer = ui.control(answered);
+        assert!(matches!(answer, Control::Error { request: Some(9), .. }), "{answer:?}");
     } else {
-        // A command line is run by `sh`, which starts, and says why it ends.
-        let info = answer.unwrap_or_else(|other| panic!("{other:?}"));
-        let exited = ui.control(|c| matches!(c, Control::Exited { .. }));
-        assert_eq!(exited, Control::Exited { pane: info.pane, code: 127 });
+        // A command line is run by `sh`, which starts, and says why it ends:
+        // as soon as it starts, so before the answer or after it.
+        let (mut answer, mut exited) = (None, None);
+        while answer.is_none() || exited.is_none() {
+            match ui.control(|c| answered(c) || matches!(c, Control::Exited { .. })) {
+                exit @ Control::Exited { .. } => exited = Some(exit),
+                other => answer = Some(other),
+            }
+        }
+        let Some(Control::LayoutChanged { added: Some(info), .. }) = answer else { panic!("{answer:?}") };
+        assert_eq!(exited, Some(Control::Exited { pane: info.pane, code: 127 }));
     }
     ui.send(Control::Snapshot { request: 10, pane: 999 });
     let error = ui.control(|c| matches!(c, Control::Error { request: Some(10), .. }));
@@ -1537,6 +1557,7 @@ fn a_ready_is_answered_with_the_screen_for_the_ui_that_shows_the_pane() {
     first.until_text("what follows the screen", |text| text.contains("\nstill-the-firsts"));
     // Once, for having been ready twice: the second took the place of
     // the first, and what the shell writes is not sent for each.
+    first.prompt();
     first.input(pane.pane, "echo and-once\r");
     let text = first.until_text("what follows that", |text| text.contains("\nand-once"));
     assert_eq!(text.matches("\nstill-the-firsts").count(), 1, "{text}");
@@ -1978,10 +1999,10 @@ fn a_program_is_refused_for_no_pane_or_with_no_ui() {
             Frame::Control(error) => panic!("the daemon gave no snapshot, after {answered} that it gave: {error:?}"),
             _ => unreachable!(),
         };
+        answered += 1;
         if text.contains(wanted) {
             break;
         }
-        answered += 1;
         let sent = ui.mirror.as_mut().map(|mirror| mirror.text()).unwrap_or_default();
         assert!(
             Instant::now() < deadline,
@@ -2164,6 +2185,7 @@ fn ordered_resizes(name: &str) {
             failures.push(format!("step {at} to {cols}x{rows}, at once: {what}"));
         }
         let marker = format!("step-{at}-done");
+        ui.prompt();
         ui.input(pane.pane, &format!("echo {marker}\r"));
         ui.until_text("the step's echo", |text| text.contains(&format!("\n{marker}")));
         if let Some(what) = ui.differs_from_daemon(pane.pane) {
@@ -2174,6 +2196,7 @@ fn ordered_resizes(name: &str) {
     for cols in (60..=120).step_by(3) {
         ui.resize(pane.pane, size(cols, 30));
     }
+    ui.prompt();
     ui.input(pane.pane, "echo dragged\r");
     ui.until_text("the echo after the drag", |text| text.contains("\ndragged"));
     std::thread::sleep(Duration::from_millis(500));
