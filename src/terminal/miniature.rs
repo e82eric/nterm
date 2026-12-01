@@ -50,7 +50,7 @@ fn waiting(listing: &crate::session::Listing, id: &str) -> Option<Waiting> {
     let inside: &[u32] = float.map_or(&[], |float| &float.arranged.panes);
     let shells = saved.tiled.arranged.panes.iter().chain(inside).filter_map(|pane| listing.look(*pane)).collect();
     let float = float.map(|float| float.arranged.clone());
-    Some(Waiting { tiled: saved.tiled.arranged.clone(), float, appearance: super::restore::appearance(saved), shells })
+    Some(Waiting { tiled: saved.tiled.arranged.clone(), float, appearance: super::workspace::appearance(saved), shells })
 }
 
 /// The gap around the miniature inside the preview, in points.
@@ -301,12 +301,13 @@ impl TerminalView {
                 let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
                 let floating = workspace.floats.visible().and_then(|id| self.floating.get(id));
                 // As the window draws it when it is the current one.
-                let own = self.appearance_of(workspace.appearance.as_ref());
+                let own = workspace.appearance();
+                let own = self.appearance_of(own.as_ref());
                 backdrop();
-                for (pane, rect) in workspace.rectangles(content, false, &own) {
+                for (pane, rect) in workspace.tiled().rectangles(content, false, own) {
                     let Some(rect) = tile(rect) else { continue };
                     draw(workspace.terminals.get(&pane), rect, None);
-                    outline(rect, floating.is_none() && workspace.focused == Some(pane));
+                    outline(rect, floating.is_none() && workspace.tiled().focused == Some(pane));
                 }
                 if let Some(floating) = floating {
                     float(self.floating_padding, &floating.value, own, &|pane, rect| draw(workspace.terminals.get(&pane), rect, None));

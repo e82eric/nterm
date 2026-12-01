@@ -38,8 +38,8 @@ pub(crate) fn workspace_picker_options(
                     cells: vec![
                         row_name("", Some(w.id) == current, &w.place),
                         String::new(),
-                        w.layout.tag().to_owned(),
-                        w.panes.len().to_string(),
+                        w.tiled().layout.tag().to_owned(),
+                        w.tiled().panes.len().to_string(),
                     ],
                     action: AppAction::SelectWorkspaceId(w.id),
                 })
@@ -487,10 +487,10 @@ impl TerminalView {
         for (entry, workspace) in entries.iter_mut().zip(&self.workspaces) {
             let floats = workspace.floats.ids().iter().filter_map(|id| self.floating.get(*id));
             let floats = floats.map(|float| float.panes.len());
-            entry.cells[3] = super::restore::counted(workspace.panes.len(), floats);
+            entry.cells[3] = super::restore::counted(workspace.tiled().panes.len(), floats);
         }
         for (entry, workspace) in entries.iter_mut().zip(&self.workspaces) {
-            let panes = workspace.panes.iter().filter_map(|id| workspace.terminals.get(id));
+            let panes = workspace.tiled().panes.iter().filter_map(|id| workspace.terminals.get(id));
             let titles: Vec<String> = panes.clone().map(|pane| pane.title()).collect();
             let places: Vec<String> = panes.filter_map(|pane| pane.pwd()).collect();
             let (name, running) = super::restore::called(&titles, &places);
@@ -729,7 +729,7 @@ impl TerminalView {
                 AppAction::RenameWorkspace { id, name }
             })),
             params: workspace
-                .name
+                .name()
                 .iter()
                 .map(|name| ("query".to_owned(), name.clone()))
                 .collect(),
@@ -755,7 +755,7 @@ impl TerminalView {
         self.workspaces.current()
     }
     pub(super) fn focused_id(&self) -> Option<PaneId> {
-        self.current()?.focused
+        self.current()?.tiled().focused
     }
     /// The terminal of a pane of this window.
     pub(super) fn terminal(&self, at: PaneAt) -> Option<&super::TerminalPane> {
@@ -778,7 +778,7 @@ impl TerminalView {
     /// list that has. Only for what a script asks: the window itself
     /// knows which workspace a pane it means is in, and says so.
     pub(super) fn whose(&self, pane: PaneId) -> Option<PaneAt> {
-        let has = |w: &&Workspace| w.panes.contains(&pane);
+        let has = |w: &&Workspace| w.tiled().panes.contains(&pane);
         let found = self.current().filter(has).or_else(|| self.workspaces.iter().find(has))?;
         Some(PaneAt { workspace: found.id, pane })
     }
@@ -862,7 +862,7 @@ impl TerminalView {
     pub(super) fn active_group(&self) -> Option<&workspace::Group> {
         match self.visible_float() {
             Some(float) => Some(&float.value),
-            None => self.current().map(|w| &w.group),
+            None => self.current().map(|w| w.tiled()),
         }
     }
     /// How a workspace is drawn: as its daemon says, or as the configuration
@@ -906,9 +906,9 @@ impl TerminalView {
     fn check_cells(&mut self) {
         let mut differs = None;
         for workspace in &self.workspaces {
-            let Some(space) = self.space_of(workspace.appearance.as_ref()) else { continue };
+            let Some(space) = self.space_of(workspace.appearance().as_ref()) else { continue };
             let told = (space.cells.cell_width, space.cells.cell_height);
-            let panes = workspace.panes.iter().filter_map(|id| workspace.terminals.get(id));
+            let panes = workspace.tiled().panes.iter().filter_map(|id| workspace.terminals.get(id));
             let own = panes.map(|pane| pane.cells()).find(|own| own.0 != 0 && *own != told);
             if let Some(own) = own {
                 differs = Some([own.0, own.1, told.0, told.1]);
@@ -944,7 +944,7 @@ impl TerminalView {
         for at in 0..self.workspaces.len() {
             let workspace = &self.workspaces[at];
             let session = workspace.session.clone();
-            let Some(space) = self.space_of(workspace.appearance.as_ref()) else { continue };
+            let Some(space) = self.space_of(workspace.appearance().as_ref()) else { continue };
             let Some(daemon) = crate::session::daemon_number(&workspace.place) else { continue };
             let now = workspace::Told { daemon, session, space };
             if workspace.told.as_ref() == Some(&now) {
@@ -995,7 +995,7 @@ impl TerminalView {
         let spawn = super::pane::beside(owner.terminals.get(&from.pane), spawn, &place);
         let in_float = |float: &u64| self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&from.pane));
         let float = owner.floats.ids().iter().copied().find(in_float);
-        if float.is_none() && !owner.panes.contains(&from.pane) {
+        if float.is_none() && !owner.tiled().panes.contains(&from.pane) {
             return Err(gone.into());
         }
         self.place_pane(spawn, from.workspace, float, focus)
@@ -1008,12 +1008,12 @@ impl TerminalView {
     pub(super) fn change_group_of(&mut self, workspace: u64, float: Option<u64>, act: Act) -> Option<bool> {
         let mut after = match float {
             Some(float) => self.floating.get(float)?.value.clone(),
-            None => self.workspaces.iter().find(|w| w.id == workspace)?.group.clone(),
+            None => self.workspaces.iter().find(|w| w.id == workspace)?.tiled().clone(),
         };
         // What changes nothing is not asked for: tried on the group as it
         // is here, laid out where its daemon has been told it is shown.
         let owner = self.workspaces.iter().find(|w| w.id == workspace)?;
-        let within = match self.space_of(owner.appearance.as_ref()) {
+        let within = match self.space_of(owner.appearance().as_ref()) {
             Some(space) => space.within(float.is_some(), after.panes.len()),
             // Not drawn yet: nothing is beside anything.
             None => nterm_session::arrange::Within { left: 0.0, top: 0.0, width: 0.0, height: 0.0, outer_gap: 0.0, inner_gap: 0.0 },
@@ -1048,7 +1048,7 @@ impl TerminalView {
                 Some(entry) => entry.group,
                 None => return false,
             },
-            None => owner.tiled_id,
+            None => owner.layout.tiled.id,
         };
         let change = nterm_session::layout::Change::Act { group, act: act.clone() };
         crate::session::change_layout(&owner.place, self.asks_as, session.clone(), change).is_some()
@@ -1150,7 +1150,7 @@ impl TerminalView {
                 Some(entry) => entry.group,
                 None => return false,
             },
-            None => owner.tiled_id,
+            None => owner.layout.tiled.id,
         };
         let change = nterm_session::layout::Change::AddPane {
             command: spec.command,
@@ -1294,29 +1294,12 @@ impl TerminalView {
         };
         if asked { Ok(()) } else { Err(NOT_ASKED.into()) }
     }
-    /// Workspaces whose last tiled pane has gone go too. One whose daemon
-    /// has floats of still is not such a one: the daemon makes a float's
-    /// panes the tiled ones as the last tiled pane goes, and says so, and
-    /// this window does not decide it too. Floats left in a workspace
-    /// that goes here are no daemon's to close, and only go. The last
-    /// one goes as any does: the window has no workspace then.
+    /// Workspaces whose daemon says they have no tiled pane go: one with
+    /// no tiled pane has no float either, as its daemon makes a float's
+    /// panes the tiled ones when the last tiled pane goes. The last one
+    /// goes as any does: the window has no workspace then.
     pub(super) fn prune_workspaces(&mut self) {
-        let removed = self.workspaces.prune();
-        for workspace in &removed {
-            // A float pane its daemon knows still should not come to
-            // this: say so.
-            let floats = workspace.floats.ids().iter().filter_map(|float| self.floating.get(*float));
-            let numbers: Vec<PaneId> = floats.flat_map(|float| float.panes.iter().copied()).collect();
-            if !numbers.is_empty() {
-                crate::session::window_log(format_args!(
-                    "window {}: workspace {} of session {} has no tiled pane here and goes; its daemon keeps float panes {numbers:?} as shown by this window",
-                    self.asks_as,
-                    workspace.id,
-                    workspace.session
-                ));
-            }
-        }
-        for workspace in removed {
+        for workspace in self.workspaces.prune() {
             self.release(workspace, false);
         }
     }
@@ -1324,8 +1307,8 @@ impl TerminalView {
     /// Returns the workspace and the new float ID, which there is none of
     /// yet when the daemon that keeps the workspace was asked.
     pub(super) fn float_tiled(&mut self, at: PaneAt) -> Result<(u64, Option<u64>), String> {
-        let tiled = self.workspaces.iter().find(|w| w.id == at.workspace).filter(|w| w.panes.contains(&at.pane));
-        if tiled.ok_or("pane does not exist")?.panes.len() == 1 {
+        let tiled = self.workspaces.iter().find(|w| w.id == at.workspace).filter(|w| w.tiled().panes.contains(&at.pane));
+        if tiled.ok_or("pane does not exist")?.tiled().panes.len() == 1 {
             return Err("a workspace needs at least one tiled pane".into());
         }
         if self.ask_about(at, |pane| nterm_session::layout::Change::Float { pane }).is_some() {
@@ -1348,7 +1331,7 @@ impl TerminalView {
     }
     /// Asks for a tiled pane to be closed.
     pub(super) fn close_tiled(&mut self, at: PaneAt) -> Result<(), String> {
-        if !self.workspaces.iter().any(|w| w.id == at.workspace && w.panes.contains(&at.pane)) {
+        if !self.workspaces.iter().any(|w| w.id == at.workspace && w.tiled().panes.contains(&at.pane)) {
             return Err("pane does not exist".into());
         }
         if self.ask_to_close(at) { Ok(()) } else { Err(NOT_ASKED.into()) }
@@ -1471,8 +1454,8 @@ impl TerminalView {
             Request::ListPanes => Ok(json!(
                 self.workspaces
                     .iter()
-                    .flat_map(|w| w.panes.iter().map(
-                        move |id| json!({"id":id,"workspace":w.id,"focused":w.focused==Some(*id)})
+                    .flat_map(|w| w.tiled().panes.iter().map(
+                        move |id| json!({"id":id,"workspace":w.id,"focused":w.tiled().focused==Some(*id)})
                     ))
                     .collect::<Vec<_>>()
             )),
@@ -1725,7 +1708,7 @@ impl TerminalView {
                 egui::Sense::CLICK,
             );
             let active = Some(w.id) == self.workspaces.current_id();
-            let occupied = !w.panes.is_empty();
+            let occupied = !w.tiled().panes.is_empty();
             // Active is filled with the accent, occupied gets a subtle fill,
             // and empty workspaces are only outlined.
             let (fill, color) = if active {
@@ -1763,12 +1746,12 @@ impl TerminalView {
             }
             response.on_hover_text(format!(
                 "{} · {} · {} panes",
-                w.name.as_deref().map_or_else(
+                w.name().as_deref().map_or_else(
                     || w.index.to_string(),
                     |name| format!("{}: {name}", w.index)
                 ),
-                w.layout.tag(),
-                w.panes.len()
+                w.tiled().layout.tag(),
+                w.tiled().panes.len()
             ));
         }
         if overflow && slots > 1 {
@@ -1867,14 +1850,14 @@ impl TerminalView {
             pane.workspace_bounds = Some(content);
         }
         let Some(shown) = self.current() else { return };
-        let floating_style = self.appearance_of(shown.appearance.as_ref()).clone();
-        let style = floating_style.tiled(shown.panes.len());
+        let floating_style = self.appearance_of(shown.appearance().as_ref()).clone();
+        let style = floating_style.tiled(shown.tiled().panes.len());
         let scale = ctx.pixels_per_point();
         let floating_active = self.floats().visible().is_some();
         let focused_window = ui.input(|i| i.viewport().focused.unwrap_or(false));
         let picker_active = self.window_picker.is_some();
-        let rects = shown.rectangles(content, false, &style);
-        let framed = shown.spaced(content, false, &style);
+        let rects = shown.tiled().rectangles(content, false, &style);
+        let framed = shown.tiled().spaced(content, false, &style);
         let floating_rect = self.floating_rect_for(content);
         self.say_space(content, floating_rect, scale);
         // The shown float's panes, which are what a press can reach then.
@@ -1921,7 +1904,7 @@ impl TerminalView {
             let sides = if floating_active {
                 self.active_group().map(|group| group.move_sides(floating_rect, true, &floating_style))
             } else {
-                self.current().map(|shown| shown.move_sides(content, false, &style))
+                self.current().map(|shown| shown.tiled().move_sides(content, false, &style))
             };
             let sides = sides.unwrap_or_default();
             KeyOverlay::Move { sides }
@@ -1970,14 +1953,14 @@ impl TerminalView {
             move_keys::hints(&self.picker_bindings.key_table_keys(name))
         });
         // Layouts that hide panes show where the focused one sits among them.
-        let hidden = self.current().filter(|w| match w.layout {
-            Layout::Monocle => w.panes.len() > 1,
-            Layout::Deck => w.panes.len() > 2,
+        let hidden = self.current().filter(|w| match w.tiled().layout {
+            Layout::Monocle => w.tiled().panes.len() > 1,
+            Layout::Deck => w.tiled().panes.len() > 2,
             _ => false,
         });
         if let Some(w) = hidden.filter(|_| !floating_active) {
             if let Some((_, r)) = focused_rect {
-                Self::paint_pane_dots(ui.painter(), *r, w.pane_number(), w.panes.len());
+                Self::paint_pane_dots(ui.painter(), *r, w.tiled().pane_number(), w.tiled().panes.len());
             }
         }
         for (id, r) in &rects {

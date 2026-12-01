@@ -11,7 +11,7 @@
 
 use super::{
     TerminalView,
-    workspace::{self, Appearance},
+    workspace,
 };
 use crate::{actions::AppAction, graphics as glow};
 use nterm_session::layout::{GroupId, Workspace as Saved};
@@ -134,13 +134,6 @@ fn place(pwd: &str) -> String {
     drive.unwrap_or(path).to_owned()
 }
 
-/// How a saved workspace's frames and gaps are drawn, if it says and what
-/// it says can be drawn.
-pub(super) fn appearance(saved: &Saved) -> Option<Appearance> {
-    let read = serde_json::from_value::<Appearance>(saved.appearance.clone()?).ok();
-    read.filter(|appearance| appearance.validate().is_ok())
-}
-
 /// For each float a daemon says a workspace has, `theirs`, the float here
 /// that is it, of `mine`: the floats of that workspace here, each with the
 /// group its daemon knows it by. None for one this window has yet to
@@ -188,7 +181,7 @@ impl TerminalView {
         // Where this window shows a workspace drawn as the session is.
         let listing = crate::session::sessions(&held.place);
         let looks = listing.as_ref().and_then(|listing| {
-            appearance(&listing.sessions.iter().find(|session| session.id == held.id)?.layout)
+            workspace::appearance(&listing.sessions.iter().find(|session| session.id == held.id)?.layout)
         });
         let space = self.space_of(looks.as_ref()).ok_or("the window has not been drawn yet")?;
         let asked = Asked { select: true };
@@ -270,7 +263,7 @@ impl TerminalView {
                     match news.note.as_deref().and_then(Asked::of) {
                         Some(Asked { select: go }) => {
                             // A new one, after those the window has now.
-                            let workspace = self.workspaces.insert(place.clone(), news.session.clone(), news.layout.tiled.id);
+                            let workspace = self.workspaces.insert(place.clone(), news.session.clone(), news.layout.clone());
                             select = go.then_some(workspace.id);
                         }
                         None => {}
@@ -292,8 +285,8 @@ impl TerminalView {
                     self.context.request_repaint();
                     continue;
                 }
-                emptied |= self.workspaces[at].panes.is_empty();
-                if let Some(id) = select.filter(|_| !self.workspaces[at].panes.is_empty()) {
+                emptied |= self.workspaces[at].tiled().panes.is_empty();
+                if let Some(id) = select.filter(|_| !self.workspaces[at].tiled().panes.is_empty()) {
                     let _ = self.select_workspace(id);
                 }
                 self.context.request_repaint();
@@ -324,6 +317,7 @@ impl TerminalView {
         gl: &glow::Context,
     ) -> Result<(), String> {
         let place = self.workspaces[at].place.clone();
+        debug_assert_eq!(layout.check(), Ok(()));
         let members = layout.members();
         // A terminal for each pane its daemon describes, which is one of
         // the layout it came with: its pane here is known by the number
@@ -357,9 +351,6 @@ impl TerminalView {
         if let Some(pane) = members.iter().find(|pane| taken && !shown.contains(pane)) {
             return Err(format!("its daemon told nothing of pane {pane}"));
         }
-        // The panes here of those the daemon says: a group is as it says.
-        let here = |numbers: &[PaneId]| -> Vec<PaneId> { numbers.iter().copied().filter(|number| shown.contains(number)).collect() };
-
         // The floats: each is the one of this workspace here that its
         // daemon knows as the same group, or new.
         let mine: Vec<(u64, GroupId)> = {
@@ -373,10 +364,7 @@ impl TerminalView {
         let made = layout.made_first();
         let theirs: Vec<GroupId> = made.iter().map(|float| float.id).collect();
         for (float, mine) in made.into_iter().zip(paired(&mine, &theirs)) {
-            let panes = here(&float.arranged.panes);
-            let Some(first) = panes.first().copied() else { continue };
-            let focused = float.arranged.focused.filter(|pane| shown.contains(pane)).or(Some(first));
-            let group = workspace::Group { panes, focused, layout: float.arranged.layout };
+            let group = float.arranged.clone();
             let id = match mine {
                 Some(id) => {
                     self.floating.get_mut(id).expect("the float just found").value = group;
@@ -399,14 +387,9 @@ impl TerminalView {
             self.floating.remove(id);
         }
 
-        // The tiled panes, and what their daemon knows them by now.
-        let tiled = &layout.tiled.arranged;
-        self.workspaces[at].tiled_id = layout.tiled.id;
-        let group = &mut self.workspaces[at].group;
-        group.panes = here(&tiled.panes);
-        group.layout = tiled.layout;
-        let focused = tiled.focused.filter(|pane| shown.contains(pane));
-        group.focused = focused.filter(|id| group.panes.contains(id)).or(group.panes.first().copied());
+        // The tiled panes, what it is called and how it is drawn: what
+        // its daemon says, whole.
+        self.workspaces[at].layout = layout.clone();
 
         // Which float shows.
         let floats = &mut self.workspaces[at].floats;
@@ -418,13 +401,8 @@ impl TerminalView {
         }
         // And which showed last, for the one to show again: its daemon's
         // order.
-        let here = |float: &nterm_session::layout::Group| kept.iter().find(|(known, _)| *known == float.id).map(|(_, id)| *id);
-        floats.shown_last(layout.floats.iter().filter_map(here).collect());
-
-        // What it is called, and how it is drawn.
-        let workspace = &mut self.workspaces[at];
-        workspace.name = layout.name.as_deref().and_then(workspace::named);
-        workspace.appearance = appearance(layout);
+        let known = |float: &nterm_session::layout::Group| kept.iter().find(|(known, _)| *known == float.id).map(|(_, id)| *id);
+        floats.shown_last(layout.floats.iter().filter_map(known).collect());
 
         // The terminals of the workspace that are a pane of it no more
         // are destroyed: its panes are those its groups have.
@@ -455,7 +433,7 @@ impl TerminalView {
     pub(super) fn end_workspace(&mut self, id: u64) {
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
         let floats = workspace.floats.ids().to_vec();
-        let panes = workspace.panes.clone();
+        let panes = workspace.tiled().panes.clone();
         let _ = self.close_floats(floats);
         for pane in panes {
             let _ = self.close_tiled(workspace::PaneAt { workspace: id, pane });

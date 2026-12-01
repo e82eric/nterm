@@ -324,7 +324,7 @@ impl TerminalView {
     /// The tiled pane with focus in the workspace the window shows.
     fn focused_tiled(&self) -> Option<PaneRef> {
         let shown = self.current()?;
-        Some(PaneRef::Tiled(workspace::PaneAt { workspace: shown.id, pane: shown.focused? }))
+        Some(PaneRef::Tiled(workspace::PaneAt { workspace: shown.id, pane: shown.tiled().focused? }))
     }
     /// The pane a reference is to.
     fn pane_id(&self, pane: PaneRef) -> Option<workspace::PaneAt> {
