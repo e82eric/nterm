@@ -18,8 +18,10 @@ automation. New workspaces automatically
 start with one terminal pane. Closing the last tiled pane of a workspace
 with no floating pane removes the workspace, and the window goes to the one
 before it in the list, or else to the one that is first then. With floating
-panes, the panes of the float that shows, or else of its first float, become
-its tiled panes, and the workspace stays. Closing
+panes, the float that shows, or else its first float, becomes its tiled
+panes, and the workspace stays. They keep the float's arrangement and not
+the one the tiled panes had: a float starts as Tile, so a workspace that was
+in Monocle can be in Tile then. Closing
 the final pane in the final workspace leaves its native window open, asking
 what to show next, as a new window does. Closing a native window leaves its
 shells running in the session daemon.
@@ -117,7 +119,7 @@ floating panes, copy mode, and pickers remain available.
 | --- | --- |
 | Ctrl+Alt+1…9,0 | Select workspace index 1…10 |
 | Ctrl+Alt+W | Workspace picker; type an index, arrows and Enter to select |
-| Ctrl+Alt+C | Create terminal pane (a float while a float is visible) |
+| Ctrl+Alt+C | Create terminal pane (in the visible float while one is visible) |
 | Ctrl+Shift+W | Close the visible float, or else the focused terminal pane (`ClosePane`) |
 | Ctrl+Alt+H/J/K/L | Focus left/down/up/right |
 | Ctrl+Alt+Shift+H/J/K/L | Move pane left/down/up/right |
@@ -132,13 +134,15 @@ workspace's floating panes without restarting it. A tiled pane becomes the
 visible float; the visible float becomes a tiled pane after the focused pane and
 takes focus. A workspace keeps at least one tiled pane.
 
-While a floating pane is visible, the focus keys cycle through the workspace's
-floating panes instead of the tiled ones: H/K go to the previous float, J/L
-to the next, in creation order and wrapping around. Hide the float to return to tiled focus.
+While a float is visible, the focus keys act in it instead of the tiled
+panes: they pick another of its panes. When focus has nowhere to go that way
+in it, as in a float of one pane, H/K show the previous float and J/L the
+next, in creation order and wrapping around. Hide the float to return to tiled focus.
 
 A workspace's floats act as a layer over its tiled panes. While a float is
-visible, the layer has focus: `CreatePane` (Ctrl+Alt+C) creates a new float
-instead of a tiled pane. Closing the visible float shows the
+visible, the layer has focus: `CreatePane` (Ctrl+Alt+C) adds a pane to the
+visible float instead of a tiled pane, and `CreateFloatingPane` makes a new
+float. Closing the visible float shows the
 workspace's most recently focused remaining float, and the layer hides only
 when no floats remain. Tiling the visible float hides the layer, because the
 new tiled pane takes focus.
@@ -178,7 +182,7 @@ nterm has one built-in table, `move`, entered with **Ctrl+Shift+R**:
 |---|---|
 | `h` `j` `k` `l`, or the arrows | `MoveLeft`, `MoveDown`, `MoveUp`, `MoveRight`: swap the focused pane with its neighbour that way |
 | the same with Shift (the table's `far` modifier) | `MoveFarLeft`, `MoveFarDown`, `MoveFarUp`, `MoveFarRight`: move the pane as far as it goes |
-| the same with Alt | `FocusLeft`, `FocusDown`, `FocusUp`, `FocusRight`: pick another pane, or with a float shown, cycle the floats |
+| the same with Alt | `FocusLeft`, `FocusDown`, `FocusUp`, `FocusRight`: pick another pane; with a float shown, one of its panes, or with none that way the next or previous float |
 | `Enter` or `Escape` | leave the table |
 
 Moving a pane swaps it with the neighbour the layout puts that way, as the
@@ -409,11 +413,11 @@ float's panes become the tiled ones, as said above. The default shortcuts are:
 
 These action names can also be assigned in Lua `keys`. Toggle hides the visible
 pane or restores the last focused pane, creating one if none exist. `CreatePane`
-adds another float while one is shown; `CreateFloatingPane` (command palette,
-no default shortcut) adds one at any time. While a float is
-shown, the focus actions and `app:focus_direction` treat the floats like a
-Monocle layout: down or right shows the next float in creation order, up or
-left the previous one, wrapping around. Closing the visible pane restores the most recently
+adds a pane to the float that is shown; `CreateFloatingPane` (command palette,
+no default shortcut) adds a float at any time. While a float is
+shown, the focus actions and `app:focus_direction` pick another pane of it.
+With none that way, they treat the floats like a Monocle layout: down or right
+shows the next float in creation order, up or left the previous one, wrapping around. Closing the visible pane restores the most recently
 focused remaining pane; closing a hidden pane leaves the current visibility
 unchanged. A shell exiting removes its pane in the same way.
 
