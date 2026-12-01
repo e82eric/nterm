@@ -1550,13 +1550,11 @@ fn a_ready_is_answered_with_the_screen_for_the_ui_that_shows_the_pane() {
     // No such pane: nothing is said.
     first.send(Control::Ready { pane: pane.pane + 100 });
     assert!(!screened(&mut first));
-    assert!(!first.panes()[0].attached);
 
     // The UI that shows the pane's workspace is sent the screen, and
     // again when it says it is ready again.
     first.send(Control::Ready { pane: pane.pane });
     assert!(screened(&mut first));
-    assert!(first.panes()[0].attached);
     first.send(Control::Ready { pane: pane.pane });
     assert!(screened(&mut first));
 
@@ -1588,8 +1586,7 @@ fn a_ready_is_answered_with_the_screen_for_the_ui_that_shows_the_pane() {
     assert!(!screened(&mut first));
     second.send(Control::Ready { pane: pane.pane });
     assert!(screened(&mut second));
-    let listed = second.panes();
-    assert_eq!((listed[0].size, listed[0].attached), (size(80, 24), true));
+    assert_eq!(second.panes()[0].size, size(80, 24));
     second.shutdown();
 }
 
@@ -1800,9 +1797,9 @@ fn a_look_is_sent_the_screen_and_takes_nothing() {
         let sent = second.frame(|frame| matches!(frame, Frame::Looked { .. } | Frame::Screen { .. }));
         assert!(matches!(sent, Frame::Looked { look: of, .. } if of == look), "not what was asked for");
     }
-    // The pane is as it was: its size, and nothing showing it.
+    // The pane is as it was: its size.
     let listed = second.panes();
-    assert_eq!((listed[0].size, listed[0].attached), (size(80, 24), false));
+    assert_eq!(listed[0].size, size(80, 24));
 
     // So another UI can have it.
     first.send(Control::Ready { pane: pane.pane });
@@ -2114,16 +2111,10 @@ fn uis_are_told_of_the_sessions_as_they_change() {
     // Another UI starts from what there is, and hears of what this one does.
     let mut other = Ui::connect(&session);
     let told = other.sessions("what there is", |told| told.len() == 1);
-    assert!(told[0].panes.iter().all(|pane| !pane.attached));
-    ui.send(Control::Ready { pane: a });
-    other.sessions("the attach", |told| {
-        told.len() == 1 && told[0].panes.iter().any(|pane| pane.pane == a && pane.attached)
-    });
-    // A workspace that is left has no pane a UI is sent the output of.
+    assert!(told[0].shown);
+    // A workspace that is left is shown by nothing.
     assert!(matches!(ui.asked("two", Change::Leave), Control::LayoutChanged { .. }));
-    other.sessions("the leaving", |told| {
-        told.len() == 1 && told[0].panes.iter().all(|pane| !pane.attached)
-    });
+    other.sessions("the leaving", |told| told.len() == 1 && !told[0].shown);
     let again = Change::Show { note: None, space: space(size(80, 24)) };
     assert!(matches!(ui.asked("two", again), Control::LayoutChanged { .. }));
 

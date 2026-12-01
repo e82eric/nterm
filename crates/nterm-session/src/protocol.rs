@@ -90,9 +90,6 @@ pub struct PaneInfo {
     pub size: Size,
     /// The exit code once the shell has ended.
     pub exited: Option<u32>,
-    /// Whether a UI shows it. A pane is shown by one UI at a time.
-    #[serde(default)]
-    pub attached: bool,
     /// The title the shell last set, for a UI that was not there to hear it.
     #[serde(default)]
     pub title: Option<String>,
@@ -101,8 +98,8 @@ pub struct PaneInfo {
     pub pwd: Option<String>,
 }
 
-/// A session and the shells of it that are running. One with no running
-/// shell is forgotten. Every shell is in a session.
+/// A session and its shells that are running. One none of whose shells
+/// runs is not listed. Every shell is in a session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub id: String,
@@ -246,8 +243,8 @@ pub enum Control {
     /// workspace of a UI, which the daemon keeps so that it can be shown
     /// again when nothing shows it. It makes the change and answers with
     /// `LayoutChanged`, or with `Error`. A session is made by the change
-    /// `Make`, and is forgotten when none of its panes is running: there
-    /// is nothing to say to end one.
+    /// `Make`, and goes when its last pane does, or when it is ended with
+    /// `EndSession`.
     ///
     /// A session is shown by one window at a time, and the daemon says
     /// which. A UI has windows, which share its connection: `window` is
@@ -553,7 +550,9 @@ pub enum Frame {
     Control(Control),
     /// Bytes the shell wrote.
     Output { pane: PaneId, bytes: Vec<u8> },
-    /// Bytes for the shell: encoded keys, mouse, paste and focus.
+    /// Bytes for the shell: encoded keys, mouse, paste and focus. Taken
+    /// only from the UI that shows the pane's workspace, whether or not it
+    /// has asked for the pane's screen; from another it goes nowhere.
     Input { pane: PaneId, bytes: Vec<u8> },
     /// The visible screen and modes, as a ghostty snapshot that ends at its
     /// READY record. The output that follows continues from it.
@@ -760,6 +759,25 @@ impl From<Control> for Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a daemon of protocol 45 wrote while `PaneInfo` still said
+    /// whether a UI had asked for the pane's screen (`attached`) is read
+    /// as it was written. What is written now is that without the field,
+    /// which the reader of then took for false when it was not there.
+    #[test]
+    fn a_daemon_of_protocol_45_is_read_as_it_was_written() {
+        let layout = r#"{"tiled":{"id":1,"arranged":{"panes":[1],"focused":1,"layout":"tile"}},"floats":[{"id":2,"arranged":{"panes":[3],"focused":3,"layout":"monocle"}}],"visible":2,"name":"n","appearance":null}"#;
+        let sessions = r#"{"type":"sessions","sessions":[{"id":"w","panes":[{"pane":1,"pid":10,"creation_time":20,"command":"sh","size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"exited":null,"attached":true,"title":"t","pwd":null}],"layout":<layout>,"shown":true}]}"#;
+        let changed = r#"{"type":"layout_changed","session":"w","window":2,"changes":3,"layout":<layout>,"request":4,"change":{"change":"add_pane","command":"sh","cwd":null,"beside":1,"group":1,"after":null,"focus":true},"added":{"pane":3,"pid":11,"creation_time":21,"command":"sh","size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"exited":null,"attached":false,"title":null,"pwd":null}}"#;
+        for then in [sessions, changed] {
+            let then = then.replace("<layout>", layout);
+            let Frame::Control(control) = Frame::decode(&[&[KIND_CONTROL], then.as_bytes()].concat()).unwrap() else {
+                panic!("not a control: {then}")
+            };
+            let now = then.replace(r#","attached":true"#, "").replace(r#","attached":false"#, "");
+            assert_eq!(serde_json::to_string(&control).unwrap(), now);
+        }
+    }
 
     fn round_trip(frame: Frame) {
         let bytes = frame.encode();

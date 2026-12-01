@@ -372,7 +372,6 @@ pub(crate) fn granted(place: &Place, pane: PaneId) -> Option<Adopt> {
         command: String::new(),
         size,
         exited: None,
-        attached: false,
         title: None,
         pwd: None,
     };
@@ -2930,26 +2929,29 @@ mod tests {
         assert!(held(&after));
         after.detach();
         assert!(daemon_now.panes.lock().unwrap().is_empty());
+        let unheard = |pane: PaneId| UNHEARD.lock().unwrap().get(&(Arc::as_ptr(&daemon_now) as usize, pane)).copied().unwrap_or(0);
+        let before = unheard(pane);
+        daemon_now.send(Frame::Input { pane, bytes: b"\r".to_vec() });
+        until("the pane's output, which no link takes", || (unheard(pane) > before).then_some(()));
         // What comes for a pane before its screen is of before it, and is
         // not given to its link; after the screen it is. A pane the
         // daemon has none of, so that nothing comes for it but this.
         let other: PaneId = pane + 1000;
         let early = Link::prepare(std::ptr::null_mut(), &Start::Adopt(Box::new(granted(here, other).unwrap())), here).unwrap();
         daemon_now.panes.lock().unwrap().insert(other, early.clone());
-        let unheard = || UNHEARD.lock().unwrap().get(&(Arc::as_ptr(&daemon_now) as usize, other)).copied().unwrap_or(0);
         to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"early".to_vec() });
         to_pane(&daemon_now, Frame::Resized { pane: other, cols: 10, rows: 5 });
-        assert_eq!(unheard(), 2);
+        assert_eq!(unheard(other), 2);
         assert!(!early.screened.load(Ordering::Acquire));
         to_pane(&daemon_now, Frame::Screen { pane: other, bytes: Vec::new() });
         assert!(early.screened.load(Ordering::Acquire));
         to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"after".to_vec() });
         to_pane(&daemon_now, Frame::Resized { pane: other, cols: 10, rows: 5 });
-        assert_eq!(unheard(), 2);
+        assert_eq!(unheard(other), 2);
         // And what comes for a pane with no link goes nowhere.
         daemon_now.panes.lock().unwrap().remove(&other);
         to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"late".to_vec() });
-        assert_eq!(unheard(), 3);
+        assert_eq!(unheard(other), 3);
         change_layout(here, maker, "made".into(), nterm_session::layout::Change::SetName { name: Some("after the links".into()) });
         let listed_after = until("the list after", || {
             sessions().filter(|held| {
@@ -2958,7 +2960,6 @@ mod tests {
             })
         });
         let info = listed_after.sessions[0].panes.iter().find(|info| info.pane == pane).expect("the pane");
-        assert!(info.attached);
         assert!(info.exited.is_none());
         let _ = layout_changes(here, maker);
         for look in &looks {

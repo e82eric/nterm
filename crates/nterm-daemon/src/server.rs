@@ -178,7 +178,6 @@ impl Pane {
             command: self.command.clone(),
             size: state.size,
             exited: state.exited,
-            attached: state.fed.is_some(),
         }
     }
 }
@@ -1372,8 +1371,6 @@ fn converse(
                     state.size.cols, state.size.rows, state.size.cell_width, state.size.cell_height
                 ));
                 state.fed = state.send_screen(pane_id, outbox, true).then(|| (id, outbox.clone()));
-                drop(state);
-                session.sessions_changed();
             }
             Control::Peek { pane: pane_id, look } => {
                 // A pane that has gone is not an error to one only looking.

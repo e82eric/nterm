@@ -621,7 +621,6 @@ mod tests {
             command: r"C:\Windows\system32\cmd.exe".into(),
             size: Size { cols: 80, rows: 24, cell_width: 8, cell_height: 16 },
             exited: None,
-            attached: false,
             title: title.map(str::to_owned),
             pwd: None,
         }
