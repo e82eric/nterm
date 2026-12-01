@@ -1436,8 +1436,10 @@ fn converse(
                     missing(Some(request), pane_id);
                     continue;
                 };
-                let bytes = pane.state.lock().unwrap().terminal.snapshot();
-                let _ = outbox.send(Frame::Snapshot { request, bytes }.encode());
+                // A snapshot is at a point in the pane's output: nothing of
+                // the pane is sent between taking it and sending it.
+                let mut state = pane.state.lock().unwrap();
+                let _ = outbox.send(Frame::Snapshot { request, bytes: state.terminal.snapshot() }.encode());
             }
 
             Control::EndSession { request, session: name, window } => {

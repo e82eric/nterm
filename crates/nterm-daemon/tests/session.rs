@@ -310,10 +310,13 @@ impl Ui {
         let rows_off: Vec<usize> = (0..their_rows.len().max(our_rows.len()))
             .filter(|&row| their_rows.get(row) != our_rows.get(row))
             .collect();
+        let end = |rows: &[String]| rows[rows.len().saturating_sub(3)..].to_vec();
         Some(format!(
             "grid daemon {their_grid:?} copy {our_grid:?}, cursor daemon {their_cursor} copy 
-             {our_cursor}, rows that differ {rows_off:?} of {}",
-            their_rows.len()
+             {our_cursor}, rows that differ {rows_off:?} of {}, the daemon's end {:?}, the copy's {:?}",
+            their_rows.len(),
+            end(&their_rows),
+            end(&our_rows)
         ))
     }
 
@@ -861,6 +864,7 @@ fn errors_are_reported_and_the_daemon_carries_on() {
         while answer.is_none() || exited.is_none() {
             match ui.control(|c| answered(c) || matches!(c, Control::Exited { .. })) {
                 exit @ Control::Exited { .. } => exited = Some(exit),
+                refused @ Control::Error { .. } => panic!("{refused:?}"),
                 other => answer = Some(other),
             }
         }
@@ -1815,7 +1819,9 @@ fn a_program_in_a_shell() {
         return;
     }
     let mut program = Program::from_environment().expect("in a pane").expect("connect");
-    program.send(b"ask").unwrap();
+    // A daemon that refuses says so and closes, before this is sent or
+    // after: what it said is read all the same.
+    let _ = program.send(b"ask");
     loop {
         match program.receive(WAIT).expect("nothing came") {
             Event::Message(bytes) if bytes == b"quit" => std::process::exit(0),
