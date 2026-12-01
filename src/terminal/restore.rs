@@ -327,7 +327,7 @@ impl TerminalView {
                     // workspace to be made of. And the panes made for it
                     // that the layout put nowhere.
                     let id = self.workspaces[at].id;
-                    self.give_back(id);
+                    self.leave(id, true);
                     for pane in adopted {
                         if let Some(pane) = self.take_terminal(pane) {
                             self.closed_panes.push(pane);
@@ -480,23 +480,6 @@ impl TerminalView {
         }
     }
 
-    /// Workspace `id` is shown here no more: its daemon is told, which
-    /// keeps its shells running with nothing showing them, and it goes
-    /// from this window with its panes and floats.
-    fn give_back(&mut self, id: u64) {
-        let Some(workspace) = self.workspaces.remove(id) else { return };
-        crate::session::change_layout(&workspace.place, self.asks_as, workspace.session, nterm_session::layout::Change::Leave);
-        let mut panes = workspace.group.panes;
-        for float in workspace.floats.ids() {
-            panes.extend(self.floating.remove(*float).map(|group| group.panes).unwrap_or_default());
-        }
-        for pane in panes {
-            if let Some(pane) = self.take_terminal(pane) {
-                self.closed_panes.push(pane);
-            }
-        }
-    }
-
     /// Take a workspace out of this window and leave its session
     /// waiting in the daemon. A window whose last workspace this was
     /// stays, as one whose last pane was closed does, and asks what to
@@ -507,7 +490,7 @@ impl TerminalView {
         }
         // Gone from here and left in the daemon, which is told: nothing
         // shows it then, and it can be taken.
-        self.give_back(id);
+        self.leave(id, true);
         self.context.request_repaint();
         Ok(())
     }

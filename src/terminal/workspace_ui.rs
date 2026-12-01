@@ -1186,13 +1186,10 @@ impl TerminalView {
         let in_float = |float: &u64| self.floating.get(*float).is_some_and(|entry| entry.panes.iter().any(|pane| lost.contains(pane)));
         let held = |w: &&workspace::Workspace| w.panes.iter().any(|pane| lost.contains(pane)) || w.floats.ids().iter().any(in_float);
         let gone: Vec<u64> = self.workspaces.iter().filter(held).map(|w| w.id).collect();
-        let mut panes = lost;
         for id in gone {
-            let Some(workspace) = self.workspaces.remove(id) else { continue };
-            self.drop_floats(workspace.floats.ids().to_vec());
-            panes.extend(&workspace.panes);
+            self.leave(id, false);
         }
-        for id in panes {
+        for id in lost {
             if let Some(pane) = self.take_terminal(id) {
                 self.closed_panes.push(pane);
             }
@@ -1276,17 +1273,35 @@ impl TerminalView {
             }
         }
     }
-    /// Take floats out of this window, with their terminals, and ask no
-    /// daemon for anything: for floats no daemon keeps, or keeps no more.
-    pub(super) fn drop_floats(&mut self, ids: impl IntoIterator<Item = u64>) {
-        for id in ids {
-            for w in &mut self.workspaces {
-                w.floats.remove(id);
+    /// Workspace `id` leaves this window: see `release`. False when the
+    /// window has none such.
+    pub(super) fn leave(&mut self, id: u64, tell: bool) -> bool {
+        match self.workspaces.remove(id) {
+            Some(workspace) => {
+                self.release(workspace, tell);
+                true
             }
-            for pane in self.floating.remove(id).map(|group| group.panes).unwrap_or_default() {
-                if let Some(pane) = self.take_terminal(pane) {
-                    self.closed_panes.push(pane);
-                }
+            None => false,
+        }
+    }
+    /// A workspace taken out of this window's list is in the window no
+    /// more: its floats go, and the terminal of each of its panes, tiled
+    /// or a float's, is destroyed after this frame's paint. With `tell`
+    /// its daemon is told this window shows it no more, and keeps its
+    /// shells running with nothing showing them; without, no daemon is
+    /// told anything.
+    pub(super) fn release(&mut self, workspace: Workspace, tell: bool) {
+        if tell {
+            let leave = nterm_session::layout::Change::Leave;
+            crate::session::change_layout(&workspace.place, self.asks_as, workspace.session.clone(), leave);
+        }
+        let mut panes = workspace.group.panes;
+        for float in workspace.floats.ids() {
+            panes.extend(self.floating.remove(*float).map(|group| group.panes).unwrap_or_default());
+        }
+        for pane in panes {
+            if let Some(pane) = self.take_terminal(pane) {
+                self.closed_panes.push(pane);
             }
         }
     }
@@ -1324,7 +1339,9 @@ impl TerminalView {
                 ));
             }
         }
-        self.drop_floats(removed.iter().flat_map(|w| w.floats.ids().to_vec()).collect::<Vec<_>>());
+        for workspace in removed {
+            self.release(workspace, false);
+        }
     }
     /// Moves a tiled pane's terminal into its workspace's floats and shows it.
     /// Returns the workspace and the new float ID, which there is none of
