@@ -358,26 +358,6 @@ pub(crate) fn added(place: &Place, info: PaneInfo) -> Option<Adopt> {
     Some(Adopt { info, daemon: daemon(place)?.number })
 }
 
-/// What a pane needs to take shell `pane` of a session the daemon of
-/// `place` has just let this window show, when the list of its sessions
-/// does not have the shell: the list comes apart from the grant, and may
-/// be behind it. Its title and folder are not known until its shell says
-/// them again. None when that daemon has gone.
-pub(crate) fn granted(place: &Place, pane: PaneId) -> Option<Adopt> {
-    let size = nterm_session::protocol::Size { cols: 0, rows: 0, cell_width: 0, cell_height: 0 };
-    let info = PaneInfo {
-        pane,
-        pid: 0,
-        creation_time: 0,
-        command: String::new(),
-        size,
-        exited: None,
-        title: None,
-        pwd: None,
-    };
-    Some(Adopt { info, daemon: daemon(place)?.number })
-}
-
 impl Listing {
     #[cfg(test)]
     pub(crate) fn of(sessions: Vec<SessionInfo>) -> Self {
@@ -2895,12 +2875,17 @@ mod tests {
             .collect();
         until("both looks", || looks.iter().all(|look| !look.state.lock().unwrap().looked.is_empty()).then_some(()));
 
-        // A pane of a workspace this window was granted is taken by its
-        // number alone, whatever the list has of it. Its link is where
-        // the pane's news comes from the moment its terminal is made, and
-        // the daemon is told it is ready then: the screen comes.
+        // A pane of a workspace this window was granted is taken as its
+        // daemon lists it. Its link is where the pane's news comes from
+        // the moment its terminal is made, and the daemon is told it is
+        // ready then: the screen comes.
+        let listed = |number: PaneId| {
+            let mut adopt = sessions().unwrap().adopt(pane).unwrap();
+            adopt.info.pane = number;
+            Start::Adopt(Box::new(adopt))
+        };
         let ready = |pane: PaneId| {
-            let take = Start::Adopt(Box::new(granted(here, pane).unwrap()));
+            let take = listed(pane);
             let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
             assert_eq!(link.pane_id(), Some(pane));
             link.attach(std::ptr::null_mut());
@@ -2936,7 +2921,7 @@ mod tests {
         // not given to its link; after the screen it is. A pane the
         // daemon has none of, so that nothing comes for it but this.
         let other: PaneId = pane + 1000;
-        let early = Link::prepare(std::ptr::null_mut(), &Start::Adopt(Box::new(granted(here, other).unwrap())), here).unwrap();
+        let early = Link::prepare(std::ptr::null_mut(), &listed(other), here).unwrap();
         daemon_now.panes.lock().unwrap().insert(other, early.clone());
         to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"early".to_vec() });
         to_pane(&daemon_now, Frame::Resized { pane: other, cols: 10, rows: 5 });

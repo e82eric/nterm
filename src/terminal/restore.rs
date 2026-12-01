@@ -210,10 +210,11 @@ impl TerminalView {
         layout: &Saved,
         gl: &glow::Context,
     ) -> (Vec<u64>, Option<String>) {
-        // What the daemon last listed of each shell, for its title and
-        // folder. The grant says which shells there are: one the list
-        // does not have, being behind, is taken all the same, and one
-        // that has ended since goes with the news of that.
+        // What the daemon last listed of each shell: its size, title and
+        // folder. A session is taken from a row of that list, so the list
+        // has its shells; with one it has not, the session is not shown
+        // and is left to wait. One that has ended since goes with the
+        // news of that.
         let listing = crate::session::sessions(place);
         let mut made = Vec::new();
         // Why a pane of the layout has none here, if one has not.
@@ -223,10 +224,9 @@ impl TerminalView {
             if here {
                 continue;
             }
-            let listed = listing.as_ref().and_then(|listing| listing.adopt(number));
-            let pane = match listed.or_else(|| crate::session::granted(place, number)) {
+            let pane = match listing.as_ref().and_then(|listing| listing.adopt(number)) {
                 Some(adopt) => self.create_pane(gl, &crate::session::Start::Adopt(Box::new(adopt)), place),
-                None => Err("the session daemon cannot be reached".to_string()),
+                None => Err("its session daemon has not listed the shell".to_string()),
             };
             match pane {
                 Ok(pane) => made.push(self.add_terminal(pane)),
