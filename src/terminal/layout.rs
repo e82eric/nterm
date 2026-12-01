@@ -11,16 +11,11 @@ pub(super) use nterm_session::arrange::Deck;
 #[cfg(test)]
 use super::workspace::Layout;
 
-/// Where a group is laid out: in `bounds`, with the gaps of `style`.
-pub(super) fn within(bounds: Rect, style: &Appearance) -> Within {
-    Within {
-        left: bounds.left(),
-        top: bounds.top(),
-        width: bounds.width(),
-        height: bounds.height(),
-        outer_gap: style.outer_gap,
-        inner_gap: style.inner_gap,
-    }
+/// Where `group`, a float's or the tiled panes, is laid out in `bounds`
+/// with the gaps of `style`: as its daemon reckons it.
+fn within(group: &Group, bounds: Rect, float: bool, style: &Appearance) -> Within {
+    let bounds = arrange::Rect { left: bounds.left(), top: bounds.top(), right: bounds.right(), bottom: bounds.bottom() };
+    nterm_session::layout::within(bounds, float, group.panes.len(), style.outer_gap, style.inner_gap)
 }
 fn seen(rect: arrange::Rect) -> Rect {
     Rect::from_min_max(egui::pos2(rect.left, rect.top), egui::pos2(rect.right, rect.bottom))
@@ -32,24 +27,25 @@ fn told(rects: &[(u64, Rect)]) -> Vec<(u64, arrange::Rect)> {
 }
 
 /// A group as a window sees it: laid out in a rectangle of the window's,
-/// with the gaps its appearance gives.
+/// with the gaps its appearance gives a float's panes (`float`) or the
+/// tiled ones.
 pub(super) trait Laid {
     /// Where each visible pane goes. A single pane fills the area.
-    fn rectangles(&self, bounds: Rect, style: &Appearance) -> Vec<(u64, Rect)>;
+    fn rectangles(&self, bounds: Rect, float: bool, style: &Appearance) -> Vec<(u64, Rect)>;
     /// Which ways the move keys can move the focused pane: left, right, up
     /// and down.
-    fn move_sides(&self, bounds: Rect, style: &Appearance) -> [bool; 4];
+    fn move_sides(&self, bounds: Rect, float: bool, style: &Appearance) -> [bool; 4];
     #[cfg(test)]
     fn navigate(&mut self, motion: Motion, moving: bool, rects: &[(u64, Rect)]) -> bool;
     #[cfg(test)]
     fn move_far(&mut self, motion: Motion, bounds: Rect, style: &Appearance) -> bool;
 }
 impl Laid for Group {
-    fn rectangles(&self, bounds: Rect, style: &Appearance) -> Vec<(u64, Rect)> {
-        self.rects(&within(bounds, style)).into_iter().map(|(id, rect)| (id, seen(rect))).collect()
+    fn rectangles(&self, bounds: Rect, float: bool, style: &Appearance) -> Vec<(u64, Rect)> {
+        self.rects(&within(self, bounds, float, style)).into_iter().map(|(id, rect)| (id, seen(rect))).collect()
     }
-    fn move_sides(&self, bounds: Rect, style: &Appearance) -> [bool; 4] {
-        self.sides(&self.rects(&within(bounds, style)))
+    fn move_sides(&self, bounds: Rect, float: bool, style: &Appearance) -> [bool; 4] {
+        self.sides(&self.rects(&within(self, bounds, float, style)))
     }
     #[cfg(test)]
     fn navigate(&mut self, motion: Motion, moving: bool, rects: &[(u64, Rect)]) -> bool {
@@ -57,7 +53,7 @@ impl Laid for Group {
     }
     #[cfg(test)]
     fn move_far(&mut self, motion: Motion, bounds: Rect, style: &Appearance) -> bool {
-        self.far(motion, &within(bounds, style))
+        self.far(motion, &within(self, bounds, false, style))
     }
 }
 
@@ -73,7 +69,33 @@ mod tests {
     }
     fn rects(w: &Group) -> Vec<(u64, Rect)> {
         let bounds = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
-        w.rectangles(bounds, &Appearance::default())
+        w.rectangles(bounds, false, &Appearance::default())
+    }
+    #[test]
+    fn a_window_draws_a_group_where_its_daemon_reckons_it() {
+        use nterm_session::{arrange::Cells, layout::Space};
+        let tiled = Rect::from_min_size(egui::pos2(3.0, 5.0), egui::vec2(1000.0, 800.0));
+        let float = Rect::from_min_size(egui::pos2(103.0, 85.0), egui::vec2(800.0, 640.0));
+        let said = |rect: Rect| arrange::Rect { left: rect.left(), top: rect.top(), right: rect.right(), bottom: rect.bottom() };
+        let style = Appearance { outer_gap: 6.0, inner_gap: 4.0, ..Appearance::default() };
+        let space = Space {
+            cells: Cells { scale: 1.0, cell_width: 9, cell_height: 18, edge_x: 0, edge_y: 0, padding: 0.0 },
+            bounds: said(tiled),
+            outer_gap: style.outer_gap,
+            inner_gap: style.inner_gap,
+            float: said(float),
+        };
+        for layout in [Layout::Tile, Layout::Monocle, Layout::Deck, Layout::Grid] {
+            for (floats, panes) in [(false, &[1][..]), (false, &[1, 2, 3]), (true, &[1]), (true, &[1, 2])] {
+                let group = workspace(layout, panes, 1);
+                let drawn = group.rectangles(if floats { float } else { tiled }, floats, &style);
+                assert_eq!(told(&drawn), group.rects(&space.within(floats, panes.len())), "{layout:?} {floats} {panes:?}");
+                // One pane is all of the space, a float's too.
+                if let [only] = panes {
+                    assert_eq!(drawn, [(*only, if floats { float } else { tiled })]);
+                }
+            }
+        }
     }
     #[test]
     fn tile_focus_follows_the_screen_and_moves_swap_with_the_target() {

@@ -602,7 +602,7 @@ mod tests {
     #[test]
     fn move_sides_are_the_ways_a_move_would_change_something() {
         let style = Appearance::default();
-        let sides = |w: &Workspace| w.move_sides(screen(), &style);
+        let sides = |w: &Workspace| w.move_sides(screen(), false, &style);
         // The main pane in Tile only has the stack to its right.
         assert_eq!(sides(&panes(Layout::Tile, 1)), [false, true, false, false]);
         // A middle stack pane can go left, up and down.
@@ -619,7 +619,7 @@ mod tests {
         w.panes = vec![1, 2, 3, 4, 5];
         w.focus(5);
         let bounds = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(800.0, 600.0));
-        let rects = w.rectangles(bounds, &Appearance::default());
+        let rects = w.rectangles(bounds, false, &Appearance::default());
         assert_eq!(rects.len(), 5);
         assert_eq!(rects[0].1.top(), rects[1].1.top());
         assert_eq!(rects[2].1.top(), rects[4].1.top());
@@ -813,7 +813,7 @@ mod tests {
                     w.panes = (0..count).collect();
                     w.focused = w.panes.last().copied();
                     let b = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size, size));
-                    for (_, r) in w.rectangles(b, &Appearance::default()) {
+                    for (_, r) in w.rectangles(b, false, &Appearance::default()) {
                         assert!(r.is_finite() && r.width() >= 0.0 && r.height() >= 0.0);
                         assert!(b.contains_rect(r));
                     }
@@ -839,13 +839,13 @@ mod tests {
         assert_eq!(w.panes, vec![1, 3, 2]);
         let b = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         assert_eq!(
-            w.rectangles(b, &Appearance::default())
+            w.rectangles(b, false, &Appearance::default())
                 .iter()
                 .map(|v| v.0)
                 .collect::<Vec<_>>(),
             vec![1, 3]
         );
         w.layout = Layout::Monocle;
-        assert_eq!(w.rectangles(b, &Appearance::default())[0].0, 3);
+        assert_eq!(w.rectangles(b, false, &Appearance::default())[0].0, 3);
     }
 }

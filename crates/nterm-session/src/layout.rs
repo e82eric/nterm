@@ -48,27 +48,32 @@ pub struct Space {
     /// The space a float is shown in.
     pub float: crate::arrange::Rect,
 }
+/// Where a group of `panes` panes is laid out in `rect`: a float's, or the
+/// tiled panes, of a workspace whose gaps are `outer_gap` around its tiled
+/// panes and `inner_gap` between panes. One pane has the whole space,
+/// tiled or a float's; a float's several panes keep a gap from its frame,
+/// which is around them all. The daemon sizes shells by this and a window
+/// draws by it.
+pub fn within(rect: crate::arrange::Rect, float: bool, panes: usize, outer_gap: f32, inner_gap: f32) -> crate::arrange::Within {
+    let outer_gap = match (float, panes) {
+        (_, 1) => 0.0,
+        (true, _) => inner_gap,
+        (false, _) => outer_gap,
+    };
+    let inner_gap = if !float && panes == 1 { 0.0 } else { inner_gap };
+    crate::arrange::Within {
+        left: rect.left,
+        top: rect.top,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top,
+        outer_gap,
+        inner_gap,
+    }
+}
 impl Space {
-    /// Where a group of `panes` panes is laid out in it: a float's, or
-    /// the tiled panes. One pane has the whole space, tiled or a float's;
-    /// a float's several panes keep a gap from its frame, which is around
-    /// them all.
+    /// Where a group of `panes` panes is laid out in it: see `within`.
     pub fn within(&self, float: bool, panes: usize) -> crate::arrange::Within {
-        let (rect, outer_gap) = match (float, panes) {
-            (true, 1) => (self.float, 0.0),
-            (true, _) => (self.float, self.inner_gap),
-            (false, 1) => (self.bounds, 0.0),
-            (false, _) => (self.bounds, self.outer_gap),
-        };
-        let inner_gap = if !float && panes == 1 { 0.0 } else { self.inner_gap };
-        crate::arrange::Within {
-            left: rect.left,
-            top: rect.top,
-            width: rect.right - rect.left,
-            height: rect.bottom - rect.top,
-            outer_gap,
-            inner_gap,
-        }
+        within(if float { self.float } else { self.bounds }, float, panes, self.outer_gap, self.inner_gap)
     }
 
     /// Whether a shell can be started by it: see `Cells::sound`.

@@ -309,7 +309,7 @@ impl TerminalView {
                 let own = self.appearance_of(workspace.appearance.as_ref());
                 let tiled = own.tiled(workspace.panes.len());
                 backdrop();
-                for (pane, rect) in workspace.rectangles(content, &tiled) {
+                for (pane, rect) in workspace.rectangles(content, false, &tiled) {
                     let Some(rect) = tile(rect) else { continue };
                     draw(self.tiled_ref(pane), rect, None);
                     outline(rect, floating.is_none() && workspace.focused == Some(pane));
@@ -334,7 +334,7 @@ impl TerminalView {
                 let own = self.appearance_of(peek.appearance.as_ref());
                 let tiled = own.tiled(peek.tiled.panes.len());
                 backdrop();
-                for (pane, rect) in peek.tiled.rectangles(content, &tiled) {
+                for (pane, rect) in peek.tiled.rectangles(content, false, &tiled) {
                     let Some(rect) = tile(rect) else { continue };
                     if let Some(looking) = looking(pane) {
                         draw(Some(&looking.pane), rect, wanted(looking));

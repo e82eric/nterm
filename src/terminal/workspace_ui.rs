@@ -941,11 +941,10 @@ impl TerminalView {
             }
         }
     }
-    /// How the panes of a float are laid out inside it. The float's frame is
-    /// around them all, so they keep a gap from it and cast no shadows.
+    /// How the panes of a float are drawn inside it. The float's frame is
+    /// around them all, so they cast no shadows.
     pub(super) fn float_group_style(style: &workspace::Appearance) -> workspace::Appearance {
         let mut style = style.clone();
-        style.outer_gap = style.inner_gap;
         style.shadow_size = 0.0;
         style
     }
@@ -967,10 +966,7 @@ impl TerminalView {
         rect: egui::Rect,
         style: &workspace::Appearance,
     ) -> Vec<(u64, egui::Rect)> {
-        if let [only] = group.panes[..] {
-            return vec![(only, rect)];
-        }
-        group.rectangles(rect, &Self::float_group_style(style))
+        group.rectangles(rect, true, style)
     }
     /// A new pane in the group pane `from` is in, a float's or a workspace's
     /// tiled panes, wherever that is shown or not. It starts where `from`
@@ -2002,7 +1998,7 @@ impl TerminalView {
         let floating_active = self.floats().visible().is_some();
         let focused_window = ui.input(|i| i.viewport().focused.unwrap_or(false));
         let picker_active = self.window_picker.is_some();
-        let rects = shown.rectangles(content, &style);
+        let rects = shown.rectangles(content, false, &style);
         let floating_rect = self.floating_rect_for(content);
         self.say_space(content, floating_rect, scale);
         // The shown float's panes, which are what a press can reach then.
@@ -2045,9 +2041,9 @@ impl TerminalView {
         let focused_rect = rects.iter().find(|(id, _)| focus == Some(*id));
         let overlay = if self.key_table_moves() {
             let sides = if floating_active {
-                self.active_group().map(|group| group.move_sides(floating_rect, &Self::float_group_style(&floating_style)))
+                self.active_group().map(|group| group.move_sides(floating_rect, true, &floating_style))
             } else {
-                self.current().map(|shown| shown.move_sides(content, &style))
+                self.current().map(|shown| shown.move_sides(content, false, &style))
             };
             let sides = sides.unwrap_or_default();
             KeyOverlay::Move { sides }
