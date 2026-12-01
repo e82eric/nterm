@@ -548,6 +548,18 @@ impl TerminalPane {
         unsafe { ghostty_ffi::nterm_host_destroy(self.host) };
         self.host = std::ptr::null_mut();
     }
+}
+
+/// A terminal is let go only by `destroy`, after the frame whose paint
+/// may still draw it: one dropped without it would leave its surface, and
+/// the shell it shows, with nothing to end them.
+impl Drop for TerminalPane {
+    fn drop(&mut self) {
+        debug_assert!(self.host.is_null() || std::thread::panicking(), "a terminal was dropped without being destroyed");
+    }
+}
+
+impl TerminalPane {
 
     pub(super) fn set_active(&mut self, ctx: &egui::Context, active: bool, window_focused: bool) {
         if self.active != active {
