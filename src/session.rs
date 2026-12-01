@@ -2869,13 +2869,8 @@ mod tests {
         // daemon lists it. Its link is where the pane's news comes from
         // the moment its terminal is made, and the daemon is told it is
         // ready then: the screen comes.
-        let listed = |number: PaneId| {
-            let mut adopt = sessions().unwrap().adopt(pane).unwrap();
-            adopt.info.pane = number;
-            Start::Adopt(Box::new(adopt))
-        };
         let ready = |pane: PaneId| {
-            let take = listed(pane);
+            let take = Start::Adopt(Box::new(sessions().unwrap().adopt(pane).unwrap()));
             let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
             assert_eq!(link.pane_id(), Some(pane));
             link.attach(std::ptr::null_mut());
@@ -2908,10 +2903,14 @@ mod tests {
         daemon_now.send(Frame::Input { pane, bytes: b"\r".to_vec() });
         until("the pane's output, which no link takes", || (unheard(pane) > before).then_some(()));
         // What comes for a pane before its screen is of before it, and is
-        // not given to its link; after the screen it is. A pane the
-        // daemon has none of, so that nothing comes for it but this.
+        // not given to its link; after the screen it is. For a number the
+        // daemon has no pane of, so that nothing comes for it but this:
+        // no list has it, and the link is made by hand, from what is
+        // listed of `pane` with the number changed.
         let other: PaneId = pane + 1000;
-        let early = Link::prepare(std::ptr::null_mut(), &listed(other), here).unwrap();
+        let mut unlisted = sessions().unwrap().adopt(pane).unwrap();
+        unlisted.info.pane = other;
+        let early = Link::prepare(std::ptr::null_mut(), &Start::Adopt(Box::new(unlisted)), here).unwrap();
         daemon_now.panes.lock().unwrap().insert(other, early.clone());
         to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"early".to_vec() });
         to_pane(&daemon_now, Frame::Resized { pane: other, cols: 10, rows: 5 });
