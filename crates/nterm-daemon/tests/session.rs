@@ -598,6 +598,7 @@ fn lifecycle(session: &str) {
     ui.resize(pane.pane, size(100, 30));
     ui.frame(|frame| matches!(frame, Frame::Resized { .. }));
     assert_eq!(ui.mirror.as_mut().unwrap().grid(), (100, 30));
+    ui.prompt();
     ui.input(pane.pane, os!("mode con\r", "stty size\r"));
     ui.until_text("the new width", |text| {
         text.lines().any(|line| {
@@ -608,6 +609,7 @@ fn lifecycle(session: &str) {
     assert_eq!(ui.panes()[0].size, size(100, 30));
 
     // Leave. The shell keeps running and keeps being parsed.
+    ui.prompt();
     ui.input(
         pane.pane,
         os!(
@@ -645,6 +647,7 @@ fn lifecycle(session: &str) {
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     assert_eq!(ui.mirror.as_mut().unwrap().grid(), (90, 20));
     ui.until_text("the end of the loop", |text| text.contains("while-away-300"));
+    ui.prompt();
     ui.input(pane.pane, "echo after-reattach\r");
     ui.until_text("output after reattach", |text| text.contains("\nafter-reattach"));
 
@@ -1961,9 +1964,30 @@ fn a_program_is_refused_for_no_pane_or_with_no_ui() {
     ui.run_program(pane);
     ui.change(pane, nterm_session::layout::Change::Leave);
     let wanted = "was:refused:no window is showing this pane";
+    // What the daemon has of the pane, each time it is asked: a failure
+    // says what that was, and what this UI was sent before it left.
     let deadline = Instant::now() + WAIT;
-    while !ui.snapshot(pane).text().contains(wanted) {
-        assert!(Instant::now() < deadline, "the program was not refused");
+    let mut answered = 0;
+    loop {
+        ui.send(Control::Snapshot { request: 42, pane });
+        let answer = ui.frame(|frame| {
+            matches!(frame, Frame::Snapshot { request: 42, .. } | Frame::Control(Control::Error { request: Some(42), .. }))
+        });
+        let text = match answer {
+            Frame::Snapshot { bytes, .. } => Terminal::decode(&bytes).expect("snapshot decodes").text(),
+            Frame::Control(error) => panic!("the daemon gave no snapshot, after {answered} that it gave: {error:?}"),
+            _ => unreachable!(),
+        };
+        if text.contains(wanted) {
+            break;
+        }
+        answered += 1;
+        let sent = ui.mirror.as_mut().map(|mirror| mirror.text()).unwrap_or_default();
+        assert!(
+            Instant::now() < deadline,
+            "the program was not refused. {answered} snapshots were given, and the last is:\n{text}\nwhat this UI was sent \
+             of the pane:\n{sent}"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
     ui.shutdown();
@@ -2114,6 +2138,7 @@ fn ordered_resizes(name: &str) {
         ),
     );
     ui.until_text("the lines", |text| text.contains("b-60\n"));
+    ui.prompt();
     ui.input(pane.pane, "echo settled\r");
     ui.until_text("the prompt", |text| text.contains("\nsettled"));
 
