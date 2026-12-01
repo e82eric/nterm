@@ -22,6 +22,7 @@ use super::{
     workspace::{Appearance, Group},
 };
 use crate::{actions::AppAction, graphics as glow};
+use nterm_session::protocol::PaneId;
 use std::time::{Duration, Instant};
 
 /// A waiting session, for drawing it small.
@@ -45,17 +46,11 @@ struct Waiting {
 /// described it. `None` when it is not waiting.
 fn waiting(listing: &crate::session::Listing, id: &str) -> Option<Waiting> {
     let saved = listing.sessions.iter().find(|session| session.id == id).and_then(super::restore::waits)?;
-    // A group as its daemon has it, its pane ids the daemon's pane numbers.
-    let group = |arranged: &nterm_session::arrange::Group<u32>| Group {
-        panes: arranged.panes.iter().map(|pane| u64::from(*pane)).collect(),
-        focused: arranged.focused.map(u64::from),
-        layout: arranged.layout,
-    };
     let float = saved.visible.and_then(|id| saved.floats.iter().find(|float| float.id == id));
     let inside: &[u32] = float.map_or(&[], |float| &float.arranged.panes);
     let shells = saved.tiled.arranged.panes.iter().chain(inside).filter_map(|pane| listing.look(*pane)).collect();
-    let float = float.map(|float| group(&float.arranged));
-    Some(Waiting { tiled: group(&saved.tiled.arranged), float, appearance: super::restore::appearance(saved), shells })
+    let float = float.map(|float| float.arranged.clone());
+    Some(Waiting { tiled: saved.tiled.arranged.clone(), float, appearance: super::restore::appearance(saved), shells })
 }
 
 /// The gap around the miniature inside the preview, in points.
@@ -283,7 +278,7 @@ impl TerminalView {
         // its panes laid out in it, drawn as `style`: as its workspace is,
         // however many tiled panes that has. `pane` draws one of them in
         // its place.
-        let float = |padding, group: &Group, style: &Appearance, pane: &dyn Fn(u64, egui::Rect)| {
+        let float = |padding, group: &Group, style: &Appearance, pane: &dyn Fn(PaneId, egui::Rect)| {
             let whole = Self::floating_rect(content, padding);
             painter.rect_filled(frame, 0.0, palette.background.gamma_multiply(DIM));
             painter.rect_filled(place(whole, content, frame), 0.0, palette.background);
@@ -310,11 +305,11 @@ impl TerminalView {
                 backdrop();
                 for (pane, rect) in workspace.rectangles(content, false, &own) {
                     let Some(rect) = tile(rect) else { continue };
-                    draw(self.tiled_ref(pane), rect, None);
+                    draw(workspace.terminals.get(&pane), rect, None);
                     outline(rect, floating.is_none() && workspace.focused == Some(pane));
                 }
                 if let Some(floating) = floating {
-                    float(self.floating_padding, &floating.value, own, &|pane, rect| draw(self.tiled_ref(pane), rect, None));
+                    float(self.floating_padding, &floating.value, own, &|pane, rect| draw(workspace.terminals.get(&pane), rect, None));
                 }
             }
             AppAction::AttachSession(_) => {
@@ -324,9 +319,7 @@ impl TerminalView {
                 let Some(peek) = peek.filter(|peek| !peek.panes.is_empty()) else {
                     return;
                 };
-                let looking = |number: u64| {
-                    peek.panes.iter().find(|looking| u64::from(looking.number) == number)
-                };
+                let looking = |number: PaneId| peek.panes.iter().find(|looking| looking.number == number);
                 // One with no pixels yet has no frame to show either.
                 let wanted = |looking: &Looking| Some(looking.pixels.unwrap_or_default());
                 // As the window that takes it will draw it.
@@ -446,7 +439,7 @@ mod tests {
         // Its groups are the daemon's: the pane with focus is the one it
         // says, and nothing is moved to show it.
         let found = of(&saved, false).unwrap();
-        let here = |panes: &[u64], focused, layout| Group { panes: panes.to_vec(), focused: Some(focused), layout };
+        let here = |panes: &[PaneId], focused, layout| Group { panes: panes.to_vec(), focused: Some(focused), layout };
         assert_eq!(found.tiled, here(&[1, 2, 3, 4], 4, Mode::Deck));
         // The float that shows, which its daemon says by its group, and
         // not the hidden one, whose shell is not looked at either.

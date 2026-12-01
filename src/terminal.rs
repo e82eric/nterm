@@ -40,7 +40,6 @@ pub(crate) struct TerminalView {
     /// What `change_layout` gave for each close a daemon has been asked
     /// for and has not answered: one it refuses is logged and not said.
     closing: std::collections::HashSet<crate::session::Ticket>,
-    next_pane: u64,
     messages: crate::messages::Messages,
     /// The window's own notices and errors, shown over the workspace.
     toasts: crate::toast::Toasts,
@@ -106,11 +105,11 @@ impl WindowPicker {
     }
 }
 
-/// A terminal in this window: a tiled pane by its id, or the pane a float
-/// has focus on by the float's id.
+/// A terminal in this window: a tiled pane, or the pane a float has focus
+/// on by the float's id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaneRef {
-    Tiled(u64),
+    Tiled(workspace::PaneAt),
     Floating(u64),
 }
 
@@ -127,7 +126,7 @@ impl TerminalView {
         if let Some(pane) = self.visible_float_pane() {
             Some(pane)
         } else {
-            self.focused_id().and_then(|id| self.tiled_ref(id))
+            self.focused_id().and_then(|id| self.here(id))
         }
     }
     /// What the keys are read against: the active pane's state, if there
@@ -217,7 +216,6 @@ impl TerminalView {
             cells_differ: None,
             closing: Default::default(),
             workspaces: workspace::Workspaces::default(),
-            next_pane: 1,
             command_label,
             reload_source,
             close_requested: false,
@@ -271,7 +269,7 @@ impl TerminalView {
         let place = spawn.place.clone().unwrap_or_else(|| self.current_place());
         let active = self
             .visible_float_pane()
-            .or_else(|| self.focused_id().and_then(|id| self.tiled_ref(id)));
+            .or_else(|| self.focused_id().and_then(|id| self.here(id)));
         pane::beside(active, spawn, &place)
     }
 
@@ -324,21 +322,23 @@ impl TerminalView {
     /// The terminal that gets input: the visible float, else the focused
     /// tiled pane.
     fn active_pane(&self) -> Option<PaneRef> {
-        self.floats()
-            .visible()
-            .map(PaneRef::Floating)
-            .or_else(|| self.focused_id().map(PaneRef::Tiled))
+        self.floats().visible().map(PaneRef::Floating).or_else(|| self.focused_tiled())
     }
-    /// The id of the terminal a reference is to.
-    fn pane_id(&self, pane: PaneRef) -> Option<u64> {
+    /// The tiled pane with focus in the workspace the window shows.
+    fn focused_tiled(&self) -> Option<PaneRef> {
+        let shown = self.current()?;
+        Some(PaneRef::Tiled(workspace::PaneAt { workspace: shown.id, pane: shown.focused? }))
+    }
+    /// The pane a reference is to.
+    fn pane_id(&self, pane: PaneRef) -> Option<workspace::PaneAt> {
         match pane {
-            PaneRef::Tiled(id) => Some(id),
-            PaneRef::Floating(id) => self.float_pane_id(id),
+            PaneRef::Tiled(at) => Some(at),
+            PaneRef::Floating(id) => self.float_pane_at(id),
         }
     }
     fn pane_mut(&mut self, pane: PaneRef) -> Option<&mut TerminalPane> {
-        let id = self.pane_id(pane)?;
-        self.tiled_mut(id)
+        let at = self.pane_id(pane)?;
+        self.terminal_mut(at)
     }
     fn run_picker_callback(&mut self, origin: PaneRef, gl: &glow::Context, ctx: &egui::Context) {
         let Some(pane) = self.pane_mut(origin) else {
@@ -620,7 +620,7 @@ impl TerminalView {
                 let origin = if floating_target {
                     self.active_pane()
                 } else {
-                    self.focused_id().map(PaneRef::Tiled)
+                    self.focused_tiled()
                 };
                 if let Some(lua_action) = lua_action {
                     let selection = origin
@@ -740,8 +740,8 @@ impl TerminalView {
         rect: egui::Rect,
         style: &workspace::Appearance,
         overlay: &move_keys::KeyOverlay,
-        panes: &[(u64, egui::Rect)],
-        focus: Option<u64>,
+        panes: &[(nterm_session::protocol::PaneId, egui::Rect)],
+        focus: Option<nterm_session::protocol::PaneId>,
     ) {
         let Some(floating) = self.visible_float() else {
             return;
@@ -783,7 +783,7 @@ impl TerminalView {
                         let highlight = focus == Some(*id) && overlay.is_none();
                         inside.paint_frame(painter, *pane_rect, highlight);
                     }
-                    if let Some(terminal) = self.tiled_ref(*id) {
+                    if let Some(terminal) = self.here(*id) {
                         painter.add(egui::PaintCallback {
                             rect: style.content_rect(*pane_rect),
                             callback: terminal.paint_callback(),
@@ -1180,7 +1180,7 @@ impl TerminalView {
             pane.destroy();
         }
         for workspace in self.workspaces.iter_mut() {
-            for (_, mut pane) in workspace.terminals.drain(..) {
+            for (_, mut pane) in std::mem::take(&mut workspace.terminals) {
                 pane.destroy();
             }
         }

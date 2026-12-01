@@ -5,6 +5,7 @@
 use super::workspace::{Appearance, Group};
 use egui::Rect;
 use nterm_session::arrange;
+use nterm_session::protocol::PaneId;
 pub(super) use nterm_session::arrange::{Motion, Within};
 #[cfg(test)]
 pub(super) use nterm_session::arrange::Deck;
@@ -21,7 +22,7 @@ fn seen(rect: arrange::Rect) -> Rect {
     Rect::from_min_max(egui::pos2(rect.left, rect.top), egui::pos2(rect.right, rect.bottom))
 }
 #[cfg(test)]
-fn told(rects: &[(u64, Rect)]) -> Vec<(u64, arrange::Rect)> {
+fn told(rects: &[(PaneId, Rect)]) -> Vec<(PaneId, arrange::Rect)> {
     let told = |rect: &Rect| arrange::Rect { left: rect.left(), top: rect.top(), right: rect.right(), bottom: rect.bottom() };
     rects.iter().map(|(id, rect)| (*id, told(rect))).collect()
 }
@@ -31,7 +32,7 @@ fn told(rects: &[(u64, Rect)]) -> Vec<(u64, arrange::Rect)> {
 /// tiled ones.
 pub(super) trait Laid {
     /// Where each visible pane goes. A single pane fills the area.
-    fn rectangles(&self, bounds: Rect, float: bool, style: &Appearance) -> Vec<(u64, Rect)>;
+    fn rectangles(&self, bounds: Rect, float: bool, style: &Appearance) -> Vec<(PaneId, Rect)>;
     /// Which ways the move keys can move the focused pane: left, right, up
     /// and down.
     fn move_sides(&self, bounds: Rect, float: bool, style: &Appearance) -> [bool; 4];
@@ -39,12 +40,12 @@ pub(super) trait Laid {
     /// painted: not around one tiled pane, whatever gaps `style` has.
     fn spaced(&self, bounds: Rect, float: bool, style: &Appearance) -> bool;
     #[cfg(test)]
-    fn navigate(&mut self, motion: Motion, moving: bool, rects: &[(u64, Rect)]) -> bool;
+    fn navigate(&mut self, motion: Motion, moving: bool, rects: &[(PaneId, Rect)]) -> bool;
     #[cfg(test)]
     fn move_far(&mut self, motion: Motion, bounds: Rect, style: &Appearance) -> bool;
 }
 impl Laid for Group {
-    fn rectangles(&self, bounds: Rect, float: bool, style: &Appearance) -> Vec<(u64, Rect)> {
+    fn rectangles(&self, bounds: Rect, float: bool, style: &Appearance) -> Vec<(PaneId, Rect)> {
         self.rects(&within(self, bounds, float, style)).into_iter().map(|(id, rect)| (id, seen(rect))).collect()
     }
     fn move_sides(&self, bounds: Rect, float: bool, style: &Appearance) -> [bool; 4] {
@@ -55,7 +56,7 @@ impl Laid for Group {
         within.inner_gap > 0.0 || within.outer_gap > 0.0
     }
     #[cfg(test)]
-    fn navigate(&mut self, motion: Motion, moving: bool, rects: &[(u64, Rect)]) -> bool {
+    fn navigate(&mut self, motion: Motion, moving: bool, rects: &[(PaneId, Rect)]) -> bool {
         self.step(motion, moving, &told(rects))
     }
     #[cfg(test)]
@@ -67,14 +68,14 @@ impl Laid for Group {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn workspace(layout: Layout, panes: &[u64], focused: u64) -> Group {
+    fn workspace(layout: Layout, panes: &[PaneId], focused: PaneId) -> Group {
         let mut w = Group::default();
         w.layout = layout;
         w.panes = panes.to_vec();
         w.focus(focused);
         w
     }
-    fn rects(w: &Group) -> Vec<(u64, Rect)> {
+    fn rects(w: &Group) -> Vec<(PaneId, Rect)> {
         let bounds = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
         w.rectangles(bounds, false, &Appearance::default())
     }
@@ -227,5 +228,10 @@ mod tests {
         assert_eq!(w.pane_number(), 3);
         w.layout = Layout::Tile;
         assert_eq!(w.pane_number(), 2);
+        // A pane is known by the number its daemon knows it by, which is
+        // the order they were made in: a deck taken as its daemon keeps
+        // it, rotated, numbers its panes as the window that left it did.
+        let taken = workspace(Layout::Deck, &[1, 4, 2, 3], 4);
+        assert_eq!((taken.pane_number(), taken.panes.len()), (4, 4));
     }
 }

@@ -987,7 +987,7 @@ impl UserData for App {
         methods.add_method("get_floating_panes", |lua, app, workspace: Option<u64>| {
             app.floating(lua, Request::List { workspace })
         });
-        methods.add_method("float_pane", |lua, app, pane: u64| {
+        methods.add_method("float_pane", |lua, app, pane: u32| {
             app.floating(lua, Request::Float(pane))
         });
         methods.add_method(

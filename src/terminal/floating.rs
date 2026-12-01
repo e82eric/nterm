@@ -35,7 +35,7 @@ pub(crate) enum Request {
     },
     Close(Option<u64>),
     /// Turns a tiled pane into a float in its workspace.
-    Float(u64),
+    Float(nterm_session::protocol::PaneId),
     /// Turns a float into a tiled pane after the focused pane.
     Tile(Option<u64>),
 }

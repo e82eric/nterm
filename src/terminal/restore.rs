@@ -16,7 +16,7 @@ use super::{
 use crate::{actions::AppAction, graphics as glow};
 use nterm_session::layout::{GroupId, Workspace as Saved};
 use nterm_session::protocol::SessionInfo;
-use std::collections::HashMap;
+use nterm_session::protocol::PaneId;
 
 /// A new session's name in the daemon. It only has to differ from the
 /// others there.
@@ -324,21 +324,19 @@ impl TerminalView {
         gl: &glow::Context,
     ) -> Result<(), String> {
         let place = self.workspaces[at].place.clone();
-        let mut shown: HashMap<u32, u64> = HashMap::new();
-        for (id, pane) in &self.workspaces[at].terminals {
-            if let Some(number) = pane.session_pane() {
-                shown.insert(number, *id);
-            }
-        }
         let members = layout.members();
-        // A terminal for each pane its daemon describes: one of the
-        // layout it came with, that this window has none for yet.
+        // A terminal for each pane its daemon describes, which is one of
+        // the layout it came with: its pane here is known by the number
+        // its daemon knows it by.
         for adopt in described {
             let number = adopt.info.pane;
-            debug_assert!(members.contains(&number) && !shown.contains_key(&number));
+            debug_assert!(members.contains(&number));
+            if self.workspaces[at].terminals.contains_key(&number) {
+                continue;
+            }
             match self.create_pane(gl, &crate::session::Start::Adopt(Box::new(adopt)), &place) {
                 Ok(pane) => {
-                    shown.insert(number, self.add_terminal(at, pane));
+                    self.workspaces[at].terminals.insert(number, pane);
                 }
                 // A session taken is shown whole or not at all.
                 Err(error) if taken => return Err(error),
@@ -353,11 +351,12 @@ impl TerminalView {
                 }
             }
         }
-        if let Some(pane) = members.iter().find(|pane| taken && !shown.contains_key(pane)) {
+        let shown: Vec<PaneId> = self.workspaces[at].terminals.keys().copied().collect();
+        if let Some(pane) = members.iter().find(|pane| taken && !shown.contains(pane)) {
             return Err(format!("its daemon told nothing of pane {pane}"));
         }
         // The panes here of those the daemon says: a group is as it says.
-        let here = |numbers: &[u32]| -> Vec<u64> { numbers.iter().filter_map(|number| shown.get(number).copied()).collect() };
+        let here = |numbers: &[PaneId]| -> Vec<PaneId> { numbers.iter().copied().filter(|number| shown.contains(number)).collect() };
 
         // The floats: each is the one of this workspace here that its
         // daemon knows as the same group, or new.
@@ -374,7 +373,7 @@ impl TerminalView {
         for (float, mine) in made.into_iter().zip(paired(&mine, &theirs)) {
             let panes = here(&float.arranged.panes);
             let Some(first) = panes.first().copied() else { continue };
-            let focused = float.arranged.focused.and_then(|pane| shown.get(&pane)).copied().or(Some(first));
+            let focused = float.arranged.focused.filter(|pane| shown.contains(pane)).or(Some(first));
             let group = workspace::Group { panes, focused, layout: float.arranged.layout };
             let id = match mine {
                 Some(id) => {
@@ -404,7 +403,7 @@ impl TerminalView {
         let group = &mut self.workspaces[at].group;
         group.panes = here(&tiled.panes);
         group.layout = tiled.layout;
-        let focused = tiled.focused.and_then(|pane| shown.get(&pane)).copied();
+        let focused = tiled.focused.filter(|pane| shown.contains(pane));
         group.focused = focused.filter(|id| group.panes.contains(id)).or(group.panes.first().copied());
 
         // Which float shows.
@@ -427,14 +426,10 @@ impl TerminalView {
 
         // The terminals of the workspace that are a pane of it no more
         // are destroyed: its panes are those its groups have.
-        let workspace = &self.workspaces[at];
-        let floats = workspace.floats.ids().iter().filter_map(|float| self.floating.get(*float));
-        let after: Vec<u64> =
-            workspace.panes.iter().copied().chain(floats.flat_map(|float| float.panes.clone())).collect();
-        let terminals = std::mem::take(&mut self.workspaces[at].terminals);
-        let (here, gone): (Vec<_>, Vec<_>) = terminals.into_iter().partition(|(id, _)| after.contains(id));
-        self.workspaces[at].terminals = here;
-        self.closed_panes.extend(gone.into_iter().map(|(_, pane)| pane));
+        let terminals = &mut self.workspaces[at].terminals;
+        for gone in shown.iter().filter(|pane| !members.contains(pane)) {
+            self.closed_panes.extend(terminals.remove(gone));
+        }
         Ok(())
     }
 

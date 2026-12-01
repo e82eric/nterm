@@ -354,8 +354,17 @@ the same names as `app:set_workspace_layout`.
 | `app:tile_floating_pane(id?)` | Turn the current workspace's float (default: last focused) into a tiled pane after the focused pane; returns `{id,workspace}` |
 
 Workspace descriptions include `id`, `index`, ordered `panes`, `focused`, `layout`,
-optional `appearance`, ordered `floats`, and `visible_float`. IDs are window-local and valid for
-that window's lifetime. Workspace indexes are positions that change when an
+optional `appearance`, ordered `floats`, and `visible_float`. Workspace and float
+IDs are window-local and valid for that window's lifetime.
+
+A pane ID is the number the session daemon that keeps the pane knows it by. A
+pane keeps it for as long as its shell runs, through a detach and in whichever
+window shows its workspace next. Each daemon numbers its own panes, so two
+workspaces kept by two daemons (one here and one on a remote, or two remotes)
+can each have a pane 1. `app:focus_pane`, `app:close_pane` and `app:float_pane`
+mean the pane of that number in the current workspace if it has one, and
+otherwise in the first workspace, in index order, that has; `app:get_panes()`
+gives each pane's workspace beside its ID. Workspace indexes are positions that change when an
 earlier workspace is removed; Lua operations
 take IDs unless a method explicitly accepts an options table.
 

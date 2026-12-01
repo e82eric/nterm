@@ -1,12 +1,13 @@
 use super::{
     TerminalView, floating,
     move_keys::{self, KeyOverlay},
-    workspace::{self, Layout, Request, Workspace},
+    workspace::{self, Layout, PaneAt, Request, Workspace},
 };
 use super::WindowPicker;
 use super::layout::Laid as _;
 use crate::{actions::AppAction, graphics as glow};
 use nterm_session::arrange::Act;
+use nterm_session::protocol::PaneId;
 const WORKSPACE_FONT_SIZE: f32 = 13.0;
 const WORKSPACE_CELL: f32 = 22.0;
 const WORKSPACE_GAP: f32 = 3.0;
@@ -489,7 +490,7 @@ impl TerminalView {
             entry.cells[3] = super::restore::counted(workspace.panes.len(), floats);
         }
         for (entry, workspace) in entries.iter_mut().zip(&self.workspaces) {
-            let panes = workspace.panes.iter().filter_map(|id| self.tiled_ref(*id));
+            let panes = workspace.panes.iter().filter_map(|id| workspace.terminals.get(id));
             let titles: Vec<String> = panes.clone().map(|pane| pane.title()).collect();
             let places: Vec<String> = panes.filter_map(|pane| pane.pwd()).collect();
             let (name, running) = super::restore::called(&titles, &places);
@@ -753,14 +754,37 @@ impl TerminalView {
     pub(super) fn current(&self) -> Option<&Workspace> {
         self.workspaces.current()
     }
-    pub(super) fn focused_id(&self) -> Option<u64> {
+    pub(super) fn focused_id(&self) -> Option<PaneId> {
         self.current()?.focused
     }
-    pub(super) fn tiled_ref(&self, id: u64) -> Option<&super::TerminalPane> {
-        self.workspaces.iter().flat_map(|w| &w.terminals).find(|(i, _)| *i == id).map(|(_, p)| p)
+    /// The terminal of a pane of this window.
+    pub(super) fn terminal(&self, at: PaneAt) -> Option<&super::TerminalPane> {
+        self.workspaces.iter().find(|w| w.id == at.workspace)?.terminals.get(&at.pane)
     }
-    pub(super) fn tiled_mut(&mut self, id: u64) -> Option<&mut super::TerminalPane> {
-        self.workspaces.iter_mut().flat_map(|w| &mut w.terminals).find(|(i, _)| *i == id).map(|(_, p)| p)
+    pub(super) fn terminal_mut(&mut self, at: PaneAt) -> Option<&mut super::TerminalPane> {
+        self.workspaces.iter_mut().find(|w| w.id == at.workspace)?.terminals.get_mut(&at.pane)
+    }
+    /// The terminal of pane `pane` of the workspace the window shows.
+    pub(super) fn here(&self, pane: PaneId) -> Option<&super::TerminalPane> {
+        self.current()?.terminals.get(&pane)
+    }
+    pub(super) fn here_mut(&mut self, pane: PaneId) -> Option<&mut super::TerminalPane> {
+        let workspace = self.workspaces.current_id()?;
+        self.terminal_mut(PaneAt { workspace, pane })
+    }
+    /// The pane that is meant by its number alone, as a script says it:
+    /// that of the workspace the window shows if it has a pane so
+    /// numbered, or else of the first workspace in the window's list that
+    /// has. `tiled` for a tiled pane only; a float's pane counts
+    /// otherwise.
+    pub(super) fn whose(&self, pane: PaneId, tiled: bool) -> Option<PaneAt> {
+        let has = |w: &&Workspace| if tiled { w.panes.contains(&pane) } else { w.terminals.contains_key(&pane) };
+        let found = self.current().filter(has).or_else(|| self.workspaces.iter().find(has))?;
+        Some(PaneAt { workspace: found.id, pane })
+    }
+    /// The workspace a float is of.
+    pub(super) fn float_workspace(&self, float: u64) -> Option<u64> {
+        self.workspaces.iter().find(|w| w.floats.contains(float)).map(|w| w.id)
     }
     /// Go to workspace `id`: the one way the current workspace is
     /// changed for another of the window's. The window's picker goes as
@@ -810,24 +834,19 @@ impl TerminalView {
     }
     /// The pane a float has focus on: the one that is the float wherever a
     /// float is treated as one terminal.
-    pub(super) fn float_pane_id(&self, float: u64) -> Option<u64> {
+    pub(super) fn float_pane_id(&self, float: u64) -> Option<PaneId> {
         let group = &self.floating.get(float)?.value;
         group.focused.or_else(|| group.panes.first().copied())
     }
+    /// The same, as a pane of this window.
+    pub(super) fn float_pane_at(&self, float: u64) -> Option<PaneAt> {
+        Some(PaneAt { workspace: self.float_workspace(float)?, pane: self.float_pane_id(float)? })
+    }
     pub(super) fn float_pane(&self, float: u64) -> Option<&super::TerminalPane> {
-        self.tiled_ref(self.float_pane_id(float)?)
+        self.terminal(self.float_pane_at(float)?)
     }
     pub(super) fn visible_float_pane(&self) -> Option<&super::TerminalPane> {
         self.float_pane(self.floats().visible()?)
-    }
-    /// Keeps a terminal as a pane of the workspace at `at` and returns its
-    /// new id. Which group of the workspace shows it is for the caller to
-    /// say.
-    pub(super) fn add_terminal(&mut self, at: usize, pane: super::TerminalPane) -> u64 {
-        let id = self.next_pane;
-        self.next_pane += 1;
-        self.workspaces[at].terminals.push((id, pane));
-        id
     }
     /// The group the pane keys act on: the shown float's, or else the
     /// workspace's tiled panes. None with no workspace.
@@ -880,8 +899,8 @@ impl TerminalView {
         for workspace in &self.workspaces {
             let Some(space) = self.space_of(workspace.appearance.as_ref()) else { continue };
             let told = (space.cells.cell_width, space.cells.cell_height);
-            let panes = workspace.panes.iter().filter_map(|id| workspace.terminals.iter().find(|(of, _)| of == id));
-            let own = panes.map(|(_, pane)| pane.cells()).find(|own| own.0 != 0 && *own != told);
+            let panes = workspace.panes.iter().filter_map(|id| workspace.terminals.get(id));
+            let own = panes.map(|pane| pane.cells()).find(|own| own.0 != 0 && *own != told);
             if let Some(own) = own {
                 differs = Some([own.0, own.1, told.0, told.1]);
                 break;
@@ -942,7 +961,7 @@ impl TerminalView {
         &self,
         rect: egui::Rect,
         style: &workspace::Appearance,
-    ) -> Vec<(u64, egui::Rect)> {
+    ) -> Vec<(PaneId, egui::Rect)> {
         match self.visible_float() {
             Some(float) => float.rectangles(rect, true, style),
             None => Vec::new(),
@@ -954,40 +973,30 @@ impl TerminalView {
     /// shell runs.
     pub(super) fn create_pane_beside(
         &mut self,
-        from: u64,
+        from: PaneAt,
         mut spawn: super::pane::SpawnOptions,
         focus: bool,
     ) -> Result<(), String> {
         spawn.validate()?;
         // In the place of the workspace `from` is in, tiled or in a float.
-        let owner = self.workspaces.iter().find(|w| {
-            let in_float = |float: &u64| {
-                self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&from))
-            };
-            w.panes.contains(&from) || w.floats.ids().iter().any(in_float)
-        });
-        let owner_id = owner.map(|w| w.id);
-        let place = owner.map_or_else(|| self.current_place(), |w| w.place.clone());
+        let gone = "the pane that asked has gone";
+        let owner = self.workspaces.iter().find(|w| w.id == from.workspace).ok_or(gone)?;
+        let place = owner.place.clone();
         spawn.place = Some(place.clone());
-        let spawn = super::pane::beside(self.tiled_ref(from), spawn, &place);
-        let float = self
-            .floating
-            .entries
-            .iter()
-            .find(|float| float.panes.contains(&from))
-            .map(|float| float.id);
-        if float.is_none() && !self.workspaces.iter().any(|w| w.panes.contains(&from)) {
-            return Err("the pane that asked has gone".into());
+        let spawn = super::pane::beside(owner.terminals.get(&from.pane), spawn, &place);
+        let in_float = |float: &u64| self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&from.pane));
+        let float = owner.floats.ids().iter().copied().find(in_float);
+        if float.is_none() && !owner.panes.contains(&from.pane) {
+            return Err(gone.into());
         }
-        let workspace = owner_id.expect("the workspace just found");
-        self.place_pane(spawn, workspace, float, None, focus)
+        self.place_pane(spawn, from.workspace, float, None, focus)
     }
     /// Do `act` to a group of panes: the tiled panes of workspace
     /// `workspace`, or those of its float `float`. The daemon that keeps
     /// the workspace is asked to, and the group is so here once it says:
     /// see `apply_layout_changes`. Says whether it would change anything,
     /// and nothing when there is no such group.
-    pub(super) fn change_group_of(&mut self, workspace: u64, float: Option<u64>, act: Act<u64>) -> Option<bool> {
+    pub(super) fn change_group_of(&mut self, workspace: u64, float: Option<u64>, act: Act<PaneId>) -> Option<bool> {
         let mut after = match float {
             Some(float) => self.floating.get(float)?.value.clone(),
             None => self.workspaces.iter().find(|w| w.id == workspace)?.group.clone(),
@@ -1007,7 +1016,7 @@ impl TerminalView {
         Some(changed)
     }
     /// The same, of the group the keys act in.
-    pub(super) fn change_group(&mut self, act: Act<u64>) -> bool {
+    pub(super) fn change_group(&mut self, act: Act<PaneId>) -> bool {
         let Some(current) = self.workspaces.current_id() else { return false };
         let float = self.floats().visible().filter(|float| self.floating.get(*float).is_some());
         match self.change_group_of(current, float, act.clone()) {
@@ -1020,10 +1029,9 @@ impl TerminalView {
     /// group of it: its float `float`, or its tiled panes. False when it
     /// is not asked: the connection to the daemon that keeps the
     /// workspace is lost.
-    fn ask_for_act(&mut self, workspace: u64, float: Option<u64>, act: &Act<u64>) -> bool {
+    fn ask_for_act(&mut self, workspace: u64, float: Option<u64>, act: &Act<PaneId>) -> bool {
         let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
         let session = &owner.session;
-        let number = |id: u64| self.tiled_ref(id).and_then(|pane| pane.session_pane());
         // The group as its daemon knows it. A float that has gone from
         // here is not asked about.
         let group = match float {
@@ -1033,8 +1041,7 @@ impl TerminalView {
             },
             None => owner.tiled_id,
         };
-        let Some(act) = act.of(number) else { return false };
-        let change = nterm_session::layout::Change::Act { group, act };
+        let change = nterm_session::layout::Change::Act { group, act: act.clone() };
         crate::session::change_layout(&owner.place, self.asks_as, session.clone(), change).is_some()
     }
     /// Have a pane made with `spawn` in a group of workspace `workspace`:
@@ -1050,7 +1057,7 @@ impl TerminalView {
         spawn: super::pane::SpawnOptions,
         workspace: u64,
         float: Option<u64>,
-        after: Option<u64>,
+        after: Option<PaneId>,
         focus: bool,
     ) -> Result<(), String> {
         if self.ask_for_pane(&spawn, workspace, float, after, focus) {
@@ -1122,12 +1129,11 @@ impl TerminalView {
         spawn: &super::pane::SpawnOptions,
         workspace: u64,
         float: Option<u64>,
-        after: Option<u64>,
+        after: Option<PaneId>,
         focus: bool,
     ) -> bool {
         let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
         let session = &owner.session;
-        let number = |id: u64| self.tiled_ref(id).and_then(|pane| pane.session_pane());
         let asks = crate::session::spawn_request(&owner.place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
         let Some(spec) = asks else { return false };
         // The group as its daemon knows it. A float that has gone from
@@ -1139,7 +1145,6 @@ impl TerminalView {
             },
             None => owner.tiled_id,
         };
-        let after = after.and_then(number);
         let change = nterm_session::layout::Change::AddPane {
             command: spec.command,
             cwd: spec.cwd,
@@ -1157,7 +1162,7 @@ impl TerminalView {
     /// pane: it goes from the workspace there and its shell is ended, and
     /// it goes from here when the daemon says. False when it is not
     /// asked: the connection to its daemon is lost.
-    fn ask_to_close(&mut self, id: u64) -> bool {
+    fn ask_to_close(&mut self, id: PaneAt) -> bool {
         match self.ask_about(id, |pane| nterm_session::layout::Change::Close { pane }) {
             Some((request, _)) => {
                 self.closing.insert(request);
@@ -1187,19 +1192,11 @@ impl TerminalView {
     /// pane of the daemon's, or the connection to it is lost.
     fn ask_about(
         &mut self,
-        id: u64,
-        change: impl FnOnce(u32) -> nterm_session::layout::Change,
+        at: PaneAt,
+        change: impl FnOnce(PaneId) -> nterm_session::layout::Change,
     ) -> Option<(crate::session::Ticket, crate::session::Place)> {
-        let owner = self.workspaces.iter().find(|w| {
-            let in_float = |float: &u64| {
-                self.floating.get(*float).is_some_and(|entry| entry.panes.contains(&id))
-            };
-            w.panes.contains(&id) || w.floats.ids().iter().any(in_float)
-        });
-        let pane = self.tiled_ref(id).and_then(|pane| pane.session_pane());
-        let (Some(owner), Some(pane)) = (owner, pane) else {
-            return None;
-        };
+        let owner = self.workspaces.iter().find(|w| w.id == at.workspace)?;
+        let pane = Some(at.pane).filter(|pane| owner.terminals.contains_key(pane))?;
         let request = crate::session::change_layout(&owner.place, self.asks_as, owner.session.clone(), change(pane))?;
         Some((request, owner.place.clone()))
     }
@@ -1229,7 +1226,7 @@ impl TerminalView {
         crate::session::change_layout(&owner.place, self.asks_as, owner.session.clone(), Change::ShowFloat { float });
     }
     /// Give pane `id` focus in the group the keys act in.
-    fn give_focus(&mut self, id: u64) {
+    fn give_focus(&mut self, id: PaneId) {
         if self.active_group().and_then(|group| group.focused) != Some(id) {
             self.change_group(Act::Focus { pane: id });
         }
@@ -1244,8 +1241,9 @@ impl TerminalView {
             // By the daemon that keeps the float's workspace, which says
             // which float shows when this one has gone.
             let panes = self.floating.get(id).map(|float| float.panes.clone()).unwrap_or_default();
+            let Some(workspace) = self.float_workspace(id) else { continue };
             for pane in panes {
-                asked &= self.ask_to_close(pane);
+                asked &= self.ask_to_close(PaneAt { workspace, pane });
             }
         }
         asked
@@ -1279,7 +1277,7 @@ impl TerminalView {
     }
     /// Asks for one pane of a float to be closed, and with its last pane
     /// for the float.
-    pub(super) fn close_float_pane(&mut self, float: u64, pane: u64) {
+    pub(super) fn close_float_pane(&mut self, float: u64, pane: PaneId) {
         let Some(entry) = self.floating.get_mut(float) else {
             return;
         };
@@ -1287,7 +1285,9 @@ impl TerminalView {
             self.close_floats([float]);
             return;
         }
-        self.ask_to_close(pane);
+        if let Some(workspace) = self.float_workspace(float) {
+            self.ask_to_close(PaneAt { workspace, pane });
+        }
     }
     /// Workspaces whose last tiled pane has gone go too. One whose daemon
     /// has floats of still is not such a one: the daemon makes a float's
@@ -1301,8 +1301,7 @@ impl TerminalView {
             // A float pane its daemon knows still should not come to
             // this: say so.
             let floats = workspace.floats.ids().iter().filter_map(|float| self.floating.get(*float));
-            let panes = floats.flat_map(|float| float.panes.iter().filter_map(|pane| self.tiled_ref(*pane)));
-            let numbers: Vec<u32> = panes.filter_map(|pane| pane.session_pane()).collect();
+            let numbers: Vec<PaneId> = floats.flat_map(|float| float.panes.iter().copied()).collect();
             if !numbers.is_empty() {
                 crate::session::window_log(format_args!(
                     "window {}: workspace {} of session {} has no tiled pane here and goes; its daemon keeps float panes {numbers:?} as shown by this window",
@@ -1319,39 +1318,34 @@ impl TerminalView {
     /// Moves a tiled pane's terminal into its workspace's floats and shows it.
     /// Returns the workspace and the new float ID, which there is none of
     /// yet when the daemon that keeps the workspace was asked.
-    pub(super) fn float_tiled(&mut self, id: u64) -> Result<(u64, Option<u64>), String> {
-        let w = self
-            .workspaces
-            .iter()
-            .find(|w| w.panes.contains(&id))
-            .ok_or("pane does not exist")?;
-        if w.panes.len() == 1 {
+    pub(super) fn float_tiled(&mut self, id: PaneId) -> Result<(u64, Option<u64>), String> {
+        let at = self.whose(id, true).ok_or("pane does not exist")?;
+        if self.workspaces.iter().any(|w| w.id == at.workspace && w.panes.len() == 1) {
             return Err("a workspace needs at least one tiled pane".into());
         }
-        let workspace = w.id;
-        if self.ask_about(id, |pane| nterm_session::layout::Change::Float { pane }).is_some() {
-            return Ok((workspace, None));
+        if self.ask_about(at, |pane| nterm_session::layout::Change::Float { pane }).is_some() {
+            return Ok((at.workspace, None));
         }
         Err(NOT_ASKED.into())
     }
     /// Moves the pane a float has focus on into its workspace's tiled panes,
     /// after the focused pane, and focuses it. Returns the pane's ID.
-    pub(super) fn tile_float(&mut self, id: u64) -> Result<u64, String> {
+    pub(super) fn tile_float(&mut self, id: u64) -> Result<PaneId, String> {
         if !self.workspaces.iter().any(|w| w.floats.contains(id)) {
             return Err("floating pane does not exist".into());
         }
-        if let Some(pane) = self.float_pane_id(id) {
-            if self.ask_about(pane, |pane| nterm_session::layout::Change::Tile { pane }).is_some() {
-                return Ok(pane);
+        if let Some(at) = self.float_pane_at(id) {
+            if self.ask_about(at, |pane| nterm_session::layout::Change::Tile { pane }).is_some() {
+                return Ok(at.pane);
             }
         }
         Err(NOT_ASKED.into())
     }
-    pub(super) fn close_tiled(&mut self, id: u64) -> Result<(), String> {
-        if !self.workspaces.iter().any(|w| w.panes.contains(&id)) {
-            return Err("pane does not exist".into());
-        }
-        if self.ask_to_close(id) { Ok(()) } else { Err(NOT_ASKED.into()) }
+    /// Asks for the tiled pane a script means by `id` to be closed: see
+    /// `whose`.
+    pub(super) fn close_tiled(&mut self, id: PaneId) -> Result<(), String> {
+        let at = self.whose(id, true).ok_or("pane does not exist")?;
+        if self.ask_to_close(at) { Ok(()) } else { Err(NOT_ASKED.into()) }
     }
     pub(super) fn host_request(
         &mut self,
@@ -1442,12 +1436,7 @@ impl TerminalView {
                 Ok(Value::Null)
             }
             Request::FocusPane(id) => {
-                let target = self
-                    .workspaces
-                    .iter()
-                    .find(|w| w.panes.contains(&id))
-                    .ok_or("pane does not exist")?
-                    .id;
+                let target = self.whose(id, true).ok_or("pane does not exist")?.workspace;
                 self.select_workspace(target)?;
                 if self.focused_id() != Some(id) {
                     self.change_group_of(target, None, Act::Focus { pane: id });
@@ -1909,9 +1898,11 @@ impl TerminalView {
             }
         }
         let target_id = target.and_then(|pane| self.pane_id(pane));
-        for (id, p) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
-            if target_id != Some(*id) {
-                p.set_active(&ctx, false, focused_window);
+        for w in self.workspaces.iter_mut() {
+            for (pane, p) in &mut w.terminals {
+                if target_id != Some(PaneAt { workspace: w.id, pane: *pane }) {
+                    p.set_active(&ctx, false, focused_window);
+                }
             }
         }
         // A key table that moves marks what its keys act on, the focused
@@ -1946,7 +1937,7 @@ impl TerminalView {
             let inner = r.shrink(padding);
             ui.painter()
                 .rect_filled(*r, style.corner_radius, crate::colors::palette().background);
-            if let Some(p) = self.tiled_mut(*id) {
+            if let Some(p) = self.here_mut(*id) {
                 p.update_modes(&ctx);
                 if p.resize(inner, scale) {
                     p.refresh_decorations();
@@ -1983,14 +1974,14 @@ impl TerminalView {
         }
         for (id, r) in &rects {
             if floating_active || focus != Some(*id) {
-                if let Some(p) = self.tiled_mut(*id) {
+                if let Some(p) = self.here_mut(*id) {
                     p.show_background_overlays(&ctx, *r);
                 }
             }
         }
         for (id, r) in &float_rects {
             let inner = floating_style.content_rect(*r);
-            if let Some(p) = self.tiled_mut(*id) {
+            if let Some(p) = self.here_mut(*id) {
                 p.update_modes(&ctx);
                 if p.resize(inner, scale) {
                     p.refresh_decorations();
@@ -2024,9 +2015,12 @@ impl TerminalView {
         {
             let origin_id = origin.and_then(|pane| self.pane_id(pane));
             let mut asked = Vec::new();
-            for (id, p) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
-                p.handle_pipe_requests(&ctx, &bindings, origin_id == Some(*id));
-                asked.extend(p.pipe_panes.drain(..).map(|pane| (*id, pane)));
+            for w in self.workspaces.iter_mut() {
+                for (pane, p) in &mut w.terminals {
+                    let at = PaneAt { workspace: w.id, pane: *pane };
+                    p.handle_pipe_requests(&ctx, &bindings, origin_id == Some(at));
+                    asked.extend(p.pipe_panes.drain(..).map(|asks| (at, asks)));
+                }
             }
             for (from, (spawn, focus, session)) in asked {
                 // Asked of the daemon, and no more is known here: the

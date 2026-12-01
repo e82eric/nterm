@@ -1,6 +1,7 @@
 //! Window-local workspaces. Layout geometry and behavior live in `layout`.
 #[cfg(test)]
 use super::layout::{Laid as _, Motion};
+use nterm_session::protocol::PaneId;
 use serde::{Deserialize, Serialize};
 
 /// How a group of panes is arranged: the session daemon keeps it with the
@@ -185,17 +186,26 @@ impl Appearance {
 /// for its tiled panes, and each of its floats is one. What is done to one
 /// is the session daemon's to say as much as a window's: see
 /// `nterm_session::arrange`.
-pub(crate) type Group = nterm_session::arrange::Group<u64>;
+pub(crate) type Group = nterm_session::arrange::Group<PaneId>;
+/// A pane of this window: the workspace here that has it, and the number
+/// its daemon knows it by. The number alone does not say which pane: each
+/// daemon numbers its own, and two workspaces kept by two daemons can
+/// each have a pane 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PaneAt {
+    pub workspace: u64,
+    pub pane: PaneId,
+}
 #[derive(Serialize)]
 pub(crate) struct Workspace {
     pub id: u64,
     pub index: usize,
     /// The terminal of each of its panes, the tiled ones and its floats',
-    /// by the pane's id in this window. They are the workspace's: they
+    /// by the number its daemon knows the pane by. They are the workspace's: they
     /// leave the window with it, through `TerminalView::release`, which
     /// destroys them; a terminal is not destroyed by being dropped.
     #[serde(skip)]
-    pub(super) terminals: Vec<(u64, super::TerminalPane)>,
+    pub(super) terminals: std::collections::BTreeMap<PaneId, super::TerminalPane>,
     /// Its tiled panes. A workspace is used as its group wherever only the
     /// panes and their layout matter.
     #[serde(flatten)]
@@ -272,7 +282,7 @@ impl Workspace {
         Self {
             id,
             index,
-            terminals: Vec::new(),
+            terminals: Default::default(),
             group: Group::default(),
             tiled_id,
             appearance: None,
@@ -513,8 +523,8 @@ pub(crate) enum Request {
     Select(u64),
     SetLayout(u64, Layout),
     CreatePane(CreatePaneOptions),
-    ClosePane(u64),
-    FocusPane(u64),
+    ClosePane(PaneId),
+    FocusPane(PaneId),
     /// Runs `FocusLeft`/`Right`/`Up`/`Down`, as the key bindings do.
     FocusDirection(Direction),
     /// Runs `MoveLeft`/`Right`/`Up`/`Down`, as the key bindings do.
@@ -574,7 +584,7 @@ mod tests {
         assert_eq!(named_after(r"C:\", &others).as_deref(), Some("C:"));
         assert_eq!(named_after("/", &others), None);
     }
-    fn panes(layout: Layout, focused: u64) -> Workspace {
+    fn panes(layout: Layout, focused: PaneId) -> Workspace {
         let mut w = Workspace::new(1, 1, "s", nterm_session::layout::GroupId(1));
         w.layout = layout;
         w.panes = vec![1, 2, 3, 4];
@@ -756,7 +766,7 @@ mod tests {
         let list: Vec<_> = (1..=3)
             .map(|i| {
                 let mut w = Workspace::new(i * 10, i as usize, "s", nterm_session::layout::GroupId(1));
-                w.panes = vec![i];
+                w.panes = vec![i as PaneId];
                 w
             })
             .collect();
