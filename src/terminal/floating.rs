@@ -18,8 +18,10 @@ impl CreateOptions {
         }
     }
 }
-/// Floating pane requests act on the current workspace's floats; `Get` and
-/// `List` can inspect another workspace.
+/// What a script asks of floats. A float is said by the number its daemon
+/// knows its group by, and which float that is is `TerminalView::whose_float`'s
+/// to say; with none said it is the current workspace's that shows or showed
+/// last. `Get` and `List` can be of one workspace.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", content = "args")]
 pub(crate) enum Request {

@@ -183,9 +183,10 @@ impl Appearance {
 }
 /// Panes arranged by a layout: which they are and in what order, the one
 /// with focus, and the layout. A workspace has one
-/// for its tiled panes, and each of its floats is one. What is done to one
-/// is the session daemon's to say as much as a window's: see
-/// `nterm_session::arrange`.
+/// for its tiled panes, and each of its floats is one. A window has them
+/// as its daemon last said they are, asks its daemon for what is to be
+/// done to one, and draws them with what the daemon lays them out
+/// with: see `nterm_session::arrange`.
 pub(crate) type Group = nterm_session::arrange::Group;
 /// A pane of this window: the workspace here that has it, and the number
 /// its daemon knows it by. The number alone does not say which pane: each

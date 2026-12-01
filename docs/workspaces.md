@@ -422,7 +422,7 @@ float's panes become the tiled ones, as said above. The default shortcuts are:
 | Ctrl+Shift+W | `ClosePane` (closes the visible float) |
 
 These action names can also be assigned in Lua `keys`. Toggle hides the visible
-pane or restores the last focused pane, creating one if none exist. `CreatePane`
+float or shows the one that was shown last, creating one if none exist. `CreatePane`
 adds a pane to the float that is shown; `CreateFloatingPane` (command palette,
 no default shortcut) adds a float at any time. While a float is
 shown, the focus actions and `app:focus_direction` pick another pane of it.
