@@ -327,11 +327,24 @@ pub(crate) enum Start {
     /// given its screen, and again when it asks. It has no shell, sends
     /// nothing typed, and the daemon does not count it as showing the
     /// shell. Its terminal sizes itself, as nothing is to stay in step.
-    Look(Box<Adopt>),
+    Look(Box<Look>),
 }
 
-/// A shell to take or to look at, as its daemon described it: in news of
-/// a layout, or in a listing.
+/// A shell to look at, as a listing describes it. A listing is no word
+/// that a window may take the shell, so this is not what takes one: see
+/// `Adopt`.
+#[derive(Clone, Debug)]
+pub(crate) struct Look(Adopt);
+
+impl Look {
+    /// The shell as it was listed.
+    pub(crate) fn info(&self) -> &PaneInfo {
+        &self.0.info
+    }
+}
+
+/// A shell to take, as its daemon described it in the news of the layout
+/// it is in: see `Control::LayoutChanged`.
 #[derive(Clone, Debug)]
 pub(crate) struct Adopt {
     pub(crate) info: PaneInfo,
@@ -357,12 +370,13 @@ impl Listing {
         Self { sessions, ..Self::default() }
     }
 
-    /// What a pane needs to take the shell `pane`. Whether it may is its
-    /// daemon's to say: see `Change::Show`.
-    pub(crate) fn adopt(&self, pane: PaneId) -> Option<Adopt> {
+    /// What a pane needs to look at the shell `pane`, and not to take it:
+    /// what a window takes, its daemon tells it of with `Change::Show`'s
+    /// answer.
+    pub(crate) fn look(&self, pane: PaneId) -> Option<Look> {
         let mut panes = self.sessions.iter().flat_map(|session| &session.panes);
         let info = panes.find(|info| info.pane == pane)?.clone();
-        Some(Adopt { info, daemon: self.daemon })
+        Some(Look(Adopt { info, daemon: self.daemon }))
     }
 }
 
@@ -2132,7 +2146,10 @@ impl Link {
         let Some(daemon) = daemon(place) else {
             return Err("the session daemon cannot be reached".into());
         };
-        let (Start::Adopt(shell) | Start::Look(shell)) = start;
+        let shell = match start {
+            Start::Adopt(shell) => &**shell,
+            Start::Look(look) => &look.0,
+        };
         if shell.daemon != daemon.number {
             let pane = shell.info.pane;
             return Err(format!("shell {pane} was in a daemon that has gone"));
@@ -2782,12 +2799,13 @@ mod tests {
         assert_eq!(listed.sessions[0].id, "made");
         assert_eq!((listed.sessions[0].panes[0].size.cols, listed.sessions[0].panes[0].size.rows), (80, 24));
         // Nothing shows it, so it is there to take; no other shell is.
-        assert!(listed.adopt(pane).is_some());
-        assert!(listed.adopt(pane + 1).is_none());
+        assert!(listed.look(pane).is_some());
+        assert!(listed.look(pane + 1).is_none());
         // A session is shown by a window, and what its daemon says of it
         // is for that window: another window of this program, on the same
-        // connection, hears none of it and changes nothing of it.
-        {
+        // connection, hears none of it and changes nothing of it. The
+        // window that takes it is told of its pane with the answer.
+        let told = {
             use nterm_session::layout::Change;
             let shown = |shown: bool| {
                 until("who shows the session", || sessions().filter(|held| held.sessions[0].shown == shown));
@@ -2831,19 +2849,22 @@ mod tests {
             let closing = window_opened();
             change_layout(here, closing, "made".into(), show());
             window_closed(closing);
-            until("the session waiting again", || {
+            let told = until("the session waiting again", || {
                 change_layout(here, maker, "made".into(), show());
                 std::thread::sleep(Duration::from_millis(20));
                 let granted = layout_changes(here, maker);
-                granted.iter().any(|news| news.taken).then_some(())
+                granted.into_iter().find(|news| news.taken).map(|news| news.panes)
             });
             shown(true);
             assert!(layout_changes(here, closing).is_empty() && refusals(here, closing).is_empty());
             // What the first asked for while it was not shown was refused.
             let _ = refusals(here, maker);
-        }
+            told
+        };
+        assert_eq!(told.iter().map(|shell| shell.info.pane).collect::<Vec<_>>(), [pane]);
+        let told = told[0].clone();
         // A link that is to take it knows its number, on this connection.
-        let take = Start::Adopt(Box::new(listed.adopt(pane).unwrap()));
+        let take = Start::Adopt(Box::new(told.clone()));
         let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
         assert_eq!((link.pane_id(), link.lost()), (Some(pane), false));
         // Two that only look at the pane, as two windows' pickers do,
@@ -2851,8 +2872,8 @@ mod tests {
         // asked, and one does not take the other's place.
         let looks: Vec<Arc<Link>> = (0..2)
             .map(|_| {
-                let shell = listed.adopt(pane).unwrap();
-                let size = shell.info.size;
+                let shell = listed.look(pane).unwrap();
+                let size = shell.info().size;
                 let look = Link::prepare(std::ptr::null_mut(), &Start::Look(Box::new(shell)), here).unwrap();
                 let surface = SurfaceSize {
                     columns: size.cols,
@@ -2869,11 +2890,12 @@ mod tests {
         until("both looks", || looks.iter().all(|look| !look.state.lock().unwrap().looked.is_empty()).then_some(()));
 
         // A pane of a workspace this window was granted is taken as its
-        // daemon lists it. Its link is where the pane's news comes from
+        // daemon told of it with the grant. Its link is where the pane's news comes from
         // the moment its terminal is made, and the daemon is told it is
         // ready then: the screen comes.
         let ready = |pane: PaneId| {
-            let take = Start::Adopt(Box::new(sessions().unwrap().adopt(pane).unwrap()));
+            debug_assert_eq!(told.info.pane, pane);
+            let take = Start::Adopt(Box::new(told.clone()));
             let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
             assert_eq!(link.pane_id(), Some(pane));
             link.attach(std::ptr::null_mut());
@@ -2908,10 +2930,10 @@ mod tests {
         // What comes for a pane before its screen is of before it, and is
         // not given to its link; after the screen it is. For a number the
         // daemon has no pane of, so that nothing comes for it but this:
-        // no list has it, and the link is made by hand, from what is
-        // listed of `pane` with the number changed.
+        // no list has it, and the link is made by hand, from what was
+        // told of `pane` with the number changed.
         let other: PaneId = pane + 1000;
-        let mut unlisted = sessions().unwrap().adopt(pane).unwrap();
+        let mut unlisted = told.clone();
         unlisted.info.pane = other;
         let early = Link::prepare(std::ptr::null_mut(), &Start::Adopt(Box::new(unlisted)), here).unwrap();
         daemon_now.panes.lock().unwrap().insert(other, early.clone());
@@ -3013,8 +3035,8 @@ mod tests {
         assert!(again.awaited() && !asked.awaited());
         // The link is no more this connection's than it was.
         assert!(link.lost());
-        // Nor is the shell there for another to take as the old listing has it.
-        let stale = Start::Adopt(Box::new(listed.adopt(pane).unwrap()));
+        // Nor is the shell there for another to take as it was told of.
+        let stale = Start::Adopt(Box::new(told.clone()));
         assert!(Link::prepare(std::ptr::null_mut(), &stale, here).is_err());
 
         // Leaving waits for the queue to be written.

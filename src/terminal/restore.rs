@@ -113,7 +113,7 @@ pub(super) fn session_rows(listing: &crate::session::Listing) -> Vec<crate::acti
                 at_place(&name, &listing.place),
                 "detached".into(),
                 saved.tiled.arranged.layout.tag().to_owned(),
-                counted(saved.tiled.arranged.panes.len(), made_first(&saved.floats).into_iter().map(|float| float.arranged.panes.len())),
+                counted(saved.tiled.arranged.panes.len(), saved.made_first().into_iter().map(|float| float.arranged.panes.len())),
                 running,
             ],
             action: AppAction::AttachSession(held),
@@ -139,22 +139,6 @@ fn place(pwd: &str) -> String {
 pub(super) fn appearance(saved: &Saved) -> Option<Appearance> {
     let read = serde_json::from_value::<Appearance>(saved.appearance.clone()?).ok();
     read.filter(|appearance| appearance.validate().is_ok())
-}
-
-/// A layout's floats in the order they were made, which is that of the
-/// numbers their daemon knows them by: it keeps them in the order they
-/// last showed.
-fn made_first(floats: &[nterm_session::layout::Group]) -> Vec<&nterm_session::layout::Group> {
-    let mut made: Vec<_> = floats.iter().collect();
-    made.sort_by_key(|float| float.id);
-    made
-}
-
-/// Whether pane `described`, which a daemon tells this window of with a
-/// layout whose panes are `members`, is to have a terminal made here: it
-/// is a pane of the layout, and `here` has none for it.
-fn fresh(members: &[u32], here: impl Fn(u32) -> bool, described: u32) -> bool {
-    members.contains(&described) && !here(described)
 }
 
 /// For each float a daemon says a workspace has, `theirs`, the float here
@@ -347,17 +331,17 @@ impl TerminalView {
             }
         }
         let members = layout.members();
-        let mut failed = None;
+        // A terminal for each pane its daemon describes: one of the
+        // layout it came with, that this window has none for yet.
         for adopt in described {
             let number = adopt.info.pane;
-            if !fresh(&members, |pane| shown.contains_key(&pane), number) {
-                continue;
-            }
+            debug_assert!(members.contains(&number) && !shown.contains_key(&number));
             match self.create_pane(gl, &crate::session::Start::Adopt(Box::new(adopt)), &place) {
                 Ok(pane) => {
                     shown.insert(number, self.add_terminal(at, pane));
                 }
-                Err(error) if taken => failed = Some(error),
+                // A session taken is shown whole or not at all.
+                Err(error) if taken => return Err(error),
                 Err(error) => {
                     // Its shell runs with nothing here to show it: its
                     // daemon is asked to close it, as any pane of the
@@ -369,12 +353,9 @@ impl TerminalView {
                 }
             }
         }
-        let without = members.iter().find(|pane| !shown.contains_key(pane));
-        let whole = match (taken, failed, without) {
-            (false, ..) | (true, None, None) => Ok(()),
-            (true, Some(error), _) => Err(error),
-            (true, None, Some(pane)) => Err(format!("its daemon told nothing of pane {pane}")),
-        };
+        if let Some(pane) = members.iter().find(|pane| taken && !shown.contains_key(pane)) {
+            return Err(format!("its daemon told nothing of pane {pane}"));
+        }
         // The panes here of those the daemon says: a group is as it says.
         let here = |numbers: &[u32]| -> Vec<u64> { numbers.iter().filter_map(|number| shown.get(number).copied()).collect() };
 
@@ -388,7 +369,7 @@ impl TerminalView {
         // In the order they were made, which is the order they are
         // counted and gone through here: the layout has them in the order
         // they last showed.
-        let made = made_first(&layout.floats);
+        let made = layout.made_first();
         let theirs: Vec<GroupId> = made.iter().map(|float| float.id).collect();
         for (float, mine) in made.into_iter().zip(paired(&mine, &theirs)) {
             let panes = here(&float.arranged.panes);
@@ -454,7 +435,7 @@ impl TerminalView {
         let (here, gone): (Vec<_>, Vec<_>) = terminals.into_iter().partition(|(id, _)| after.contains(id));
         self.workspaces[at].terminals = here;
         self.closed_panes.extend(gone.into_iter().map(|(_, pane)| pane));
-        whole
+        Ok(())
     }
 
     /// Take a workspace out of this window and leave its session
@@ -478,7 +459,7 @@ impl TerminalView {
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
         let floats = workspace.floats.ids().to_vec();
         let panes = workspace.panes.clone();
-        self.close_floats(floats);
+        let _ = self.close_floats(floats);
         for pane in panes {
             let _ = self.close_tiled(pane);
         }
@@ -499,22 +480,6 @@ pub(super) mod tests {
     use super::*;
     use nterm_session::layout::{Group, Mode};
     use nterm_session::protocol::{PaneInfo, SessionInfo, Size};
-
-    #[test]
-    fn a_pane_its_daemon_describes_gets_a_terminal_when_the_layout_has_it_and_the_window_has_not() {
-        // A session taken: every pane of it is described, and the window
-        // has none of them. Taken again by news that came twice, or a
-        // pane it was told of before: nothing is made a second time.
-        let members = [3, 1, 7];
-        let none = |_: u32| false;
-        let has_one = |pane: u32| pane == 1;
-        assert!(members.iter().all(|pane| fresh(&members, none, *pane)));
-        assert_eq!(members.map(|pane| fresh(&members, has_one, pane)), [true, false, true]);
-        // One described that the layout has not, having gone from it
-        // before the news was taken up, gets none.
-        assert!(!fresh(&members, none, 9));
-        assert!(!fresh(&[], none, 1));
-    }
 
     pub(in crate::terminal) fn pane(number: u32, title: Option<&str>) -> PaneInfo {
         PaneInfo {

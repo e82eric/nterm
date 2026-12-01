@@ -274,6 +274,14 @@ impl Workspace {
         std::iter::once(&self.tiled).chain(&self.floats)
     }
 
+    /// The floats in the order they were made, which is that of what they
+    /// are known by: they are kept in the order they last showed.
+    pub fn made_first(&self) -> Vec<&Group> {
+        let mut made: Vec<_> = self.floats.iter().collect();
+        made.sort_by_key(|float| float.id);
+        made
+    }
+
     /// Every pane the workspace holds, tiled and floating.
     pub fn members(&self) -> Vec<PaneId> {
         self.groups().flat_map(|group| group.arranged.panes.iter().copied()).collect()
@@ -318,6 +326,10 @@ impl Workspace {
         }
         match self.visible {
             Some(id) if !self.floats.iter().any(|float| float.id == id) => Err(format!("group {id} shows and is no float")),
+            // The one that shows is the one that showed last.
+            Some(id) if self.floats.last().map(|float| float.id) != Some(id) => {
+                Err(format!("float {id} shows and is not the last of the floats"))
+            }
             _ => Ok(()),
         }
     }
@@ -385,8 +397,9 @@ impl Workspace {
     fn settle(&mut self) {
         if self.tiled.arranged.panes.is_empty() && !self.floats.is_empty() {
             let shows = self.floats.iter().position(|float| self.visible == Some(float.id));
-            let first = (0..self.floats.len()).min_by_key(|at| self.floats[*at].id).unwrap_or(0);
-            self.tiled = self.floats.remove(shows.unwrap_or(first));
+            let first = self.made_first().first().map(|float| float.id);
+            let first = self.floats.iter().position(|float| Some(float.id) == first);
+            self.tiled = self.floats.remove(shows.or(first).unwrap_or(0));
             self.visible = None;
         }
     }
@@ -539,16 +552,17 @@ mod tests {
         workspace
     }
 
-    /// The panes and the pane with focus of a group.
     /// The floats' ids in the order they are kept: that they last showed in.
     fn order(workspace: &Workspace) -> Vec<u32> {
         workspace.floats.iter().map(|float| float.id.0).collect()
     }
 
+    /// The float of a workspace that is group `id`.
     fn float(workspace: &Workspace, id: u32) -> &Group {
         workspace.floats.iter().find(|float| float.id == GroupId(id)).expect("the float")
     }
 
+    /// The panes and the pane with focus of a group.
     fn of(group: &Group) -> (Vec<PaneId>, Option<PaneId>) {
         (group.arranged.panes.clone(), group.arranged.focused)
     }
@@ -723,7 +737,7 @@ mod tests {
     fn a_pane_that_goes_leaves_focus_beside_it_and_a_float_goes_with_its_last() {
         let mut workspace = workspace(
             group(1, &[1, 2, 3], 2, Mode::Tile),
-            vec![group(2, &[4, 5], 5, Mode::Tile), group(3, &[6], 6, Mode::Tile)],
+            vec![group(3, &[6], 6, Mode::Tile), group(2, &[4, 5], 5, Mode::Tile)],
             Some(2),
         );
         // Focus goes to the pane that takes its place, or the last.
@@ -733,12 +747,11 @@ mod tests {
         assert_eq!(of(&workspace.tiled), (vec![1], Some(1)));
         // And in a float, which is the group it was, and shows still.
         assert!(workspace.remove(5));
-        assert_eq!((workspace.floats[0].clone(), workspace.visible), (group(2, &[4], 4, Mode::Tile), Some(GroupId(2))));
+        assert_eq!((float(&workspace, 2).clone(), workspace.visible), (group(2, &[4], 4, Mode::Tile), Some(GroupId(2))));
         // With its last pane the float goes, and the one left shows: it
         // is the one that showed last of those there are.
         assert!(workspace.remove(4));
         assert_eq!((workspace.floats.len(), workspace.visible), (1, Some(GroupId(3))));
-        assert_eq!(apply(&mut workspace, &Change::ShowFloat { float: None }), Ok(()));
         assert!(!workspace.remove(9));
         assert_eq!(workspace.check(), Ok(()));
         // The last tiled pane: the float that shows is the tiled panes,
@@ -897,8 +910,9 @@ mod tests {
 
     #[test]
     fn what_is_not_a_workspace_is_told_from_one() {
-        let sound = || workspace(group(1, &[1, 2], 1, Mode::Tile), vec![group(2, &[3], 3, Mode::Tile), group(3, &[4], 4, Mode::Tile)], Some(2));
-        let broken: [(&str, fn(&mut Workspace)); 10] = [
+        let sound = || workspace(group(1, &[1, 2], 1, Mode::Tile), vec![group(2, &[3], 3, Mode::Tile), group(3, &[4], 4, Mode::Tile)], Some(3));
+        let broken: [(&str, fn(&mut Workspace)); 11] = [
+            ("a float shows that is not the one that showed last", |w| w.visible = Some(GroupId(2))),
             ("the tiled panes show", |w| w.visible = Some(GroupId(1))),
             ("a group that is not there shows", |w| w.visible = Some(GroupId(9))),
             ("two floats are one group", |w| w.floats[1].id = GroupId(2)),

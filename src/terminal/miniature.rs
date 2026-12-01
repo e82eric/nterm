@@ -38,7 +38,7 @@ struct Waiting {
     appearance: Option<Appearance>,
     /// The shells to look at: the tiled ones, and those of the float that
     /// was showing.
-    shells: Vec<crate::session::Adopt>,
+    shells: Vec<crate::session::Look>,
 }
 
 /// Session `id` of `listing`, waiting in its daemon, as the daemon last
@@ -53,7 +53,7 @@ fn waiting(listing: &crate::session::Listing, id: &str) -> Option<Waiting> {
     };
     let float = saved.visible.and_then(|id| saved.floats.iter().find(|float| float.id == id));
     let inside: &[u32] = float.map_or(&[], |float| &float.arranged.panes);
-    let shells = saved.tiled.arranged.panes.iter().chain(inside).filter_map(|pane| listing.adopt(*pane)).collect();
+    let shells = saved.tiled.arranged.panes.iter().chain(inside).filter_map(|pane| listing.look(*pane)).collect();
     let float = float.map(|float| group(&float.arranged));
     Some(Waiting { tiled: group(&saved.tiled.arranged), float, appearance: super::restore::appearance(saved), shells })
 }
@@ -307,9 +307,8 @@ impl TerminalView {
                 let floating = workspace.floats.visible().and_then(|id| self.floating.get(id));
                 // As the window draws it when it is the current one.
                 let own = self.appearance_of(workspace.appearance.as_ref());
-                let tiled = own.tiled(workspace.panes.len());
                 backdrop();
-                for (pane, rect) in workspace.rectangles(content, false, &tiled) {
+                for (pane, rect) in workspace.rectangles(content, false, &own) {
                     let Some(rect) = tile(rect) else { continue };
                     draw(self.tiled_ref(pane), rect, None);
                     outline(rect, floating.is_none() && workspace.focused == Some(pane));
@@ -332,9 +331,8 @@ impl TerminalView {
                 let wanted = |looking: &Looking| Some(looking.pixels.unwrap_or_default());
                 // As the window that takes it will draw it.
                 let own = self.appearance_of(peek.appearance.as_ref());
-                let tiled = own.tiled(peek.tiled.panes.len());
                 backdrop();
-                for (pane, rect) in peek.tiled.rectangles(content, false, &tiled) {
+                for (pane, rect) in peek.tiled.rectangles(content, false, &own) {
                     let Some(rect) = tile(rect) else { continue };
                     if let Some(looking) = looking(pane) {
                         draw(Some(&looking.pane), rect, wanted(looking));
@@ -363,8 +361,8 @@ impl TerminalView {
         let Waiting { tiled, float, appearance, shells } = waiting.unwrap_or_default();
         let mut panes = Vec::new();
         for shell in shells {
-            let number = shell.info.pane;
-            let grid = [shell.info.size.cols, shell.info.size.rows];
+            let number = shell.info().pane;
+            let grid = [shell.info().size.cols, shell.info().size.rows];
             let look = crate::session::Start::Look(Box::new(shell));
             let Ok(pane) = self.create_pane(gl, &look, &held.place) else { continue };
             panes.push(Looking { number, grid, pixels: None, pane });
@@ -453,7 +451,7 @@ mod tests {
         // The float that shows, which its daemon says by its group, and
         // not the hidden one, whose shell is not looked at either.
         assert_eq!(found.float, Some(here(&[5, 6], 6, Mode::Grid)));
-        let looked: Vec<u32> = found.shells.iter().map(|shell| shell.info.pane).collect();
+        let looked: Vec<u32> = found.shells.iter().map(|shell| shell.info().pane).collect();
         assert_eq!(looked, [1, 2, 3, 4, 5, 6]);
         // Drawn as the session says, where it says and that can be drawn.
         assert_eq!(found.appearance.map(|appearance| appearance.inner_gap), Some(20.0));

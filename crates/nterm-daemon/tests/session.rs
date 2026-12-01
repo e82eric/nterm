@@ -27,8 +27,6 @@ fn size(cols: u16, rows: u16) -> Size {
     Size { cols, rows, cell_width: 9, cell_height: 18 }
 }
 
-/// Where a UI shows a workspace whose one pane is `size`, and a float of
-/// it is too: nothing is kept clear, and there are no gaps.
 /// The one pane a change's answer tells of, if it tells of one.
 fn one(panes: &[PaneInfo]) -> Option<PaneInfo> {
     match panes {
@@ -37,6 +35,8 @@ fn one(panes: &[PaneInfo]) -> Option<PaneInfo> {
     }
 }
 
+/// Where a UI shows a workspace whose one pane is `size`, and a float of
+/// it is too: nothing is kept clear, and there are no gaps.
 fn space(size: Size) -> nterm_session::layout::Space {
     use nterm_session::arrange::{Cells, Rect};
     let all = Rect {

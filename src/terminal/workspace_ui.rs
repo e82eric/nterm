@@ -1236,16 +1236,19 @@ impl TerminalView {
     }
     /// Asks for floats in any workspace to be closed: the daemon that keeps
     /// a float's workspace is asked to close each of its panes, and they go
-    /// from here when it says.
-    pub(super) fn close_floats(&mut self, ids: impl IntoIterator<Item = u64>) {
+    /// from here when it says. False when one was not asked: see
+    /// `ask_to_close`.
+    pub(super) fn close_floats(&mut self, ids: impl IntoIterator<Item = u64>) -> bool {
+        let mut asked = true;
         for id in ids {
             // By the daemon that keeps the float's workspace, which says
             // which float shows when this one has gone.
             let panes = self.floating.get(id).map(|float| float.panes.clone()).unwrap_or_default();
             for pane in panes {
-                self.ask_to_close(pane);
+                asked &= self.ask_to_close(pane);
             }
         }
+        asked
     }
     /// Workspace `id` leaves this window: see `release`. False when the
     /// window has none such.
@@ -1281,7 +1284,8 @@ impl TerminalView {
             return;
         };
         if entry.panes.len() <= 1 {
-            return self.close_floats([float]);
+            self.close_floats([float]);
+            return;
         }
         self.ask_to_close(pane);
     }

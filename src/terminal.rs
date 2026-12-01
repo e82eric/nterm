@@ -127,10 +127,7 @@ impl TerminalView {
         if let Some(pane) = self.visible_float_pane() {
             Some(pane)
         } else {
-            // A window with no workspace has no pane that is the active
-            // one, whatever terminal it holds still.
-            let first = || self.current().and_then(|_| self.workspaces.iter().flat_map(|w| &w.terminals).next().map(|(_, p)| p));
-            self.focused_id().and_then(|id| self.tiled_ref(id)).or_else(first)
+            self.focused_id().and_then(|id| self.tiled_ref(id))
         }
     }
     /// What the keys are read against: the active pane's state, if there
@@ -473,7 +470,9 @@ impl TerminalView {
             }
             Request::Close(target) => {
                 if let Some(id) = target_id(self, target)? {
-                    self.close_floats([id]);
+                    if !self.close_floats([id]) {
+                        return Err(workspace_ui::NOT_ASKED.into());
+                    }
                 }
                 serde_json::Value::Null
             }

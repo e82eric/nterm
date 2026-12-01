@@ -142,8 +142,8 @@ next, in creation order and wrapping around. Hide the float to return to tiled f
 A workspace's floats act as a layer over its tiled panes. While a float is
 visible, the layer has focus: `CreatePane` (Ctrl+Alt+C) adds a pane to the
 visible float instead of a tiled pane, and `CreateFloatingPane` makes a new
-float. Closing the visible float shows the
-workspace's most recently focused remaining float, and the layer hides only
+float. When the visible float goes, the float that was shown last before it is
+shown (see [Floating panes](#floating-panes) below), and the layer hides only
 when no floats remain. Tiling the visible float hides the layer, because the
 new tiled pane takes focus.
 
@@ -416,8 +416,9 @@ adds a pane to the float that is shown; `CreateFloatingPane` (command palette,
 no default shortcut) adds a float at any time. While a float is
 shown, the focus actions and `app:focus_direction` pick another pane of it.
 With none that way, they treat the floats like a Monocle layout: down or right
-shows the next float in creation order, up or left the previous one, wrapping around. When the float that is shown goes, closed or its shell ended, the float that was
-shown last before it is shown; a hidden float that goes leaves what is shown
+shows the next float in creation order, up or left the previous one, wrapping
+around. When the float that is shown goes, closed or its shell ended, the float
+that was shown last before it is shown; a hidden float that goes leaves what is shown
 unchanged. The daemon that keeps the workspace chooses, so every window that
 shows the workspace later sees the same float.
 
