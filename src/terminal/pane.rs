@@ -179,16 +179,10 @@ extern "C" fn nterm_frame_ready(userdata: *mut c_void) {
 extern "C" fn nterm_close(userdata: *mut c_void) {
     crate::native_error::ffi_boundary("handle native callback nterm_close", || {
         let state = unsafe { &*(userdata.cast::<WakeState>()) };
-        // Its daemon says that the shell has ended, and takes the pane
-        // out of its workspace: nothing is kept of it here.
+        // Asked by the terminal library, which closes no pane here: a
+        // pane goes when its daemon says its workspace is without it.
         crate::app::wake(&state.context);
     });
-}
-
-/// The session daemon reports that a pane's shell has ended. `wake` is the
-/// pane's `WakeState`.
-pub(crate) fn close_from_session(wake: *mut c_void) {
-    nterm_close(wake);
 }
 
 #[unsafe(no_mangle)]

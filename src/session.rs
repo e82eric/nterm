@@ -1869,11 +1869,10 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             }
             Frame::Shell { channel, bytes } => said(daemon, channel, &bytes),
             Frame::Control(Control::ShellClosed { channel }) => daemon.end_program(channel, false),
-            Frame::Control(Control::Exited { pane, .. }) => {
-                if let Some(link) = daemon.pane(pane) {
-                    link.close_pane();
-                }
-            }
+            // Its daemon takes the pane out of its workspace and says how
+            // the workspace is then: the pane goes from the window with
+            // that news.
+            Frame::Control(Control::Exited { .. }) => {}
             Frame::Control(Control::FileKept { request, path }) => {
                 let kept = daemon.kept.lock().unwrap().remove(&request);
                 if let Some(kept) = kept {
@@ -1982,9 +1981,6 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
     }
     daemon.client.changed.notify_all();
     wake_ui();
-    for link in links {
-        link.close_pane();
-    }
 }
 
 /// What a daemon is asked to start a shell with. None of it comes from
@@ -2268,7 +2264,9 @@ impl Link {
                 drop(panes);
                 report("The shell could not be shown", "The session daemon has gone.");
                 self.state.lock().unwrap().phase = Phase::Closed;
-                self.close_pane();
+                // The window takes the lost connection's workspaces out
+                // in a frame: one comes.
+                wake_ui();
             }
         }
     }
@@ -2399,14 +2397,6 @@ impl Link {
     /// Whether a program in the shell is talking to the pane.
     pub(crate) fn has_program(&self) -> bool {
         self.programs.load(Ordering::Acquire) > 0
-    }
-
-    /// Tell the UI this pane's shell is gone. The pane then closes, which
-    /// comes back here as `detach`.
-    fn close_pane(&self) {
-        if *self.host.lock().unwrap() != 0 {
-            crate::terminal::close_pane_from_session(self.wake as *mut c_void);
-        }
     }
 
     /// The surface is about to be destroyed: stop feeding it. The daemon
