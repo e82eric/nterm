@@ -82,12 +82,24 @@ Every pane's shell runs in `nterm-daemon`, which both scripts put beside
 `nterm`; the window starts it when it is not running. A window uses a running
 daemon from another build when the two speak the same protocol and their
 ghostty libraries use the same snapshot format, whichever ghostty commit each
-was built from. A daemon whose snapshot format is another is replaced once it
-has no shells: until then the window says a daemon from another build is
-running and cannot use it. A daemon that speaks another protocol refuses the
-window, which shows what the daemon said (`protocol … is not supported`) and
-does not replace it, with shells or without: end that `nterm-daemon` process,
-which ends its shells; a window opened after that starts its own. For the
+was built from.
+
+On this machine, a window that finds a daemon of another snapshot format ends
+it and starts its own when it has no shells; while it has shells, the window
+says a daemon from another build is running and cannot use it. A daemon that
+speaks another protocol refuses the window, which shows what the daemon said
+(`protocol … is not supported`) and leaves it running, with shells or
+without. A window never ends a remote's daemon: one there of another snapshot
+format is reported as another build of nterm on that machine, with shells or
+without, and one of another protocol refuses the window as above; that
+machine needs this build's `nterm-daemon`.
+
+Nothing in nterm ends a daemon. End that `nterm-daemon` process, which ends
+its shells, or end its shells from a window of its own build: a daemon with
+no shells and no window exits by itself. A window opened after that starts
+its own. `nterm --session NAME` uses a daemon of that name meanwhile.
+
+For the
 bash bindings (the folder a pane is in, and Ctrl+Space completion), add this
 to `~/.bashrc`:
 
