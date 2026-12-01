@@ -2893,8 +2893,8 @@ mod tests {
         // daemon told of it with the grant. Its link is where the pane's news comes from
         // the moment its terminal is made, and the daemon is told it is
         // ready then: the screen comes.
-        let ready = |pane: PaneId| {
-            debug_assert_eq!(told.info.pane, pane);
+        assert_eq!(told.info.pane, pane);
+        let ready = || {
             let take = Start::Adopt(Box::new(told.clone()));
             let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
             assert_eq!(link.pane_id(), Some(pane));
@@ -2904,7 +2904,7 @@ mod tests {
         let held = |link: &Arc<Link>| {
             daemon_now.panes.lock().unwrap().get(&pane).is_some_and(|held| Arc::ptr_eq(held, link))
         };
-        let shown = ready(pane);
+        let shown = ready();
         assert!(held(&shown));
         until("its screen", || shown.screened.load(Ordering::Acquire).then_some(()));
         // A pane's screen is its link's, and none of what only looks at
@@ -2912,7 +2912,7 @@ mod tests {
         for look in &looks {
             look.state.lock().unwrap().looked.clear();
         }
-        let after = ready(pane);
+        let after = ready();
         assert!(held(&after) && !held(&shown));
         until("the screen of the link that has it now", || after.screened.load(Ordering::Acquire).then_some(()));
         assert!(looks.iter().all(|look| look.state.lock().unwrap().looked.is_empty()));

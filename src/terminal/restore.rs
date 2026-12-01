@@ -330,13 +330,15 @@ impl TerminalView {
         // its daemon knows it by.
         for adopt in described {
             let number = adopt.info.pane;
-            debug_assert!(members.contains(&number));
-            if self.workspaces[at].terminals.contains_key(&number) {
-                continue;
-            }
+            debug_assert!(members.contains(&number) && !self.workspaces[at].terminals.contains_key(&number));
             match self.create_pane(gl, &crate::session::Start::Adopt(Box::new(adopt)), &place) {
                 Ok(pane) => {
-                    self.workspaces[at].terminals.insert(number, pane);
+                    // The number it is kept by is the one its link has.
+                    debug_assert!(pane.session_pane().is_none_or(|linked| linked == number));
+                    let before = self.workspaces[at].terminals.insert(number, pane);
+                    // None was there. One that was is destroyed, as a
+                    // terminal dropped is not.
+                    self.closed_panes.extend(before);
                 }
                 // A session taken is shown whole or not at all.
                 Err(error) if taken => return Err(error),

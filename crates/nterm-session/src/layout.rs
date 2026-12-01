@@ -395,11 +395,12 @@ impl Workspace {
     /// it was, with its panes, its focus and its arrangement. No float
     /// shows.
     fn settle(&mut self) {
-        if self.tiled.arranged.panes.is_empty() && !self.floats.is_empty() {
-            let shows = self.floats.iter().position(|float| self.visible == Some(float.id));
-            let first = self.made_first().first().map(|float| float.id);
-            let first = self.floats.iter().position(|float| Some(float.id) == first);
-            self.tiled = self.floats.remove(shows.or(first).unwrap_or(0));
+        if !self.tiled.arranged.panes.is_empty() {
+            return;
+        }
+        let chosen = self.visible.or_else(|| self.made_first().first().map(|float| float.id));
+        if let Some(at) = self.floats.iter().position(|float| Some(float.id) == chosen) {
+            self.tiled = self.floats.remove(at);
             self.visible = None;
         }
     }

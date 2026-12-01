@@ -527,10 +527,10 @@ impl TerminalPane {
         self.session.place()
     }
 
-    /// The session daemon's pane this one shows, once known: what its
-    /// daemon is asked about it by. None once the connection it was made
-    /// on is lost, when nothing can be asked: the number is not one the
-    /// place's next connection knows this pane by.
+    /// The number its daemon knows this pane's shell by, which is what
+    /// its workspace keeps the pane by. None once the connection it was
+    /// made on is lost: the number is not one the place's next connection
+    /// knows this pane by. See `TerminalView::to_ask`.
     pub(super) fn session_pane(&self) -> Option<u32> {
         self.session.pane_id().filter(|_| !self.session.lost())
     }

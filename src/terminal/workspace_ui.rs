@@ -782,6 +782,15 @@ impl TerminalView {
         let found = self.current().filter(has).or_else(|| self.workspaces.iter().find(has))?;
         Some(PaneAt { workspace: found.id, pane })
     }
+    /// Workspace `id`, to ask its daemon about a pane or a group of it.
+    /// None when the window has none such, and when the connection its
+    /// panes were made on is lost: the place's next connection knows
+    /// nothing of them, and the workspace goes from here with the next
+    /// `close_lost`.
+    fn to_ask(&self, id: u64) -> Option<&Workspace> {
+        let found = self.workspaces.iter().find(|w| w.id == id)?;
+        Some(found).filter(|w| !w.terminals.values().any(|pane| pane.lost()))
+    }
     /// The workspace a float is of.
     pub(super) fn float_workspace(&self, float: u64) -> Option<u64> {
         self.workspaces.iter().find(|w| w.floats.contains(float)).map(|w| w.id)
@@ -989,7 +998,7 @@ impl TerminalView {
         if float.is_none() && !owner.panes.contains(&from.pane) {
             return Err(gone.into());
         }
-        self.place_pane(spawn, from.workspace, float, None, focus)
+        self.place_pane(spawn, from.workspace, float, focus)
     }
     /// Do `act` to a group of panes: the tiled panes of workspace
     /// `workspace`, or those of its float `float`. The daemon that keeps
@@ -1030,7 +1039,7 @@ impl TerminalView {
     /// is not asked: the connection to the daemon that keeps the
     /// workspace is lost.
     fn ask_for_act(&mut self, workspace: u64, float: Option<u64>, act: &Act<PaneId>) -> bool {
-        let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
+        let Some(owner) = self.to_ask(workspace) else { return false };
         let session = &owner.session;
         // The group as its daemon knows it. A float that has gone from
         // here is not asked about.
@@ -1045,7 +1054,7 @@ impl TerminalView {
         crate::session::change_layout(&owner.place, self.asks_as, session.clone(), change).is_some()
     }
     /// Have a pane made with `spawn` in a group of workspace `workspace`:
-    /// its float `float`, or its tiled panes. After pane `after`, or last,
+    /// its float `float`, or its tiled panes, after the others,
     /// with focus if `focus` or nothing in the group has it. The daemon
     /// that keeps the workspace is asked for it, and starts its shell.
     /// Nothing is kept of what was asked: the pane is here, in its group,
@@ -1057,10 +1066,9 @@ impl TerminalView {
         spawn: super::pane::SpawnOptions,
         workspace: u64,
         float: Option<u64>,
-        after: Option<PaneId>,
         focus: bool,
     ) -> Result<(), String> {
-        if self.ask_for_pane(&spawn, workspace, float, after, focus) {
+        if self.ask_for_pane(&spawn, workspace, float, focus) {
             return Ok(());
         }
         if !self.workspaces.iter().any(|w| w.id == workspace) {
@@ -1129,10 +1137,9 @@ impl TerminalView {
         spawn: &super::pane::SpawnOptions,
         workspace: u64,
         float: Option<u64>,
-        after: Option<PaneId>,
         focus: bool,
     ) -> bool {
-        let Some(owner) = self.workspaces.iter().find(|w| w.id == workspace) else { return false };
+        let Some(owner) = self.to_ask(workspace) else { return false };
         let session = &owner.session;
         let asks = crate::session::spawn_request(&owner.place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
         let Some(spec) = asks else { return false };
@@ -1150,7 +1157,7 @@ impl TerminalView {
             cwd: spec.cwd,
             beside: spawn.beside,
             group,
-            after,
+            after: None,
             focus,
         };
         if crate::session::change_layout(&owner.place, self.asks_as, session.clone(), change).is_none() {
@@ -1195,7 +1202,7 @@ impl TerminalView {
         at: PaneAt,
         change: impl FnOnce(PaneId) -> nterm_session::layout::Change,
     ) -> Option<(crate::session::Ticket, crate::session::Place)> {
-        let owner = self.workspaces.iter().find(|w| w.id == at.workspace)?;
+        let owner = self.to_ask(at.workspace)?;
         let pane = Some(at.pane).filter(|pane| owner.terminals.contains_key(pane))?;
         let request = crate::session::change_layout(&owner.place, self.asks_as, owner.session.clone(), change(pane))?;
         Some((request, owner.place.clone()))
@@ -1276,18 +1283,16 @@ impl TerminalView {
         self.closed_panes.extend(workspace.terminals.into_iter().map(|(_, pane)| pane));
     }
     /// Asks for one pane of a float to be closed, and with its last pane
-    /// for the float.
-    pub(super) fn close_float_pane(&mut self, float: u64, pane: PaneId) {
-        let Some(entry) = self.floating.get_mut(float) else {
-            return;
+    /// for the float. Says so when its daemon could not be asked.
+    pub(super) fn close_float_pane(&mut self, float: u64, pane: PaneId) -> Result<(), String> {
+        let (Some(entry), Some(workspace)) = (self.floating.get(float), self.float_workspace(float)) else {
+            return Ok(());
         };
-        if entry.panes.len() <= 1 {
-            self.close_floats([float]);
-            return;
-        }
-        if let Some(workspace) = self.float_workspace(float) {
-            self.ask_to_close(PaneAt { workspace, pane });
-        }
+        let asked = match entry.panes.len() {
+            0 | 1 => self.close_floats([float]),
+            _ => self.ask_to_close(PaneAt { workspace, pane }),
+        };
+        if asked { Ok(()) } else { Err(NOT_ASKED.into()) }
     }
     /// Workspaces whose last tiled pane has gone go too. One whose daemon
     /// has floats of still is not such a one: the daemon makes a float's
@@ -1429,16 +1434,17 @@ impl TerminalView {
                 spawn.place = Some(self.place_of(target));
                 let spawn = self.beside_active(spawn);
                 // It is here when its daemon says its shell runs.
-                self.place_pane(spawn, target, None, None, true)?;
+                self.place_pane(spawn, target, None, true)?;
                 Ok(Value::Null)
             }
             Request::ClosePane(id) => {
-                let at = self.whose(id).ok_or("pane does not exist")?;
+                let at = PaneId::try_from(id).ok().and_then(|id| self.whose(id)).ok_or("pane does not exist")?;
                 self.close_tiled(at)?;
                 Ok(Value::Null)
             }
             Request::FocusPane(id) => {
-                let target = self.whose(id).ok_or("pane does not exist")?.workspace;
+                let at = PaneId::try_from(id).ok().and_then(|id| self.whose(id)).ok_or("pane does not exist")?;
+                let (target, id) = (at.workspace, at.pane);
                 self.select_workspace(target)?;
                 if self.focused_id() != Some(id) {
                     self.change_group_of(target, None, Act::Focus { pane: id });
@@ -1532,7 +1538,7 @@ impl TerminalView {
                     if self.floats().visible().is_some() {
                         let spawn = self.beside_active(Default::default());
                         let float = self.floats().visible();
-                        self.place_pane(spawn, current, float, None, true)?;
+                        self.place_pane(spawn, current, float, true)?;
                     } else {
                         self.workspace_request(Request::CreatePane(Default::default()), gl)?;
                     }
@@ -1540,7 +1546,7 @@ impl TerminalView {
                 ClosePane => {
                     if let Some(float) = self.floats().visible() {
                         if let Some(pane) = self.float_pane_id(float) {
-                            self.close_float_pane(float, pane);
+                            self.close_float_pane(float, pane)?;
                         }
                     } else if let Some(pane) = self.focused_id() {
                         self.close_tiled(PaneAt { workspace: current, pane })?;
@@ -1857,7 +1863,7 @@ impl TerminalView {
             available.max,
         );
         let content = egui::Rect::from_min_max(available.min, status.right_top());
-        for (_, pane) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
+        for pane in self.workspaces.iter_mut().flat_map(|w| w.terminals.values_mut()) {
             pane.workspace_bounds = Some(content);
         }
         let Some(shown) = self.current() else { return };
@@ -2101,7 +2107,7 @@ impl TerminalView {
             &float_rects,
             float_focus,
         );
-        for (_, p) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
+        for p in self.workspaces.iter_mut().flat_map(|w| w.terminals.values_mut()) {
             p.drain_clipboard(&ctx);
             p.answer_laters(&ctx);
         }

@@ -191,7 +191,7 @@ pub(crate) type Group = nterm_session::arrange::Group<PaneId>;
 /// its daemon knows it by. The number alone does not say which pane: each
 /// daemon numbers its own, and two workspaces kept by two daemons can
 /// each have a pane 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PaneAt {
     pub workspace: u64,
     pub pane: PaneId,
@@ -523,8 +523,8 @@ pub(crate) enum Request {
     Select(u64),
     SetLayout(u64, Layout),
     CreatePane(CreatePaneOptions),
-    ClosePane(PaneId),
-    FocusPane(PaneId),
+    ClosePane(u64),
+    FocusPane(u64),
     /// Runs `FocusLeft`/`Right`/`Up`/`Down`, as the key bindings do.
     FocusDirection(Direction),
     /// Runs `MoveLeft`/`Right`/`Up`/`Down`, as the key bindings do.

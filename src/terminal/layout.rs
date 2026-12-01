@@ -228,9 +228,10 @@ mod tests {
         assert_eq!(w.pane_number(), 3);
         w.layout = Layout::Tile;
         assert_eq!(w.pane_number(), 2);
-        // A pane is known by the number its daemon knows it by, which is
-        // the order they were made in: a deck taken as its daemon keeps
-        // it, rotated, numbers its panes as the window that left it did.
+        // Only the arithmetic: a deck with its panes rotated numbers
+        // them by their ids. That a window's panes have the ids their
+        // daemon gives, so that a deck taken numbers its panes as the
+        // window that left it did, is not what this shows.
         let taken = workspace(Layout::Deck, &[1, 4, 2, 3], 4);
         assert_eq!((taken.pane_number(), taken.panes.len()), (4, 4));
     }

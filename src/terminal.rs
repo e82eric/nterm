@@ -18,8 +18,8 @@ pub(crate) mod workspace_ui;
 use pane::TerminalPane;
 
 pub(crate) struct TerminalView {
-    /// Tiled terminals across all workspaces, by tiled ID. Which workspace
-    /// each belongs to is in `Workspace::panes`.
+    /// Terminals that are panes no more, to be destroyed after this
+    /// frame's paint: a terminal is not destroyed by being dropped.
     closed_panes: Vec<TerminalPane>,
     workspaces: workspace::Workspaces,
     /// What this window is to a daemon it asks to make a workspace: sent
@@ -267,10 +267,7 @@ impl TerminalView {
     /// is unless it names a directory: see `pane::beside`.
     fn beside_active(&self, spawn: pane::SpawnOptions) -> pane::SpawnOptions {
         let place = spawn.place.clone().unwrap_or_else(|| self.current_place());
-        let active = self
-            .visible_float_pane()
-            .or_else(|| self.focused_id().and_then(|id| self.here(id)));
-        pane::beside(active, spawn, &place)
+        pane::beside(self.active_pane_opt(), spawn, &place)
     }
 
     /// How many windows were asked for since the last call, for the app to
@@ -312,7 +309,7 @@ impl TerminalView {
 
     pub(crate) fn acquire_frames(&mut self) -> bool {
         let mut acquired = false;
-        for (_, pane) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
+        for pane in self.workspaces.iter_mut().flat_map(|w| w.terminals.values_mut()) {
             acquired |= pane.acquire_frame();
         }
         acquired |= self.acquire_peek_frames();
@@ -479,7 +476,7 @@ impl TerminalView {
             Request::Float(pane) => {
                 // The float is not here until the daemon says it is.
                 // The pane a script means by its number: see `whose`.
-                let at = self.whose(pane).ok_or("pane does not exist")?;
+                let at = u32::try_from(pane).ok().and_then(|pane| self.whose(pane)).ok_or("pane does not exist")?;
                 let (workspace, id) = self.float_tiled(at)?;
                 serde_json::to_value(describe(self, workspace, id)).unwrap()
             }
@@ -553,7 +550,7 @@ impl TerminalView {
                         }
                     }
                     if config.font_family.is_some() || config.font_size.is_some() {
-                        for (_, pane) in self.workspaces.iter_mut().flat_map(|w| &mut w.terminals) {
+                        for pane in self.workspaces.iter_mut().flat_map(|w| w.terminals.values_mut()) {
                             pane.refresh_picker_font(ctx);
                         }
                     }
@@ -561,7 +558,7 @@ impl TerminalView {
                     #[cfg(any(windows, unix))]
                     {
                         let policy = &self.picker_bindings.pipe_policy;
-                        for (_, pane) in self.workspaces.iter().flat_map(|w| &w.terminals) {
+                        for pane in self.workspaces.iter().flat_map(|w| w.terminals.values()) {
                             pane.set_pipe_policy(policy);
                         }
                     }
