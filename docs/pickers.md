@@ -964,6 +964,9 @@ send the recent terminal rows with what is asked.
 
 Picker factories receive `context.recent_lines`: up to ten recent nonblank terminal
 rows, in chronological order, read from at most the last 256 snapshot rows.
+A picker of a machine's `nterm-daemon.lua` is given them by the daemon, which
+reads up to the cursor's row instead of the bottom of the screen (see
+[picker-pipe.md](picker-pipe.md)).
 Pickers use the original seven-row layout. All picker definitions accept `sort`.
 The default, `sort = "Score"`, ranks results by fuzzy match score. Use
 `sort = "Source"` to preserve source order while filtering. `"SourceOrder"` is an alias for

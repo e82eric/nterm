@@ -753,16 +753,22 @@ impl Terminal {
     /// function is told of the pane it opens over. A row is a line here: one
     /// that wrapped is given as the row the cursor is on.
     ///
-    /// `before` is the cells before the cursor's column, as the window gives
-    /// it: spaces the shell wrote there are kept, and a wide character is
-    /// one character over two columns. A cursor waiting to wrap at the last
-    /// column has that column's cell before it too. A cursor on the second
-    /// half of a wide character has that character before it.
+    /// `line` has the spaces at its end left off; `before` keeps them. It is
+    /// the cells before the cursor's column: spaces the shell wrote there,
+    /// or moved the cursor over, are kept, and a wide character is one
+    /// character over two columns. A cursor waiting to wrap at the last
+    /// column has that column's cell before it too, where the window's own
+    /// `before` leaves it off. A cursor on the second half of a wide
+    /// character has that character before it.
     ///
-    /// Only those rows are read, so the cost does not grow with the history.
+    /// The recent lines end at the cursor's row; the window's own run to the
+    /// bottom of the screen.
+    ///
+    /// Only those rows are formatted; finding them walks the history's
+    /// pages, not its rows.
     pub fn at_cursor(&mut self) -> AtCursor {
         const RECENT: usize = 10;
-        const SEEN: u32 = 256;
+        const SEEN: usize = 256;
         let (mut column, mut row, mut wrapping) = (0u16, 0u16, false);
         unsafe {
             ghostty_terminal_get(self.raw, DATA_CURSOR_X, (&raw mut column).cast());
@@ -785,7 +791,7 @@ impl Terminal {
         before.extend(std::iter::repeat_n(' ', unwritten));
         // The cursor's row, counted from the first row of the history.
         let at = self.total_rows().saturating_sub(rows.into()) + usize::from(row);
-        let first = u32::try_from(at).unwrap_or(u32::MAX).saturating_sub(SEEN - 1);
+        let first = u32::try_from(at.saturating_sub(SEEN - 1)).expect("more rows than a point can name");
         let seen = self.cells(point(POINT_SCREEN, 0, first), active(last), true);
         let mut recent: Vec<String> = seen
             .lines()
@@ -804,13 +810,11 @@ impl Terminal {
         let empty = GridRef { node: std::ptr::null_mut(), x: 0, y: 0 };
         let (mut at_ref, mut cell, mut text, mut wide) = (empty, 0u64, false, 0i32);
         unsafe {
-            if ghostty_terminal_grid_ref(self.raw, at, &mut at_ref) != 0
-                || ghostty_grid_ref_cell(&at_ref, &mut cell) != 0
-            {
-                return true;
-            }
-            ghostty_cell_get(cell, CELL_DATA_HAS_TEXT, (&raw mut text).cast());
-            ghostty_cell_get(cell, CELL_DATA_WIDE, (&raw mut wide).cast());
+            // The point is the cursor's row, inside the grid.
+            assert_eq!(ghostty_terminal_grid_ref(self.raw, at, &mut at_ref), 0, "ghostty_terminal_grid_ref failed");
+            assert_eq!(ghostty_grid_ref_cell(&at_ref, &mut cell), 0, "ghostty_grid_ref_cell failed");
+            assert_eq!(ghostty_cell_get(cell, CELL_DATA_HAS_TEXT, (&raw mut text).cast()), 0, "ghostty_cell_get failed");
+            assert_eq!(ghostty_cell_get(cell, CELL_DATA_WIDE, (&raw mut wide).cast()), 0, "ghostty_cell_get failed");
         }
         text || wide == CELL_WIDE_SPACER_TAIL
     }
@@ -822,20 +826,23 @@ impl Terminal {
         let mut selection = Selection { start: empty, end: empty, rectangle: false };
         let mut out = Vec::new();
         unsafe {
-            if ghostty_terminal_grid_ref(self.raw, start, &mut selection.start) != 0
-                || ghostty_terminal_grid_ref(self.raw, end, &mut selection.end) != 0
-            {
-                return String::new();
-            }
+            // Both points are made from the cursor and the grid.
+            let result = ghostty_terminal_grid_ref(self.raw, start, &mut selection.start);
+            assert_eq!(result, 0, "ghostty_terminal_grid_ref failed for the start");
+            let result = ghostty_terminal_grid_ref(self.raw, end, &mut selection.end);
+            assert_eq!(result, 0, "ghostty_terminal_grid_ref failed for the end");
             let mut formatter = std::ptr::null_mut();
             let result =
                 ghostty_formatter_terminal_new(std::ptr::null(), &mut formatter, self.raw);
             assert_eq!(result, 0, "ghostty_formatter_terminal_new failed");
-            ghostty_formatter_set(formatter, FORMATTER_OPT_TRIM, (&raw const trim).cast());
-            ghostty_formatter_set(formatter, FORMATTER_OPT_SELECTION, (&raw const selection).cast());
+            let result = ghostty_formatter_set(formatter, FORMATTER_OPT_TRIM, (&raw const trim).cast());
+            assert_eq!(result, 0, "ghostty_formatter_set failed for trim");
+            let result = ghostty_formatter_set(formatter, FORMATTER_OPT_SELECTION, (&raw const selection).cast());
+            assert_eq!(result, 0, "ghostty_formatter_set failed for the selection");
             let writer = Writer { write: collect, userdata: (&raw mut out).cast() };
-            ghostty_formatter_format(formatter, writer);
+            let result = ghostty_formatter_format(formatter, writer);
             ghostty_formatter_free(formatter);
+            assert_eq!(result, 0, "ghostty_formatter_format failed");
         }
         String::from_utf8_lossy(&out).into_owned()
     }
@@ -1045,7 +1052,11 @@ mod tests {
         let _ = terminal.feed(b"\x1b[4D");
         let at = terminal.at_cursor();
         assert_eq!((at.before.as_str(), at.column), ("> 日本 ", 7));
-        // On the second half of one, that character is before the cursor.
+        // On the second half of one (x3, 日's), that character is before the
+        // cursor, as it is on the first half of the next (x4, 本's).
+        let _ = terminal.feed(b"\r\x1b[3C");
+        assert_eq!(terminal.at_cursor().before, "> 日");
+        assert_eq!(terminal.at_cursor().column, 3);
         let _ = terminal.feed(b"\r\x1b[4C");
         assert_eq!(terminal.at_cursor().before, "> 日");
         // At the start of a row, nothing is.
@@ -1070,14 +1081,14 @@ mod tests {
         assert_eq!(at.recent, ["$ echo aaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaa", "aaa bbb"]);
         // Waiting to wrap at the last column, its cell is before the cursor.
         let mut terminal = Terminal::new(size(20, 5), &TerminalSettings::default()).unwrap();
-        let _ = terminal.feed(b"$ echo aaaaaaaaaaaz");
+        let _ = terminal.feed(b"$ echo aaaaaaaaaaaaz");
         let at = terminal.at_cursor();
-        assert_eq!((at.before.as_str(), at.column), ("$ echo aaaaaaaaaaaz", 19));
-        assert_eq!(at.recent, ["$ echo aaaaaaaaaaaz"]);
+        assert_eq!((at.before.as_str(), at.column), ("$ echo aaaaaaaaaaaaz", 19));
+        assert_eq!(at.recent, ["$ echo aaaaaaaaaaaaz"]);
     }
 
     #[test]
-    fn the_recent_lines_end_at_the_cursor_and_a_long_history_is_not_read() {
+    fn the_recent_lines_end_at_the_cursor_and_are_the_last_256_rows() {
         let settings = TerminalSettings { scrollback_bytes: Some(1 << 26), ..Default::default() };
         let mut terminal = Terminal::new(size(80, 24), &settings).unwrap();
         for number in 0..20_000 {
