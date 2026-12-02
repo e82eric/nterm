@@ -371,12 +371,14 @@ A picker may be a function, as in `nterm.lua`: `Name = function(context)
 return { type = ..., ... } end`. It is called each time the picker is opened,
 and what it keeps is what its `preview`, `action` and `keys` see. `context`
 has `line`, `line_before_cursor`, `cursor_column` and `recent_lines` (the
-last ten lines printed that are not blank), which the daemon reads from the
+last ten lines that are not blank, up to and including the cursor's, from
+the cursor's row and the 255 above it), which the daemon reads from the
 pane's shell itself, so they are there however the picker was opened; `cwd`;
 and `copy_line` and `copy_line_before_cursor`, which only a window knows and
 sends when the picker was opened from its copy mode. The daemon reads a row
 of the screen as a line: one that wrapped is given as the row the cursor is
-on.
+on. `line_before_cursor` is the cells before the cursor, spaces typed there
+included, with a wide character once.
 
 A `Command` picker may have `columns = { "Hash", "Date", "Subject" }`, as in
 `nterm.lua`: each line the program prints is split into them at a tab (or at

@@ -73,9 +73,68 @@ const DATA_COLS: i32 = 1;
 const DATA_ROWS: i32 = 2;
 const DATA_CURSOR_X: i32 = 3;
 const DATA_CURSOR_Y: i32 = 4;
+const DATA_CURSOR_PENDING_WRAP: i32 = 5;
 const DATA_TITLE: i32 = 12;
 const DATA_PWD: i32 = 13;
 const DATA_TOTAL_ROWS: i32 = 14;
+
+const FORMATTER_OPT_TRIM: i32 = 3;
+const FORMATTER_OPT_SELECTION: i32 = 4;
+const POINT_ACTIVE: i32 = 0;
+const POINT_SCREEN: i32 = 2;
+const CELL_DATA_WIDE: i32 = 3;
+const CELL_DATA_HAS_TEXT: i32 = 4;
+const CELL_WIDE_SPACER_TAIL: i32 = 2;
+
+/// GhosttyPointCoordinate.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Coordinate {
+    x: u16,
+    y: u32,
+}
+
+/// GhosttyPointValue.
+#[repr(C)]
+#[derive(Clone, Copy)]
+union PointValue {
+    coordinate: Coordinate,
+    padding: [u64; 2],
+}
+
+/// GhosttyPoint: a cell, counted from the top of the active area or of the
+/// history.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Point {
+    tag: i32,
+    value: PointValue,
+}
+
+/// GhosttyGridRef: where the library keeps a cell, until the terminal next
+/// changes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GridRef {
+    node: *mut c_void,
+    x: u16,
+    y: u16,
+}
+
+/// GhosttySelection: the cells from `start` to `end`, both included.
+#[repr(C)]
+struct Selection {
+    start: GridRef,
+    end: GridRef,
+    rectangle: bool,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<Point>() == 24);
+    assert!(size_of::<GridRef>() == 16);
+    assert!(size_of::<Selection>() == 40);
+};
 
 const DECODER_OPT_MAX_CONTINUATION_BYTES: i32 = 1;
 const DECODER_OPT_RETAIN_CONTINUATION: i32 = 2;
@@ -129,7 +188,11 @@ unsafe extern "C" {
         formatter: *mut *mut c_void,
         terminal: Raw,
     ) -> i32;
+    fn ghostty_formatter_set(formatter: *mut c_void, option: i32, value: *const c_void) -> i32;
     fn ghostty_formatter_format(formatter: *mut c_void, writer: Writer) -> i32;
+    fn ghostty_terminal_grid_ref(terminal: Raw, point: Point, out: *mut GridRef) -> i32;
+    fn ghostty_grid_ref_cell(grid_ref: *const GridRef, out: *mut u64) -> i32;
+    fn ghostty_cell_get(cell: u64, data: i32, out: *mut c_void) -> i32;
     fn ghostty_formatter_free(formatter: *mut c_void);
     fn ghostty_sys_set(option: i32, value: *const c_void) -> i32;
     fn ghostty_build_info(data: i32, out: *mut c_void) -> i32;
@@ -685,37 +748,96 @@ impl Terminal {
     }
 
     /// Where the shell's cursor is: its line, the part of the line before
-    /// it, its column, and the last lines printed that are not blank, the
-    /// newest last. It is what a picker that is a function is told of the
-    /// pane it opens over. A row is a line here: one that wrapped is given
-    /// as the row the cursor is on, and a wide character counts as one
-    /// column.
+    /// it, its column, and the last lines up to and including the cursor's
+    /// that are not blank, the newest last. It is what a picker that is a
+    /// function is told of the pane it opens over. A row is a line here: one
+    /// that wrapped is given as the row the cursor is on.
+    ///
+    /// `before` is the cells before the cursor's column, as the window gives
+    /// it: spaces the shell wrote there are kept, and a wide character is
+    /// one character over two columns. A cursor waiting to wrap at the last
+    /// column has that column's cell before it too. A cursor on the second
+    /// half of a wide character has that character before it.
+    ///
+    /// Only those rows are read, so the cost does not grow with the history.
     pub fn at_cursor(&mut self) -> AtCursor {
         const RECENT: usize = 10;
-        const SEEN: usize = 256;
-        let (mut column, mut row) = (0u16, 0u16);
+        const SEEN: u32 = 256;
+        let (mut column, mut row, mut wrapping) = (0u16, 0u16, false);
         unsafe {
             ghostty_terminal_get(self.raw, DATA_CURSOR_X, (&raw mut column).cast());
             ghostty_terminal_get(self.raw, DATA_CURSOR_Y, (&raw mut row).cast());
+            ghostty_terminal_get(self.raw, DATA_CURSOR_PENDING_WRAP, (&raw mut wrapping).cast());
         }
-        let (_, rows) = self.grid();
+        let (cols, rows) = self.grid();
+        let last = cols.saturating_sub(1);
+        let active = |x: u16| point(POINT_ACTIVE, x, row.into());
+        let line = self.cells(active(0), active(last), true);
+        let cells = column + u16::from(wrapping);
+        let mut before = match cells {
+            0 => String::new(),
+            cells => self.cells(active(0), active(cells - 1), false),
+        };
+        // The formatter leaves off cells at the end that nothing was written
+        // to, as when a program moves the cursor over a typed space rather
+        // than writing it.
+        let unwritten = (0..cells).rev().take_while(|&x| !self.written(active(x))).count();
+        before.extend(std::iter::repeat_n(' ', unwritten));
         // The cursor's row, counted from the first row of the history.
-        let at = self.total_rows().saturating_sub(rows as usize) + row as usize;
-        let text = self.text();
-        let lines: Vec<&str> = text.lines().collect();
-        let line = lines.get(at).copied().unwrap_or_default().trim_end().to_owned();
-        let before: String = line.chars().take(column as usize).collect();
-        let seen = &lines[lines.len().saturating_sub(SEEN)..];
+        let at = self.total_rows().saturating_sub(rows.into()) + usize::from(row);
+        let first = u32::try_from(at).unwrap_or(u32::MAX).saturating_sub(SEEN - 1);
+        let seen = self.cells(point(POINT_SCREEN, 0, first), active(last), true);
         let mut recent: Vec<String> = seen
-            .iter()
+            .lines()
             .rev()
-            .map(|line| line.trim_end())
             .filter(|line| !line.trim().is_empty())
             .take(RECENT)
             .map(str::to_owned)
             .collect();
         recent.reverse();
         AtCursor { line, before, column, recent }
+    }
+
+    /// Whether the cell at `at` has text, or is the second half of a wide
+    /// character.
+    fn written(&mut self, at: Point) -> bool {
+        let empty = GridRef { node: std::ptr::null_mut(), x: 0, y: 0 };
+        let (mut at_ref, mut cell, mut text, mut wide) = (empty, 0u64, false, 0i32);
+        unsafe {
+            if ghostty_terminal_grid_ref(self.raw, at, &mut at_ref) != 0
+                || ghostty_grid_ref_cell(&at_ref, &mut cell) != 0
+            {
+                return true;
+            }
+            ghostty_cell_get(cell, CELL_DATA_HAS_TEXT, (&raw mut text).cast());
+            ghostty_cell_get(cell, CELL_DATA_WIDE, (&raw mut wide).cast());
+        }
+        text || wide == CELL_WIDE_SPACER_TAIL
+    }
+
+    /// The text of the cells from `start` to `end`, both included, a row a
+    /// line. With `trim`, the spaces at the end of each line are left off.
+    fn cells(&mut self, start: Point, end: Point, trim: bool) -> String {
+        let empty = GridRef { node: std::ptr::null_mut(), x: 0, y: 0 };
+        let mut selection = Selection { start: empty, end: empty, rectangle: false };
+        let mut out = Vec::new();
+        unsafe {
+            if ghostty_terminal_grid_ref(self.raw, start, &mut selection.start) != 0
+                || ghostty_terminal_grid_ref(self.raw, end, &mut selection.end) != 0
+            {
+                return String::new();
+            }
+            let mut formatter = std::ptr::null_mut();
+            let result =
+                ghostty_formatter_terminal_new(std::ptr::null(), &mut formatter, self.raw);
+            assert_eq!(result, 0, "ghostty_formatter_terminal_new failed");
+            ghostty_formatter_set(formatter, FORMATTER_OPT_TRIM, (&raw const trim).cast());
+            ghostty_formatter_set(formatter, FORMATTER_OPT_SELECTION, (&raw const selection).cast());
+            let writer = Writer { write: collect, userdata: (&raw mut out).cast() };
+            ghostty_formatter_format(formatter, writer);
+            ghostty_formatter_free(formatter);
+        }
+        String::from_utf8_lossy(&out).into_owned()
     }
 }
 
@@ -825,6 +947,10 @@ impl Drop for Terminal {
     }
 }
 
+fn point(tag: i32, x: u16, y: u32) -> Point {
+    Point { tag, value: PointValue { coordinate: Coordinate { x, y } } }
+}
+
 fn report(size: Size) -> SizeReport {
     SizeReport {
         rows: size.rows,
@@ -889,11 +1015,11 @@ mod tests {
         let mut terminal = terminal();
         // Enough to push some lines into the history.
         for number in 0..40 {
-            terminal.feed(format!("line {number}\r\n\r\n").as_bytes());
+            let _ = terminal.feed(format!("line {number}\r\n\r\n").as_bytes());
         }
-        terminal.feed(b"PS C:/src> git switch main");
+        let _ = terminal.feed(b"PS C:/src> git switch main");
         // The cursor goes back over `main`.
-        terminal.feed(b"\x1b[4D");
+        let _ = terminal.feed(b"\x1b[4D");
         let at = terminal.at_cursor();
         assert_eq!(at.line, "PS C:/src> git switch main");
         assert_eq!(at.before, "PS C:/src> git switch ");
@@ -904,6 +1030,74 @@ mod tests {
         assert_eq!(at.recent[0], "line 31");
         // A terminal with nothing printed.
         assert_eq!(super::Terminal::new(size(80, 24), &TerminalSettings::default()).unwrap().at_cursor(), AtCursor::default());
+    }
+
+    #[test]
+    fn what_is_before_the_cursor_is_its_cells_and_what_was_typed() {
+        // Spaces typed after a command are before the cursor.
+        let mut terminal = terminal();
+        let _ = terminal.feed(b"PS C:\\src> git log ");
+        let at = terminal.at_cursor();
+        assert_eq!((at.line.as_str(), at.before.as_str(), at.column), ("PS C:\\src> git log", "PS C:\\src> git log ", 19));
+        // A wide character is one character over two columns.
+        let mut terminal = self::terminal();
+        let _ = terminal.feed("> 日本 cd x".as_bytes());
+        let _ = terminal.feed(b"\x1b[4D");
+        let at = terminal.at_cursor();
+        assert_eq!((at.before.as_str(), at.column), ("> 日本 ", 7));
+        // On the second half of one, that character is before the cursor.
+        let _ = terminal.feed(b"\r\x1b[4C");
+        assert_eq!(terminal.at_cursor().before, "> 日");
+        // At the start of a row, nothing is.
+        let _ = terminal.feed(b"\r");
+        assert_eq!(terminal.at_cursor().before, "");
+        // Cells passed over and never written are spaces.
+        let mut terminal = self::terminal();
+        let _ = terminal.feed(b"> a b\x1b[3C");
+        assert_eq!(terminal.at_cursor().before, "> a b   ");
+        let _ = terminal.feed(b"\r\x1b[K>\x1b[2Cc\x1b[2C");
+        assert_eq!(terminal.at_cursor().before, ">  c  ");
+        let _ = terminal.feed(b"\r\x1b[K\x1b[3C");
+        assert_eq!(terminal.at_cursor().before, "   ");
+    }
+
+    #[test]
+    fn a_wrapped_line_is_the_row_the_cursor_is_on() {
+        let mut terminal = Terminal::new(size(20, 5), &TerminalSettings::default()).unwrap();
+        let _ = terminal.feed(b"$ echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbb");
+        let at = terminal.at_cursor();
+        assert_eq!((at.line.as_str(), at.before.as_str(), at.column), ("aaa bbb", "aaa bbb", 7));
+        assert_eq!(at.recent, ["$ echo aaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaa", "aaa bbb"]);
+        // Waiting to wrap at the last column, its cell is before the cursor.
+        let mut terminal = Terminal::new(size(20, 5), &TerminalSettings::default()).unwrap();
+        let _ = terminal.feed(b"$ echo aaaaaaaaaaaz");
+        let at = terminal.at_cursor();
+        assert_eq!((at.before.as_str(), at.column), ("$ echo aaaaaaaaaaaz", 19));
+        assert_eq!(at.recent, ["$ echo aaaaaaaaaaaz"]);
+    }
+
+    #[test]
+    fn the_recent_lines_end_at_the_cursor_and_a_long_history_is_not_read() {
+        let settings = TerminalSettings { scrollback_bytes: Some(1 << 26), ..Default::default() };
+        let mut terminal = Terminal::new(size(80, 24), &settings).unwrap();
+        for number in 0..20_000 {
+            let _ = terminal.feed(format!("line {number}\r\n").as_bytes());
+        }
+        // Below the cursor: a list a shell drew under its prompt.
+        let _ = terminal.feed(b"$ typed\r\n  suggestion one\r\n  suggestion two\x1b[2A\r\x1b[7C");
+        assert!(terminal.total_rows() > 19_000);
+        let at = terminal.at_cursor();
+        assert_eq!((at.line.as_str(), at.before.as_str()), ("$ typed", "$ typed"));
+        assert_eq!(at.recent.len(), 10);
+        assert_eq!(at.recent[0], "line 19991");
+        assert_eq!(at.recent[8], "line 19999");
+        assert_eq!(at.recent[9], "$ typed");
+        // Blank rows are passed over, as far back as the last 256.
+        let _ = terminal.feed(b"\x1b[J");
+        let _ = terminal.feed(&b"\r\n".repeat(255));
+        assert_eq!(terminal.at_cursor().recent, ["$ typed"]);
+        let _ = terminal.feed(b"\r\n");
+        assert_eq!(terminal.at_cursor().recent, Vec::<String>::new());
     }
 
     /// A PNG of noise, which nothing packs small, and its pixel count.
