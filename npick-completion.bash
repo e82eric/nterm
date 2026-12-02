@@ -4,8 +4,8 @@
 # the cursor in an nterm picker; Enter replaces that word.
 #
 # Source it from ~/.bashrc, or source bash/nterm.bash, which does. It binds
-# Ctrl+Space only in nterm panes (a session daemon's, or the window's own),
-# where npick can reach the terminal. Uses bash-completion when it is loaded.
+# Ctrl+Space only in the panes of an nterm session daemon, where npick can
+# reach it. Uses bash-completion when it is loaded.
 
 # Split the current command, up to the cursor, into words the way readline does
 # for completion: whitespace separates words, COMP_WORDBREAKS characters such as
@@ -242,15 +242,10 @@ __npick_complete() {
         1) choice=${__npick_items[0]#*$'\t'} ;;
         *)
             __npick_redraw_line
-            # A session daemon's shell has the daemon list them, which works
-            # in a window on another machine too; the window's own, the window.
-            if [[ -n ${NTERM_DAEMON-} ]]; then
-                choice=$(printf '%s\n' "${__npick_items[@]}" |
-                    npick --daemon --stdin --display 1 --value 2 items label=Completions position=cursor)
-            else
-                choice=$(printf '%s\n' "${__npick_items[@]}" |
-                    npick --display 1 --value 2 --position Cursor)
-            fi
+            # The session daemon lists them, which works in a window on
+            # another machine too.
+            choice=$(printf '%s\n' "${__npick_items[@]}" |
+                npick --stdin --display 1 --value 2 items label=Completions position=cursor)
             local status=$?
             # Clear our copy so bash's redraw starts from an empty line.
             printf '\r\e[K' >/dev/tty

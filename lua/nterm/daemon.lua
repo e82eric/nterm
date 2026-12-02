@@ -14,7 +14,7 @@
 --   return config
 --
 -- A window opens one as { type = "Daemon", picker = "Files" } in nterm.lua,
--- and a shell with `npick --daemon Files` or
+-- and a shell with `npick Files` or
 -- `Invoke-NtermPicker -DaemonPicker Files`.
 local completions = require("nterm.completions")
 local files = require("nterm.files")

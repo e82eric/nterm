@@ -1,6 +1,6 @@
 //! The client side of the picker protocol (docs/picker-pipe.md): reach the
-//! session daemon that runs this shell, open one picker, stream items and
-//! return its result.
+//! session daemon that runs this shell, open one of its pickers, stream
+//! items and return its result.
 use serde_json::{Value, json};
 use std::{io::Write, time::Duration};
 
@@ -29,33 +29,19 @@ const MAX_BATCH_ITEMS: usize = 1024;
 const MAX_BATCH_BYTES: usize = MAX_FRAME / 4;
 const POLL: Duration = Duration::from_millis(50);
 
-/// The connection a picker is opened over: always the session daemon's.
-pub(crate) use Daemon as Connection;
-
-/// To the pane this shell runs in, through the session daemon that runs it.
-pub(crate) fn connect() -> Result<Connection, String> {
-    daemon().ok_or("not running in an nterm pane whose shell the session daemon runs")?
-}
-
 /// To the session daemon that runs this shell, for a picker it runs itself:
 /// see `nterm_session::shell::Program::pick`.
-pub(crate) fn connect_daemon() -> Result<Connection, String> {
+pub(crate) fn connect() -> Result<Connection, String> {
     let program = nterm_session::shell::Program::pick_from_environment()
         .ok_or("not running in an nterm pane whose shell a session daemon runs (NTERM_DAEMON is not set)")?;
-    program.map(Daemon).map_err(|error| format!("unable to reach the session daemon: {error}"))
+    program.map(Connection).map_err(|error| format!("unable to reach the session daemon: {error}"))
 }
 
 /// The session daemon runs this shell and knows which pane shows it. It
 /// has checked who is asking, so there is nothing to prove to the pane.
-pub(crate) struct Daemon(nterm_session::shell::Program);
+pub(crate) struct Connection(nterm_session::shell::Program);
 
-/// The daemon whose shell this is, if the environment names one.
-fn daemon() -> Option<Result<Daemon, String>> {
-    let program = nterm_session::shell::Program::from_environment()?;
-    Some(program.map(Daemon).map_err(|error| format!("unable to reach the session daemon: {error}")))
-}
-
-impl Daemon {
+impl Connection {
     fn send(&mut self, value: &Value) -> Result<(), String> {
         let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
         if bytes.len() > MAX_FRAME {
@@ -135,8 +121,8 @@ fn next_batch(items: &crossbeam_channel::Receiver<Item>, next_id: &mut u64) -> O
 }
 
 /// Open a picker with `opening`, the fields of an `open` message beside its
-/// type and number (`request` for the window, `picker` and `params` for the
-/// daemon), and wait for its result. A picker of streamed rows is sent
+/// type and number (the daemon's `picker` and its `params`), and wait for
+/// its result. A picker of streamed rows is sent
 /// `items` until the channel closes.
 pub(crate) fn run(
     mut connection: Connection,

@@ -1,14 +1,12 @@
 # Requires PowerShell 7.3+ (the clean block discards an interrupted request).
 # Dot-source this file from your profile.
 #
-# A picker is asked for through the session daemon that runs this shell. The
-# daemon names its pipe and the pane in the shell's environment, and passes the
-# request to the window showing the pane. There is no secret to keep and no
-# connection to hold: one connection is one request.
-#
-# With -DaemonPicker the daemon runs the picker itself: it lists and searches on
-# the machine this shell is on, and the window only draws the rows. That works
-# the same when the window is on another machine.
+# A picker is asked of the session daemon that runs this shell, which names its
+# pipe and the pane in the shell's environment. The daemon runs the picker: it
+# lists and searches on the machine this shell is on, and the window only draws
+# the rows, so it works the same when the window is on another machine. There
+# is no secret to keep and no connection to hold: one connection is one
+# request.
 #
 # Both switches are accepted for profiles that pass them. Nothing is compiled,
 # so there is nothing to prepare in the background.
@@ -21,22 +19,18 @@ function Disconnect-NtermPicker {
 }
 
 function Invoke-NtermPicker {
-    [CmdletBinding(DefaultParameterSetName='Stream')]
+    [CmdletBinding()]
     param(
-        [Parameter(Mandatory, ParameterSetName='Named')][string] $Name,
         # One of the pickers of the nterm-daemon.lua of the machine the shell is
         # on, or items, the daemon's own, whose rows are what is piped in.
-        [Parameter(Mandatory, ParameterSetName='Daemon')][string] $DaemonPicker,
-        [Parameter(ParameterSetName='Named')][Parameter(ParameterSetName='Daemon')][hashtable] $Parameters = @{},
-        [Parameter(ValueFromPipeline, ParameterSetName='Stream')]
-        [Parameter(ValueFromPipeline, ParameterSetName='Named')]
-        [Parameter(ValueFromPipeline, ParameterSetName='Daemon')][AllowNull()][object] $InputObject,
-        [Parameter(ParameterSetName='Stream')][hashtable] $Options = @{},
+        [string] $DaemonPicker = 'items',
+        [hashtable] $Parameters = @{},
+        [Parameter(ValueFromPipeline)][AllowNull()][object] $InputObject,
         [string] $DisplayProperty,
         [string] $ValueProperty,
-        # What a daemon picker's preview is given of each row piped in, as
+        # What the picker's preview is given of each row piped in, as
         # item.description: PowerShell's tooltip of a completion, say.
-        [Parameter(ParameterSetName='Daemon')][string] $DescriptionProperty,
+        [string] $DescriptionProperty,
         [switch] $PassThruResult,
         # Accepted for profiles that pass it: every request has its own connection.
         [switch] $FreshConnection,
@@ -53,11 +47,8 @@ function Invoke-NtermPicker {
         $nextId = 0L
         $originals = [System.Collections.Generic.Dictionary[string,object]]::new()
         $requestId = [guid]::NewGuid().ToString('N')
-        # Piping into -Name streams the items of a configured Items picker,
-        # and piping into -DaemonPicker gives the daemon's picker its rows.
-        $daemonRuns = $PSCmdlet.ParameterSetName -eq 'Daemon'
-        $streaming = $PSCmdlet.ParameterSetName -eq 'Stream' -or
-            $MyInvocation.ExpectingInput -or $PSBoundParameters.ContainsKey('InputObject')
+        # What is piped in is the rows of the daemon's picker.
+        $streaming = $MyInvocation.ExpectingInput -or $PSBoundParameters.ContainsKey('InputObject')
         $pane = [uint32]0
         if (-not $env:NTERM_DAEMON_PIPE -or -not [uint32]::TryParse($env:NTERM_PANE, [ref]$pane)) {
             throw 'Run this function inside an nterm pane whose shell the session daemon runs.'
@@ -131,8 +122,8 @@ function Invoke-NtermPicker {
             }
         }
         # A message of this request, or what the daemon says in the picker's
-        # place: that it will not pass the request on, or that the window
-        # ended it without an answer.
+        # place: that it refuses the request, or that it ended it without an
+        # answer.
         function Read-PickerMessage([string] $raw) {
             $message = ConvertFrom-Json -InputObject $raw -AsHashtable
             if ($message.type -eq 'shell_closed') { throw 'nterm ended the picker request.' }
@@ -185,36 +176,10 @@ function Invoke-NtermPicker {
                 [System.IO.HandleInheritability]::None)
             try { $pipe.Connect(5000) }
             catch [System.TimeoutException] { throw 'The nterm session daemon is not running.' }
-            # `shell` is passed through to the window; `pick` is for the daemon.
-            $first = if ($daemonRuns) { 'pick' } else { 'shell' }
-            Send-PickerFrame 0 ('{"type":"' + $first + '","pane":' + $pane + '}')
-            $request = switch ($PSCmdlet.ParameterSetName) {
-                Daemon {
-                    $strings = @{}
-                    foreach ($key in $Parameters.Keys) { $strings[[string]$key] = [string]$Parameters[$key] }
-                    $strings
-                }
-                Named {
-                    $strings = @{}
-                    foreach ($key in $Parameters.Keys) { $strings[[string]$key] = [string]$Parameters[$key] }
-                    $named = @{ kind='named'; name=$Name; params=$strings }
-                    if ($streaming) { $named.stream = $true }
-                    $named
-                }
-                Stream {
-                    $streamOptions = @{}
-                    foreach ($key in $Options.Keys) { $streamOptions[$key] = $Options[$key] }
-                    if ($streamOptions.ContainsKey('initial_query')) {
-                        $streamOptions.initial_query = [string]$streamOptions.initial_query
-                    }
-                    @{ kind='stream'; options=$streamOptions }
-                }
-            }
-            if ($daemonRuns) {
-                Send-PickerMessage @{ type='open'; request_id=$requestId; picker=$DaemonPicker; params=$request }
-            } else {
-                Send-PickerMessage @{ type='open'; request_id=$requestId; request=$request }
-            }
+            Send-PickerFrame 0 ('{"type":"pick","pane":' + $pane + '}')
+            $strings = @{}
+            foreach ($key in $Parameters.Keys) { $strings[[string]$key] = [string]$Parameters[$key] }
+            Send-PickerMessage @{ type='open'; request_id=$requestId; picker=$DaemonPicker; params=$strings }
             $reply = Receive-PickerMessage 15
             if ($reply.type -eq 'result') { $result = $reply }
             elseif ($reply.type -ne 'opened') { throw 'Unexpected picker open response.' }

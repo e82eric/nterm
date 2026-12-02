@@ -2,7 +2,7 @@
 -- ~/nterm-daemon.lua for a Windows machine with PowerShell. They run where
 -- the pane's shell is, and a window draws the rows. nterm.example.lua opens
 -- them as { type = "Daemon", picker = "<name>" }; a shell opens them with
--- `npick --daemon <name>` or `Invoke-NtermPicker -DaemonPicker <name>`. An
+-- `npick <name>` or `Invoke-NtermPicker -DaemonPicker <name>`. An
 -- `action` here is run here, and what it asks of `app` is done to the pane;
 -- without one, the window's is.
 --

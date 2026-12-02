@@ -10,25 +10,13 @@
 #       Add-NtermPickedPath -DaemonPicker Files -Roots C:\src
 #   }
 #
-# Each picker function takes one of:
-#   -DaemonPicker NAME  a picker of nterm-daemon.lua on the shell's machine.
-#                       It lists and searches there, so it works the same in
-#                       a window on another machine.
-#   -Picker NAME        a named picker of the window's nterm.lua, allowed in
-#                       its picker_pipe.
+# Each picker function takes -DaemonPicker NAME, a picker of nterm-daemon.lua
+# on the shell's machine. It lists and searches there, so it works the same in
+# a window on another machine.
 
 . (Join-Path $PSScriptRoot 'Invoke-NtermPicker.ps1')
 
 # --- Pickers -----------------------------------------------------------------
-
-function Invoke-NtermChosenPicker {
-    param([string] $Picker, [string] $DaemonPicker, [hashtable] $Parameters)
-    if ($DaemonPicker) {
-        Invoke-NtermPicker -DaemonPicker $DaemonPicker -Parameters $Parameters
-    } else {
-        Invoke-NtermPicker -Name $Picker -Parameters $Parameters
-    }
-}
 
 # A path as PowerShell reads it whatever it holds: in single quotes, with
 # each quote in it doubled.
@@ -49,14 +37,12 @@ function Add-NtermPickedPath {
     .SYNOPSIS
     Puts the chosen path, quoted, at the cursor of the command line.
     #>
-    [CmdletBinding(DefaultParameterSetName = 'Daemon')]
+    [CmdletBinding()]
     param(
-        [Parameter(Mandatory, ParameterSetName = 'Daemon')][string] $DaemonPicker,
-        [Parameter(Mandatory, ParameterSetName = 'Window')][string] $Picker,
+        [Parameter(Mandatory)][string] $DaemonPicker,
         [string[]] $Roots
     )
-    $result = Invoke-NtermChosenPicker -Picker $Picker -DaemonPicker $DaemonPicker `
-        -Parameters (Get-NtermPathParameters $Roots)
+    $result = Invoke-NtermPicker -DaemonPicker $DaemonPicker -Parameters (Get-NtermPathParameters $Roots)
     if ($null -ne $result) {
         [Microsoft.PowerShell.PSConsoleReadLine]::Insert((ConvertTo-NtermQuoted ([string]$result)))
     }
@@ -67,14 +53,12 @@ function Set-NtermLocationFromPicker {
     .SYNOPSIS
     Goes to the chosen folder: runs Set-Location to it from the command line.
     #>
-    [CmdletBinding(DefaultParameterSetName = 'Daemon')]
+    [CmdletBinding()]
     param(
-        [Parameter(Mandatory, ParameterSetName = 'Daemon')][string] $DaemonPicker,
-        [Parameter(Mandatory, ParameterSetName = 'Window')][string] $Picker,
+        [Parameter(Mandatory)][string] $DaemonPicker,
         [string[]] $Roots
     )
-    $result = Invoke-NtermChosenPicker -Picker $Picker -DaemonPicker $DaemonPicker `
-        -Parameters (Get-NtermPathParameters $Roots)
+    $result = Invoke-NtermPicker -DaemonPicker $DaemonPicker -Parameters (Get-NtermPathParameters $Roots)
     if ($null -ne $result) {
         [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
         [Microsoft.PowerShell.PSConsoleReadLine]::Insert("Set-Location -LiteralPath $(ConvertTo-NtermQuoted ([string]$result))")
@@ -90,18 +74,14 @@ function Set-NtermLineFromHistory {
     The picker is opened with the history file as `history`, and what is
     typed so far as `query`.
     #>
-    [CmdletBinding(DefaultParameterSetName = 'Daemon')]
-    param(
-        [Parameter(Mandatory, ParameterSetName = 'Daemon')][string] $DaemonPicker,
-        [Parameter(Mandatory, ParameterSetName = 'Window')][string] $Picker
-    )
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string] $DaemonPicker)
     $line = ''; $cursor = 0
     [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
     $historyPath = (Get-PSReadLineOption).HistorySavePath
     if (-not (Test-Path -LiteralPath $historyPath)) { return }
-    $parameters = @{ history = $historyPath; query = $line; cwd = $PWD.Path }
-    if ($DaemonPicker) { $parameters.position = 'cursor' }
-    $result = Invoke-NtermChosenPicker -Picker $Picker -DaemonPicker $DaemonPicker -Parameters $parameters
+    $parameters = @{ history = $historyPath; query = $line; cwd = $PWD.Path; position = 'cursor' }
+    $result = Invoke-NtermPicker -DaemonPicker $DaemonPicker -Parameters $parameters
     if ($null -ne $result) {
         [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
         [Microsoft.PowerShell.PSConsoleReadLine]::Insert([string]$result)
@@ -151,10 +131,9 @@ function Set-NtermLineFromRipgrep {
     opens with what is on the line. Escape on the matches comes back to the
     prompt, to change what was asked; Escape there ends it.
     #>
-    [CmdletBinding(DefaultParameterSetName = 'Daemon')]
+    [CmdletBinding()]
     param(
-        [Parameter(Mandatory, ParameterSetName = 'Daemon')][string] $DaemonPicker,
-        [Parameter(Mandatory, ParameterSetName = 'Window')][string] $Picker,
+        [Parameter(Mandatory)][string] $DaemonPicker,
         # Run as: EDITOR +LINE 'PATH'.
         [string] $Editor = 'nvim',
         # Ask what to search for, with this before the text: 'Grep:', say.
@@ -169,13 +148,12 @@ function Set-NtermLineFromRipgrep {
             $pattern = Read-NtermPrompt -Prompt $Prompt -Query $pattern `
                 -Placeholder '<pattern>  Search the files here'
             if ([string]::IsNullOrWhiteSpace($pattern)) { return }
-            $result = Invoke-NtermChosenPicker -Picker $Picker -DaemonPicker $DaemonPicker `
+            $result = Invoke-NtermPicker -DaemonPicker $DaemonPicker `
                 -Parameters @{ pattern = [string]$pattern; cwd = $PWD.Path }
         }
     } else {
         if ([string]::IsNullOrWhiteSpace($line)) { return }
-        $result = Invoke-NtermChosenPicker -Picker $Picker -DaemonPicker $DaemonPicker `
-            -Parameters @{ pattern = $line; cwd = $PWD.Path }
+        $result = Invoke-NtermPicker -DaemonPicker $DaemonPicker -Parameters @{ pattern = $line; cwd = $PWD.Path }
     }
     if ($null -eq $result) { return }
     $match = [regex]::Match([string]$result, '^(.+?):(\d+):\d+:')
@@ -191,17 +169,14 @@ function Complete-NtermLine {
     Picks from PowerShell's tab completions for the command line at the cursor.
     .DESCRIPTION
     The completions are piped into the picker. By default that is the session
-    daemon's own `items`, which has no preview. Either kind of picker is
-    opened with `commandName`, the command around the cursor, and `cwd`, so
-    its preview can show that command's help for a completion such as -Path.
-    A daemon picker is also given PowerShell's tooltip of each completion,
-    which nterm.completions shows as its preview.
+    daemon's own `items`, which has no preview. The picker is opened with
+    `commandName`, the command around the cursor, and `cwd`, so its preview
+    can show that command's help for a completion such as -Path. It is also
+    given PowerShell's tooltip of each completion, which nterm.completions
+    shows as its preview.
     #>
-    [CmdletBinding(DefaultParameterSetName = 'Daemon')]
-    param(
-        [Parameter(ParameterSetName = 'Daemon')][string] $DaemonPicker = 'items',
-        [Parameter(Mandatory, ParameterSetName = 'Window')][string] $Picker
-    )
+    [CmdletBinding()]
+    param([string] $DaemonPicker = 'items')
     $line = ''; $cursor = 0
     [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
     $completions = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $cursor, @{})
@@ -217,15 +192,10 @@ function Complete-NtermLine {
     $parameters = @{ commandName = $commandName }
     # A daemon's picker is refused a cwd that is not a folder, as in HKLM:\.
     if ($PWD.Provider.Name -eq 'FileSystem') { $parameters.cwd = $PWD.ProviderPath }
-    $picked = @{ DisplayProperty = 'ListItemText'; ValueProperty = 'CompletionText' }
-    $result = if ($PSCmdlet.ParameterSetName -eq 'Daemon') {
-        $parameters.label = 'Completions'
-        $parameters.position = 'cursor'
-        $completions.CompletionMatches | Invoke-NtermPicker -DaemonPicker $DaemonPicker `
-            -Parameters $parameters -DescriptionProperty ToolTip @picked
-    } else {
-        $completions.CompletionMatches | Invoke-NtermPicker -Name $Picker -Parameters $parameters @picked
-    }
+    $parameters.label = 'Completions'
+    $parameters.position = 'cursor'
+    $result = $completions.CompletionMatches | Invoke-NtermPicker -DaemonPicker $DaemonPicker `
+        -Parameters $parameters -DescriptionProperty ToolTip -DisplayProperty ListItemText -ValueProperty CompletionText
     if ($null -ne $result) {
         [Microsoft.PowerShell.PSConsoleReadLine]::Replace(
             $completions.ReplacementIndex, $completions.ReplacementLength, [string]$result)
