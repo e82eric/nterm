@@ -26,6 +26,10 @@ use std::sync::{
 };
 
 type Items = nfm_search_core::store::StreamingItemSnapshotWithPayload<SnapshotCellRange>;
+
+/// The pane's terminal, frozen, which a scrollback picker reads its rows
+/// from: its generation and how many rows it has, or why it did not come.
+pub(crate) type TerminalCopy = Result<(u64, u64), String>;
 const RESULT_ROWS: usize = 7;
 /// About how many rows a picker takes besides its results and its preview:
 /// the query, the column headings and the gaps between the parts.
@@ -74,6 +78,9 @@ pub(crate) struct Picker {
     line_split: bool,
     /// Overrides the source's label; see `config::Options::label`.
     label: Option<&'static str>,
+    /// Where the pane's terminal is given to a picker opened before it came:
+    /// see `take_terminal`.
+    terminal: Option<std::sync::mpsc::Sender<TerminalCopy>>,
     host: usize,
     #[cfg(test)]
     session_id: u64,
@@ -113,6 +120,11 @@ pub(crate) struct CustomAction {
     pub(crate) accepted: bool,
 }
 impl Picker {
+    /// Where the pane gives its terminal to the picker, opened without it:
+    /// the picker lists nothing until it comes, and says why if it does not.
+    pub(crate) fn take_terminal(&mut self) -> Option<std::sync::mpsc::Sender<TerminalCopy>> {
+        self.terminal.take()
+    }
     pub(crate) fn surrender_focus(&self) {
         self.context.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
@@ -220,10 +232,13 @@ impl Picker {
             .get("query")
             .map(|query| query.chars().take(4096).collect())
             .unwrap_or_default();
+        let (terminal, copy) = std::sync::mpsc::channel();
+        if let Some(generation) = generation {
+            let _ = terminal.send(Ok((generation, rows)));
+        }
         let (source, error) = PickerSource::start(
             host,
-            generation,
-            rows,
+            copy,
             ctx.clone(),
             &mut options,
             prompt_patterns,
@@ -397,6 +412,7 @@ impl Picker {
             height: options.height,
             line_split: false,
             label: options.label,
+            terminal: generation.is_none().then_some(terminal),
             host: host as usize,
             #[cfg(test)]
             session_id,

@@ -255,8 +255,7 @@ impl PickerSource {
     }
     pub(super) fn start(
         host: *mut Host,
-        generation: Option<u64>,
-        rows: u64,
+        terminal: std::sync::mpsc::Receiver<super::TerminalCopy>,
         ctx: egui::Context,
         options: &mut config::Options,
         prompt_patterns: &crate::config::prompts::Patterns,
@@ -417,7 +416,6 @@ impl PickerSource {
             let regex = regex.clone();
             let prompts = prompts.then(|| prompt_patterns.clone());
             let mut seen = unique.then(std::collections::HashSet::new);
-            let generation = generation.expect("scrollback picker requires a snapshot");
             let (cancelled, error) = (cancelled.clone(), error.clone());
             let host = host as usize;
             let failure_error = error.clone();
@@ -427,6 +425,32 @@ impl PickerSource {
             crate::worker::spawn(
                 "picker scrollback worker",
                 move || {
+                    // The pane's terminal, which may come after the picker
+                    // opens. Waited for a little at a time: the pane may still
+                    // hold where to give it when the picker closes, and the
+                    // picker waits for this to end.
+                    let copy = loop {
+                        match terminal.recv_timeout(std::time::Duration::from_millis(20)) {
+                            Ok(copy) => break copy,
+                            Err(_) if cancelled.load(Ordering::Acquire) => {
+                                complete_document_source(&document_items);
+                                return;
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                break Err("The pane changed before its history came".into());
+                            }
+                        }
+                    };
+                    let (generation, rows) = match copy {
+                        Ok(copy) => copy,
+                        Err(message) => {
+                            *error.lock().unwrap() = Some(message);
+                            complete_document_source(&document_items);
+                            crate::app::wake(&ctx);
+                            return;
+                        }
+                    };
                     // Export the document once. Subsequent search and preview
                     // reads use Rust storage without holding terminal locks.
                     let mut builder = nfm_egui::styled_document::DocumentBuilder::default();
@@ -1426,7 +1450,7 @@ mod grouped_rows_tests {
         let patterns = crate::config::prompts::Patterns::none();
         let ctx = egui::Context::default();
         let (mut source, _) =
-            PickerSource::start(std::ptr::null_mut(), None, 0, ctx, &mut options, &patterns);
+            PickerSource::start(std::ptr::null_mut(), std::sync::mpsc::channel().1, ctx, &mut options, &patterns);
         // Its rows and its folders are two members from the start.
         let members = source.members().expect("a picker of workspaces has members");
         assert_eq!(members.len(), 2);
@@ -1453,7 +1477,7 @@ mod grouped_rows_tests {
             config::Options { source: config::Source::CommandPalette(vec![]), ..Default::default() };
         let ctx = egui::Context::default();
         let (mut palette, _) =
-            PickerSource::start(std::ptr::null_mut(), None, 0, ctx, &mut options, &patterns);
+            PickerSource::start(std::ptr::null_mut(), std::sync::mpsc::channel().1, ctx, &mut options, &patterns);
         assert!(palette.members().is_none() && palette.list_folders(place).is_none());
     }
     #[test]

@@ -1341,11 +1341,10 @@ impl Source {
     pub(crate) fn opens_on_window(&self) -> bool {
         matches!(self, Self::CommandPalette(_) | Self::Themes | Self::ErrorLog)
     }
-    /// Whether a picker of it in a pane opens over the pane's terminal,
-    /// frozen, history included: all but those whose rows come from
-    /// elsewhere.
+    /// Whether a picker of it in a pane reads its rows from the pane's
+    /// terminal, frozen, history included: a scrollback picker.
     pub(crate) fn reads_terminal(&self) -> bool {
-        !matches!(self, Self::FileSystem(_) | Self::Items(_) | Self::Command(_) | Self::TextFile(_))
+        matches!(self, Self::Scrollback { .. })
     }
 }
 

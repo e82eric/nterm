@@ -83,9 +83,12 @@ Unmodified arrow and page keys continue to navigate the results.
 
 Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> to open the scrollback fuzzy
 picker from terminal or copy mode. Nonblank logical lines stream newest first
-from a frozen snapshot into `nfm-search-core`. Type to filter; Ctrl+N, arrows,
-and Page Up/Down move through results. Enter enters copy mode at the first
-nonblank cell of the selected line. Escape returns to the originating mode.
+from a frozen snapshot into `nfm-search-core`. In a pane whose shell runs in the
+session daemon, the picker opens at once and the lines come when the daemon has
+sent the pane's history; the query can be typed meanwhile. Type to filter;
+Ctrl+N, arrows, and Page Up/Down move through results. Enter enters copy mode at
+the first nonblank cell of the selected line. Escape returns to the originating
+mode.
 Results fill upward from the query, with the first result at the bottom.
 Arrow and page keys follow that visual direction; Ctrl+N moves to the next
 result in ranking order. Ctrl+P toggles the preview when configured.

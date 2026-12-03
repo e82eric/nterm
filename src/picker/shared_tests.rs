@@ -2213,3 +2213,46 @@ fn a_picker_of_workspaces_keeps_where_its_selection_is_as_a_remote_connects() {
     assert_eq!((now.member, now.index), (selected.member, selected.index));
 }
 
+
+#[test]
+fn a_scrollback_picker_opened_before_the_terminal_says_why_it_did_not_come() {
+    let ctx = egui::Context::default();
+    let start = |generation| {
+        let source = config::Source::Scrollback {
+            regex: regex::Regex::new(r"\S+").unwrap(),
+            unique: false,
+            prompts: false,
+        };
+        let options = config::Options { source, ..Default::default() };
+        Picker::start(std::ptr::null_mut(), generation, false, 0, ctx.clone(), options)
+    };
+    let said = |picker: &Picker| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(why) = picker.error.lock().unwrap().clone() {
+                return why;
+            }
+            assert!(Instant::now() < deadline, "the picker said nothing");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    // Given it at the start, there is nothing to wait for.
+    assert!(start(Some(1)).take_terminal().is_none());
+    // Told why it did not come, it says so.
+    let mut picker = start(None);
+    let terminal = picker.take_terminal().expect("it waits for the terminal");
+    assert!(picker.take_terminal().is_none());
+    terminal.send(Err("refused".into())).unwrap();
+    assert_eq!(said(&picker), "refused");
+    // Its terminal dropped, it says the pane changed.
+    let mut picker = start(None);
+    drop(picker.take_terminal());
+    assert_eq!(said(&picker), "The pane changed before its history came");
+    // Closed while the pane still holds where to give it, it does not wait.
+    let mut picker = start(None);
+    let terminal = picker.take_terminal();
+    let closed = Instant::now();
+    drop(picker);
+    assert!(closed.elapsed() < Duration::from_secs(1));
+    drop(terminal);
+}
