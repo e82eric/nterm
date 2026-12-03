@@ -12,14 +12,19 @@ scrollback when it opens. Search, copy, and quick select read this fixed copy
 while shell output continues updating the live terminal. Exiting removes the
 decorations and returns to the live terminal. Snapshot history remains resident;
 large histories require more memory and take longer to capture at mode entry.
-A pane whose shell runs in the session daemon has its copy from the daemon:
-copy mode, search and quick select open once it has come. The pane must still
-be the one in use, with nothing else opened over it since. Meanwhile the status
-line shows the mode (COPY, QUICK SELECT; search has its bar), and after a moment
-"waiting for history…"; keys, clicks and the wheel do not reach the shell, and
-Escape gives up the wait. A scrollback picker opens at once and lists its lines
-when the copy comes, on the same terms; if it does not come, the picker says
-why.
+A pane whose shell runs in the session daemon has its copy from the daemon.
+Copy mode, quick select and search open at once and wait for it: the status
+line shows the mode (COPY, QUICK SELECT; search has its bar), and after a
+moment "waiting for history…", over the live screen. Meanwhile keys, clicks and
+the wheel do not reach the shell, and Escape leaves the mode. A motion that
+entered copy mode, such as previous command, moves once the copy comes; more
+pressed meanwhile do nothing. When the copy comes it opens in
+the pane that asked for it, whether or not that pane is still the one in use;
+one that comes after the mode was left is dropped, so leaving and entering again
+fetches the copy again. Quick select and a scrollback picker opened over the live
+terminal enter copy mode beneath them, which closes an open search bar, and
+leaving them leaves copy mode. A scrollback picker lists its lines when the copy
+comes; if it does not come, the picker says why, and otherwise a toast does.
 
 ## Copy mode
 

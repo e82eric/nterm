@@ -2215,7 +2215,7 @@ fn a_picker_of_workspaces_keeps_where_its_selection_is_as_a_remote_connects() {
 
 
 #[test]
-fn a_scrollback_picker_opened_before_the_terminal_says_why_it_did_not_come() {
+fn a_scrollback_picker_opened_before_the_terminal_is_given_it_once_or_why_not() {
     let ctx = egui::Context::default();
     let start = |generation| {
         let source = config::Source::Scrollback {
@@ -2236,23 +2236,20 @@ fn a_scrollback_picker_opened_before_the_terminal_says_why_it_did_not_come() {
             std::thread::sleep(Duration::from_millis(2));
         }
     };
-    // Given it at the start, there is nothing to wait for.
-    assert!(start(Some(1)).take_terminal().is_none());
-    // Told why it did not come, it says so.
+    // Given it at the start, it waits for nothing.
+    assert!(!start(Some(1)).waits());
+    // Told why it did not come, it says so, and is told once.
     let mut picker = start(None);
-    let terminal = picker.take_terminal().expect("it waits for the terminal");
-    assert!(picker.take_terminal().is_none());
-    terminal.send(Err("refused".into())).unwrap();
+    assert!(picker.waits());
+    assert!(picker.give(Err("refused".into())));
+    assert!(!picker.waits() && !picker.give(Err("again".into())));
     assert_eq!(said(&picker), "refused");
-    // Its terminal dropped, it says the pane changed.
-    let mut picker = start(None);
-    drop(picker.take_terminal());
-    assert_eq!(said(&picker), "The pane changed before its history came");
-    // Closed while the pane still holds where to give it, it does not wait.
-    let mut picker = start(None);
-    let terminal = picker.take_terminal();
+    // Closed while it waits, it does not wait to close.
+    let picker = start(None);
     let closed = Instant::now();
     drop(picker);
     assert!(closed.elapsed() < Duration::from_secs(1));
-    drop(terminal);
+    // Other pickers wait for nothing.
+    let options = config::Options { source: config::Source::CommandPalette(Vec::new()), ..Default::default() };
+    assert!(!Picker::start(std::ptr::null_mut(), None, false, 0, ctx.clone(), options).waits());
 }
