@@ -198,7 +198,7 @@ impl Picker {
             rows,
             ctx,
             options,
-            &Default::default(),
+            &crate::config::prompts::Patterns::none(),
             None,
         )
     }

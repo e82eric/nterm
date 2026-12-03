@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 47;
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -380,6 +380,11 @@ pub enum Control {
     /// Every session, to every UI: once after `Welcome`, and again whenever
     /// one changes.
     Sessions { sessions: Vec<SessionInfo> },
+    /// The patterns of the prompts of the daemon's machine, as its user lists
+    /// them in its `nterm-daemon.lua`: to every UI, once after `Sessions`,
+    /// and again whenever the file changes. None when it lists none, or
+    /// cannot be read.
+    Prompts { patterns: Vec<String> },
     /// The daemon changed the layout of session `session`: this is how it
     /// is laid out now, after `changes` changes of the daemon's.
     /// `request` and `change` when a UI's `LayoutChange` asked for it:
@@ -816,6 +821,8 @@ mod tests {
         let at = AtCursor { line: "$ git st".into(), before: "$ git".into(), column: 5, recent };
         round_trip(Control::AtCursor { ask: 7, at }.into());
         round_trip(Control::AtCursorRefused { ask: 7, message: "no pane 2".into() }.into());
+        round_trip(Control::Prompts { patterns: vec![r"^PS [^>]*>\s*".into()] }.into());
+        round_trip(Control::Prompts { patterns: vec![] }.into());
         round_trip(
             Control::Hello {
                 protocol: PROTOCOL_VERSION,

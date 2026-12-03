@@ -12,6 +12,7 @@ pub mod protocol;
 #[cfg(windows)]
 mod identity;
 pub mod pipe;
+pub mod prompts;
 pub mod relay;
 pub mod shell;
 

@@ -9,9 +9,9 @@
 -- The daemon reads the first there is of: the file `--lua-config` names,
 -- ~/nterm-daemon.lua, nterm-daemon.lua beside the daemon program, and the
 -- default installed with it (share/nterm/lua/nterm-daemon.lua). It is read
--- when a picker of it is first asked for, and again when it has changed:
--- there is nothing to restart. A file of your own is in place of the
--- defaults (lua/nterm/daemon.lua), not added to them.
+-- when a picker of it is first asked for or a window connects, and again
+-- when it has changed: there is nothing to restart. A file of your own is
+-- in place of the defaults (lua/nterm/daemon.lua), not added to them.
 --
 -- On another machine, copy this file to its user's home and change the
 -- roots below to that machine's folders.
@@ -26,6 +26,19 @@ local history = require("nterm.history")
 local ripgrep = require("nterm.ripgrep")
 
 return {
+  -- The prompts of programs on this machine that do not mark their own
+  -- with OSC 133, for the windows' prompt jumps, yic/yac and prompts
+  -- picker. There are none unless you list them; a shell that marks its
+  -- prompts (PowerShell with Enable-NtermShellIntegration) needs none.
+  -- Each is a Rust regex that matches a prompt from the start of a line.
+  -- One that is not a pattern fails this file: it then gives no pickers
+  -- either, and the window says why.
+  -- prompt_patterns = {
+  --   [[^PS [^>]*>\s*]],          -- PowerShell without the integration
+  --   [[^\d+:\d+>\s*]],           -- CDB and WinDbg
+  --   [[^›\s*]],                  -- Codex
+  --   [[^────────────────────*]], -- Claude Code's input box
+  -- },
   pickers = {
     -- Files and folders: under the drive, under the shell's folder, or
     -- under the roots they are opened with. Change the roots to your own.

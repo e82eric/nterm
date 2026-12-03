@@ -1,5 +1,5 @@
 //! Copy-mode command objects (`ic`/`ac`) and prompt jumps over the first rows
-//! of each command, as `Patterns::boundaries` finds them in a snapshot.
+//! of each command, as `prompts::boundaries` finds them in a snapshot.
 
 use crate::config::prompts::Patterns;
 use crate::ghostty_ffi::{self, Host, SnapshotCell, SnapshotCellRange};
@@ -35,20 +35,19 @@ impl Boundaries {
         {
             return Some(boundaries.clone());
         }
-        let boundaries: Rc<[u64]> = patterns
-            .boundaries(rows, |row| {
-                let data = ghostty_ffi::read_snapshot_row(host, generation, row, false)?;
-                let prompt = data.prompt;
-                Some((
-                    TextRow {
-                        text: String::from_utf8(data.text).ok()?,
-                        columns: data.columns,
-                        wraps_to_next: data.wraps_to_next,
-                    },
-                    prompt,
-                ))
-            })?
-            .into();
+        let boundaries: Rc<[u64]> = crate::config::prompts::boundaries(patterns, rows, |row| {
+            let data = ghostty_ffi::read_snapshot_row(host, generation, row, false)?;
+            let prompt = data.prompt;
+            Some((
+                TextRow {
+                    text: String::from_utf8(data.text).ok()?,
+                    columns: data.columns,
+                    wraps_to_next: data.wraps_to_next,
+                },
+                prompt,
+            ))
+        })?
+        .into();
         *self.0.borrow_mut() = Some((generation, boundaries.clone()));
         Some(boundaries)
     }

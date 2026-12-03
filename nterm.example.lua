@@ -28,15 +28,6 @@ local function daemon(name, options)
 end
 
 local config = {
-  -- Prompts of programs that print no OSC 133 marks, for command navigation
-  -- and the prompts picker. The list replaces the default patterns.
-  prompt_patterns = {
-    [[^PS [^>]*>\s*]],
-    [[^\d+:\d+>\s*]],
-    [[^›\s*]],
-    [[^────────────────────*]],
-    [[^> ]],
-  },
   font = {
     size = 12,
   },

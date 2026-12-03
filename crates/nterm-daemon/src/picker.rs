@@ -1009,6 +1009,11 @@ impl Pickers {
         }
     }
 
+    /// What the machine's file says of its prompts: see `Configured::prompts`.
+    pub(crate) fn prompts(&self) -> crate::configured::Prompts {
+        self.configured.prompts()
+    }
+
     /// What the pickers' functions ask for is carried out by `carries`.
     pub(crate) fn carried_by(&self, carries: Carries) {
         let _ = self.carries.set(carries);

@@ -156,26 +156,44 @@ where and when, never what is typed or shown.
 
 ## Prompt patterns
 
-`prompt_patterns` configures prompt detection for copy-mode command navigation,
-the `yic`/`yac` text objects, and the built-in `prompts` picker.
-Prompts a shell marks with OSC 133 (shell integration) are found from the marks
-whether or not a pattern matches; the patterns find prompts in programs that print
-no marks, such as debuggers, nested shells, and AI CLIs. The list replaces the default patterns; an empty list disables
-detection. Patterns match the beginning of a logical line and include the prompt
-text to exclude when splitting. They use Rust regex syntax and are compiled when
-the config loads; invalid expressions report the pattern index and reject the config.
-Successful configuration reloads also update the patterns.
+Copy-mode command navigation, the `yic`/`yac` text objects, and the built-in
+`prompts` picker find where each command starts. Prompts a shell marks with
+OSC 133 (shell integration, such as PowerShell with
+`Enable-NtermShellIntegration`) are found from the marks whether or not a
+pattern matches. Prompt patterns find the prompts of programs that print no
+marks, such as debuggers, nested shells, and AI CLIs.
+
+The patterns are a machine's: they are listed as `prompt_patterns` in the
+`nterm-daemon.lua` of the machine the programs run on (see
+[Pickers of your own](picker-pipe.md#pickers-of-your-own-nterm-daemonlua)),
+and its daemon sends them to each window that connects, and again whenever the
+file changes, so there is nothing to restart. A pane uses the patterns of its
+own machine. There are none unless the file lists some: without them only
+marked prompts are found.
+
+Each pattern is a Rust regex that matches the beginning of a logical line and
+includes the prompt text to leave out of the command. A list that is not a list
+of text, or has one that is not a pattern, fails the whole file: that machine
+then has no pickers of its file and no patterns, and the window shows a note
+naming the file and the pattern's place in the list (`prompt_patterns[2]: ...`).
+[nterm-daemon.example.lua](../nterm-daemon.example.lua) has a list to start
+from, commented out:
 
 ```lua
+-- nterm-daemon.lua
 return {
   prompt_patterns = {
-    [[^PS [^>]*>\s*]],
-    [[^\d+:\d+>\s*]],
-    [[^›\s*]],
-    [[^────────────────────*]],
+    [[^PS [^>]*>\s*]],          -- PowerShell without the integration
+    [[^\d+:\d+>\s*]],           -- CDB and WinDbg
+    [[^›\s*]],                  -- Codex
+    [[^────────────────────*]], -- Claude Code's input box
   },
+  pickers = { },
 }
 ```
+
+`nterm.lua` no longer reads `prompt_patterns`: a file that still sets it fails
+to load, with a message saying to move the list to `nterm-daemon.lua`.
 
 ## Quick selects
 

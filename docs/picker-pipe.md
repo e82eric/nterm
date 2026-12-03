@@ -191,8 +191,13 @@ The daemon also runs the pickers of a file on its own machine,
 `nterm-daemon.lua` beside the daemon program, then for the default installed
 with it in `share/nterm/lua`, and uses the first there is
 (`nterm-daemon --lua-config FILE` names one in their place). The file is read
-when a picker of it is first asked for and again whenever it has changed, so
-there is nothing to restart.
+when a picker of it is first asked for or a window connects, and again
+whenever it has changed, so there is nothing to restart. Beside its pickers it
+can list the patterns of the machine's prompts, `prompt_patterns`, which the
+daemon sends to the windows: see
+[Prompt patterns](configuration.md#prompt-patterns). A file that cannot be
+read, or whose `prompt_patterns` are not patterns, gives no pickers and no
+patterns, and each window shows a note saying why.
 
 The default is `require("nterm.daemon").defaults()`: `Files`, `Directories`,
 `Near`, `Ripgrep`, `Commits` and the `Git ...` pickers of `nterm.git` on every

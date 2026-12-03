@@ -1532,7 +1532,6 @@ pub(crate) struct Bindings {
     /// `status_bar.font_size`: the size of the status bar's text, in points.
     /// The bar and what is in it grow with it.
     pub(crate) status_font_size: f32,
-    pub(crate) prompt_patterns: std::rc::Rc<crate::config::prompts::Patterns>,
     pub(crate) quick_selects: crate::config::quick_selects::Definitions,
     bindings: Vec<Binding>,
     key_tables: BTreeMap<String, CompiledTable>,
@@ -1551,14 +1550,6 @@ impl Bindings {
         self.new_workspace_roots = workspaces.new_roots;
         self.new_workspace_depth = workspaces.new_depth.max(1);
         Ok(self)
-    }
-
-    pub(crate) fn with_prompt_patterns(
-        mut self,
-        patterns: std::rc::Rc<crate::config::prompts::Patterns>,
-    ) -> Self {
-        self.prompt_patterns = patterns;
-        self
     }
 
     pub(crate) fn with_quick_selects(
@@ -1785,7 +1776,6 @@ impl Bindings {
             builtin_pickers: BuiltinPickers::default(),
             cursor_scroll_padding: nfm_egui::copy_mode::SCROLL_PADDING_ROWS,
             status_font_size: STATUS_FONT_SIZE,
-            prompt_patterns: Default::default(),
             quick_selects: Default::default(),
         })
     }

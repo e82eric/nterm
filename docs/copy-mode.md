@@ -177,7 +177,8 @@ or <kbd>y</kbd> to copy it and stay in copy mode. Repeated text objects do not
 yet expand existing selections as Vim does.
 <kbd>yic</kbd>/<kbd>yac</kbd> copy a command's output or the prompt and output
 using the prompt boundaries in the frozen scrollback: OSC 133 prompt marks and
-lines matching the [prompt patterns](configuration.md#prompt-patterns).
+lines matching the [prompt patterns](configuration.md#prompt-patterns) of
+the pane's machine.
 Like WezTerm, a command block ends immediately before the next prompt line.
 Text that resembles a prompt can create a false boundary.
 Every successful yank briefly highlights the copied cells for 250 ms; a new

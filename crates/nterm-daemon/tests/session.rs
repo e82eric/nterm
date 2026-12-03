@@ -3002,6 +3002,67 @@ fn daemon_with_file(session: &str, folder: &std::path::Path, text: &str) -> std:
 }
 
 #[test]
+fn a_window_is_told_the_prompts_of_the_machines_file_and_told_again_when_it_changes() {
+    let session = session("prompts");
+    let folder = Tree::new("prompts");
+    let file = folder.0.join("nterm-daemon.lua");
+    let write = |text: &str| {
+        // A file's time changes by no less than some of a second.
+        let before = std::fs::metadata(&file).and_then(|file| file.modified()).ok();
+        loop {
+            std::fs::write(&file, text).unwrap();
+            if std::fs::metadata(&file).and_then(|file| file.modified()).ok() != before {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let _daemon = daemon_with_file(&session, &folder.0, r#"return { prompt_patterns = { [[^\d+:\d+>\s*]] } }"#);
+    let prompts = |ui: &mut Ui| match ui.control(|c| matches!(c, Control::Prompts { .. })) {
+        Control::Prompts { patterns } => patterns,
+        _ => unreachable!(),
+    };
+
+    // After the sessions, which a window waits for when it connects.
+    let mut ui = Ui::connect(&session);
+    let first = ui.control(|c| matches!(c, Control::Sessions { .. } | Control::Prompts { .. }));
+    assert!(matches!(first, Control::Sessions { .. }), "{first:?}");
+    assert_eq!(prompts(&mut ui), [r"^\d+:\d+>\s*"]);
+
+    // The file changed: told again, without asking.
+    write(r#"return { prompt_patterns = { [[^PS [^>]*>\s*]], "^› " } }"#);
+    assert_eq!(prompts(&mut ui), [r"^PS [^>]*>\s*", "^› "]);
+
+    // A list with one that is not a pattern: the file gives nothing, and
+    // the window is told why.
+    write(r#"return { prompt_patterns = { "ok", "[" }, pickers = { Fixed = { type = "Items", items = {} } } }"#);
+    assert_eq!(prompts(&mut ui), Vec::<String>::new());
+    let failed = |ui: &mut Ui| {
+        let Control::Note { pane, title, message, error, .. } = ui.control(|c| matches!(c, Control::Note { .. })) else {
+            unreachable!()
+        };
+        assert_eq!((pane, title.as_deref(), error), (None, Some("nterm-daemon.lua"), true));
+        assert!(message.contains("prompt_patterns[2]"), "{message}");
+        assert!(message.contains(&*file.to_string_lossy()), "{message}");
+    };
+    failed(&mut ui);
+    // A window that connects now hears the same at once.
+    let mut other = Ui::connect(&session);
+    assert_eq!(prompts(&mut other), Vec::<String>::new());
+    failed(&mut other);
+    drop(other);
+
+    // A list that is not one fails the file too; none at all is no prompts.
+    write(r#"return { prompt_patterns = "^> " }"#);
+    assert_eq!(prompts(&mut ui), Vec::<String>::new());
+    let Control::Note { message, .. } = ui.control(|c| matches!(c, Control::Note { .. })) else { unreachable!() };
+    assert!(message.contains("prompt_patterns is not a list of text"), "{message}");
+    write("return { pickers = {} }");
+    assert_eq!(prompts(&mut ui), Vec::<String>::new());
+    ui.shutdown();
+}
+
+#[test]
 fn a_picker_of_the_lines_a_search_finds_and_one_whose_search_fails() {
     let session = session("pick-ripgrep");
     let tree = Tree::new("ripgrep");

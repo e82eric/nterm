@@ -594,16 +594,13 @@ impl TerminalView {
                     if let Some(pane) = origin.and_then(|o| self.terminal_mut(o)) {
                         pane.finish_lua_action(result, ctx);
                     }
-                } else {
-                    let bindings = self.picker_bindings.clone();
-                    if let Some(pane) = origin.and_then(|o| self.terminal_mut(o)) {
-                        if let Some(entry) = entry {
-                            pane.open_picker(ctx, entry, &bindings);
-                        } else if let Some(definition) = quick_select {
-                            pane.toggle_quick_select(definition);
-                        } else {
-                            pane.execute_action(&action, ctx);
-                        }
+                } else if let Some(pane) = origin.and_then(|o| self.terminal_mut(o)) {
+                    if let Some(entry) = entry {
+                        pane.open_picker(ctx, entry);
+                    } else if let Some(definition) = quick_select {
+                        pane.toggle_quick_select(definition);
+                    } else {
+                        pane.execute_action(&action, ctx);
                     }
                 }
             }
@@ -845,7 +842,7 @@ impl TerminalView {
             0,
             ctx.clone(),
             options,
-            &self.picker_bindings.prompt_patterns,
+            &crate::config::prompts::Patterns::none(),
             None,
         ));
         picker.cursor_row = cursor_row;

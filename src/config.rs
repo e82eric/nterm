@@ -3,6 +3,11 @@ pub(crate) mod model;
 pub(crate) mod prompts;
 pub(crate) mod quick_selects;
 
+/// Why a file with the old `prompt_patterns` is refused: the patterns of
+/// a machine's prompts are now listed in its `nterm-daemon.lua`, which
+/// its daemon sends to each window.
+const PROMPTS_MOVED: &str = "prompt_patterns is no longer read from nterm.lua: list them in nterm-daemon.lua on each machine whose prompts they are, and remove them here";
+
 use mlua::{Lua, LuaSerdeExt};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -363,10 +368,6 @@ struct AppConfig {
     picker_defaults: crate::picker::config::PickerDefaults,
     builtin_pickers: crate::picker::config::BuiltinPickers,
     cursor_scroll_padding: Option<u32>,
-    #[serde(default = "prompts::defaults")]
-    prompt_patterns: Vec<String>,
-    #[serde(skip)]
-    compiled_prompts: std::rc::Rc<prompts::Patterns>,
     #[serde(skip)]
     quick_selects: quick_selects::Definitions,
     picker_pipe: crate::picker::config::PipePolicy,
@@ -790,9 +791,13 @@ impl AppConfig {
             mlua::Value::Table(root) => quick_selects::parse(&lua, root)?,
             _ => Default::default(),
         };
+        // A machine's prompts are its daemon's to know: see `PROMPTS_MOVED`.
+        if let mlua::Value::Table(root) = &value
+            && root.contains_key("prompt_patterns").map_err(|error| error.to_string())?
+        {
+            return Err(PROMPTS_MOVED.into());
+        }
         let mut config: Self = lua.from_value(value).map_err(|error| error.to_string())?;
-        config.compiled_prompts =
-            std::rc::Rc::new(prompts::Patterns::compile(&config.prompt_patterns)?);
         config.quick_selects = parsed_quick_selects;
         config.builtin_pickers.validate()?;
         config.workspaces.appearance.validate()?;
@@ -940,7 +945,6 @@ impl ReloadSource {
                 .with_workspaces(config.workspaces)?
                 .with_builtin_pickers(config.builtin_pickers)
                 .with_pipe_policy(config.picker_pipe)
-                .with_prompt_patterns(config.compiled_prompts)
                 .with_quick_selects(config.quick_selects)?
                 .with_cursor_scroll_padding(
                     config
@@ -1081,7 +1085,6 @@ pub(crate) fn prepare_with_reload(
                         .with_workspaces(config.workspaces)?
                         .with_builtin_pickers(config.builtin_pickers)
                         .with_pipe_policy(config.picker_pipe)
-                        .with_prompt_patterns(config.compiled_prompts)
                         .with_quick_selects(config.quick_selects)?
                         .with_cursor_scroll_padding(
                             config
@@ -2629,7 +2632,6 @@ mod tests {
         .unwrap()
         .with_builtin_pickers(config.builtin_pickers)
         .with_pipe_policy(config.picker_pipe)
-        .with_prompt_patterns(config.compiled_prompts)
         .with_quick_selects(config.quick_selects)
         .unwrap()
         .with_cursor_scroll_padding(
@@ -3106,31 +3108,11 @@ mod tests {
     }
 
     #[test]
-    fn prompt_patterns_are_validated_and_replace_defaults() {
-        let defaults = parse("return {}").unwrap();
-        assert!(
-            defaults
-                .compiled_prompts
-                .prefix_end("PS C:\\src> ")
-                .is_some()
-        );
-        let custom = parse(r#"return { prompt_patterns = { [[^custom>\s*]] } }"#).unwrap();
-        assert_eq!(custom.compiled_prompts.prefix_end("custom> run"), Some(8));
-        assert_eq!(custom.compiled_prompts.prefix_end("PS C:> "), None);
-        assert!(
-            parse("return { prompt_patterns = { '[' } }")
-                .err()
-                .unwrap()
-                .contains("prompt_patterns[1]")
-        );
-        assert!(parse("return { prompt_patterns = 123 }").is_err());
-        assert_eq!(
-            parse("return { prompt_patterns = {} }")
-                .unwrap()
-                .compiled_prompts
-                .prefix_end("PS C:> "),
-            None
-        );
+    fn an_old_prompt_patterns_key_fails_the_file_and_says_where_they_are_now() {
+        let error = parse(r#"return { prompt_patterns = { [[^custom>\s*]] } }"#).err().unwrap();
+        assert_eq!(error, PROMPTS_MOVED);
+        assert!(error.contains("nterm-daemon.lua"), "{error}");
+        assert_eq!(parse("return { prompt_patterns = {} }").err().as_deref(), Some(PROMPTS_MOVED));
     }
 
     #[test]

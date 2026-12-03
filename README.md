@@ -93,7 +93,8 @@ keys.
 - **Prompts:** nterm finds where each command starts in the scrollback from two
   sources: shell integration marks (OSC 133), when the shell prints them, and
   [prompt patterns](docs/configuration.md#prompt-patterns), regexes that match
-  the prompt text. Both kinds of prompt work the same way:
+  the prompt text, listed in the `nterm-daemon.lua` of the machine the programs
+  run on. Both kinds of prompt work the same way:
   - Ctrl+Shift+Up / Down to jump between prompts, from the terminal or in copy
     mode.
   - The `ic` and `ac` text objects: `yic` / `vic` copy or select a command's
@@ -104,10 +105,12 @@ keys.
     like it, `command_history`, to Ctrl+Shift+Z.
 
   Marks are exact, but only shells configured to print them send them. Patterns
-  cover programs that don't: the defaults match PowerShell, CDB and WinDbg
-  (`0:000>`), Codex (`›`), and Claude Code's input box. For others, such as GDB,
-  set `prompt_patterns` to the defaults plus your own, like `[[^\(gdb\)\s*]]`;
-  the list replaces the defaults. In practice the matches are accurate, but
+  cover programs that don't, and there are none until you list them: a machine's
+  daemon sends its list to each window, and a pane uses its own machine's.
+  [nterm-daemon.example.lua](nterm-daemon.example.lua) has a list, commented
+  out, for PowerShell without the shell integration, CDB and WinDbg
+  (`0:000>`), Codex (`›`), and Claude Code's input box; add your own, such as
+  `[[^\(gdb\)\s*]]` for GDB. In practice the matches are accurate, but
   output that looks like a prompt can create a false boundary.
 
   <img src="https://raw.githubusercontent.com/e82eric/nterm-demo/main/prompts.gif" width="800" alt="Captioned prompts demo: Ctrl+Shift+Up steps through prompts from a shell that sends OSC 133 marks and from a nested PowerShell matched by a pattern, yic copies a command's output, and the prompts picker lists the commands from both and opens copy mode at git status">

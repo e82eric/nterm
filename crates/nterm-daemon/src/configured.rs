@@ -4,10 +4,15 @@
 //! program is only ever run because this file names it: a UI, or a program
 //! in a shell, says which picker and gives it text, and no more.
 //!
-//! The file is read when a picker of it is first asked for, and again when
-//! it has changed since. Without one of the user's, the daemon reads the
-//! default installed with it, `share/nterm/lua/nterm-daemon.lua`, which is
-//! `require("nterm.daemon").defaults()`.
+//! It also lists the patterns of the machine's prompts, `prompt_patterns`,
+//! which the daemon sends to each window: see `Configured::prompts`.
+//!
+//! The file is read when a picker of it is first asked for or a window
+//! connects, and again when it has changed since: while a window is
+//! connected, the daemon looks every second. Without one of the user's,
+//! the daemon reads the default installed with it,
+//! `share/nterm/lua/nterm-daemon.lua`, which is
+//! `require("nterm.daemon").defaults()`: it lists no prompts.
 
 use mlua::{Lua, LuaSerdeExt};
 use nterm_session::protocol::PickerBinding;
@@ -183,20 +188,43 @@ struct Read {
     pickers: HashMap<String, Result<Defined, String>>,
     /// Those that are functions, called each time one is opened.
     functions: std::collections::HashSet<String>,
-    /// Why the file gave no pickers at all.
+    /// Its `prompt_patterns`, each one checked.
+    prompts: Vec<String>,
+    /// Why the file gave no pickers and no patterns at all.
     error: Option<String>,
+}
+
+/// What the file says of the machine's prompts: see `Configured::prompts`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Prompts {
+    /// How many times the file has been read, or found gone: what is
+    /// known of it changes only with this.
+    pub(crate) times: u64,
+    pub(crate) patterns: Vec<String>,
+    /// Why the file could not be read, when it could not.
+    pub(crate) error: Option<String>,
+}
+
+/// The file as it was last read, and when.
+#[derive(Default)]
+struct Last {
+    /// The file, and when it had last changed when it was read.
+    at: Option<(PathBuf, SystemTime)>,
+    read: Read,
+    /// How many times it has been read.
+    times: u64,
 }
 
 /// The file, as last read.
 pub(crate) struct Configured {
     /// The one file to read, in place of looking for it.
     named: Option<PathBuf>,
-    read: Mutex<(Option<(PathBuf, SystemTime)>, Read)>,
+    last: Mutex<Last>,
 }
 
 impl Configured {
     pub(crate) fn new(named: Option<PathBuf>) -> Self {
-        Self { named, read: Mutex::default() }
+        Self { named, last: Mutex::default() }
     }
 
     /// The first there is of: the file named, the one in the user's own
@@ -213,7 +241,7 @@ impl Configured {
 
     /// The file last read.
     pub(crate) fn file(&self) -> Option<PathBuf> {
-        self.read.lock().unwrap().0.as_ref().map(|(path, _)| path.clone())
+        self.last.lock().unwrap().at.as_ref().map(|(path, _)| path.clone())
     }
 
     /// The picker called `name`: none when the file has no such picker, or
@@ -231,44 +259,64 @@ impl Configured {
         name: &str,
         context: &dyn Fn() -> serde_json::Value,
     ) -> Result<Option<Defined>, String> {
-        let at = self.path().and_then(|path| {
-            let changed = std::fs::metadata(&path).and_then(|file| file.modified()).ok()?;
-            Some((path, changed))
-        });
-        let mut read = self.read.lock().unwrap();
-        if read.0 != at {
-            read.1 = match &at {
-                Some((path, _)) => {
-                    let read = Read::of(path);
-                    let bad = read.pickers.values().filter(|picker| picker.is_err()).count();
-                    crate::log::log(format_args!(
-                        "{}: {} pickers, {bad} of them not understood{}",
-                        path.display(),
-                        read.pickers.len() + read.functions.len(),
-                        read.error.as_ref().map(|error| format!(": {error}")).unwrap_or_default()
-                    ));
-                    read
-                }
-                None => Read::default(),
-            };
-            read.0 = at;
-        }
-        if read.1.functions.contains(name) {
-            let Some((path, _)) = read.0.clone() else { return Ok(None) };
-            drop(read);
+        let last = self.current();
+        if last.read.functions.contains(name) {
+            let Some((path, _)) = last.at.clone() else { return Ok(None) };
+            drop(last);
             return called(&path, name, context()).map(Some).map_err(|why| format!("{FILE}: pickers.{name}: {why}"));
         }
-        match (read.1.pickers.get(name), &read.1.error) {
+        match (last.read.pickers.get(name), &last.read.error) {
             (Some(Ok(defined)), _) => Ok(Some(defined.clone())),
             (Some(Err(why)), _) => Err(format!("{FILE}: pickers.{name}: {why}")),
             (None, Some(error)) => Err(format!("no picker named {name}, and {FILE} could not be read: {error}")),
             (None, None) => Ok(None),
         }
     }
+
+    /// What the prompts of the machine are, as the file lists them, read
+    /// again first if it has changed.
+    pub(crate) fn prompts(&self) -> Prompts {
+        let last = self.current();
+        let error = last.read.error.as_ref().zip(last.at.as_ref()).map(|(error, (path, _))| {
+            format!("{} gives no pickers and no prompt patterns: {error}", path.display())
+        });
+        Prompts { times: last.times, patterns: last.read.prompts.clone(), error }
+    }
+
+    /// The file as it is: read again first when it has changed, or another
+    /// is the one to read, since it was last read.
+    fn current(&self) -> std::sync::MutexGuard<'_, Last> {
+        let at = self.path().and_then(|path| {
+            let changed = std::fs::metadata(&path).and_then(|file| file.modified()).ok()?;
+            Some((path, changed))
+        });
+        let mut last = self.last.lock().unwrap();
+        if last.at != at {
+            last.read = match &at {
+                Some((path, _)) => {
+                    let read = Read::of(path);
+                    let bad = read.pickers.values().filter(|picker| picker.is_err()).count();
+                    crate::log::log(format_args!(
+                        "{}: {} pickers, {bad} of them not understood, {} prompt patterns{}",
+                        path.display(),
+                        read.pickers.len() + read.functions.len(),
+                        read.prompts.len(),
+                        read.error.as_ref().map(|error| format!(": {error}")).unwrap_or_default()
+                    ));
+                    read
+                }
+                None => Read::default(),
+            };
+            last.at = at;
+            last.times += 1;
+        }
+        last
+    }
 }
 
-/// Run the file, leaving its `pickers` in Lua's registry under that name.
-/// A file that never ends does not hold the daemon.
+/// Run the file, leaving its `pickers` and `prompt_patterns` in Lua's
+/// registry under those names. A file that never ends does not hold the
+/// daemon.
 pub(crate) fn open(path: &Path) -> Result<Lua, String> {
     let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let lua = Lua::new();
@@ -290,6 +338,8 @@ pub(crate) fn open(path: &Path) -> Result<Lua, String> {
         };
         let pickers: Option<mlua::Table> = config.get("pickers").map_err(|_| "pickers is not a table".to_owned())?;
         lua.set_named_registry_value("pickers", pickers).map_err(|error| short(&error))?;
+        let prompts: mlua::Value = config.get("prompt_patterns").map_err(|error| short(&error))?;
+        lua.set_named_registry_value("prompt_patterns", prompts).map_err(|error| short(&error))?;
     }
     lua.remove_hook();
     Ok(lua)
@@ -355,7 +405,7 @@ impl Read {
     fn run(path: &Path) -> Result<Self, String> {
         let lua = open(path)?;
         let pickers: Option<mlua::Table> = lua.named_registry_value("pickers").map_err(|error| short(&error))?;
-        let mut read = Self::default();
+        let mut read = Self { prompts: prompts(&lua)?, ..Self::default() };
         let Some(pickers) = pickers else { return Ok(read) };
         for pair in pickers.pairs::<String, mlua::Value>() {
             let (name, value) = pair.map_err(|_| "a picker's name is not text".to_owned())?;
@@ -374,6 +424,20 @@ impl Read {
         }
         Ok(read)
     }
+}
+
+/// The `prompt_patterns` of a file that was run: none when it has none.
+/// A list that is not one, or has one that is not a pattern, is why the
+/// file gives nothing.
+fn prompts(lua: &Lua) -> Result<Vec<String>, String> {
+    let listed: mlua::Value = lua.named_registry_value("prompt_patterns").map_err(|error| short(&error))?;
+    if listed.is_nil() {
+        return Ok(Vec::new());
+    }
+    let patterns: Vec<String> =
+        lua.from_value(listed).map_err(|_| "prompt_patterns is not a list of text".to_owned())?;
+    nterm_session::prompts::Patterns::compile(&patterns)?;
+    Ok(patterns)
 }
 
 /// An error of Lua's, without the lines of where in Lua's own code it was.
@@ -742,6 +806,38 @@ mod tests {
         assert_eq!(columns.as_ref().map(Vec::len), Some(5));
         assert!(commits.preview && commits.action);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn prompt_patterns_are_checked_and_one_that_is_not_fails_the_file() {
+        let path = file("prompts", r#"return { prompt_patterns = { [[^\d+:\d+>\s*]], "^› " } }"#);
+        let configured = Configured::new(Some(path.clone()));
+        let prompts = configured.prompts();
+        assert_eq!(prompts, Prompts { times: 1, patterns: vec![r"^\d+:\d+>\s*".into(), "^› ".into()], error: None });
+        // It is read again only when it has changed.
+        assert_eq!(configured.prompts().times, 1);
+
+        let path = file("prompts-bad", r#"return { prompt_patterns = { "ok", "[" }, pickers = { Fixed = { type = "Items" } } }"#);
+        let configured = Configured::new(Some(path.clone()));
+        let prompts = configured.prompts();
+        assert!(prompts.patterns.is_empty());
+        let error = prompts.error.unwrap();
+        assert!(error.starts_with(&format!("{} gives no pickers and no prompt patterns: prompt_patterns[2]: ", path.display())), "{error}");
+        assert!(configured.picker("Fixed").unwrap_err().contains("prompt_patterns[2]"));
+
+        let path = file("prompts-text", r#"return { prompt_patterns = "^> " }"#);
+        let error = Configured::new(Some(path)).prompts().error.unwrap();
+        assert!(error.ends_with(": prompt_patterns is not a list of text"), "{error}");
+
+        // None listed, and no file at all, are no prompts.
+        let path = file("prompts-none", "return { pickers = {} }");
+        let prompts = Configured::new(Some(path)).prompts();
+        assert_eq!((prompts.patterns.len(), prompts.error), (0, None));
+        let gone = std::env::temp_dir().join("nterm-configured-no-such-folder").join(FILE);
+        assert_eq!(Configured::new(Some(gone)).prompts(), Prompts::default());
+        for test in ["prompts", "prompts-bad", "prompts-text", "prompts-none"] {
+            let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("nterm-configured-{test}-{}", std::process::id())));
+        }
     }
 
     #[test]

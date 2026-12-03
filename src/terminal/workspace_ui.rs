@@ -554,7 +554,7 @@ impl TerminalView {
             0,
             ctx.clone(),
             entry_picker(rows),
-            &self.picker_bindings.prompt_patterns,
+            &crate::config::prompts::Patterns::none(),
             None,
         ));
         // Drawn once its rows or folders are found. What is found before
@@ -735,9 +735,8 @@ impl TerminalView {
             prompt: Some(format!("Name for workspace {}:", workspace.index)),
             placeholder: Some("nothing, for no name".into()),
         };
-        let bindings = self.picker_bindings.clone();
         if let Some(pane) = self.active_pane().and_then(|p| self.terminal_mut(p)) {
-            pane.open_picker(ctx, PickerEntry::Prompt(options), &bindings);
+            pane.open_picker(ctx, PickerEntry::Prompt(options));
         }
     }
     /// Call workspace `id` `name`, or nothing. Its daemon is asked to, and

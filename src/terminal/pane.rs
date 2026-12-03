@@ -402,7 +402,10 @@ pub(super) struct TerminalPane {
     /// were last applied. Decorations only cover that viewport, so they must
     /// be reapplied once it scrolls.
     decorated_viewport: std::cell::Cell<Option<(u64, u64, u32)>>,
-    prompt_patterns: std::rc::Rc<crate::config::prompts::Patterns>,
+    /// The prompt patterns of the pane's machine, as its daemon last sent
+    /// them. Held, so a list the daemon sends in its place cannot come to
+    /// the same address while the boundaries found with it are kept.
+    prompt_patterns: Arc<crate::config::prompts::Patterns>,
     /// A picker or quick select action for the window to run, which the pane
     /// cannot: the action may ask for things only the window has. With it go
     /// the snapshot generation, whether it was opened from copy mode, and
@@ -477,6 +480,7 @@ impl TerminalPane {
         session: Arc<crate::session::Link>,
         gl: &glow::Context,
     ) -> Self {
+        let prompts = session.prompts();
         let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(gl)));
         let callback_painter = Arc::clone(&painter);
 
@@ -512,7 +516,7 @@ impl TerminalPane {
             yank_pulse_step: None,
             prompt_boundaries: Default::default(),
             decorated_viewport: std::cell::Cell::new(None),
-            prompt_patterns: Default::default(),
+            prompt_patterns: prompts,
             pending_callback: None,
             later: Default::default(),
             pending: None,
@@ -994,8 +998,9 @@ impl TerminalPane {
         bounds: egui::Rect,
         bindings: &crate::picker::config::Bindings,
     ) -> PaneInput {
-        if !std::rc::Rc::ptr_eq(&self.prompt_patterns, &bindings.prompt_patterns) {
-            self.prompt_patterns = bindings.prompt_patterns.clone();
+        let patterns = self.session.prompts();
+        if !Arc::ptr_eq(&self.prompt_patterns, &patterns) {
+            self.prompt_patterns = patterns;
             self.prompt_boundaries.clear();
         }
         self.copy_mode
@@ -1168,9 +1173,8 @@ impl TerminalPane {
         &mut self,
         ctx: &egui::Context,
         entry: crate::picker::config::PickerEntry,
-        bindings: &crate::picker::config::Bindings,
     ) {
-        self.open_picker_impl(ctx, entry, None, bindings, PickerOpen::Direct);
+        self.open_picker_impl(ctx, entry, None, PickerOpen::Direct);
     }
 
     fn open_picker_impl(
@@ -1178,14 +1182,13 @@ impl TerminalPane {
         ctx: &egui::Context,
         entry: crate::picker::config::PickerEntry,
         request_params: Option<std::collections::BTreeMap<String, String>>,
-        bindings: &crate::picker::config::Bindings,
         open: PickerOpen,
     ) -> bool {
         // This picker is the one wanted now, not any still waited for.
         self.pending = None;
         if !entry.needs_context() {
             let context = crate::config::PickerContext::default();
-            return self.open_with_context(ctx, entry, request_params, bindings, open, &context);
+            return self.open_with_context(ctx, entry, request_params, open, &context);
         }
         // A definition that is a function of what is at the cursor: the
         // session daemon says what is, and the picker opens when it has.
@@ -1216,7 +1219,6 @@ impl TerminalPane {
         ctx: &egui::Context,
         entry: crate::picker::config::PickerEntry,
         request_params: Option<std::collections::BTreeMap<String, String>>,
-        bindings: &crate::picker::config::Bindings,
         open: PickerOpen,
         context: &crate::config::PickerContext,
     ) -> bool {
@@ -1319,7 +1321,7 @@ impl TerminalPane {
                     0,
                     ctx.clone(),
                     options,
-                    &bindings.prompt_patterns,
+                    &self.prompt_patterns,
                     previous,
                 ),
             );
@@ -1371,7 +1373,7 @@ impl TerminalPane {
                     view.total_rows,
                     ctx.clone(),
                     options,
-                    &bindings.prompt_patterns,
+                    &self.prompt_patterns,
                     previous,
                 ),
             );
@@ -1764,7 +1766,7 @@ impl TerminalPane {
                             copy_line: asked.copy_line,
                             copy_line_before_cursor: asked.copy_line_before_cursor,
                         };
-                        self.open_with_context(ctx, asked.entry, asked.params, bindings, asked.open, &context);
+                        self.open_with_context(ctx, asked.entry, asked.params, asked.open, &context);
                         ctx.request_repaint();
                     }
                 }
@@ -1941,7 +1943,6 @@ impl TerminalPane {
                                     ctx,
                                     entry,
                                     Some(params),
-                                    bindings,
                                     PickerOpen::FromCallback { from_copy },
                                 );
                                 ending.replaced(opened);
@@ -1972,7 +1973,6 @@ impl TerminalPane {
                                 ctx,
                                 entry,
                                 Some(params),
-                                bindings,
                                 PickerOpen::Page { from_copy },
                             );
                         }

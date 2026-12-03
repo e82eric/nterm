@@ -1005,7 +1005,7 @@ pub(super) fn prompt_item(
             prompt: row_prompts.get(*y as usize).copied().unwrap_or_default(),
         })
         .collect();
-    let start = patterns.command_start(&text, &line_rows)?;
+    let start = crate::config::prompts::command_start(patterns, &text, &line_rows)?;
     let typed = &text[start..];
     let command = typed.trim();
     if command.is_empty() {
@@ -1243,7 +1243,7 @@ mod document_source_tests {
     use super::*;
     #[test]
     fn prompt_items_use_osc_input_marks_then_patterns() {
-        let patterns = crate::config::prompts::Patterns::default();
+        let patterns = crate::config::prompts::Patterns::compile(&[r"^\d+:\d+>\s*".into()]).unwrap();
         let row = |text: &str, wraps_to_next| TextRow {
             text: text.into(),
             columns: (0..text.len() as u32).collect(),
@@ -1423,7 +1423,7 @@ mod grouped_rows_tests {
         }];
         let mut options =
             config::Options { source: config::Source::Workspaces(rows), ..Default::default() };
-        let patterns = crate::config::prompts::Patterns::default();
+        let patterns = crate::config::prompts::Patterns::none();
         let ctx = egui::Context::default();
         let (mut source, _) =
             PickerSource::start(std::ptr::null_mut(), None, 0, ctx, &mut options, &patterns);
