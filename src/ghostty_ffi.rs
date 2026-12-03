@@ -207,8 +207,8 @@ mod copy_mode_abi_tests {
         assert_eq!(offset_of!(super::SnapshotRow, wraps_to_next), 56);
         assert_eq!(offset_of!(super::SnapshotRow, semantic_prompt), 57);
         assert_eq!(offset_of!(super::SnapshotRow, input_column), 60);
-        assert_eq!(size_of::<super::LiveCursor>(), 40);
-        assert_eq!(offset_of!(super::LiveCursor, in_viewport), 32);
+        assert_eq!(size_of::<super::LiveCursor>(), 12);
+        assert_eq!(offset_of!(super::LiveCursor, in_viewport), 8);
     }
 
     #[test]
@@ -427,9 +427,6 @@ fn resolve_cell_in_row(
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct LiveCursor {
-    pub(crate) text: *const u8,
-    pub(crate) len: usize,
-    pub(crate) cursor_byte: usize,
     pub(crate) column: u32,
     pub(crate) row: u32,
     pub(crate) in_viewport: bool,
@@ -528,11 +525,7 @@ unsafe extern "C" {
         range: SnapshotLogicalRange,
         result: *mut SnapshotCellRange,
     ) -> bool;
-    pub(crate) fn nterm_host_live_cursor(
-        host: *mut Host,
-        line: bool,
-        result: *mut LiveCursor,
-    ) -> bool;
+    pub(crate) fn nterm_host_live_cursor(host: *mut Host, result: *mut LiveCursor) -> bool;
     pub(crate) fn nterm_host_snapshot_apply_decorations(
         host: *mut Host,
         generation: u64,

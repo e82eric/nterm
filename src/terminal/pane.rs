@@ -1467,7 +1467,7 @@ impl TerminalPane {
                 .and_then(|row| u32::try_from(row).ok())
         } else {
             let mut cursor = ghostty_ffi::LiveCursor::default();
-            (unsafe { ghostty_ffi::nterm_host_live_cursor(self.host, false, &mut cursor) }
+            (unsafe { ghostty_ffi::nterm_host_live_cursor(self.host, &mut cursor) }
                 && cursor.in_viewport)
                 .then_some(cursor.row)
         }
