@@ -1262,12 +1262,29 @@ pub(crate) enum Event {
     /// or for the pane, and asks for it to be shown.
     Shown(Arc<Shown>),
     /// The session daemon will not run the picker the pane asked it for
-    /// with the number `ask`.
+    /// with the number `ask`, or say what is at the cursor of a pane it
+    /// does not have; or the connection to it was lost.
     Refused { ask: u64, message: String },
+    /// What the session daemon says is at the pane's cursor, asked for with
+    /// the number `ask`.
+    AtCursor { ask: u64, at: AtCursor },
     /// The session daemon has a note to show over the pane: what a
     /// function of its file asked to be said, or, with `error`, what it
     /// could not do for one.
     Note { title: Option<String>, message: String, duration_ms: Option<u64>, error: bool },
+}
+
+/// What is at a pane's cursor, as the session daemon reads it: the one
+/// reading of it, for the window's pickers and the daemon's alike.
+pub(crate) struct AtCursor {
+    /// The cursor's row, its spaces at the end left off.
+    pub(crate) line: String,
+    /// The cells before the cursor, a character waiting at the last column
+    /// to wrap among them.
+    pub(crate) before: String,
+    pub(crate) column: u16,
+    /// Up to ten lines that are not blank, the last the cursor's row.
+    pub(crate) recent: Vec<String>,
 }
 
 /// A picker the daemon runs for a program in a pane, shown here: the way
@@ -1769,7 +1786,19 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     shown.chose(text, value);
                 }
             }
-            Frame::Control(Control::PickerRefused { ask, message }) => {
+            // What is at a pane's cursor, for a picker of the window's own
+            // that the pane asked for: see `Link::ask_at_cursor`.
+            Frame::Control(Control::AtCursor { ask, line, before, column, recent }) => {
+                let link = daemon.asks.lock().unwrap().remove(&ask);
+                if let Some(link) = link {
+                    let at = AtCursor { line, before, column, recent };
+                    let _ = link.requests.0.send(Event::AtCursor { ask, at });
+                    link.wake_pane();
+                }
+            }
+            Frame::Control(
+                Control::PickerRefused { ask, message } | Control::AtCursorRefused { ask, message },
+            ) => {
                 if daemon.folders.lock().unwrap().remove(&ask).is_some() {
                     report("The folders to start a workspace in were not listed", &message);
                 }
@@ -2280,6 +2309,27 @@ impl Link {
     /// pane itself. Returns the number the answer comes with: `Event::Shown`
     /// of a picker asked for with it, or `Event::Refused`. None before the
     /// pane has a shell.
+    /// Ask the session daemon what is at the pane's cursor. Returns the
+    /// number the answer comes with: `Event::AtCursor`, or `Event::Refused`
+    /// when the daemon has no such pane or the connection is lost later.
+    /// Nothing is asked before the pane has a shell, or once the
+    /// connection is lost, when nothing would answer.
+    pub(crate) fn ask_at_cursor(self: &Arc<Self>) -> Result<u64, &'static str> {
+        let pane = self.state.lock().unwrap().pane().ok_or("the pane's shell has not started")?;
+        let lost = "the connection to the session daemon was lost";
+        if self.daemon.gone.load(Ordering::Acquire) {
+            return Err(lost);
+        }
+        let ask = NEXT_ASK.fetch_add(1, Ordering::Relaxed);
+        self.daemon.asks.lock().unwrap().insert(ask, self.clone());
+        self.daemon.control(Control::AtCursorAsk { ask, pane });
+        // Lost as it was asked: the asks were answered before this one.
+        if self.daemon.gone.load(Ordering::Acquire) && self.daemon.asks.lock().unwrap().remove(&ask).is_some() {
+            return Err(lost);
+        }
+        Ok(ask)
+    }
+
     pub(crate) fn ask_picker(
         self: &Arc<Self>,
         picker: String,

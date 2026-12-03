@@ -533,7 +533,6 @@ unsafe extern "C" {
         line: bool,
         result: *mut LiveCursor,
     ) -> bool;
-    pub(crate) fn nterm_host_live_cursor_free(result: *mut LiveCursor);
     pub(crate) fn nterm_host_snapshot_apply_decorations(
         host: *mut Host,
         generation: u64,

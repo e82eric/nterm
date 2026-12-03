@@ -524,9 +524,6 @@ bool nterm_host_live_cursor(NtermHost *host, bool line, ghostty_live_cursor_s *r
     ghostty_clear_error();
     bool succeeded = ghostty_surface_live_cursor(host->surface, line, result); runtime_error(host, "nterm_host_live_cursor"); return succeeded;
 }
-void nterm_host_live_cursor_free(ghostty_live_cursor_s *result) {
-    ghostty_surface_live_cursor_free(result);
-}
 bool nterm_host_snapshot_apply_decorations(
     NtermHost *host, uint64_t generation,
     const ghostty_snapshot_decoration_layer_s *layers, size_t count,

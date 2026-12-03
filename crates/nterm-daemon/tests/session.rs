@@ -3659,6 +3659,32 @@ fn a_key_of_the_machines_file_acts_on_a_row_and_leaves_the_picker_open() {
     assert!(daemon.wait().unwrap().success());
 }
 
+/// A UI's own picker that is a function is told what is at the cursor by
+/// the daemon, as the daemon's are: the same rows, read the same way.
+#[test]
+fn a_ui_is_told_what_is_at_a_panes_cursor_or_that_there_is_no_such_pane() {
+    let session = session("at-cursor");
+    let mut ui = Ui::connect(&session);
+    let pane = ui.shell();
+    ui.input(pane, "rem marker-asked");
+    ui.until_text("what was typed", |text| text.contains("rem marker-asked"));
+    ui.send(Control::AtCursorAsk { ask: 4, pane });
+    let told = ui.control(|c| matches!(c, Control::AtCursor { .. } | Control::AtCursorRefused { .. }));
+    let Control::AtCursor { ask, line, before, column, recent } = told else { panic!("{told:?}") };
+    assert_eq!(ask, 4);
+    assert!(line.ends_with("rem marker-asked"), "{line:?}");
+    assert_eq!(before, line, "the cursor is after what was typed");
+    assert_eq!(usize::from(column), before.chars().count());
+    // The cursor's row is the last of the recent ones: rows below it are
+    // not read.
+    assert_eq!(recent.last(), Some(&line), "{recent:?}");
+
+    ui.send(Control::AtCursorAsk { ask: 5, pane: pane + 100 });
+    let told = ui.control(|c| matches!(c, Control::AtCursor { .. } | Control::AtCursorRefused { .. }));
+    assert_eq!(told, Control::AtCursorRefused { ask: 5, message: format!("the session daemon has no pane {}", pane + 100) });
+    ui.shutdown();
+}
+
 #[test]
 fn a_picker_of_the_machines_file_that_is_a_function_is_told_what_is_at_the_cursor() {
     let session = session("pick-function");

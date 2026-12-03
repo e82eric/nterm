@@ -275,6 +275,20 @@ struct Asked {
     cwd: bool,
 }
 
+/// A picker that opens once the session daemon has said what is at the
+/// cursor: see `Link::ask_at_cursor`. Another asked for in its place, or
+/// the pane going, drops it, and the answer with it.
+struct AskedAtCursor {
+    ask: u64,
+    entry: crate::picker::config::PickerEntry,
+    params: Option<std::collections::BTreeMap<String, String>>,
+    open: PickerOpen,
+    /// What is at copy mode's cursor, the window's own, read when it was
+    /// asked for: copy mode may have ended by the time the answer comes.
+    copy_line: String,
+    copy_line_before_cursor: String,
+}
+
 /// Who opens a picker, which decides where closing it returns to.
 enum PickerOpen {
     /// The user, from the live terminal or from copy mode; closing returns
@@ -362,6 +376,9 @@ pub(super) struct TerminalPane {
     /// A picker this pane asked the session daemon for, until the daemon
     /// says it is open or will not be.
     asked: Option<Asked>,
+    /// A picker whose definition is a function of what is at the cursor,
+    /// until the session daemon says what is.
+    at_cursor: Option<AskedAtCursor>,
 }
 
 #[unsafe(no_mangle)]
@@ -464,6 +481,7 @@ impl TerminalPane {
             pending_callback: None,
             later: Default::default(),
             asked: None,
+            at_cursor: None,
         }
     }
 
@@ -1119,45 +1137,45 @@ impl TerminalPane {
         bindings: &crate::picker::config::Bindings,
         open: PickerOpen,
     ) -> bool {
-        let host = self.host;
-        let context = if entry.needs_context() {
-            let mut row = ghostty_ffi::LiveCursor::default();
-            if !unsafe { ghostty_ffi::nterm_host_live_cursor(host, true, &mut row) } {
-                self.show_error(
-                    "Could not open picker",
-                    "Unable to read live cursor line".into(),
-                );
-                return false;
-            }
-            let bytes = if row.len == 0 {
-                &[][..]
-            } else {
-                unsafe { std::slice::from_raw_parts(row.text, row.len) }
-            };
-            let line = String::from_utf8_lossy(bytes).into_owned();
-            let before =
-                String::from_utf8_lossy(&bytes[..row.cursor_byte.min(bytes.len())]).into_owned();
-            let (copy_line, copy_line_before_cursor) = if self.opened_from_copy(&open) {
-                self.copy_cursor_line().unwrap_or_default()
-            } else {
-                Default::default()
-            };
-            let context = crate::config::PickerContext {
-                line,
-                line_before_cursor: before,
-                cursor_column: row.column,
-                recent_lines: self.recent_picker_lines(),
-                cwd: self.pwd(),
-                copy_line,
-                copy_line_before_cursor,
-            };
-            unsafe { ghostty_ffi::nterm_host_live_cursor_free(&mut row) };
-            context
+        if !entry.needs_context() {
+            let context = crate::config::PickerContext::default();
+            return self.open_with_context(ctx, entry, request_params, bindings, open, &context);
+        }
+        // A definition that is a function of what is at the cursor: the
+        // session daemon says what is, and the picker opens when it has.
+        // The window goes on meanwhile, and keys typed go to the shell.
+        let (copy_line, copy_line_before_cursor) = if self.opened_from_copy(&open) {
+            self.copy_cursor_line().unwrap_or_default()
         } else {
-            crate::config::PickerContext::default()
+            Default::default()
         };
+        match self.session.ask_at_cursor() {
+            Ok(ask) => {
+                let params = request_params;
+                self.at_cursor = Some(AskedAtCursor { ask, entry, params, open, copy_line, copy_line_before_cursor });
+                true
+            }
+            Err(why) => {
+                self.show_error("Could not open picker", why.into());
+                false
+            }
+        }
+    }
+
+    /// Open the picker of `entry`, whose function, if it is one, is given
+    /// `context`.
+    fn open_with_context(
+        &mut self,
+        ctx: &egui::Context,
+        entry: crate::picker::config::PickerEntry,
+        request_params: Option<std::collections::BTreeMap<String, String>>,
+        bindings: &crate::picker::config::Bindings,
+        open: PickerOpen,
+        context: &crate::config::PickerContext,
+    ) -> bool {
+        let host = self.host;
         let mut options = match entry
-            .open(&context)
+            .open(context)
             .and_then(|options| match request_params {
                 Some(params) => options.with_request(params),
                 None => Ok(options),
@@ -1691,6 +1709,33 @@ impl TerminalPane {
                         }
                         _ => shown.close(None),
                     }
+                }
+                // What is at the cursor, for the picker that asked: it opens
+                // if the pane is still as it was when it was asked for.
+                Event::AtCursor { ask, at } => {
+                    let Some(asked) = self.at_cursor.take_if(|asked| asked.ask == ask) else { continue };
+                    let direct = matches!(asked.open, PickerOpen::Direct);
+                    let fits = direct == self.pages.is_empty()
+                        && interactive
+                        && !self.search.active
+                        && self.quick_select.is_none();
+                    if fits {
+                        let context = crate::config::PickerContext {
+                            line: at.line,
+                            line_before_cursor: at.before,
+                            cursor_column: u32::from(at.column),
+                            recent_lines: at.recent,
+                            cwd: self.pwd(),
+                            copy_line: asked.copy_line,
+                            copy_line_before_cursor: asked.copy_line_before_cursor,
+                        };
+                        self.open_with_context(ctx, asked.entry, asked.params, bindings, asked.open, &context);
+                        ctx.request_repaint();
+                    }
+                }
+                Event::Refused { ask, message } if self.at_cursor.as_ref().is_some_and(|asked| asked.ask == ask) => {
+                    self.at_cursor = None;
+                    self.show_error("Could not open picker", message);
                 }
                 Event::Refused { ask, message } => {
                     if let Some(asked) = self.asked.take_if(|asked| asked.ask == ask) {
@@ -2836,37 +2881,6 @@ impl TerminalPane {
         snap_right: bool,
     ) -> Option<SnapshotCell> {
         ghostty_ffi::resolve_snapshot_cell(self.host, generation, requested, snap_right)
-    }
-
-    fn recent_picker_lines(&self) -> Vec<String> {
-        let mut generation = self.copy_mode.generation.unwrap_or_default();
-        let temporary = self.copy_mode.generation.is_none();
-        if temporary
-            && !begin_snapshot(self.host, &self.session, &mut generation)
-        {
-            return Vec::new();
-        }
-        let mut view = SnapshotView::default();
-        let mut lines = Vec::new();
-        if unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) } {
-            // Bound the synchronous read even when the terminal has huge scrollback.
-            for row in (view.total_rows.saturating_sub(256)..view.total_rows).rev() {
-                if let Some(row) = self.read_snapshot_row(generation, row) {
-                    let text = row.text.trim_end().to_owned();
-                    if !text.trim().is_empty() {
-                        lines.push(text);
-                        if lines.len() == 10 {
-                            break;
-                        }
-                    }
-                }
-            }
-            lines.reverse();
-        }
-        if temporary {
-            unsafe { ghostty_ffi::nterm_host_snapshot_end(self.host, generation) };
-        }
-        lines
     }
 
     /// The line the copy-mode cursor is on, and the part of it before the

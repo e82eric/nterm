@@ -314,12 +314,10 @@ and `copy_line` and `copy_line_before_cursor`, which only a window knows and
 sends when the picker was opened from its copy mode. The daemon reads a row
 of the screen as a line: one that wrapped is given as the row the cursor is
 on. `line` has the spaces at its end left off; `line_before_cursor` is the
-cells before the cursor with its spaces kept, a wide character once. Two
-things differ from what a window gives a picker of its own `nterm.lua`: at
-the last column, with the cursor waiting to wrap, the daemon's
-`line_before_cursor` has that column's character and the window's does not;
-and the window's `recent_lines` run to the bottom of the screen, not to the
-cursor's row.
+cells before the cursor with its spaces kept, a wide character once, and,
+at the last column with the cursor waiting to wrap, that column's character.
+A picker of a window's own `nterm.lua` that is a function is given the same,
+read the same way: the window asks the daemon.
 
 A `Command` picker may have `columns = { "Hash", "Date", "Subject" }`, as in
 `nterm.lua`: each line the program prints is split into them at a tab (or at

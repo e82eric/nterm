@@ -237,8 +237,16 @@ pickers = {
 },
 ```
 
-`cursor.line` is the visible physical terminal row, `line_before_cursor` is its
-text before the cursor, and `cursor_column` is the zero-based terminal cell column.
+The session daemon that runs the pane's shell says what is at its cursor, as
+it does for the pickers of its own `nterm-daemon.lua`, so both are told the
+same (see [picker-pipe.md](picker-pipe.md)). `cursor.line` is the cursor's
+row, with the spaces at its end left off; a line that wrapped is given as the
+row the cursor is on. `line_before_cursor` is the cells before the cursor
+with their spaces kept, a wide character once, and, at the last column with
+the cursor waiting to wrap, that column's character. `cursor_column` is the
+zero-based cell column. The picker opens once the daemon has answered; keys
+typed meanwhile go to the shell. A pane whose shell has not started, or whose
+daemon is gone, opens no such picker, and says why.
 `context.cwd` is the shell's working directory if it reports one with OSC 7
 (see [Shell working directory](#shell-working-directory)), otherwise `nil`.
 In copy mode, `copy_line` is the line the copy-mode cursor is on and
@@ -948,10 +956,10 @@ The model and CLI arguments are configured in the Lua factory.
 (**Ctrl+Shift+A**) shows Claude's answer to a question as it is written. Both
 send the recent terminal rows with what is asked.
 
-Picker factories receive `context.recent_lines`: up to ten recent nonblank terminal
-rows, in chronological order, read from at most the last 256 snapshot rows.
-A picker of a machine's `nterm-daemon.lua` is given them by the daemon, which
-reads up to the cursor's row instead of the bottom of the screen (see
+Picker factories receive `context.recent_lines`: up to ten nonblank rows, in
+order, the last of them the cursor's row. The session daemon reads them from
+the cursor's row and the 255 above it; rows below the cursor are not read.
+Pickers of a machine's `nterm-daemon.lua` are given the same (see
 [picker-pipe.md](picker-pipe.md)).
 Pickers use the original seven-row layout. All picker definitions accept `sort`.
 The default, `sort = "Score"`, ranks results by fuzzy match score. Use

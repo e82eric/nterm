@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 46;
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -321,6 +321,12 @@ pub enum Control {
         #[serde(default)]
         depth: i32,
     },
+    /// From a UI: what is at the cursor of `pane`, for a picker of the UI's
+    /// own whose definition is a function of it. Answered `AtCursor`, or
+    /// `AtCursorRefused`, with the same `ask`, the UI's own number for it.
+    /// It is read when the daemon comes to it, after any input the UI sent
+    /// before it and before any it sent after.
+    AtCursorAsk { ask: u64, pane: PaneId },
     /// End every shell and the daemon.
     Shutdown,
 
@@ -457,6 +463,14 @@ pub enum Control {
     },
     /// To a UI: the picker it asked for with `ask` is not run, and why.
     PickerRefused { ask: u64, message: String },
+    /// To a UI that sent `AtCursorAsk`: the cursor's row (`line`, its
+    /// spaces at the end left off), the cells before the cursor (`before`,
+    /// a character waiting at the last column to wrap among them), the
+    /// cursor's column, and up to ten lines that are not blank, the last
+    /// the cursor's row, from the 256 rows up to it (`recent`).
+    AtCursor { ask: u64, line: String, before: String, column: u16, recent: Vec<String> },
+    /// To a UI that sent `AtCursorAsk` for a pane the daemon does not have.
+    AtCursorRefused { ask: u64, message: String },
     /// To a UI that asked for the picker and accepted a row of it: what the
     /// row shows, what it is, and the query it was found with. The picker
     /// is over.
@@ -782,6 +796,10 @@ mod tests {
         round_trip(Control::FileKept { request: 3, path: r"C:\a\b.png".into() }.into());
         round_trip(Control::Picker { picker: 4, said: PickerSaid::Submit { text: "fn \"main\"".into() } }.into());
         round_trip(Control::Picker { picker: 4, said: PickerSaid::Close { refused: None } }.into());
+        round_trip(Control::AtCursorAsk { ask: 7, pane: 2 }.into());
+        let recent = vec!["$ ls".into(), "a  b".into(), "$ git st".into()];
+        round_trip(Control::AtCursor { ask: 7, line: "$ git st".into(), before: "$ git".into(), column: 5, recent }.into());
+        round_trip(Control::AtCursorRefused { ask: 7, message: "no pane 2".into() }.into());
         round_trip(
             Control::Hello {
                 protocol: PROTOCOL_VERSION,
