@@ -298,12 +298,20 @@ chosen in that word's place. Nothing is run: type the command first, then
 open the picker. `git switch ` and Git branches gives `git switch main`;
 `git switch fe` gives the same, with `fe` the query. The word is the run of
 letters, digits and `. _ / \ - : @ { } ~ ^ + = ,` (and any character that is
-not ASCII) just before the cursor, with a quote that opens it. So a prompt is
-never part of it: at an empty `C:\src>`, `PS C:\> ` or `me@host:~$ ` there is
-none, and what is chosen is only typed. A word that starts with `-` is an
-option, not a word: `git commit --fixup` with no space after it keeps the
-option, and the hash goes in after a space. `require("nterm.cursor")` gives
-the same word to pickers of your own: see `lua/nterm/cursor.lua`.
+not ASCII) just before the cursor, with the quote before it when that quote
+follows a space or starts the line. So a prompt that ends in `>`, `$`, `#`,
+`%` or a space is not part of it: at an empty `C:\src>`, `PS C:\> ` or
+`me@host:~$ ` there is none, and what is chosen is only typed. A prompt that
+ends in another character with no space after it, such as `❯` or `λ`, is
+taken as part of the word. A word that starts with `-` is an option, not a
+word: `git commit --fixup` with no space after it keeps the option, and the
+hash goes in after a space. The word is read from the cursor's row alone, so
+of a word that wrapped onto it from the row above only the part on the
+cursor's row is replaced. Each character of the word is erased with one
+Backspace, so a character typed as several code points, such as a letter
+with a combining accent, may have one character too many erased before it
+in bash. `require("nterm.cursor")` gives the same word to pickers of your
+own: see `lua/nterm/cursor.lua`.
 
 All accept `position` (default `Cursor`) and `preview_visible` (default
 `false`; Ctrl+P shows `git show` for a commit, or how far a branch is ahead
@@ -311,8 +319,12 @@ of or behind the current one and its recent history). Hashes go in as they
 are. Branch, tag and file names come from remotes and others, and can contain
 characters a shell interprets, so they are quoted when they need it: `quote`
 defaults to `git.quote.powershell` on Windows and `git.quote.posix`
-elsewhere; pass the other to match the shell you run. Both leave a name of
-letters, digits and path characters bare. A remote branch goes in as it is
+elsewhere; pass the other to match the shell you run. `git.quote.posix`
+leaves a name of letters, digits and `. _ / - + = : , @` bare, and quotes
+any other, so `\` and `~` are quoted. `git.quote.powershell` leaves a name
+bare that starts with a letter, a digit or one of `. _ / \ ~` and has only
+those, `-` and `:` after it; it quotes `+ = , @` and anything that starts
+with `-` or `:`. A remote branch goes in as it is
 listed (`origin/x`).
 
 The module has more pickers, configured the same way:

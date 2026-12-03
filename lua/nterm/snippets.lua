@@ -22,9 +22,11 @@
 -- mark, and the preview shows it as it is typed; the preview is hidden until
 -- it is asked for (preview_visible = true opens the picker showing it).
 --
--- Options of both: path, the file (needed). The picker also takes word (in
--- place of M.word) and the fields any picker has, which are passed on as
--- they are: position, preview_visible, sort, preview, action, keys.
+-- Options of both: path, the file (needed). The picker also takes the fields
+-- any picker has, which are passed on as they are: position,
+-- preview_visible, sort, preview, action, keys. It opens filtered by the
+-- word before the cursor, and Enter types the snippet in its place: see
+-- nterm.cursor.
 local cursor = require("nterm.cursor")
 
 local M = {}
@@ -117,13 +119,6 @@ function M.save(options)
   end
 end
 
--- The word before the cursor, as nterm.cursor reads it, so never the
--- prompt: what the picker opens filtered by, and what Enter puts the snippet
--- in place of.
-function M.word(line_before_cursor)
-  return cursor.typed(line_before_cursor)
-end
-
 -- What a row shows in place of a line end.
 M.line_end = " \u{21B5} "
 
@@ -155,12 +150,12 @@ local passed = { "position", "preview_visible", "sort", "preview", "action", "ke
 -- place of that word.
 function M.picker(options)
   options = needs_path(options, "picker")
-  local path, word_of = options.path, options.word or M.word
+  local path = options.path
   return function(context)
-    local word = word_of(context.line_before_cursor or "")
+    local word = cursor.word(context)
     local picker = {
       type = "Items",
-      initial_query = word,
+      initial_query = word.text,
       position = "Cursor",
       preview = M.preview(),
       preview_visible = false,
@@ -173,7 +168,7 @@ function M.picker(options)
         return items
       end,
       action = function(app, item)
-        app:replace_prompt(item.value, utf8.len(word) or 0, 0)
+        cursor.replace(app, word, item.value)
       end,
     }
     for _, name in ipairs(passed) do

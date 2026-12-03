@@ -15,6 +15,7 @@ local clipboard = require("nterm.clipboard")
 local ripgrep = require("nterm.ripgrep")
 local claude = require("nterm.claude")
 local snippets = require("nterm.snippets")
+local cursor = require("nterm.cursor")
 local snippets_path = os.getenv("GHOSTTY_SNIPPETS_FILE")
   or ((os.getenv("USERPROFILE") or os.getenv("HOME") or ".") .. "/ghostty-snippets.json")
 
@@ -118,15 +119,14 @@ local config = {
       },
     },
     words = function(context)
-      local line = context.line_before_cursor
-      local before = line:match("([%w_./\\%-]+)$") or ""
+      local word = cursor.word(context)
 
       return {
-        initial_query = before,
+        initial_query = word.text,
         position = "Cursor",
-        action = before ~= "" and function(app, item)
-          app:replace_prompt(item.value, utf8.len(before) or 0, 0)
-        end or nil,
+        action = function(app, item)
+          cursor.replace(app, word, item.value)
+        end,
       }
     end,
 

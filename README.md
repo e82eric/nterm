@@ -230,6 +230,7 @@ The sample takes both from the bundled `nterm.snippets` module. A trimmed
 version of what it does, without its error handling:
 
 ```lua
+local cursor = require("nterm.cursor")
 local snippets_path = os.getenv("USERPROFILE") .. "/ghostty-snippets.json"
 
 local function load_snippets()
@@ -255,12 +256,13 @@ return {
     },
   },
   pickers = {
-    -- A factory: runs when the picker opens, with the text before the cursor.
+    -- A factory: runs when the picker opens, with the text before the cursor,
+    -- of which nterm.cursor takes the word.
     Snippets = function(context)
-      local word = context.line_before_cursor:match("(%S+)$") or ""
+      local word = cursor.word(context)
       return {
         type = "Items",
-        initial_query = word,
+        initial_query = word.text,
         position = "Cursor",
         items = function()
           local items = {}
@@ -271,7 +273,7 @@ return {
         end,
         -- Replace the typed word with the snippet, without running it.
         action = function(app, item)
-          app:replace_prompt(item.value, utf8.len(word), 0)
+          cursor.replace(app, word, item.value)
         end,
       }
     end,

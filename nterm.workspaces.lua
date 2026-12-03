@@ -2,7 +2,9 @@
 -- the executable. Only the first available file is loaded.
 local snippets_path = (os.getenv("USERPROFILE") or os.getenv("HOME")) .. "/.wtd/.wt.json"
 
+local cursor = require("nterm.cursor")
 local git = require("nterm.git")
+local snippets = require("nterm.snippets")
 
 local config = {
   font = {
@@ -106,20 +108,19 @@ local config = {
       },
     },
     words = function(context)
-      local line = context.line_before_cursor
-      local before = line:match("([%w_./\\%-]+)$") or ""
+      local word = cursor.word(context)
 
       return {
         preview_visible = true,
-        initial_query = before,
+        initial_query = word.text,
         enter_action = "SendInput",
         unique = true,
         position = "Cursor",
         preview_visible = false,
         preview = { type = "Scrollback", rows = 12 },
-        action = before ~= "" and function(app, item)
-          app:replace_prompt(item.value, utf8.len(before) or 0, 0)
-        end or nil,
+        action = function(app, item)
+          cursor.replace(app, word, item.value)
+        end,
       }
     end,
 
@@ -190,33 +191,7 @@ local config = {
     ["Git file history commits"] = git.file_history_commits(),
     ["Git fixup"] = git.fixups(),
     ["Git tags"] = git.tags(),
-    Snippets = function(context)
-      local input = context.line_before_cursor:match("^PS [^>]*>%s?(.*)$")
-        or context.line_before_cursor
-      local word = input:match("(%S+)$") or ""
-      return {
-        type = "Items",
-        initial_query = word,
-        position = "Cursor",
-        items = function()
-          local home = os.getenv("USERPROFILE") or os.getenv("HOME")
-          local file = assert(io.open(home .. "/.wtd/.wt.json", "rb"))
-          local content = file:read("*a")
-          file:close()
-          local data = nterm.json_parse(content)
-          local items = {}
-          for _, snippet in ipairs(data.snippets or {}) do
-            if type(snippet.input) == "string" then
-              items[#items + 1] = { text = snippet.input, value = snippet.input }
-            end
-          end
-          return items
-        end,
-        action = function(app, item)
-          app:replace_prompt(item.value, utf8.len(word) or 0, 0)
-        end,
-      }
-    end,
+    Snippets = snippets.picker { path = snippets_path },
   },
   keys = {
     { key = "s", mods = "CTRL|SHIFT", action = "SaveSnippet" },

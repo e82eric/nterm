@@ -217,10 +217,11 @@ impl Configured {
     }
 
     /// The picker called `name`: none when the file has no such picker, or
-    /// there is no file.
+    /// there is no file. A picker that is a function is given a cursor with
+    /// nothing on its row.
     #[cfg(test)]
     pub(crate) fn picker(&self, name: &str) -> Result<Option<Defined>, String> {
-        self.picker_for(name, &|| serde_json::Value::Null)
+        self.picker_for(name, &|| serde_json::json!({ "line": "", "line_before_cursor": "" }))
     }
 
     /// As `picker`, for a pane: `context` is what is at its cursor, read

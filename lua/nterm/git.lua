@@ -60,10 +60,12 @@ function M.quote.powershell(text)
   return "'" .. text .. "'"
 end
 
-local default_quote = windows and M.quote.powershell or M.quote.posix
+-- The quoting of this machine's shell: PowerShell's on Windows, and POSIX's
+-- elsewhere.
+M.quote.default = windows and M.quote.powershell or M.quote.posix
 
 local function quote_of(options)
-  return options.quote or default_quote
+  return options.quote or M.quote.default
 end
 
 local function picker_options(options, picker)
@@ -73,19 +75,12 @@ local function picker_options(options, picker)
   return picker
 end
 
--- The query a picker opens with for the word before the cursor, or nil.
-local function query(word)
-  return word.text ~= "" and word.text or nil
-end
-
 -- `picker` for the shell's cursor in `context`: it opens filtered by the
--- word before the cursor, unless `prefill` is false, and Enter puts
--- `insert(row)` in that word's place, when it gives anything.
-local function at_word(context, options, picker, insert, prefill)
+-- word before the cursor, and Enter puts `insert(row)` in that word's place,
+-- when it gives anything.
+local function at_word(context, options, picker, insert)
   local word = cursor.word(context)
-  if prefill ~= false then
-    picker.initial_query = query(word)
-  end
+  picker.initial_query = word.text
   picker.action = function(app, item)
     local text = insert(item.value)
     if text then
@@ -117,7 +112,7 @@ local show_preview = {
 -- A `git log` picker with Hash / Date / Author / Subject columns, newest
 -- first. `extra` follows the fixed arguments. Enter puts the hash in place of
 -- the word before the cursor.
-local function log_picker(context, extra, options, prefill)
+local function log_picker(context, extra, options)
   local args = { "git", "log", "--date=short", "--color=never", "--format=%h%x09%ad%x09%an%x09%s" }
   for _, arg in ipairs(extra) do
     args[#args + 1] = arg
@@ -127,7 +122,7 @@ local function log_picker(context, extra, options, prefill)
     args = args,
     columns = { "Hash", "Date", "Author", "Subject" },
     preview = show_preview,
-  }, commit_hash, prefill)
+  }, commit_hash)
 end
 
 -- Commits of every branch, remote branch and tag, newest first, with the
@@ -339,7 +334,7 @@ function M.cherry_pick(options)
       args = branch_args,
       columns = branch_columns,
       preview = branch_preview,
-      initial_query = query(cursor.word(context)),
+      initial_query = cursor.word(context).text,
       action = function(app, item)
         local row = branch_row(item.value)
         if row then
@@ -357,12 +352,13 @@ end
 function M.cherry_pick_commits(options)
   options = options or {}
   return function(context)
-    return log_picker(
+    local picker = log_picker(
       context,
       { "--cherry-pick", "--right-only", "--no-merges", "--end-of-options", "{range}" },
-      options,
-      false
+      options
     )
+    picker.initial_query = ""
+    return picker
   end
 end
 
@@ -422,7 +418,7 @@ function M.file_history(options)
     return picker_options(options, {
       type = "Command",
       args = { "git", "-c", "core.quotePath=false", "ls-files" },
-      initial_query = query(cursor.word(context)),
+      initial_query = cursor.word(context).text,
       preview = {
         type = "Dynamic",
         resolve = function(item, params)
@@ -451,7 +447,8 @@ end
 function M.file_history_commits(options)
   options = options or {}
   return function(context)
-    local picker = log_picker(context, { "--follow", "--", "{path}" }, options, false)
+    local picker = log_picker(context, { "--follow", "--", "{path}" }, options)
+    picker.initial_query = ""
     picker.preview = {
       type = "Dynamic",
       resolve = function(item, params)

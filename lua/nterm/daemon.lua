@@ -28,8 +28,8 @@ local M = {}
 M.windows = package.config:sub(1, 1) == "\\"
 M.home = os.getenv(M.windows and "USERPROFILE" or "HOME")
 
--- How a path is quoted for the shell: for PowerShell, or for bash.
-M.quote = M.windows and git.quote.powershell or git.quote.posix
+-- How a path is quoted for this machine's shell: see nterm.git.
+M.quote = git.quote.default
 
 -- The program a match of Ripgrep is opened in, at its line.
 M.editor = "nvim"
@@ -84,23 +84,6 @@ function M.ripgrep(options)
   return ripgrep.search(options)
 end
 
--- The git pickers of nterm.git, by their names there.
-function M.git()
-  return {
-    ["Git commits"] = git.commits(),
-    ["Git branches"] = git.branches(),
-    ["Git status"] = git.status(),
-    ["Git cherry-pick"] = git.cherry_pick(),
-    ["Git cherry-pick commits"] = git.cherry_pick_commits(),
-    ["Git stashes"] = git.stashes(),
-    ["Git reflog"] = git.reflog(),
-    ["Git file history"] = git.file_history(),
-    ["Git file history commits"] = git.file_history_commits(),
-    ["Git fixup"] = git.fixups(),
-    ["Git tags"] = git.tags(),
-  }
-end
-
 -- The default pickers, a new table each time, to change as you like.
 -- Options: editor (for Ripgrep).
 --
@@ -116,7 +99,20 @@ end
 --   Completions         see profile.example.ps1.
 function M.defaults(options)
   options = options or {}
-  local pickers = M.git()
+  -- The git pickers of nterm.git, by their names there.
+  local pickers = {
+    ["Git commits"] = git.commits(),
+    ["Git branches"] = git.branches(),
+    ["Git status"] = git.status(),
+    ["Git cherry-pick"] = git.cherry_pick(),
+    ["Git cherry-pick commits"] = git.cherry_pick_commits(),
+    ["Git stashes"] = git.stashes(),
+    ["Git reflog"] = git.reflog(),
+    ["Git file history"] = git.file_history(),
+    ["Git file history commits"] = git.file_history_commits(),
+    ["Git fixup"] = git.fixups(),
+    ["Git tags"] = git.tags(),
+  }
   pickers.Commits = pickers["Git commits"]
   pickers.Files = files.files { position = "Cursor" }
   pickers.Directories = M.directories()
