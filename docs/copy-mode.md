@@ -14,8 +14,10 @@ decorations and returns to the live terminal. Snapshot history remains resident;
 large histories require more memory and take longer to capture at mode entry.
 A pane whose shell runs in the session daemon has its copy from the daemon:
 copy mode, search, quick select and the pickers that read the terminal open
-once it has come, and keys typed meanwhile go to the shell. The pane must
-still be the one in use, with nothing else opened over it since.
+once it has come. The pane must still be the one in use, with nothing else
+opened over it since. Meanwhile the status line shows the mode (COPY, QUICK
+SELECT; search has its bar), and after a moment "waiting for history…"; keys,
+clicks and the wheel do not reach the shell, and Escape gives up the wait.
 
 ## Copy mode
 

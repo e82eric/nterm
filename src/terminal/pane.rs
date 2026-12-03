@@ -273,7 +273,13 @@ struct Pending {
     /// if that is unchanged when the answer comes: see `refuses`.
     overlays: Overlays,
     waits: Waits,
+    /// When it was asked for: see `WAIT_SHOWN`.
+    since: Instant,
 }
+
+/// How long the pane waits for its terminal before it says that it does: a
+/// copy that comes sooner shows nothing of the wait.
+const WAIT_SHOWN: std::time::Duration = std::time::Duration::from_millis(200);
 
 enum Waits {
     /// The daemon runs the picker and says when it is open.
@@ -308,9 +314,20 @@ impl Frozen {
             Frozen::Picker { .. } => "Picker unavailable",
         }
     }
+
+    /// What the pane's mode reads while it waits, as it will once open; the
+    /// search bar and a picker's page say it themselves.
+    fn label(&self) -> Option<&'static str> {
+        match self {
+            Frozen::CopyMode { .. } => Some("COPY"),
+            Frozen::QuickSelect(_) => Some("QUICK SELECT"),
+            Frozen::Search | Frozen::Picker { .. } => None,
+        }
+    }
 }
 
-/// What is over a pane that a picker opens over, or in relation to.
+/// What is over a pane that a picker, copy mode, search or quick select
+/// opens over, or in relation to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Overlays {
     /// How many pickers and pages are stacked over it.
@@ -319,9 +336,9 @@ struct Overlays {
     quick_select: bool,
 }
 
-/// Why a picker may not open over a pane now: the pane is not the one in
-/// use, or what is over it (`now`) is not what the picker opens with
-/// (`expected`). None when it may.
+/// Why a picker, copy mode, search or quick select may not open over a pane
+/// now: the pane is not the one in use, or what is over it (`now`) is not
+/// what it opens with (`expected`). None when it may.
 fn refuses(interactive: bool, now: Overlays, expected: Overlays) -> Option<&'static str> {
     if !interactive {
         Some("the pane is not the one in use: a picker is shown over the pane that is")
@@ -487,7 +504,7 @@ impl TerminalPane {
     /// Whether Escape is free to dismiss toasts: an open picker or search
     /// closes on Escape first.
     pub(super) fn escape_dismisses_toasts(&self) -> bool {
-        self.pages.is_empty() && !self.search.active
+        self.pages.is_empty() && !self.search.active && self.waiting().is_none()
     }
 
     pub(super) fn dismiss_toasts(&mut self) {
@@ -677,19 +694,47 @@ impl TerminalPane {
         refuses(interactive, self.overlays(), pending.overlays).is_none().then_some(pending.waits)
     }
 
+    /// What the pane waits for its terminal to open, and since when, while
+    /// it would still open if the terminal came: its mode shows, and the
+    /// shell is given nothing until it opens or Escape gives up the wait.
+    /// Not a search, whose bar shows the wait and takes the keys.
+    fn waiting(&self) -> Option<(&Frozen, Instant)> {
+        match &self.pending {
+            Some(Pending { waits: Waits::Snapshot(frozen), overlays, since, .. })
+                if !matches!(frozen, Frozen::Search) && refuses(true, self.overlays(), *overlays).is_none() =>
+            {
+                Some((frozen, *since))
+            }
+            _ => None,
+        }
+    }
+
     /// Freeze the pane's terminal and open `frozen` over it. A pane whose
     /// shell runs in the session daemon keeps only its screen, so the
     /// daemon's terminal, which holds the history, is the one frozen: it is
     /// asked for, and `frozen` opens when it comes if the pane is then as it
-    /// was (see `take_pending`). The window goes on meanwhile, and keys
-    /// typed go to the shell. Before the shell has started there is no
-    /// history, and the surface's own terminal is frozen at once. Whether it
-    /// was asked for or opened.
+    /// was (see `take_pending`). The pane waits meanwhile (see `waiting`),
+    /// and what is opened while it does opens over the same copy. Before the
+    /// shell has started there is no history, and the surface's own terminal
+    /// is frozen at once. Whether it was asked for or opened.
     fn freeze(&mut self, frozen: Frozen) -> bool {
+        if self.waiting().is_some()
+            && let Some(Pending { waits, .. }) = &mut self.pending
+        {
+            *waits = Waits::Snapshot(frozen);
+            return true;
+        }
+        // A search bar waiting for the terminal has nothing to search once
+        // something else is waited for in its place.
+        if self.search_waits() && !matches!(frozen, Frozen::Search) {
+            self.close_search();
+        }
         self.pending = None;
         let generation = match self.session.ask_snapshot() {
             Some(Ok(ask)) => {
-                self.pending = Some(Pending { ask, overlays: self.overlays(), waits: Waits::Snapshot(frozen) });
+                let since = Instant::now();
+                self.pending = Some(Pending { ask, overlays: self.overlays(), waits: Waits::Snapshot(frozen), since });
+                self.wake.context.request_repaint_after(WAIT_SHOWN);
                 return true;
             }
             Some(Err(why)) => Err(why.to_owned()),
@@ -790,7 +835,8 @@ impl TerminalPane {
         }
         // A search bar opened over the live terminal that has no frozen
         // terminal to search, and waits for none, has nothing to do: the
-        // daemon refused it, or what it waited for was dropped.
+        // daemon refused it, what it waited for was dropped, or what came
+        // could not be searched.
         if self.search.active && self.search.snapshot_generation.is_none() && !self.search_waits() {
             self.close_search();
         }
@@ -884,11 +930,10 @@ impl TerminalPane {
         // A daemon pane's surface keeps no history, so the wheel has none to
         // scroll. Wheel-up opens copy mode on the daemon's instead, once the
         // daemon has sent it, and the scroll below moves that from then on.
-        // Turns of the wheel meanwhile ask nothing more.
+        // Turns of the wheel meanwhile reach nothing: see `waiting`.
         let wheel = wheel_over(ui, rect);
         if wheel > 0.0
             && !self.copying()
-            && !matches!(self.pending, Some(Pending { waits: Waits::Snapshot(Frozen::CopyMode { .. }), .. }))
             && unsafe { ghostty_ffi::nterm_host_wheel_wants_history(self.host) }
         {
             self.open_copy_mode(None, true);
@@ -1020,6 +1065,8 @@ impl TerminalPane {
 impl TerminalPane {
     pub(super) fn status<'a>(&'a self, command_label: &'a str) -> PaneStatus<'a> {
         let copying = self.copy_mode.generation.is_some();
+        let waiting = self.waiting();
+        let waiting_label = waiting.and_then(|(frozen, _)| frozen.label());
         let visual =
             copying && self.quick_select.is_none() && self.copy_mode.visual_anchor.is_some();
         let label = if let Some(picker) = self.pages.top() {
@@ -1040,17 +1087,21 @@ impl TerminalPane {
             }
         } else if copying {
             "COPY"
+        } else if let Some(label) = waiting_label {
+            label
         } else {
             command_label
         };
+        // A mode waited for shows as it will once open, from the key.
+        let moded = copying || self.search.active || waiting_label.is_some();
         let accent = if visual {
             crate::colors::palette().accent
-        } else if copying || self.search.active {
+        } else if moded {
             crate::colors::palette().accent
         } else {
             crate::colors::palette().muted_text
         };
-        let separator = if copying || self.search.active {
+        let separator = if moded {
             accent
         } else {
             crate::colors::palette().panel_background
@@ -1067,6 +1118,11 @@ impl TerminalPane {
                         self.copy_mode.cursor.x.saturating_add(1),
                     )
                 })
+            })
+            .or_else(|| {
+                waiting
+                    .filter(|(_, since)| since.elapsed() >= WAIT_SHOWN)
+                    .map(|_| "waiting for history…".to_owned())
             });
         PaneStatus {
             label,
@@ -1088,12 +1144,19 @@ impl TerminalPane {
         let quick_consumed = !picker_consumed && self.handle_quick_select_keys(ui);
         let copy_consumed =
             !picker_consumed && !quick_consumed && self.handle_copy_keys(ui, bindings);
+        // While the pane waits for its terminal, nothing reaches the shell,
+        // and Escape gives up the wait.
+        let waiting = self.waiting().is_some();
+        if waiting && !picker_consumed && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.pending = None;
+            ui.ctx().request_repaint();
+        }
         PaneInput {
             keyboard_blocked: picker_consumed
                 || quick_consumed
                 || copy_consumed
                 || self.search.active,
-            suppress_forward: picker_consumed || quick_consumed,
+            suppress_forward: picker_consumed || quick_consumed || waiting,
             action,
         }
     }
@@ -1281,7 +1344,7 @@ impl TerminalPane {
             Ok(ask) => {
                 let params = request_params;
                 let waits = Waits::AtCursor(AskedAtCursor { entry, params, open, copy_line, copy_line_before_cursor });
-                self.pending = Some(Pending { ask, overlays: self.overlays(), waits });
+                self.pending = Some(Pending { ask, overlays: self.overlays(), waits, since: Instant::now() });
                 true
             }
             Err(why) => {
@@ -1356,7 +1419,7 @@ impl TerminalPane {
                 replace: matches!(open, PickerOpen::FromCallback { .. }),
                 cwd,
             });
-            self.pending = Some(Pending { ask, overlays: self.overlays(), waits });
+            self.pending = Some(Pending { ask, overlays: self.overlays(), waits, since: Instant::now() });
             return true;
         }
         if options.source.opens_on_window() {
@@ -1750,8 +1813,9 @@ impl TerminalPane {
     fn next_request(&self) -> Option<crate::session::Event> {
         self.session.request()
     }
-    /// Take what the session daemon has said of its pickers over this pane:
-    /// one to show, one it refused, or a note.
+    /// Take what the session daemon has said to this pane: a picker to show,
+    /// what is at the cursor, the pane's terminal, what it refused, or a
+    /// note.
     #[cfg(any(windows, unix))]
     pub(super) fn handle_pipe_requests(
         &mut self,
@@ -2565,7 +2629,6 @@ impl TerminalPane {
             unsafe { ghostty_ffi::nterm_host_snapshot_cursor_new(host, snapshot_generation) };
         if cursor.is_null() {
             unsafe { ghostty_ffi::nterm_host_snapshot_end(host, snapshot_generation) };
-            self.close_search();
             self.show_error(
                 "Search unavailable",
                 "Unable to create snapshot cursor".into(),

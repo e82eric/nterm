@@ -954,6 +954,16 @@ impl Daemon {
 #[cfg(test)]
 static UNHEARD: Mutex<std::collections::BTreeMap<(usize, PaneId), u64>> = Mutex::new(std::collections::BTreeMap::new());
 
+/// Give the pane that asked `ask` of the daemon its answer, `event`, if the
+/// ask is still waited on.
+fn answer(daemon: &Daemon, ask: u64, event: Event) {
+    let link = daemon.asks.lock().unwrap().remove(&ask);
+    if let Some(link) = link {
+        let _ = link.requests.0.send(event);
+        link.wake_pane();
+    }
+}
+
 /// What a daemon sends of a pane's terminal, to the link that shows the
 /// pane: its screen, and then what follows the screen. Any other frame is
 /// not its, and nothing is done with it.
@@ -1600,10 +1610,8 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             }
             Frame::Snapshot { request, bytes } => {
                 let ask = daemon.snapshots.lock().unwrap().remove(&request);
-                let link = ask.and_then(|ask| daemon.asks.lock().unwrap().remove(&ask).map(|link| (ask, link)));
-                if let Some((ask, link)) = link {
-                    let _ = link.requests.0.send(Event::Snapshot { ask, bytes });
-                    link.wake_pane();
+                if let Some(ask) = ask {
+                    answer(&daemon, ask, Event::Snapshot { ask, bytes });
                 }
             }
             Frame::Control(Control::Sessions { sessions }) => {
@@ -1814,24 +1822,14 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             }
             // What is at a pane's cursor, for a picker of the window's own
             // that the pane asked for: see `Link::ask_at_cursor`.
-            Frame::Control(Control::AtCursor { ask, at }) => {
-                let link = daemon.asks.lock().unwrap().remove(&ask);
-                if let Some(link) = link {
-                    let _ = link.requests.0.send(Event::AtCursor { ask, at });
-                    link.wake_pane();
-                }
-            }
+            Frame::Control(Control::AtCursor { ask, at }) => answer(&daemon, ask, Event::AtCursor { ask, at }),
             Frame::Control(
                 Control::PickerRefused { ask, message } | Control::AtCursorRefused { ask, message },
             ) => {
                 if daemon.folders.lock().unwrap().remove(&ask).is_some() {
                     report("The folders to start a workspace in were not listed", &message);
                 }
-                let link = daemon.asks.lock().unwrap().remove(&ask);
-                if let Some(link) = link {
-                    let _ = link.requests.0.send(Event::Refused { ask, message });
-                    link.wake_pane();
-                }
+                answer(&daemon, ask, Event::Refused { ask, message });
             }
             Frame::Control(Control::PickerClosed { picker, message }) => {
                 daemon.folder_searches.lock().unwrap().remove(&picker);
@@ -1857,11 +1855,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     // A snapshot's refusal is the pane's to say.
                     let ask = daemon.snapshots.lock().unwrap().remove(&id);
                     if let Some(ask) = ask {
-                        let link = daemon.asks.lock().unwrap().remove(&ask);
-                        if let Some(link) = link {
-                            let _ = link.requests.0.send(Event::Refused { ask, message });
-                            link.wake_pane();
-                        }
+                        answer(&daemon, ask, Event::Refused { ask, message });
                         continue;
                     }
                     let kept = daemon.kept.lock().unwrap().remove(&id);
@@ -2331,7 +2325,7 @@ impl Link {
         }
     }
 
-    /// What the session daemon tells the pane next of its pickers, if anything.
+    /// What the session daemon tells the pane next, if anything: see `Event`.
     pub(crate) fn request(&self) -> Option<Event> {
         self.requests.1.try_recv().ok()
     }
@@ -2932,6 +2926,18 @@ mod tests {
         daemon_now.panes.lock().unwrap().remove(&other);
         to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"late".to_vec() });
         assert_eq!(unheard(other), 3);
+        // Before its shell has started a pane has no history to ask for.
+        assert!(early.ask_snapshot().is_none());
+        // The daemon refuses the terminal of a pane it has not, and the
+        // pane that asked hears it as the answer to its ask.
+        early.state.lock().unwrap().phase = Phase::Attached { pane: other };
+        let Some(Ok(ask)) = early.ask_snapshot() else { panic!("the snapshot is asked for") };
+        let refused = until("the refusal", || match early.request() {
+            Some(Event::Refused { ask, .. }) => Some(ask),
+            _ => None,
+        });
+        assert_eq!(refused, ask);
+        assert!(daemon_now.snapshots.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
         change_layout(here, maker, "made".into(), nterm_session::layout::Change::SetName { name: Some("after the links".into()) });
         let listed_after = until("the list after", || {
             sessions().filter(|held| {
@@ -2994,8 +3000,17 @@ mod tests {
         daemon_now.control(Control::Shutdown);
         // What is asked after that is asked of nobody.
         let unanswered = change_layout(here, maker, "two".into(), nterm_session::layout::Change::SetName { name: None });
+        let Some(Ok(unsent)) = early.ask_snapshot() else { panic!("the snapshot is asked for") };
         until("the loss", || (status(here) == Status::Lost).then_some(()));
         assert!(unanswered.is_some_and(|asked| !asked.awaited()));
+        // A pane's terminal asked for then is refused with the loss, and
+        // nothing waits for it.
+        let refused = until("the snapshot's refusal", || match early.request() {
+            Some(Event::Refused { ask, .. }) => Some(ask),
+            _ => None,
+        });
+        assert_eq!(refused, unsent);
+        assert!(daemon_now.snapshots.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
         // The link was that connection's, and is lost with it.
         until("the link to hear", || link.lost().then_some(()));
         assert!(daemon().is_none());
