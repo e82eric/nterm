@@ -14,10 +14,7 @@
 //! not: the shells stay in the daemon, and the next nterm opens a pane on
 //! each of them.
 
-use crate::{
-    ghostty_ffi::{self, Host, HostSettings, SurfaceSize},
-    picker::pipe::Event,
-};
+use crate::ghostty_ffi::{self, Host, HostSettings, SurfaceSize};
 use crossbeam_channel::{Receiver, Sender};
 use nfm_egui::fed::{Asked, Feed, Found, Page, Row, Rows};
 use nterm_session::{
@@ -1158,98 +1155,49 @@ fn write(daemon: &Daemon, mut writer: impl io::Write, queued: mpsc::Receiver<Out
     }
 }
 
-/// A program in a pane's shell that is talking to the pane. It may only
-/// ask for the clipboard: pickers are the session daemon's, which a
-/// program asks itself.
+/// A program in a pane's shell that has connected to the pane and not yet
+/// said what it wants. It may only ask for the clipboard: pickers are the
+/// session daemon's, which a program asks itself.
 struct Program {
     /// The pane's, whose going ends it.
     link: Arc<Link>,
-    /// Whether it asked for the clipboard. That is all it asks.
-    reading: bool,
 }
 
 impl Daemon {
-    /// A conversation is over. `tell` when the daemon does not know: the
-    /// program was answered, or broke the protocol.
-    fn end_program(&self, channel: u32, tell: bool) {
-        if self.programs.lock().unwrap().remove(&channel).is_none() {
-            return;
-        }
-        if tell {
-            self.control(Control::ShellClosed { channel });
-        }
+    /// A program the daemon has ended, or that has gone with its pane or
+    /// the connection, is not answered.
+    fn end_program(&self, channel: u32) {
+        self.programs.lock().unwrap().remove(&channel);
     }
 }
 
 /// The most a program's message, or an answer to one, holds.
 const MAX_MESSAGE: usize = 1024 * 1024;
 
-/// What a program's message is to the window.
-#[derive(Debug, PartialEq)]
-enum Said {
-    /// The first of the conversation, asking for the clipboard's text.
-    Clipboard { request_id: String },
-    /// A picker asked of the window, as programs did before the session
-    /// daemon ran them: it is told to ask the daemon, and the conversation
-    /// is ended.
-    Picker { request_id: String },
-    /// One it may not send: the conversation is ended.
-    Broken,
+/// The number of a program's request for the clipboard's text, the one
+/// thing it may ask; `None` for anything else.
+fn clipboard_request(bytes: &[u8]) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+    enum Said {
+        ClipboardRead { request_id: String },
+    }
+    if bytes.len() > MAX_MESSAGE {
+        return None;
+    }
+    let Said::ClipboardRead { request_id } = serde_json::from_slice(bytes).ok()?;
+    (!request_id.is_empty() && request_id.len() <= 128).then_some(request_id)
 }
 
-/// What `bytes` is, from a program that has asked for the clipboard
-/// (`reading`) or not.
-fn what_was_said(bytes: &[u8], reading: bool) -> Said {
-    // That was all it could ask.
-    if reading || bytes.len() > MAX_MESSAGE {
-        return Said::Broken;
-    }
-    let Ok(serde_json::Value::Object(message)) = serde_json::from_slice(bytes) else {
-        return Said::Broken;
-    };
-    // Only a request that is one is answered, by a number that is one.
-    let Some(request_id) = message.get("request_id").and_then(serde_json::Value::as_str) else {
-        return Said::Broken;
-    };
-    if request_id.is_empty() || request_id.len() > 128 {
-        return Said::Broken;
-    }
-    let request_id = request_id.to_owned();
-    match message.get("type").and_then(serde_json::Value::as_str) {
-        // It says no more than that.
-        Some("clipboard_read") if message.len() == 2 => Said::Clipboard { request_id },
-        Some("open") => Said::Picker { request_id },
-        _ => Said::Broken,
-    }
-}
-
-/// What a program is told when it asks the window for a picker.
-fn ask_the_daemon(request_id: &str) -> serde_json::Value {
-    let message = "the window runs no pickers for programs in its shells: the session daemon does. Use `npick NAME`, or `cmd | npick` for rows piped in";
-    serde_json::json!({"type":"result","request_id":request_id,"status":"error","code":"unsupported","message":message})
-}
-
-/// A message from a program in a shell.
+/// A message from a program in a shell. Its first is all it says: what
+/// follows is not read.
 fn said(daemon: &Arc<Daemon>, channel: u32, bytes: &[u8]) {
-    let mut programs = daemon.programs.lock().unwrap();
-    let Some(program) = programs.get_mut(&channel) else { return };
-    match what_was_said(bytes, program.reading) {
-        Said::Clipboard { request_id } => {
-            program.reading = true;
-            drop(programs);
-            read_clipboard(daemon.clone(), channel, request_id);
-        }
-        Said::Picker { request_id } => {
-            drop(programs);
-            if let Ok(bytes) = serde_json::to_vec(&ask_the_daemon(&request_id)) {
-                daemon.send(Frame::Shell { channel, bytes });
-            }
-            daemon.end_program(channel, true);
-        }
-        Said::Broken => {
-            drop(programs);
-            daemon.end_program(channel, true);
-        }
+    if daemon.programs.lock().unwrap().remove(&channel).is_none() {
+        return;
+    }
+    match clipboard_request(bytes) {
+        Some(request_id) => read_clipboard(daemon.clone(), channel, request_id),
+        None => daemon.control(Control::ShellClosed { channel }),
     }
 }
 
@@ -1274,11 +1222,11 @@ fn read_clipboard(daemon: Arc<Daemon>, channel: u32, request_id: String) {
         if let Ok(bytes) = serde_json::to_vec(&reply) {
             daemon.send(Frame::Shell { channel, bytes });
         }
-        daemon.end_program(channel, true);
+        daemon.control(Control::ShellClosed { channel });
     };
     if std::thread::Builder::new().name("clipboard read".into()).spawn(read).is_err() {
         // Unanswered: the program is told the conversation is over.
-        ending.end_program(channel, true);
+        ending.control(Control::ShellClosed { channel });
     }
 }
 
@@ -1307,6 +1255,20 @@ fn clipboard_reply(
 /// How many of the answers a picker was last given are kept, to say which
 /// one a row was chosen from.
 const KEPT_ANSWERS: usize = 8;
+
+/// What the session daemon tells a pane of the pickers it runs.
+pub(crate) enum Event {
+    /// The session daemon runs a picker for a program in the pane's shell,
+    /// or for the pane, and asks for it to be shown.
+    Shown(Arc<Shown>),
+    /// The session daemon will not run the picker the pane asked it for
+    /// with the number `ask`.
+    Refused { ask: u64, message: String },
+    /// The session daemon has a note to show over the pane: what a
+    /// function of its file asked to be said, or, with `error`, what it
+    /// could not do for one.
+    Note { title: Option<String>, message: String, duration_ms: Option<u64>, error: bool },
+}
 
 /// A picker the daemon runs for a program in a pane, shown here: the way
 /// between the daemon, which finds the rows, and the page that draws them.
@@ -1651,7 +1613,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             Frame::Control(Control::ShellOpen { channel, pane }) => match daemon.pane(pane) {
                 // It may only ask for the clipboard; see `said`.
                 Some(link) => {
-                    daemon.programs.lock().unwrap().insert(channel, Program { link, reading: false });
+                    daemon.programs.lock().unwrap().insert(channel, Program { link });
                 }
                 // The pane went as the program came.
                 None => daemon.control(Control::ShellClosed { channel }),
@@ -1825,7 +1787,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 }
             }
             Frame::Shell { channel, bytes } => said(daemon, channel, &bytes),
-            Frame::Control(Control::ShellClosed { channel }) => daemon.end_program(channel, false),
+            Frame::Control(Control::ShellClosed { channel }) => daemon.end_program(channel),
             // Its daemon takes the pane out of its workspace and says how
             // the workspace is then: the pane goes from the window with
             // that news.
@@ -1908,7 +1870,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
     daemon.looking.lock().unwrap().clear();
     let programs: Vec<u32> = daemon.programs.lock().unwrap().keys().copied().collect();
     for channel in programs {
-        daemon.end_program(channel, false);
+        daemon.end_program(channel);
     }
     let pickers: Vec<Arc<Shown>> =
         daemon.pickers.lock().unwrap().drain().map(|(_, shown)| shown).collect();
@@ -2376,7 +2338,7 @@ impl Link {
             mine.map(|(channel, _)| *channel).collect()
         };
         for channel in programs {
-            self.daemon.end_program(channel, false);
+            self.daemon.end_program(channel);
         }
         // The pane's news comes to this link no more, while it is this
         // link it comes to: another has the pane when a window took its
@@ -2491,36 +2453,26 @@ mod tests {
     }
 
     #[test]
-    fn a_program_asks_for_the_clipboard_once_and_is_told_pickers_are_the_daemons() {
+    fn a_program_may_ask_only_for_the_clipboard_and_by_a_number_that_is_one() {
         let clipboard = br#"{"type":"clipboard_read","request_id":"c"}"#;
-        assert_eq!(what_was_said(clipboard, false), Said::Clipboard { request_id: "c".into() });
-        // Nothing after the clipboard.
-        assert_eq!(what_was_said(clipboard, true), Said::Broken);
-        // A picker, of any kind, is told to ask the session daemon, by the
-        // number it asked with.
-        let picker = br#"{"type":"open","request_id":"p","request":{"kind":"stream","options":{}}}"#;
-        assert_eq!(what_was_said(picker, false), Said::Picker { request_id: "p".into() });
-        let pane = br#"{"type":"open","request_id":"n","request":{"kind":"pane"}}"#;
-        assert_eq!(what_was_said(pane, false), Said::Picker { request_id: "n".into() });
-        assert_eq!(what_was_said(picker, true), Said::Broken);
-        let told = ask_the_daemon("p");
-        assert_eq!((told["request_id"].as_str(), told["status"].as_str()), (Some("p"), Some("error")));
-        assert_eq!(told["code"], "unsupported");
-        assert!(told["message"].as_str().unwrap().contains("npick NAME"));
-        // And nothing is said to what is no request, or has no number
-        // that could be one.
-        assert_eq!(what_was_said(b"{}", false), Said::Broken);
-        assert_eq!(what_was_said(b"not json", false), Said::Broken);
-        let items = br#"{"type":"items","request_id":"p","sequence":0,"items":[]}"#;
-        assert_eq!(what_was_said(items, false), Said::Broken);
-        for request_id in [String::new(), "x".repeat(129)] {
-            let open = format!(r#"{{"type":"open","request_id":"{request_id}","request":{{"kind":"stream","options":{{}}}}}}"#);
-            assert_eq!(what_was_said(open.as_bytes(), false), Said::Broken);
-            let read = format!(r#"{{"type":"clipboard_read","request_id":"{request_id}"}}"#);
-            assert_eq!(what_was_said(read.as_bytes(), false), Said::Broken);
+        assert_eq!(clipboard_request(clipboard), Some("c".into()));
+        // A picker, of any kind, is no request of the window's.
+        for other in [
+            &br#"{"type":"open","request_id":"p","request":{"kind":"stream","options":{}}}"#[..],
+            br#"{"type":"items","request_id":"p","sequence":0,"items":[]}"#,
+            b"{}",
+            b"not json",
+        ] {
+            assert_eq!(clipboard_request(other), None, "{}", String::from_utf8_lossy(other));
         }
-        let extra = br#"{"type":"clipboard_read","request_id":"c","more":1}"#;
-        assert_eq!(what_was_said(extra, false), Said::Broken);
+        // One that says more than that, or says it twice.
+        assert_eq!(clipboard_request(br#"{"type":"clipboard_read","request_id":"c","more":1}"#), None);
+        assert_eq!(clipboard_request(br#"{"type":"clipboard_read","request_id":"c","request_id":"d"}"#), None);
+        for request_id in [String::new(), "x".repeat(129)] {
+            let read = format!(r#"{{"type":"clipboard_read","request_id":"{request_id}"}}"#);
+            assert_eq!(clipboard_request(read.as_bytes()), None);
+        }
+        assert_eq!(clipboard_request(&vec![b' '; MAX_MESSAGE + 1]), None);
     }
 
     #[test]

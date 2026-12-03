@@ -182,7 +182,8 @@ function Invoke-NtermPicker {
             $reply = Receive-PickerMessage 15
             if ($reply.type -eq 'result') { $result = $reply }
             elseif ($reply.type -ne 'opened') { throw 'Unexpected picker open response.' }
-            else { $takesRows = [bool]$reply.rows }
+            elseif ($reply.rows -isnot [bool]) { throw 'The session daemon did not say whether the picker takes rows.' }
+            else { $takesRows = $reply.rows }
             if ($CancelAfterSeconds -and $null -eq $result) {
                 $reading.CancelAt = [datetime]::UtcNow.AddSeconds($CancelAfterSeconds)
             }

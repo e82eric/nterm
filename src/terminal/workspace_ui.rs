@@ -737,7 +737,7 @@ impl TerminalView {
         };
         let bindings = self.picker_bindings.clone();
         if let Some(pane) = self.active_pane().and_then(|p| self.terminal_mut(p)) {
-            pane.open_picker(ctx, PickerEntry::Prompt(options), None, &bindings);
+            pane.open_picker(ctx, PickerEntry::Prompt(options), &bindings);
         }
     }
     /// Call workspace `id` `name`, or nothing. Its daemon is asked to, and

@@ -519,6 +519,63 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         modifiers,
     }
 }
+/// A Dynamic preview is resolved again when the selected row changes, not
+/// each time more rows are published under it: the regression of e3746e4,
+/// whose preview key had the source's version in it. Rows still coming
+/// are a Command or File picker's, or the daemon's from a program.
+#[test]
+fn dynamic_preview_survives_stream_publications_before_completion() {
+    let ctx = egui::Context::default();
+    let mut picker = Picker::start(
+        std::ptr::null_mut(),
+        None,
+        false,
+        0,
+        ctx.clone(),
+        config::Options {
+            source: config::Source::Items(config::ItemsOptions {
+                values: Vec::new(),
+                provider: None,
+            }),
+            preview: Some(config::Preview::Dynamic {
+                line_numbers: None,
+                resolve: Some(worker_resolver(
+                    "function(item) calls=(calls or 0)+1; return {type='Text',text='preview call '..calls} end",
+                )),
+                max_bytes: None,
+                max_scrollback_lines: None,
+            }),
+            preview_visible: true,
+            sort: config::Sort::SourceOrder,
+            ..Default::default()
+        },
+    );
+    let store = Arc::new(SnapshotStore::new());
+    let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
+    picker.source = PickerSource::test_items(store);
+    picker.shared.replace_source(&ctx, picker.source.provider(), String::new());
+    for row in 0..4 {
+        let previous_version = picker.shared.selection().map(|s| s.source_version);
+        publisher.add_item(format!("item {row}").as_bytes(), Default::default());
+        publisher.publish();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            frame(&ctx, &mut picker, Vec::new());
+            if picker
+                .shared
+                .selection()
+                .is_some_and(|s| Some(s.source_version) != previous_version)
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "publication {row} was not displayed");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The first row stays selected, and its preview is the first one.
+        wait_preview_rendered_text(&ctx, &mut picker, "preview call 1");
+    }
+}
+
 fn frame(
     ctx: &egui::Context,
     picker: &mut Picker,

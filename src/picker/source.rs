@@ -812,15 +812,25 @@ impl PickerSource {
         }
     }
     #[cfg(test)]
-    pub(super) fn test_scrollback(store: Arc<SnapshotStore<Items>>) -> Self {
-        Self::Scrollback(Runtime {
+    fn test_runtime(store: Arc<SnapshotStore<Items>>) -> Runtime {
+        Runtime {
             store,
             session: Session::Streaming,
             cancelled: Arc::new(AtomicBool::new(false)),
             reader: None,
             document: Default::default(),
             logical_origin: Default::default(),
-        })
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn test_scrollback(store: Arc<SnapshotStore<Items>>) -> Self {
+        Self::Scrollback(Self::test_runtime(store))
+    }
+    /// An items picker whose rows a test publishes to `store` as it goes,
+    /// as they come from a program that is still writing them.
+    #[cfg(test)]
+    pub(super) fn test_items(store: Arc<SnapshotStore<Items>>) -> Self {
+        Self::Items { runtime: Self::test_runtime(store), values: Vec::new() }
     }
 }
 

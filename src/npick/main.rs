@@ -226,10 +226,8 @@ Exit status: 0 selected, 130 cancelled, 2 error.";
             return Ok(0);
         }
         let terminal = std::io::stdin().is_terminal();
-        // items takes rows whatever the daemon: no need to ask it.
-        if args.name.is_none() && terminal {
-            return Err("pass a picker NAME or pipe candidates on stdin; see npick --help".into());
-        }
+        // items, which a missing NAME is, takes rows whatever the daemon:
+        // no need to ask it.
         if args.picker() == ITEMS && terminal {
             stdin_for(&args, true, true)?;
         }

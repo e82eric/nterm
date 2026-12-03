@@ -369,7 +369,7 @@ struct AppConfig {
     compiled_prompts: std::rc::Rc<prompts::Patterns>,
     #[serde(skip)]
     quick_selects: quick_selects::Definitions,
-    picker_pipe: crate::picker::pipe::Policy,
+    picker_pipe: crate::picker::config::PipePolicy,
     // TODO(picker-defaults): `None` used to select default custom pickers;
     // it now means the same as an empty table, so this can be a plain map.
     pickers: Option<std::collections::BTreeMap<String, crate::picker::config::Definition>>,

@@ -1106,10 +1106,9 @@ impl TerminalPane {
         &mut self,
         ctx: &egui::Context,
         entry: crate::picker::config::PickerEntry,
-        request_params: Option<std::collections::BTreeMap<String, String>>,
         bindings: &crate::picker::config::Bindings,
     ) {
-        self.open_picker_impl(ctx, entry, request_params, bindings, PickerOpen::Direct);
+        self.open_picker_impl(ctx, entry, None, bindings, PickerOpen::Direct);
     }
 
     fn open_picker_impl(
@@ -1626,7 +1625,7 @@ impl TerminalPane {
     }
     /// What the session daemon tells the pane next of its pickers.
     #[cfg(any(windows, unix))]
-    fn next_request(&self) -> Option<crate::picker::pipe::Event> {
+    fn next_request(&self) -> Option<crate::session::Event> {
         self.session.request()
     }
     /// Take what the session daemon has said of its pickers over this pane:
@@ -1638,11 +1637,10 @@ impl TerminalPane {
         bindings: &crate::picker::config::Bindings,
         interactive: bool,
     ) {
-        use crate::picker::pipe::Event;
+        use crate::session::Event;
         self.end_closed_picker(ctx);
         while let Some(event) = self.next_request() {
             match event {
-                // The daemon finds the rows and this pane draws them.
                 // The picker this pane asked the daemon for is open. It goes
                 // where it was asked from, if that is still as it was.
                 // One the daemon opened of itself, where another of its

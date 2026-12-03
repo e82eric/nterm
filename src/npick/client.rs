@@ -186,7 +186,7 @@ pub(crate) fn run(
         };
         match message["type"].as_str() {
             Some("opened") => {
-                let takes = message["rows"].as_bool().unwrap_or(false);
+                let takes = message["rows"].as_bool().ok_or("the session daemon did not say whether the picker takes rows")?;
                 let asked = rows.take().ok_or("the session daemon said twice that the picker opened")?;
                 match asked(takes) {
                     Ok(given) => {

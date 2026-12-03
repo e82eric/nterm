@@ -5,7 +5,6 @@ pub(crate) mod files;
 pub(crate) mod font;
 mod output;
 mod page;
-pub(crate) mod pipe;
 pub(crate) mod preview;
 mod prompt;
 #[cfg(test)]

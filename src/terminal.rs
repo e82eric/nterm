@@ -598,7 +598,7 @@ impl TerminalView {
                     let bindings = self.picker_bindings.clone();
                     if let Some(pane) = origin.and_then(|o| self.terminal_mut(o)) {
                         if let Some(entry) = entry {
-                            pane.open_picker(ctx, entry, None, &bindings);
+                            pane.open_picker(ctx, entry, &bindings);
                         } else if let Some(definition) = quick_select {
                             pane.toggle_quick_select(definition);
                         } else {

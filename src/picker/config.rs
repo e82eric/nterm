@@ -275,6 +275,15 @@ impl Preview {
     }
 }
 
+/// `picker_pipe`: the pickers a program in a shell asks the session daemon
+/// for, which the window shows over the pane.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct PipePolicy {
+    /// Whether they are shown. Off, the daemon is told each is refused.
+    pub enabled: bool,
+}
+
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct PickerDefaults {
@@ -301,7 +310,7 @@ impl PickerDefaults {
     }
 }
 
-/// Shared picker settings; external Lua/IPC definitions remain flat.
+/// Shared picker settings; Lua definitions give them flat, beside the rest.
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct PickerPresentation {
@@ -1517,7 +1526,7 @@ pub(crate) struct Bindings {
     pub(crate) new_workspace_roots: Vec<std::path::PathBuf>,
     /// `workspaces.new_depth`: how many levels of folders inside them.
     pub(crate) new_workspace_depth: i32,
-    pub(crate) pipe_policy: super::pipe::Policy,
+    pub(crate) pipe_policy: PipePolicy,
     pub(crate) builtin_pickers: BuiltinPickers,
     pub(crate) cursor_scroll_padding: u32,
     /// `status_bar.font_size`: the size of the status bar's text, in points.
@@ -1567,7 +1576,7 @@ impl Bindings {
         Ok(self)
     }
 
-    pub(crate) fn with_pipe_policy(mut self, policy: super::pipe::Policy) -> Self {
+    pub(crate) fn with_pipe_policy(mut self, policy: PipePolicy) -> Self {
         self.pipe_policy = policy;
         self
     }
@@ -1771,7 +1780,7 @@ impl Bindings {
             // `terminal::workspace::Config`.
             new_workspace_roots: vec![crate::session::HOME_ROOT.into()],
             new_workspace_depth: 1,
-            pipe_policy: super::pipe::Policy::default(),
+            pipe_policy: PipePolicy::default(),
             model,
             builtin_pickers: BuiltinPickers::default(),
             cursor_scroll_padding: nfm_egui::copy_mode::SCROLL_PADDING_ROWS,
