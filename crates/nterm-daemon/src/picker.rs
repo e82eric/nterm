@@ -8,13 +8,18 @@
 //! and is answered, is JSON in `Frame::Shell`:
 //!
 //! - `{"type":"open","request_id":ID,"picker":NAME,"params":{...}}` asks
-//!   for a picker, and is answered `{"type":"opened","request_id":ID}` once a UI has been
-//!   asked to show it;
+//!   for a picker, and is answered
+//!   `{"type":"opened","request_id":ID,"rows":BOOL}` once a UI has been
+//!   asked to show it. `rows` says whether the picker takes the program's
+//!   rows: `items` does, as does a picker of nterm-daemon.lua that has no
+//!   rows of its own;
 //! - `{"type":"items","request_id":ID,"sequence":N,"items":[{"id":..,
-//!   "text":..,"value":..}]}` gives the picker `items` rows, and is
-//!   answered `{"type":"ack","request_id":ID,"sequence":N}`;
+//!   "text":..,"value":..}]}` gives such a picker rows, and is answered
+//!   `{"type":"ack","request_id":ID,"sequence":N}`; rows given to a picker
+//!   that takes none end it with an error `bad_request`;
 //!   `{"type":"end_items","request_id":ID}` says there are no more, and is
-//!   answered `{"type":"input_complete","request_id":ID}`;
+//!   answered `{"type":"input_complete","request_id":ID}`. Until then the
+//!   picker shows it is still loading; given no rows, it is empty;
 //!   a picker `prompt` has no rows and takes none: it asks for a line of
 //!   text, and what is typed is what is chosen;
 //! - `{"type":"cancel"}`, or leaving, ends it;
@@ -1061,10 +1066,12 @@ impl Pickers {
                     Ok(showing) => showing,
                     Err(message) => return refuse("no_window", message),
                 };
-                let opened = json!({"type": "opened", "request_id": request_id});
+                let id = request_id.clone();
                 let asker = Asker::Program { to: showing.program, request_id };
                 let (number, feed) = self.open(definition, asker, None, Some(showing.pane), showing.ui, showing.ui_outbox);
-                reply(program, opened);
+                // Whether it takes rows, so the program knows whether to
+                // send them: its own stdin may hold none for it.
+                reply(program, json!({"type": "opened", "request_id": id, "rows": feed.is_some()}));
                 Opening::Opened(Mine { number, feed })
             }
             // It is done before it has asked for one.
@@ -1084,14 +1091,20 @@ impl Pickers {
                 false
             }
             // Each lot of rows is answered, so that a program sends no more
-            // at a time than are taken; also when they are not wanted.
-            Some(Said::Items { request_id, sequence, items }) => {
-                if let Some(feed) = &mine.feed {
+            // at a time than are taken. Rows for a picker that takes none
+            // end it: what the program meant them for would be lost.
+            Some(Said::Items { request_id, sequence, items }) => match &mine.feed {
+                Some(feed) => {
                     feed.add(items);
+                    reply(program, json!({"type": "ack", "request_id": request_id, "sequence": sequence}));
+                    true
                 }
-                reply(program, json!({"type": "ack", "request_id": request_id, "sequence": sequence}));
-                true
-            }
+                None => {
+                    let message = "this picker takes no rows".to_owned();
+                    self.end(mine.number, Outcome::Error { code: "bad_request", message }, true);
+                    false
+                }
+            },
             Some(Said::EndItems { request_id }) => {
                 if let Some(feed) = &mine.feed {
                     feed.complete();

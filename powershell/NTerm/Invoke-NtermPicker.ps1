@@ -47,8 +47,9 @@ function Invoke-NtermPicker {
         $nextId = 0L
         $originals = [System.Collections.Generic.Dictionary[string,object]]::new()
         $requestId = [guid]::NewGuid().ToString('N')
-        # What is piped in is the rows of the daemon's picker.
-        $streaming = $MyInvocation.ExpectingInput -or $PSBoundParameters.ContainsKey('InputObject')
+        # Whether the picker takes rows, as the daemon says when it opens:
+        # what is piped in is its rows.
+        $takesRows = $false
         $pane = [uint32]0
         if (-not $env:NTERM_DAEMON_PIPE -or -not [uint32]::TryParse($env:NTERM_PANE, [ref]$pane)) {
             throw 'Run this function inside an nterm pane whose shell the session daemon runs.'
@@ -121,14 +122,12 @@ function Invoke-NtermPicker {
                 Send-PickerMessage @{ type='cancel'; request_id=$requestId }
             }
         }
-        # A message of this request, or what the daemon says in the picker's
-        # place: that it refuses the request, or that it ended it without an
-        # answer.
+        # A message of this request, or the daemon's refusal of the
+        # connection itself (a pane it does not have, say). How a request
+        # ended, an error among them, is its result.
         function Read-PickerMessage([string] $raw) {
             $message = ConvertFrom-Json -InputObject $raw -AsHashtable
-            if ($message.type -eq 'shell_closed') { throw 'nterm ended the picker request.' }
             if ($message.type -eq 'error') {
-                if ($message.code) { throw "nterm picker rejected the request ($($message.code)): $($message.message)" }
                 throw "The nterm session daemon refused the request: $($message.message)"
             }
             if ($message.request_id -ne $requestId) { throw 'Picker response belongs to a different request.' }
@@ -183,6 +182,7 @@ function Invoke-NtermPicker {
             $reply = Receive-PickerMessage 15
             if ($reply.type -eq 'result') { $result = $reply }
             elseif ($reply.type -ne 'opened') { throw 'Unexpected picker open response.' }
+            else { $takesRows = [bool]$reply.rows }
             if ($CancelAfterSeconds -and $null -eq $result) {
                 $reading.CancelAt = [datetime]::UtcNow.AddSeconds($CancelAfterSeconds)
             }
@@ -194,8 +194,9 @@ function Invoke-NtermPicker {
         }
     }
     process {
-        if ($streaming -and $null -eq $result -and $PSBoundParameters.ContainsKey('InputObject')) {
+        if ($null -eq $result -and $PSBoundParameters.ContainsKey('InputObject')) {
             try {
+                if (-not $takesRows) { throw "$DaemonPicker takes no rows: nothing can be piped into it." }
                 Send-PickerCancelWhenDue
                 $raw = Read-PickerFrame 0
                 if ($null -ne $raw) {
@@ -221,7 +222,9 @@ function Invoke-NtermPicker {
     }
     end {
         try {
-            if ($streaming -and $null -eq $result) {
+            # A picker that takes rows is told there are no more, whether or
+            # not any were piped in: one given none is empty, not loading.
+            if ($takesRows -and $null -eq $result) {
                 if ($batch.Count) { $result = Flush-PickerItems; $sequence++ }
                 if ($null -eq $result) {
                     $last = if ($sequence -eq 0) { $null } else { $sequence - 1 }
@@ -236,7 +239,7 @@ function Invoke-NtermPicker {
             if ($PassThruResult) { $result }
             elseif ($result.status -eq 'accepted') {
                 foreach ($selected in $result.selected) {
-                    if ($streaming -and -not $ValueProperty -and $originals.ContainsKey([string]$selected.id)) {
+                    if (-not $ValueProperty -and $originals.ContainsKey([string]$selected.id)) {
                         $originals[[string]$selected.id]
                     } else { $selected.value }
                 }

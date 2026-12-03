@@ -245,7 +245,7 @@ __npick_complete() {
             # The session daemon lists them, which works in a window on
             # another machine too.
             choice=$(printf '%s\n' "${__npick_items[@]}" |
-                npick --stdin --display 1 --value 2 items label=Completions position=cursor)
+                npick --display 1 --value 2 items label=Completions position=cursor)
             local status=$?
             # Clear our copy so bash's redraw starts from an empty line.
             printf '\r\e[K' >/dev/tty

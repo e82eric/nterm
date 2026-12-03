@@ -2772,7 +2772,9 @@ fn a_picker_of_rows_its_program_gives_and_what_the_program_is_told_of_one() {
     let opened = ui.control(|c| matches!(c, Control::PickerOpen { .. }));
     let Control::PickerOpen { picker, label, preview, at_cursor, .. } = opened else { unreachable!() };
     assert_eq!((label.as_str(), preview, at_cursor), ("Completions", None, false));
-    assert_eq!(asker.told()["type"], "opened");
+    // It takes the program's rows, and says so.
+    let opened = asker.told();
+    assert_eq!((&opened["type"], &opened["rows"]), (&"opened".into(), &true.into()));
 
     // Each lot of rows is answered by its number.
     let ack = asker.say(serde_json::json!({"type": "items", "request_id": "r1", "sequence": 0, "items": [
@@ -2826,14 +2828,30 @@ fn a_picker_of_rows_its_program_gives_and_what_the_program_is_told_of_one() {
     let chosen = asker.result().1["selected"][0].clone();
     assert_eq!((&chosen["id"], &chosen["text"], &chosen["value"]), (&"1".into(), &"two lines".into(), &"two\nlines".into()));
 
-    // Rows given a picker that lists something else are answered, not listed.
-    let tree = Tree::new("items");
-    let (mut asker, picker) = ui.picker(&session, pane, "Files", serde_json::json!({"cwd": tree.path()}));
-    let ack = asker.say(serde_json::json!({"type": "items", "request_id": "r1", "sequence": 0, "items": [{"text": "x"}]}));
-    assert_eq!(ack["type"], "ack");
-    assert_eq!(ui.query(picker, 0, "").matched, 4);
+    // Told at once that there are none, it is empty, and done.
+    let (mut asker, picker) = ui.picker(&session, pane, "items", serde_json::json!({}));
+    let ended = asker.say(serde_json::json!({"type": "end_items", "request_id": "r1", "last_sequence": null}));
+    assert_eq!(ended["type"], "input_complete");
+    let none = ui.query(picker, 0, "");
+    assert_eq!((none.matched, none.texts().len()), (0, 0));
     ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
     assert_eq!(asker.result().0, "cancelled");
+
+    // A picker that lists something else says it takes no rows. Rows given
+    // it all the same end it: what they were for would be lost.
+    let tree = Tree::new("items");
+    let mut asker = Asker::ask(&session, pane, "Files", serde_json::json!({"cwd": tree.path()}));
+    let Control::PickerOpen { picker, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. })) else {
+        unreachable!()
+    };
+    let opened = asker.told();
+    assert_eq!((&opened["type"], &opened["rows"]), (&"opened".into(), &false.into()));
+    let refused = asker.say(serde_json::json!({"type": "items", "request_id": "r1", "sequence": 0, "items": [{"text": "x"}]}));
+    assert_eq!((&refused["type"], &refused["status"], &refused["code"]), (&"result".into(), &"error".into(), &"bad_request".into()));
+    assert_eq!(refused["message"], "this picker takes no rows");
+    let closed = ui.control(|c| matches!(c, Control::PickerClosed { picker: of, .. } if *of == picker));
+    let Control::PickerClosed { message, .. } = closed else { unreachable!() };
+    assert_eq!(message.as_deref(), Some("this picker takes no rows"));
     ui.shutdown();
 }
 
