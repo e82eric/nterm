@@ -3,8 +3,6 @@
 local snippets_path = (os.getenv("USERPROFILE") or os.getenv("HOME")) .. "/.wtd/.wt.json"
 
 local git = require("nterm.git")
--- PowerShell prompt, e.g. "PS C:\src\ghostty2> ".
-local git_prompt = "^PS [^>]*> "
 
 local config = {
   font = {
@@ -182,16 +180,16 @@ local config = {
       preview_visible = false,
     },
     ["Git commits"] = git.commits(),
-    ["Git branches"] = git.branches({ prompt = git_prompt, require_clean = true }),
-    ["Git status"] = git.status({ prompt = git_prompt }),
-    ["Git cherry-pick"] = git.cherry_pick({ prompt = git_prompt }),
-    ["Git cherry-pick commits"] = git.cherry_pick_commits({ prompt = git_prompt }),
-    ["Git stashes"] = git.stashes({ prompt = git_prompt }),
+    ["Git branches"] = git.branches(),
+    ["Git status"] = git.status(),
+    ["Git cherry-pick"] = git.cherry_pick(),
+    ["Git cherry-pick commits"] = git.cherry_pick_commits(),
+    ["Git stashes"] = git.stashes(),
     ["Git reflog"] = git.reflog(),
-    ["Git file history"] = git.file_history({ prompt = git_prompt }),
+    ["Git file history"] = git.file_history(),
     ["Git file history commits"] = git.file_history_commits(),
-    ["Git fixup"] = git.fixups({ prompt = git_prompt }),
-    ["Git tags"] = git.tags({ prompt = git_prompt }),
+    ["Git fixup"] = git.fixups(),
+    ["Git tags"] = git.tags(),
     Snippets = function(context)
       local input = context.line_before_cursor:match("^PS [^>]*>%s?(.*)$")
         or context.line_before_cursor

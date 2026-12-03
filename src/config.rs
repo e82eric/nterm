@@ -1652,10 +1652,13 @@ mod tests {
             r#"
             local snippets = require('nterm.snippets')
             local path = {path}
-            -- The word before the cursor, after a PowerShell prompt or none.
+            -- The word before the cursor, never the prompt.
             assert(snippets.word('PS C:\\src> cargo te') == 'te')
             assert(snippets.word('PS C:\\src> ') == '')
             assert(snippets.word('$ git st') == 'st')
+            -- cmd's prompt ends in > with no space, and is not the word.
+            assert(snippets.word('C:\\src>foo') == 'foo')
+            assert(snippets.word('C:\\src>') == '')
             -- Only what has text to type is a snippet.
             local inputs = assert(snippets.inputs(path))
             assert(#inputs == 2 and inputs[1] == 'git status' and inputs[2] == 'cargo test -p nterm')
@@ -4457,21 +4460,53 @@ mod tests {
 
     #[test]
     fn bundled_git_module_quotes_and_parses_and_builds_pickers() {
+        use crate::lua_callbacks::Command;
         let config = parse(
             r#"
             local git = require('nterm.git')
+            local cursor = require('nterm.cursor')
             local posix = { quote = git.quote.posix }
+            local powershell = { quote = git.quote.powershell }
             assert(git.quote.posix('feature/x') == 'feature/x')
             assert(git.quote.posix('$(touch${IFS}x)') == "'$(touch${IFS}x)'")
             assert(git.quote.posix("it's") == [['it'\''s']])
             assert(git.quote.powershell("it's") == "'it''s'")
             assert(git.quote.powershell('a\u{2019}b') == "'a\u{2019}\u{2019}b'")
-            assert(git.switch_command(' \torigin/feat/x\tremote\t2026-01-01\tA\tS', posix)
-              == 'git switch feat/x')
-            assert(git.switch_command("*\tit's\tlocal\t2026-01-01\tA\tS",
-              { quote = git.quote.posix, require_clean = true })
-              == [[git diff --stat --exit-code HEAD && git switch 'it'\''s']])
-            assert(git.switch_command('not a branch row') == nil)
+            -- PowerShell leaves a safe name bare, as POSIX does.
+            for _, bare in ipairs({ 'main', 'feature/x-1', [[C:\src\a.txt]], '.\\b', '~/c', 'v1.2', 'a:b' }) do
+              assert(git.quote.powershell(bare) == bare, bare)
+            end
+            for name, quoted in pairs({ ['-x'] = "'-x'", ['stash@{0}'] = "'stash@{0}'", ['a b'] = "'a b'",
+                ['$x'] = "'$x'", ['a;b'] = "'a;b'", ['@x'] = "'@x'", ['\u{e9}'] = "'\u{e9}'" }) do
+              assert(git.quote.powershell(name) == quoted, name)
+            end
+
+            -- The word before the cursor: never the prompt, with or without a
+            -- space after it.
+            local function word(before)
+              return cursor.word({ line_before_cursor = before })
+            end
+            for _, prompt in ipairs({ [[C:\src>]], [[PS C:\> ]], 'me@host:~$ ', '[me@host src]$ ', '' }) do
+              local w = word(prompt)
+              assert(w.text == '' and w.erase == 0 and w.space == '', prompt)
+            end
+            local w = word([[PS C:\src> git switch feat/x]])
+            assert(w.text == 'feat/x' and w.erase == 6 and w.space == '')
+            w = word([[C:\src>git sw]])
+            assert(w.text == 'sw' and w.erase == 2)
+            w = word('$ git log main..')
+            assert(w.text == 'main..' and w.erase == 6)
+            w = word('$ echo \u{e9}t\u{e9}')
+            assert(w.text == '\u{e9}t\u{e9}' and w.erase == 3)
+            -- A quote opening the word is erased with it, and not searched for.
+            w = word("$ git add 'new")
+            assert(w.text == 'new' and w.erase == 4)
+            w = word('$ git add "new')
+            assert(w.text == 'new' and w.erase == 4)
+            -- An option is not a word: what is chosen goes after it.
+            w = word('$ git commit --fixup')
+            assert(w.text == '' and w.erase == 0 and w.space == ' ')
+            assert(cursor.typed('$ git sw') == 'sw')
             assert(git.unquote_path('plain name.txt') == 'plain name.txt')
             assert(git.unquote_path('"a\\tb \\"q\\" \\\\"') == 'a\tb "q" \\')
             assert(git.unquote_path('"\\303\\251.txt"') == '\u{e9}.txt')
@@ -4481,24 +4516,92 @@ mod tests {
             assert(code == '??' and path == 'new file.txt')
             code, path = git.status_entry(' M src/app.rs')
             assert(code == ' M' and path == 'src/app.rs')
-            local prompt = '^%$ '
             return { pickers = {
               commits = git.commits(),
-              branches = git.branches({ prompt = prompt }),
-              status = git.status({ prompt = prompt }),
+              branches = git.branches(),
+              status = git.status(),
               cherry_pick = git.cherry_pick(),
-              cherry_pick_commits = git.cherry_pick_commits({ prompt = prompt }),
-              stashes = git.stashes({ prompt = prompt }),
+              cherry_pick_commits = git.cherry_pick_commits(),
+              stashes = git.stashes(),
               reflog = git.reflog(),
-              file_history = git.file_history({ prompt = prompt }),
+              file_history = git.file_history(),
               file_history_commits = git.file_history_commits(),
-              fixups = git.fixups({ prompt = prompt }),
-              tags = git.tags({ prompt = prompt }),
+              fixups = git.fixups(),
+              tags = git.tags(),
+              posix_branches = git.branches(posix),
+              posix_status = git.status(posix),
+              powershell_stashes = git.stashes(powershell),
+              powershell_tags = git.tags(powershell),
             } }
             "#,
         )
         .unwrap();
         let bindings = compile(config);
+
+        // Each picker opens filtered by the word before the cursor, and Enter
+        // puts what was chosen in its place: what the query is, and what a
+        // row's Enter does, with the cursor after `before`.
+        let enter = |name: &str, before: &str, row: &str| {
+            let context = PickerContext {
+                line: before.into(),
+                line_before_cursor: before.into(),
+                ..Default::default()
+            };
+            let options = bindings.named(name).unwrap().resolve(&context).unwrap();
+            let commands = options.callback.unwrap().call(row, row, false, None, None, &Default::default()).unwrap();
+            (options.params.get("query").cloned(), commands)
+        };
+        let replaced = |(query, commands): (Option<String>, Vec<Command>)| match &commands[..] {
+            [Command::ReplacePrompt { text, before, after: 0 }] => (query, text.clone(), *before),
+            _ => panic!("{commands:?}"),
+        };
+        let commit = "abc1234\t2026-01-01\tmain\tA\tSubject";
+        let log_row = "abc1234\t2026-01-01\tA\tSubject";
+        let some = |text: &str| Some(text.to_owned());
+        // A hash goes in bare, in place of a partial one.
+        assert_eq!(replaced(enter("commits", "$ git show ab", commit)), (some("ab"), "abc1234".into(), 2));
+        assert_eq!(replaced(enter("reflog", "$ git reset ", "abc1234\tHEAD@{0}\t2026-01-01\tx")), (None, "abc1234".into(), 0));
+        assert_eq!(replaced(enter("fixups", "$ git commit --fixup ", log_row)), (None, "abc1234".into(), 0));
+        // At an empty prompt, it is only typed: nothing is erased, so there
+        // are no backspaces for the shell to ring its bell at.
+        for prompt in [r"C:\src>", r"PS C:\src> ", "me@host:~$ "] {
+            assert_eq!(replaced(enter("commits", prompt, commit)), (None, "abc1234".into(), 0), "{prompt}");
+        }
+        // An option before the cursor stays, and what is chosen goes after it.
+        assert_eq!(replaced(enter("fixups", "$ git commit --fixup", log_row)), (None, " abc1234".into(), 0));
+        // Names are quoted when they need it; a remote branch is as listed.
+        let branch = |name: &str, place: &str| format!(" \t{name}\t{place}\t2026-01-01\tA\tS");
+        assert_eq!(
+            replaced(enter("posix_branches", "$ git switch fe", &branch("origin/feat/x", "remote"))),
+            (some("fe"), "origin/feat/x".into(), 2)
+        );
+        assert_eq!(
+            replaced(enter("posix_branches", "$ git switch ", &branch("it's", "local"))),
+            (None, r"'it'\''s'".into(), 0)
+        );
+        assert_eq!(
+            replaced(enter("posix_status", "$ git add 'new", "?? \"new file.txt\"")),
+            (some("new"), "'new file.txt'".into(), 4)
+        );
+        assert_eq!(
+            replaced(enter("powershell_stashes", "PS C:\\> git stash apply ", "stash@{0}\t2026-01-01\tWIP")),
+            (None, "'stash@{0}'".into(), 0)
+        );
+        assert_eq!(replaced(enter("powershell_tags", "PS C:\\> git show v", "v1\t2026-01-01\tS")), (some("v"), "v1".into(), 1));
+        // Step 2 replaces the word too, but does not open filtered by it:
+        // that was step 1's query.
+        assert_eq!(replaced(enter("cherry_pick_commits", "$ git cherry-pick fe", log_row)), (None, "abc1234".into(), 2));
+        assert_eq!(replaced(enter("file_history_commits", "$ git show src/a", log_row)), (None, "abc1234".into(), 5));
+        let (query, commands) = enter("cherry_pick", "$ git cherry-pick fe", &branch("feature/x", "local"));
+        assert_eq!(query, some("fe"));
+        assert!(
+            matches!(&commands[..], [Command::ReplacePicker { name, params }]
+                if name == "Git cherry-pick commits" && params["range"] == "HEAD...feature/x"),
+            "{commands:?}"
+        );
+        // A row that is not one does nothing.
+        assert!(enter("commits", "$ ", "not a row").1.is_empty());
+
         let Some(repository) = git_fixture() else {
             return;
         };

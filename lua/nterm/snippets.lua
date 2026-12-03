@@ -25,6 +25,8 @@
 -- Options of both: path, the file (needed). The picker also takes word (in
 -- place of M.word) and the fields any picker has, which are passed on as
 -- they are: position, preview_visible, sort, preview, action, keys.
+local cursor = require("nterm.cursor")
+
 local M = {}
 
 -- No such file: what io.open gives as its third result.
@@ -115,11 +117,11 @@ function M.save(options)
   end
 end
 
--- The word before the cursor, after a PowerShell prompt: what the picker
--- opens filtered by, and what Enter puts the snippet in place of.
+-- The word before the cursor, as nterm.cursor reads it, so never the
+-- prompt: what the picker opens filtered by, and what Enter puts the snippet
+-- in place of.
 function M.word(line_before_cursor)
-  local input = line_before_cursor:match("^PS [^>]*>%s?(.*)$") or line_before_cursor
-  return input:match("(%S+)$") or ""
+  return cursor.typed(line_before_cursor)
 end
 
 -- What a row shows in place of a line end.

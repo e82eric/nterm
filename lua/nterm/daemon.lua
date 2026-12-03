@@ -28,16 +28,8 @@ local M = {}
 M.windows = package.config:sub(1, 1) == "\\"
 M.home = os.getenv(M.windows and "USERPROFILE" or "HOME")
 
--- How text typed at the prompt is quoted: for PowerShell, or for bash.
+-- How a path is quoted for the shell: for PowerShell, or for bash.
 M.quote = M.windows and git.quote.powershell or git.quote.posix
-
--- A Lua pattern for the shell's prompt, which lets the git pickers clear
--- what was typed before typing their command: on Windows what is up to the
--- first ">" (PowerShell's own "PS C:\src> ", or one like "12:34>"), and on
--- Linux what is up to the first $ or # (bash's "me@host:~$ "). They are read
--- on the cursor's row alone, so they also match a long prompt's second
--- row. Give your own to M.git or M.defaults when yours looks otherwise.
-M.prompt = M.windows and "^[^>]*> ?" or "^[^$#]*[$#] "
 
 -- The program a match of Ripgrep is opened in, at its line.
 M.editor = "nvim"
@@ -92,27 +84,25 @@ function M.ripgrep(options)
   return ripgrep.search(options)
 end
 
--- The git pickers of nterm.git, by their names there. options.prompt is
--- the shell's prompt (M.prompt without it).
-function M.git(options)
-  local prompt = (options or {}).prompt or M.prompt
+-- The git pickers of nterm.git, by their names there.
+function M.git()
   return {
     ["Git commits"] = git.commits(),
-    ["Git branches"] = git.branches { prompt = prompt },
-    ["Git status"] = git.status { prompt = prompt },
+    ["Git branches"] = git.branches(),
+    ["Git status"] = git.status(),
     ["Git cherry-pick"] = git.cherry_pick(),
-    ["Git cherry-pick commits"] = git.cherry_pick_commits { prompt = prompt },
-    ["Git stashes"] = git.stashes { prompt = prompt },
+    ["Git cherry-pick commits"] = git.cherry_pick_commits(),
+    ["Git stashes"] = git.stashes(),
     ["Git reflog"] = git.reflog(),
-    ["Git file history"] = git.file_history { prompt = prompt },
+    ["Git file history"] = git.file_history(),
     ["Git file history commits"] = git.file_history_commits(),
-    ["Git fixup"] = git.fixups { prompt = prompt },
-    ["Git tags"] = git.tags { prompt = prompt },
+    ["Git fixup"] = git.fixups(),
+    ["Git tags"] = git.tags(),
   }
 end
 
 -- The default pickers, a new table each time, to change as you like.
--- Options: editor (for Ripgrep) and prompt (for the git pickers).
+-- Options: editor (for Ripgrep).
 --
 --   Files, Directories  under the folders opened with as `roots` (a JSON
 --                       list), or the one the shell is in. Directories goes
@@ -126,7 +116,7 @@ end
 --   Completions         see profile.example.ps1.
 function M.defaults(options)
   options = options or {}
-  local pickers = M.git { prompt = options.prompt }
+  local pickers = M.git()
   pickers.Commits = pickers["Git commits"]
   pickers.Files = files.files { position = "Cursor" }
   pickers.Directories = M.directories()

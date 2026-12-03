@@ -633,14 +633,6 @@ mod tests {
                 return {{ pickers = {{ Typed = {{ type = "Items", items = {{
                   {{ text = daemon.go_to("it's here"), value = daemon.edit("a b", 7) }},
                   {{ text = daemon.edit("x", 1, "vim"), value = tostring(daemon.windows) }},
-                  {{ text = "prompts", value = table.concat((function()
-                    local found = {{}}
-                    for _, row in ipairs({{ "PS C:\\src> junk", "c1\\scratch\\demo> junk", "12:34>junk", "me@host:~/src$ junk", "src/demo$ junk", "junk" }}) do
-                      local typed = row:find(daemon.prompt) and row:gsub(daemon.prompt, "", 1) or "-"
-                      found[#found + 1] = typed
-                    end
-                    return found
-                  end)(), " ") }},
                 }} }} }} }}"#,
                 lua.join("?.lua;").display()
             ),
@@ -653,14 +645,9 @@ mod tests {
             ("cd -- 'it'\\''s here'\r", "nvim +7 'a b'\r")
         };
         assert_eq!(items[0], Item { text: go.into(), value: edit.into() });
-        // PowerShell's quoting always quotes; bash's leaves a plain name bare.
-        let plain = if cfg!(windows) { "vim +1 'x'\r" } else { "vim +1 x\r" };
-        assert_eq!(items[1], Item { text: plain.into(), value: cfg!(windows).to_string() });
-        // What the prompt pattern leaves of each row: what was typed, or "-"
-        // where it does not match. It is read on the cursor's row alone, so
-        // a long prompt's second row matches too.
-        let typed = if cfg!(windows) { "junk junk junk - - -" } else { "- - - junk junk -" };
-        assert_eq!(items[2].value, typed);
+        // Both quotings leave a plain name bare.
+        assert_eq!(items[1], Item { text: "vim +1 x\r".into(), value: cfg!(windows).to_string() });
+        assert_eq!(items.len(), 2);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -736,7 +723,7 @@ mod tests {
         let path = file("example", &std::fs::read_to_string(root.join("nterm-daemon.example.lua")).unwrap());
         let modules = path.parent().unwrap().join("nterm");
         std::fs::create_dir_all(&modules).unwrap();
-        for module in ["completions.lua", "daemon.lua", "files.lua", "git.lua", "history.lua", "ripgrep.lua"] {
+        for module in ["completions.lua", "cursor.lua", "daemon.lua", "files.lua", "git.lua", "history.lua", "ripgrep.lua"] {
             std::fs::copy(root.join("lua/nterm").join(module), modules.join(module)).unwrap();
         }
         let configured = Configured::new(Some(path.clone()));

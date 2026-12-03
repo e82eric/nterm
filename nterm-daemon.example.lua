@@ -25,9 +25,6 @@ local git = require("nterm.git")
 local history = require("nterm.history")
 local ripgrep = require("nterm.ripgrep")
 
--- The PowerShell prompt, so a git picker's Enter can replace what is typed.
-local git_prompt = "^PS [^>]*> "
-
 return {
   pickers = {
     -- Files and folders: under the drive, under the shell's folder, or
@@ -52,18 +49,19 @@ return {
     CompletionsHelp = completions.powershell { position = "Cursor", preview = completions.help(), preview_visible = false },
     Completions = completions.powershell { position = "Cursor" },
 
-    -- git, in the repository the shell is in. Each Enter is the module's,
-    -- run here; cherry-pick and file history open their second step here.
+    -- git, in the repository the shell is in. Each Enter puts what is chosen
+    -- in place of the word before the cursor; cherry-pick and file history
+    -- open their second step here.
     ["Git commits"] = git.commits(),
-    ["Git branches"] = git.branches { prompt = git_prompt, require_clean = true },
-    ["Git status"] = git.status { prompt = git_prompt },
-    ["Git cherry-pick"] = git.cherry_pick { prompt = git_prompt },
-    ["Git cherry-pick commits"] = git.cherry_pick_commits { prompt = git_prompt },
-    ["Git stashes"] = git.stashes { prompt = git_prompt },
+    ["Git branches"] = git.branches(),
+    ["Git status"] = git.status(),
+    ["Git cherry-pick"] = git.cherry_pick(),
+    ["Git cherry-pick commits"] = git.cherry_pick_commits(),
+    ["Git stashes"] = git.stashes(),
     ["Git reflog"] = git.reflog(),
-    ["Git file history"] = git.file_history { prompt = git_prompt },
+    ["Git file history"] = git.file_history(),
     ["Git file history commits"] = git.file_history_commits(),
-    ["Git fixup"] = git.fixups { prompt = git_prompt },
-    ["Git tags"] = git.tags { prompt = git_prompt },
+    ["Git fixup"] = git.fixups(),
+    ["Git tags"] = git.tags(),
   },
 }

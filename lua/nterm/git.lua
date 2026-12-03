@@ -1,29 +1,33 @@
 -- Git pickers for nterm, for the repository in the shell's current
 -- directory. They run git directly, without a shell, so they work the same on
--- Linux and Windows; commands typed at the prompt use bash or PowerShell 7
--- quoting.
+-- Linux and Windows.
 --
 --   local git = require("nterm.git")
---   local prompt = "^%[[^%]]*%][$#] "
 --   return {
 --     pickers = {
 --       ["Git commits"] = git.commits(),
---       ["Git branches"] = git.branches({ prompt = prompt }),
---       ["Git changed files"] = git.status({ prompt = prompt }),
+--       ["Git branches"] = git.branches(),
+--       ["Git changed files"] = git.status(),
 --       ["Git cherry-pick"] = git.cherry_pick(),
---       ["Git cherry-pick commits"] = git.cherry_pick_commits({ prompt = prompt }),
---       ["Git stashes"] = git.stashes({ prompt = prompt }),
+--       ["Git cherry-pick commits"] = git.cherry_pick_commits(),
+--       ["Git stashes"] = git.stashes(),
 --       ["Git reflog"] = git.reflog(),
---       ["Git file history"] = git.file_history({ prompt = prompt }),
+--       ["Git file history"] = git.file_history(),
 --       ["Git file history commits"] = git.file_history_commits(),
---       ["Git fixup"] = git.fixups({ prompt = prompt }),
---       ["Git tags"] = git.tags({ prompt = prompt }),
+--       ["Git fixup"] = git.fixups(),
+--       ["Git tags"] = git.tags(),
 --     },
 --   }
 --
+-- Each opens filtered by the word before the cursor (see nterm.cursor), and
+-- Enter puts what is chosen in that word's place; nothing is run. Type
+-- `git switch ` and choose a branch, and the line is `git switch main`.
+-- Hashes go in as they are; names are quoted for the shell when they need it.
+--
 -- Common options: position ("Cursor"), preview_visible (false; Ctrl+P toggles
--- it), prompt (a Lua pattern matching the shell prompt), quote (shell quoting
--- function, see M.quote) and run (press Enter after a typed command).
+-- it) and quote (shell quoting function, see M.quote).
+local cursor = require("nterm.cursor")
+
 local M = {}
 
 local windows = package.config:sub(1, 1) == "\\"
@@ -41,9 +45,15 @@ function M.quote.posix(text)
   return "'" .. text:gsub("'", [['\'']]) .. "'"
 end
 
--- PowerShell: always single-quoted. Every character PowerShell treats as a
--- single quote, including the typographic ones, is doubled.
+-- PowerShell: bare when the text starts with a letter, a digit or one of
+-- . _ / \ ~ and has only those, - and : after it. Otherwise single-quoted,
+-- with every character PowerShell treats as a single quote, including the
+-- typographic ones, doubled. So a stash ref (stash@{0}) and a name starting
+-- with - are quoted.
 function M.quote.powershell(text)
+  if text:match("^[%w%._/\\~][%w%._/\\~%-:]*$") then
+    return text
+  end
   for _, quote in ipairs({ "'", "\u{2018}", "\u{2019}", "\u{201A}", "\u{201B}" }) do
     text = text:gsub(quote, quote .. quote)
   end
@@ -56,49 +66,33 @@ local function quote_of(options)
   return options.quote or default_quote
 end
 
--- How many characters to erase before and after the cursor when the cursor
--- line matches the prompt `pattern`, or nil when it does not (e.g. in vim).
-local function prompt_input(context, pattern)
-  if not pattern then
-    return nil
-  end
-  local before = context.line_before_cursor
-  if not before:find(pattern) then
-    return nil
-  end
-  local typed = before:gsub(pattern, "", 1)
-  local after = context.line:sub(#before + 1):gsub("%s+$", "")
-  return math.min(utf8.len(typed) or #typed, 4096), math.min(utf8.len(after) or #after, 4096)
-end
-
--- The prompt state for an action: erase counts at a matching prompt, or nil.
-local function prompt_state(context, pattern)
-  local before, after = prompt_input(context, pattern)
-  return before and { before, after } or nil
-end
-
--- At a prompt, replace what is typed with `command`, pressing Enter when
--- `run` is set; elsewhere insert `fallback`.
-local function type_or_insert(app, prompt, command, run, fallback)
-  if prompt then
-    -- send_text presses a real Enter; replace_prompt's text is a paste.
-    app:replace_prompt("", prompt[1], prompt[2])
-    app:send_text(command .. (run and "\n" or ""))
-  else
-    app:send_text(fallback)
-  end
-end
-
--- Insert a name, quoted for the shell when at a prompt.
-local function insert_name(app, prompt, name, options)
-  app:send_text(prompt and quote_of(options)(name) or name)
-end
-
 local function picker_options(options, picker)
   picker.sort = "Source"
   picker.position = options.position or "Cursor"
   picker.preview_visible = options.preview_visible or false
   return picker
+end
+
+-- The query a picker opens with for the word before the cursor, or nil.
+local function query(word)
+  return word.text ~= "" and word.text or nil
+end
+
+-- `picker` for the shell's cursor in `context`: it opens filtered by the
+-- word before the cursor, unless `prefill` is false, and Enter puts
+-- `insert(row)` in that word's place, when it gives anything.
+local function at_word(context, options, picker, insert, prefill)
+  local word = cursor.word(context)
+  if prefill ~= false then
+    picker.initial_query = query(word)
+  end
+  picker.action = function(app, item)
+    local text = insert(item.value)
+    if text then
+      cursor.replace(app, word, text)
+    end
+  end
+  return picker_options(options, picker)
 end
 
 local function commit_hash(line)
@@ -121,54 +115,39 @@ local show_preview = {
 }
 
 -- A `git log` picker with Hash / Date / Author / Subject columns, newest
--- first. `extra` follows the fixed arguments. Enter types `command <hash>` at
--- a prompt when `command` is given, and otherwise inserts the hash.
-local function log_picker(extra, options, prompt, command)
+-- first. `extra` follows the fixed arguments. Enter puts the hash in place of
+-- the word before the cursor.
+local function log_picker(context, extra, options, prefill)
   local args = { "git", "log", "--date=short", "--color=never", "--format=%h%x09%ad%x09%an%x09%s" }
   for _, arg in ipairs(extra) do
     args[#args + 1] = arg
   end
-  return picker_options(options, {
+  return at_word(context, options, {
     type = "Command",
     args = args,
     columns = { "Hash", "Date", "Author", "Subject" },
     preview = show_preview,
-    action = function(app, item)
-      local hash = commit_hash(item.value)
-      if not hash then
-        return
-      end
-      if command then
-        type_or_insert(app, prompt, command .. " " .. hash, options.run, hash)
-      else
-        app:send_text(hash)
-      end
-    end,
-  })
+  }, commit_hash, prefill)
 end
 
 -- Commits of every branch, remote branch and tag, newest first, with the
--- branch each was reached from. Enter inserts the abbreviated hash.
+-- branch each was reached from. Enter puts in the abbreviated hash.
 function M.commits(options)
   options = options or {}
-  return picker_options(options, {
-    type = "Command",
-    -- With these ref selections, --source prints short names in %S
-    -- (main, origin/main); --all would print refs/heads/main.
-    args = {
-      "git", "log", "--branches", "--remotes", "--tags", "HEAD", "--source",
-      "--date-order", "--date=short", "--color=never",
-      "--format=%h%x09%ad%x09%S%x09%an%x09%s",
-    },
-    columns = { "Hash", "Date", "Branch", "Author", "Subject" },
-    preview = show_preview,
-    action = function(app, item)
-      local hash = commit_hash(item.value)
-      if hash then
-        app:send_text(hash)
-      end
-    end,
-  })
+  return function(context)
+    return at_word(context, options, {
+      type = "Command",
+      -- With these ref selections, --source prints short names in %S
+      -- (main, origin/main); --all would print refs/heads/main.
+      args = {
+        "git", "log", "--branches", "--remotes", "--tags", "HEAD", "--source",
+        "--date-order", "--date=short", "--color=never",
+        "--format=%h%x09%ad%x09%S%x09%an%x09%s",
+      },
+      columns = { "Hash", "Date", "Branch", "Author", "Subject" },
+      preview = show_preview,
+    }, commit_hash)
+  end
 end
 
 -- One row per branch; the symbolic origin/HEAD prints as an empty line, which
@@ -187,30 +166,6 @@ local function branch_row(line)
     return nil
   end
   return { branch = branch, remote = where == "remote", current = head == "*" }
-end
-
--- The command that switches to the branch on `line` (a row of the branches
--- picker), or nil. A remote row switches to the name without its remote
--- (origin/feature/x -> feature/x): git switch then uses the existing local
--- branch or creates one tracking the remote. Remote names containing "/" are
--- not supported. Options: quote, require_clean.
-function M.switch_command(line, options)
-  options = options or {}
-  local row = branch_row(line)
-  if not row then
-    return nil
-  end
-  local target = row.branch
-  if row.remote then
-    target = target:match("^[^/]+/(.+)$") or target
-  end
-  local command = "git switch " .. quote_of(options)(target)
-  if options.require_clean then
-    -- git diff lists changed tracked files and fails when there are any, so
-    -- the switch only runs from a clean tree. bash and PowerShell 7 support &&.
-    command = "git diff --stat --exit-code HEAD && " .. command
-  end
-  return command
 end
 
 -- Ctrl+P for a branch row: how far it is ahead of or behind the current
@@ -248,25 +203,20 @@ local branch_preview = {
 }
 
 -- Local and remote branches, most recently updated first; * marks the current
--- one. At a prompt Enter erases what is typed and runs the switch command (see
--- switch_command; run = false only types it); elsewhere it inserts the branch
--- name. Options: require_clean, plus the common options.
+-- one. Enter puts in the branch's name, a remote one as it is listed
+-- (origin/x).
 function M.branches(options)
   options = options or {}
   return function(context)
-    local prompt = prompt_state(context, options.prompt)
-    return picker_options(options, {
+    return at_word(context, options, {
       type = "Command",
       args = branch_args,
       columns = branch_columns,
       preview = branch_preview,
-      action = function(app, item)
-        local row = branch_row(item.value)
-        if row then
-          type_or_insert(app, prompt, M.switch_command(item.value, options), options.run ~= false, row.branch)
-        end
-      end,
-    })
+    }, function(line)
+      local row = branch_row(line)
+      return row and quote_of(options)(row.branch)
+    end)
   end
 end
 
@@ -358,26 +308,22 @@ local status_preview = {
 }
 
 -- Changed files, as `git status --short` lines with paths relative to the
--- shell's directory: staged, unstaged, untracked and conflicted. Enter inserts
--- the path (quoted at a prompt).
+-- shell's directory: staged, unstaged, untracked and conflicted. Enter puts
+-- in the path, quoted.
 function M.status(options)
   options = options or {}
   return function(context)
-    local prompt = prompt_state(context, options.prompt)
-    return picker_options(options, {
+    return at_word(context, options, {
       type = "Command",
       args = {
         "git", "-c", "color.status=false", "-c", "core.quotePath=false",
         "status", "--short", "--untracked-files=all",
       },
       preview = status_preview,
-      action = function(app, item)
-        local _, path = M.status_entry(item.value)
-        if path then
-          insert_name(app, prompt, path, options)
-        end
-      end,
-    })
+    }, function(line)
+      local _, path = M.status_entry(line)
+      return path and quote_of(options)(path)
+    end)
   end
 end
 
@@ -387,43 +333,45 @@ end
 function M.cherry_pick(options)
   options = options or {}
   local commits = options.commits or "Git cherry-pick commits"
-  return picker_options(options, {
-    type = "Command",
-    args = branch_args,
-    columns = branch_columns,
-    preview = branch_preview,
-    action = function(app, item)
-      local row = branch_row(item.value)
-      if row then
-        app:replace_picker(commits, { range = "HEAD..." .. row.branch })
-      end
-    end,
-  })
+  return function(context)
+    return picker_options(options, {
+      type = "Command",
+      args = branch_args,
+      columns = branch_columns,
+      preview = branch_preview,
+      initial_query = query(cursor.word(context)),
+      action = function(app, item)
+        local row = branch_row(item.value)
+        if row then
+          app:replace_picker(commits, { range = "HEAD..." .. row.branch })
+        end
+      end,
+    })
+  end
 end
 
 -- Step 2 of cherry-picking, opened by M.cherry_pick with a `range` parameter:
 -- commits of the chosen branch that are not in the current one, without merges
--- and without commits already applied here (--cherry-pick). Enter types
--- `git cherry-pick <hash>` at a prompt.
+-- and without commits already applied here (--cherry-pick). It opens with no
+-- query, since the word was step 1's; Enter puts the hash in its place.
 function M.cherry_pick_commits(options)
   options = options or {}
   return function(context)
     return log_picker(
+      context,
       { "--cherry-pick", "--right-only", "--no-merges", "--end-of-options", "{range}" },
       options,
-      prompt_state(context, options.prompt),
-      "git cherry-pick"
+      false
     )
   end
 end
 
--- Stashes, newest first. Enter types `git stash apply <ref>` at a prompt
--- (apply keeps the stash, unlike pop); elsewhere it inserts the ref.
+-- Stashes, newest first. Enter puts in the stash's ref, quoted: after
+-- `git stash apply `, say.
 function M.stashes(options)
   options = options or {}
   return function(context)
-    local prompt = prompt_state(context, options.prompt)
-    return picker_options(options, {
+    return at_word(context, options, {
       type = "Command",
       -- No --date: it would turn stash@{0} into stash@{<date>}.
       args = { "git", "stash", "list", "--color=never", "--format=%gd%x09%cs%x09%gs" },
@@ -441,58 +389,40 @@ function M.stashes(options)
           }
         end,
       },
-      action = function(app, item)
-        local ref = item.value:match("^([^\t]+)\t")
-        if ref then
-          type_or_insert(app, prompt, "git stash apply " .. quote_of(options)(ref), options.run, ref)
-        end
-      end,
-    })
+    }, function(line)
+      local ref = line:match("^([^\t]+)\t")
+      return ref and quote_of(options)(ref)
+    end)
   end
 end
 
 -- Where HEAD has been, newest first, including commits no branch points to
--- any more (e.g. after a reset or rebase). Enter inserts the hash.
+-- any more (e.g. after a reset or rebase). Enter puts in the hash.
 function M.reflog(options)
   options = options or {}
-  return picker_options(options, {
-    type = "Command",
-    -- No --date: it would turn HEAD@{0} into HEAD@{<date>}.
-    args = { "git", "log", "--walk-reflogs", "--color=never", "--format=%h%x09%gd%x09%cs%x09%gs" },
-    columns = { "Hash", "Entry", "Date", "Action" },
-    preview = show_preview,
-    action = function(app, item)
-      local hash = commit_hash(item.value)
-      if hash then
-        app:send_text(hash)
-      end
-    end,
-  })
-end
-
--- The word around the cursor, without the prompt and surrounding quotes.
-local function word_at_cursor(context, pattern)
-  local before = context.line_before_cursor
-  if pattern then
-    before = before:gsub(pattern, "", 1)
+  return function(context)
+    return at_word(context, options, {
+      type = "Command",
+      -- No --date: it would turn HEAD@{0} into HEAD@{<date>}.
+      args = { "git", "log", "--walk-reflogs", "--color=never", "--format=%h%x09%gd%x09%cs%x09%gs" },
+      columns = { "Hash", "Entry", "Date", "Action" },
+      preview = show_preview,
+    }, commit_hash)
   end
-  local word = (before:match("(%S+)$") or "") .. (context.line:sub(#context.line_before_cursor + 1):match("^%S*") or "")
-  return word:match([[^'(.*)'$]]) or word:match([[^"(.*)"$]]) or word
 end
 
 -- Step 1 of file history: choose a tracked file under the shell's directory,
--- starting with the word at the cursor as the query. Ctrl+P shows the file's
--- recent commits. Enter opens the picker named options.commits ("Git file
--- history commits") for that file.
+-- starting with the word before the cursor as the query. Ctrl+P shows the
+-- file's recent commits. Enter opens the picker named options.commits ("Git
+-- file history commits") for that file.
 function M.file_history(options)
   options = options or {}
   local commits = options.commits or "Git file history commits"
   return function(context)
-    local word = word_at_cursor(context, options.prompt)
     return picker_options(options, {
       type = "Command",
       args = { "git", "-c", "core.quotePath=false", "ls-files" },
-      initial_query = word ~= "" and word or nil,
+      initial_query = query(cursor.word(context)),
       preview = {
         type = "Dynamic",
         resolve = function(item, params)
@@ -516,43 +446,45 @@ end
 
 -- Step 2 of file history, opened by M.file_history with a `path` parameter:
 -- commits that changed the file, following renames. Ctrl+P shows that
--- commit's change to the file. Enter inserts the hash.
+-- commit's change to the file. It opens with no query, since the word was
+-- step 1's; Enter puts the hash in its place.
 function M.file_history_commits(options)
   options = options or {}
-  local picker = log_picker({ "--follow", "--", "{path}" }, options, nil, nil)
-  picker.preview = {
-    type = "Dynamic",
-    resolve = function(item, params)
-      local hash = commit_hash(item.value)
-      if not hash or not params.path then
-        return nil
-      end
-      return {
-        type = "Command", output = "Ansi", cwd = params.cwd,
-        args = { "git", "log", "-1", "--patch", "--follow", "--color=always", hash, "--", params.path },
-      }
-    end,
-  }
-  return picker
+  return function(context)
+    local picker = log_picker(context, { "--follow", "--", "{path}" }, options, false)
+    picker.preview = {
+      type = "Dynamic",
+      resolve = function(item, params)
+        local hash = commit_hash(item.value)
+        if not hash or not params.path then
+          return nil
+        end
+        return {
+          type = "Command", output = "Ansi", cwd = params.cwd,
+          args = { "git", "log", "-1", "--patch", "--follow", "--color=always", hash, "--", params.path },
+        }
+      end,
+    }
+    return picker
+  end
 end
 
 -- Commits on the current branch that are not on its upstream (or on
--- options.base), as targets for `git commit --fixup`. Enter types that at a
--- prompt; follow with `git rebase -i --autosquash`.
+-- options.base), as targets for `git commit --fixup`: Enter puts in the hash.
+-- Follow with `git rebase -i --autosquash`.
 function M.fixups(options)
   options = options or {}
   return function(context)
     local range = (options.base and (options.base .. "..HEAD")) or "@{upstream}..HEAD"
-    return log_picker({ "--end-of-options", range }, options, prompt_state(context, options.prompt), "git commit --fixup")
+    return log_picker(context, { "--end-of-options", range }, options)
   end
 end
 
--- Tags, newest first. Enter inserts the tag name (quoted at a prompt).
+-- Tags, newest first. Enter puts in the tag's name, quoted.
 function M.tags(options)
   options = options or {}
   return function(context)
-    local prompt = prompt_state(context, options.prompt)
-    return picker_options(options, {
+    return at_word(context, options, {
       type = "Command",
       args = {
         "git", "for-each-ref", "--sort=-creatordate", "refs/tags",
@@ -572,13 +504,10 @@ function M.tags(options)
           }
         end,
       },
-      action = function(app, item)
-        local tag = item.value:match("^([^\t]+)\t")
-        if tag then
-          insert_name(app, prompt, tag, options)
-        end
-      end,
-    })
+    }, function(line)
+      local tag = line:match("^([^\t]+)\t")
+      return tag and quote_of(options)(tag)
+    end)
   end
 end
 

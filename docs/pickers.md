@@ -285,51 +285,58 @@ local git = require("nterm.git")
 return {
   pickers = {
     -- Commits of all branches, remote branches and tags, newest first, in
-    -- Hash / Date / Branch / Author / Subject columns. Enter inserts the hash.
+    -- Hash / Date / Branch / Author / Subject columns. Enter puts in the hash.
     ["Git commits"] = git.commits(),
-    -- Local and remote branches. At a prompt matching `prompt` (a Lua
-    -- pattern), Enter erases the typed text and runs `git switch`; elsewhere
-    -- it inserts the branch name.
-    ["Git branches"] = git.branches({
-      prompt = "^%[[^%]]*%][$#] ",
-      require_clean = true,
-    }),
+    -- Local and remote branches. Enter puts in the branch's name.
+    ["Git branches"] = git.branches(),
   },
 }
 ```
 
-Both accept `position` (default `Cursor`) and `preview_visible` (default
+Each opens filtered by the word before the cursor, and Enter puts what is
+chosen in that word's place. Nothing is run: type the command first, then
+open the picker. `git switch ` and Git branches gives `git switch main`;
+`git switch fe` gives the same, with `fe` the query. The word is the run of
+letters, digits and `. _ / \ - : @ { } ~ ^ + = ,` (and any character that is
+not ASCII) just before the cursor, with a quote that opens it. So a prompt is
+never part of it: at an empty `C:\src>`, `PS C:\> ` or `me@host:~$ ` there is
+none, and what is chosen is only typed. A word that starts with `-` is an
+option, not a word: `git commit --fixup` with no space after it keeps the
+option, and the hash goes in after a space. `require("nterm.cursor")` gives
+the same word to pickers of your own: see `lua/nterm/cursor.lua`.
+
+All accept `position` (default `Cursor`) and `preview_visible` (default
 `false`; Ctrl+P shows `git show` for a commit, or how far a branch is ahead
-of or behind the current one and its recent history). For a remote branch,
-`git switch` uses the local branch of the same name, creating one that tracks
-the remote if needed. `require_clean = true` runs
-`git diff --stat --exit-code HEAD && git switch …`, which lists changed tracked
-files and does not switch while there are any. Branch names come from remotes
-and can contain characters a shell interprets, so they are quoted for the
-shell: `quote` defaults to `git.quote.powershell` on Windows and
-`git.quote.posix` elsewhere; pass the other to match the shell you run.
+of or behind the current one and its recent history). Hashes go in as they
+are. Branch, tag and file names come from remotes and others, and can contain
+characters a shell interprets, so they are quoted when they need it: `quote`
+defaults to `git.quote.powershell` on Windows and `git.quote.posix`
+elsewhere; pass the other to match the shell you run. Both leave a name of
+letters, digits and path characters bare. A remote branch goes in as it is
+listed (`origin/x`).
 
 The module has more pickers, configured the same way:
 
-| Function | Rows | Enter at the prompt | Ctrl+P |
+| Function | Rows | Enter | Ctrl+P |
 | --- | --- | --- | --- |
-| `git.status()` | `git status --short` lines, paths relative to the shell's directory | Inserts the path, quoted | Staged and unstaged diffs, or an untracked file's text |
+| `git.status()` | `git status --short` lines, paths relative to the shell's directory | The path, quoted | Staged and unstaged diffs, or an untracked file's text |
 | `git.cherry_pick()` | Branches | Opens the picker named by `commits` (default `"Git cherry-pick commits"`) | Ahead/behind and history |
-| `git.cherry_pick_commits()` | That branch's commits not in the current one, without merges or commits already applied | Types `git cherry-pick <hash>` | `git show` |
-| `git.stashes()` | Ref / Date / Message | Types `git stash apply <ref>` (keeps the stash) | The stash's patch |
-| `git.reflog()` | Hash / Entry / Date / Action, including commits no branch points to | Inserts the hash | `git show` |
-| `git.file_history()` | Tracked files under the shell's directory; the word at the cursor is the initial query | Opens the picker named by `commits` (default `"Git file history commits"`) | The file's last 15 commits |
-| `git.file_history_commits()` | Commits that changed that file, following renames | Inserts the hash | That commit's change to the file |
-| `git.fixups()` | Commits on the current branch not on its upstream (or on `base`) | Types `git commit --fixup <hash>` | `git show` |
-| `git.tags()` | Tag / Date / Subject, newest first | Inserts the tag, quoted | `git show` |
+| `git.cherry_pick_commits()` | That branch's commits not in the current one, without merges or commits already applied | The hash | `git show` |
+| `git.stashes()` | Ref / Date / Message | The stash's ref, quoted (`git stash apply 'stash@{0}'`) | The stash's patch |
+| `git.reflog()` | Hash / Entry / Date / Action, including commits no branch points to | The hash | `git show` |
+| `git.file_history()` | Tracked files under the shell's directory | Opens the picker named by `commits` (default `"Git file history commits"`) | The file's last 15 commits |
+| `git.file_history_commits()` | Commits that changed that file, following renames | The hash | That commit's change to the file |
+| `git.fixups()` | Commits on the current branch not on its upstream (or on `base`) | The hash, for `git commit --fixup` | `git show` |
+| `git.tags()` | Tag / Date / Subject, newest first | The tag, quoted | `git show` |
 
-Typed commands are not run; press Enter yourself, or pass `run = true`.
-Away from a prompt (without `prompt`, or e.g. in vim) Enter inserts the hash,
-ref, path or name unquoted. `git.cherry_pick_commits` takes the branch from the
-`range` parameter that `git.cherry_pick` passes with `app:replace_picker`, and
+`git.cherry_pick_commits` takes the branch from the `range` parameter that
+`git.cherry_pick` passes with `app:replace_picker`, and
 `git.file_history_commits` takes the `path` parameter from `git.file_history`,
 so configure each pair, under the name given to `commits`; opened on its own
-the second picker reports a missing parameter. `git.branches` runs its switch command unless `run = false`.
+the second picker reports a missing parameter. The second of each pair opens
+with no query, since the word was the first one's, and Enter puts the hash in
+the word's place: `git show src/a`, a file, then a commit, gives
+`git show 1a2b3c4`.
 
 ## Picker sources and common options
 

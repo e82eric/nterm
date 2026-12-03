@@ -198,12 +198,12 @@ The default is `require("nterm.daemon").defaults()`: `Files`, `Directories`,
 `Near`, `Ripgrep`, `Commits` and the `Git ...` pickers of `nterm.git` on every
 machine, and `History` and `Completions` of PowerShell on Windows. They work
 the same on Windows and Linux, so one file serves every machine: what they
-type at the prompt (going to a folder, opening a match in nvim, the git
-commands) is PowerShell on Windows and bash on Linux. A file of your own is in
-place of them, not added to them. It can start from `defaults()` and change
-what it likes, as the header of `lua/nterm/daemon.lua` shows, or name each
-picker itself from the modules, as `nterm-daemon.example.lua` does for a
-Windows machine.
+type at the prompt (going to a folder, opening a match in nvim, the names the
+git pickers put in) is quoted for PowerShell on Windows and for bash on
+Linux. A file of your own is in place of them, not added to them. It can
+start from `defaults()` and change what it likes, as the header of
+`lua/nterm/daemon.lua` shows, or name each picker itself from the modules,
+as `nterm-daemon.example.lua` does for a Windows machine.
 
 A picker there is written as one in `nterm.lua` is, under `pickers`, and is
 opened by its name as the daemon's own are:

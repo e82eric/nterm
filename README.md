@@ -357,7 +357,8 @@ These ship with nterm or its samples and are built from the same parts:
   Ctrl+B splits a result into pieces.
 - **[Git](docs/pickers.md#lua-modules)** (`require("nterm.git")`): commits,
   branches, status, stashes, reflog, tags, and file history, as git Command
-  sources with Lua actions such as `git switch`.
+  sources whose Enter puts what is chosen in place of the word before the
+  cursor.
 - **Themes, error log, and command palette.**
 
 <img src="https://raw.githubusercontent.com/e82eric/nterm-demo/main/pickers.gif" width="800" alt="Captioned pickers demo: completing a word from the scrollback, changing directory and inserting a file with a preview, searching PowerShell history, piping files into Invoke-NtermPicker, opening the git commits picker from the command palette, finding a scrollback line and splitting it, and ripgrepping it with a copy mode preview before opening the match in nvim">

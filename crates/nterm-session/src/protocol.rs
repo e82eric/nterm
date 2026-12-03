@@ -135,7 +135,6 @@ pub struct PickerPrompt {
     pub placeholder: String,
 }
 
-/// One row a picker shows.
 /// What is at a pane's cursor, as the session daemon reads it from the
 /// shell's terminal: what a picker that is a function is given, a UI's
 /// and the daemon's alike.
@@ -154,6 +153,7 @@ pub struct AtCursor {
     pub recent: Vec<String>,
 }
 
+/// One row a picker shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PickerRow {
     /// The row's number in the picker's source, which it is known by.
