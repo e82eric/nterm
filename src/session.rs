@@ -38,12 +38,6 @@ use std::{
     time::Duration,
 };
 
-/// How long copy mode, search and the pickers wait for a pane's history.
-/// The window does not draw meanwhile. A full history comes in well under a
-/// tenth of a second, so this is only how long a daemon that is stuck holds
-/// the window.
-const SNAPSHOT_WAIT: Duration = Duration::from_secs(1);
-
 /// How long the window's log gets: it says a few lines for each connection.
 const LOG_LIMIT: u64 = 1 << 20;
 /// How long a lost connection's `ssh` gets to say why, as it goes.
@@ -894,8 +888,9 @@ struct Daemon {
     /// The programs in shells that are talking to panes here, by the
     /// daemon's number for each conversation.
     programs: Mutex<HashMap<u32, Program>>,
-    /// Who waits for each snapshot asked for, by request.
-    snapshots: Mutex<HashMap<u32, mpsc::Sender<Vec<u8>>>>,
+    /// The snapshots asked for and not yet sent: the number of the pane's
+    /// ask each answers, by request. The pane is among `asks`.
+    snapshots: Mutex<HashMap<u32, u64>>,
     /// The pickers the daemon runs that are shown here, by its number for
     /// each.
     pickers: Mutex<HashMap<u32, Arc<Shown>>>,
@@ -1286,11 +1281,15 @@ pub(crate) enum Event {
     Shown(Arc<Shown>),
     /// The session daemon will not run the picker the pane asked it for
     /// with the number `ask`, or say what is at the cursor of a pane it
-    /// does not have; or the connection to it was lost.
+    /// does not have, or send its terminal; or the connection to it was
+    /// lost.
     Refused { ask: u64, message: String },
     /// What the session daemon says is at the pane's cursor, asked for with
     /// the number `ask`.
     AtCursor { ask: u64, at: nterm_session::protocol::AtCursor },
+    /// The pane's whole terminal, history included, asked for with the
+    /// number `ask`: see `Link::ask_snapshot`.
+    Snapshot { ask: u64, bytes: Vec<u8> },
     /// The session daemon has a note to show over the pane: what a
     /// function of its file asked to be said, or, with `error`, what it
     /// could not do for one.
@@ -1600,8 +1599,11 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 }
             }
             Frame::Snapshot { request, bytes } => {
-                if let Some(waiting) = daemon.snapshots.lock().unwrap().remove(&request) {
-                    let _ = waiting.send(bytes);
+                let ask = daemon.snapshots.lock().unwrap().remove(&request);
+                let link = ask.and_then(|ask| daemon.asks.lock().unwrap().remove(&ask).map(|link| (ask, link)));
+                if let Some((ask, link)) = link {
+                    let _ = link.requests.0.send(Event::Snapshot { ask, bytes });
+                    link.wake_pane();
                 }
             }
             Frame::Control(Control::Sessions { sessions }) => {
@@ -1851,9 +1853,17 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 }
             }
             Frame::Control(Control::Error { request, message, session, window, .. }) => {
-                // Dropping the sender tells whoever waits for a snapshot.
                 if let Some(id) = request {
-                    daemon.snapshots.lock().unwrap().remove(&id);
+                    // A snapshot's refusal is the pane's to say.
+                    let ask = daemon.snapshots.lock().unwrap().remove(&id);
+                    if let Some(ask) = ask {
+                        let link = daemon.asks.lock().unwrap().remove(&ask);
+                        if let Some(link) = link {
+                            let _ = link.requests.0.send(Event::Refused { ask, message });
+                            link.wake_pane();
+                        }
+                        continue;
+                    }
                     let kept = daemon.kept.lock().unwrap().remove(&id);
                     if let Some(kept) = kept {
                         kept(Err(message));
@@ -2298,27 +2308,19 @@ impl Link {
         }
     }
 
-    /// The pane's whole terminal as the daemon holds it, history included.
-    /// The surface keeps only its screen, so anything that reads history
-    /// asks here. Waits for the answer. `Ok(None)` before the shell has
-    /// started, when there is no history; `Err` when the daemon did not
-    /// answer.
-    pub(crate) fn snapshot(&self) -> Result<Option<Vec<u8>>, ()> {
-        let Some(pane) = self.state.lock().unwrap().pane() else {
-            return Ok(None);
-        };
-        if self.daemon.gone.load(Ordering::Acquire) {
-            return Err(());
-        }
+    /// Ask the session daemon for the pane's whole terminal, history
+    /// included: the surface keeps only its screen, so anything that reads
+    /// history asks here. Returns the number the answer comes with:
+    /// `Event::Snapshot`, or `Event::Refused`. None before the shell has
+    /// started, when there is no history; see `ask` for when nothing is
+    /// asked.
+    pub(crate) fn ask_snapshot(self: &Arc<Self>) -> Option<Result<u64, &'static str>> {
+        self.state.lock().unwrap().pane()?;
         let request = self.daemon.next_request.fetch_add(1, Ordering::Relaxed);
-        let (sender, receiver) = mpsc::channel();
-        self.daemon.snapshots.lock().unwrap().insert(request, sender);
-        self.daemon.control(Control::Snapshot { request, pane });
-        let bytes = receiver.recv_timeout(SNAPSHOT_WAIT).ok();
-        if bytes.is_none() {
-            self.daemon.snapshots.lock().unwrap().remove(&request);
-        }
-        bytes.map(Some).ok_or(())
+        Some(self.ask(|ask, pane| {
+            self.daemon.snapshots.lock().unwrap().insert(request, ask);
+            Control::Snapshot { request, pane }
+        }))
     }
 
     /// Have the pane's window draw: a program in the shell has asked
@@ -2887,6 +2889,15 @@ mod tests {
         assert!(held(&after) && !held(&shown));
         until("the screen of the link that has it now", || after.screened.load(Ordering::Acquire).then_some(()));
         assert!(looks.iter().all(|look| look.state.lock().unwrap().looked.is_empty()));
+        // The pane's whole terminal comes to the link that asked for it, as
+        // the answer to its ask, and nothing waits for it meanwhile.
+        let Some(Ok(ask)) = after.ask_snapshot() else { panic!("the snapshot is asked for") };
+        let (answered, bytes) = until("the snapshot", || match after.request() {
+            Some(Event::Snapshot { ask, bytes }) => Some((ask, bytes)),
+            _ => None,
+        });
+        assert!(answered == ask && !bytes.is_empty());
+        assert!(daemon_now.snapshots.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
         // A link another has taken the place of takes nothing from that
         // one as it goes. And a link that goes says nothing to the
         // daemon: the pane's shell runs, and the pane is sent here still.

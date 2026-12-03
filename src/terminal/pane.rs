@@ -262,13 +262,14 @@ impl SpawnOptions {
     }
 }
 
-/// What a pane waits on its session daemon for before a picker opens: one
-/// at a time. Any picker opened after replaces it, and the answer to it is
-/// then dropped; the pane going drops it too.
+/// What a pane waits on its session daemon for before a picker, copy mode,
+/// search or quick select opens: one at a time. Any of them opened after
+/// replaces it, and the answer to it is then dropped; the pane going drops
+/// it too.
 struct Pending {
     /// The pane's number for the ask, which the answer comes with.
     ask: u64,
-    /// What was over the pane when it was asked for. The picker opens only
+    /// What was over the pane when it was asked for. What waits opens only
     /// if that is unchanged when the answer comes: see `refuses`.
     overlays: Overlays,
     waits: Waits,
@@ -280,6 +281,33 @@ enum Waits {
     /// The picker's definition is a function of what is at the cursor, which
     /// the daemon says: see `Link::ask_at_cursor`.
     AtCursor(AskedAtCursor),
+    /// What reads the pane's whole terminal, which the daemon sends: see
+    /// `freeze`.
+    Snapshot(Frozen),
+}
+
+/// What opens over the pane's whole terminal, frozen.
+enum Frozen {
+    /// Copy mode, and then the action that opened it, which moves in it;
+    /// or, `wheel`, copy mode the wheel opened.
+    CopyMode { then: Option<crate::actions::AppAction>, wheel: bool },
+    /// The search bar is open, and searches once it has the terminal.
+    Search,
+    QuickSelect(std::rc::Rc<crate::config::quick_selects::Definition>),
+    /// A picker whose rows are read from the terminal.
+    Picker { options: crate::picker::config::Options, open: PickerOpen },
+}
+
+impl Frozen {
+    /// What a failure to open it is shown as.
+    fn title(&self) -> &'static str {
+        match self {
+            Frozen::CopyMode { .. } => "Copy mode failed",
+            Frozen::Search => "Search unavailable",
+            Frozen::QuickSelect(_) => "Quick select unavailable",
+            Frozen::Picker { .. } => "Picker unavailable",
+        }
+    }
 }
 
 /// What is over a pane that a picker opens over, or in relation to.
@@ -380,8 +408,6 @@ pub(super) struct TerminalPane {
     focused: bool,
     active: bool,
     search: SearchUi,
-    pending_search_snapshot: Option<u64>,
-    next_search_open: u64,
     search_worker: SnapshotSearchAdapter,
     copy_mode: CopyMode,
     quick_select: Option<ActiveQuickSelect>,
@@ -497,8 +523,6 @@ impl TerminalPane {
             focused: false,
             active: false,
             search: SearchUi::default(),
-            pending_search_snapshot: None,
-            next_search_open: 0,
             search_worker,
             copy_mode: command_blocks::copy_mode(),
             quick_select: None,
@@ -645,12 +669,74 @@ impl TerminalPane {
     }
 
     /// What the pane waited for with `ask`, now answered: taken, and given
-    /// back if its picker may open, which it may when the pane is the one
+    /// back if what waited may open, which it may when the pane is the one
     /// in use and what is over it is as it was when it was asked for.
     /// Anything else is dropped.
     fn take_pending(&mut self, ask: u64, interactive: bool) -> Option<Waits> {
         let pending = self.pending.take_if(|pending| pending.ask == ask)?;
         refuses(interactive, self.overlays(), pending.overlays).is_none().then_some(pending.waits)
+    }
+
+    /// Freeze the pane's terminal and open `frozen` over it. A pane whose
+    /// shell runs in the session daemon keeps only its screen, so the
+    /// daemon's terminal, which holds the history, is the one frozen: it is
+    /// asked for, and `frozen` opens when it comes if the pane is then as it
+    /// was (see `take_pending`). The window goes on meanwhile, and keys
+    /// typed go to the shell. Before the shell has started there is no
+    /// history, and the surface's own terminal is frozen at once. Whether it
+    /// was asked for or opened.
+    fn freeze(&mut self, frozen: Frozen) -> bool {
+        self.pending = None;
+        let generation = match self.session.ask_snapshot() {
+            Some(Ok(ask)) => {
+                self.pending = Some(Pending { ask, overlays: self.overlays(), waits: Waits::Snapshot(frozen) });
+                return true;
+            }
+            Some(Err(why)) => Err(why.to_owned()),
+            None => {
+                let mut generation = 0;
+                let begun = unsafe { ghostty_ffi::nterm_host_snapshot_begin(self.host, &mut generation) };
+                begun.then_some(generation).ok_or_else(|| "Unable to freeze the terminal".to_owned())
+            }
+        };
+        self.open_frozen(frozen, generation)
+    }
+
+    /// Open `frozen` over `generation` of the pane's terminal, frozen for
+    /// it, or say why it could not be frozen. Whether it opened.
+    fn open_frozen(&mut self, frozen: Frozen, generation: Result<u64, String>) -> bool {
+        let generation = match generation {
+            Ok(generation) => generation,
+            Err(why) => {
+                self.show_error(frozen.title(), why);
+                return false;
+            }
+        };
+        match frozen {
+            Frozen::CopyMode { then, wheel } => {
+                self.copy_mode_at(generation);
+                if wheel {
+                    self.wheel_copy = self.copying();
+                }
+                if let Some(action) = then
+                    && self.copying()
+                {
+                    self.execute_action(&action, &self.wake.context.clone());
+                }
+                self.copying()
+            }
+            Frozen::Search => {
+                self.search_at(generation);
+                true
+            }
+            Frozen::QuickSelect(definition) => {
+                self.quick_select_at(definition, generation, false);
+                self.quick_select.is_some()
+            }
+            Frozen::Picker { options, open } => {
+                self.place_picker(&self.wake.context.clone(), options, open, Some(generation))
+            }
+        }
     }
 
     /// The terminal's size in cells: columns, then rows.
@@ -702,8 +788,11 @@ impl TerminalPane {
             self.close_copy_mode();
             self.show_error("Snapshot resize failed", error);
         }
-        if self.pending_search_snapshot.is_some() {
-            self.prepare_search_snapshot();
+        // A search bar opened over the live terminal that has no frozen
+        // terminal to search, and waits for none, has nothing to do: the
+        // daemon refused it, or what it waited for was dropped.
+        if self.search.active && self.search.snapshot_generation.is_none() && !self.search_waits() {
+            self.close_search();
         }
         self.apply_search_result();
         // Native code invalidates decorations when their presentation changes,
@@ -793,15 +882,16 @@ impl TerminalPane {
             self.wheel_copy = false;
         }
         // A daemon pane's surface keeps no history, so the wheel has none to
-        // scroll. Wheel-up opens copy mode on the daemon's instead, and the
-        // scroll below moves that.
+        // scroll. Wheel-up opens copy mode on the daemon's instead, once the
+        // daemon has sent it, and the scroll below moves that from then on.
+        // Turns of the wheel meanwhile ask nothing more.
         let wheel = wheel_over(ui, rect);
         if wheel > 0.0
             && !self.copying()
+            && !matches!(self.pending, Some(Pending { waits: Waits::Snapshot(Frozen::CopyMode { .. }), .. }))
             && unsafe { ghostty_ffi::nterm_host_wheel_wants_history(self.host) }
         {
-            self.open_copy_mode();
-            self.wheel_copy = self.copying();
+            self.open_copy_mode(None, true);
         }
         let scrolled = input::forward(self.host, self.size, ui, rect, self.scale, keyboard_blocked);
         if scrolled {
@@ -1211,7 +1301,6 @@ impl TerminalPane {
         open: PickerOpen,
         context: &crate::config::PickerContext,
     ) -> bool {
-        let host = self.host;
         let mut options = match entry
             .open(context)
             .and_then(|options| match request_params {
@@ -1277,7 +1366,23 @@ impl TerminalPane {
             );
             return false;
         }
-        let copy_generation = self.copy_mode.generation;
+        match self.copy_mode.generation {
+            None if options.source.reads_terminal() => self.freeze(Frozen::Picker { options, open }),
+            generation => self.place_picker(ctx, options, open, generation),
+        }
+    }
+
+    /// Place the picker of `options`, over `generation` of the pane's
+    /// terminal, frozen, which it reads when its rows are read from the
+    /// terminal.
+    fn place_picker(
+        &mut self,
+        ctx: &egui::Context,
+        options: crate::picker::config::Options,
+        open: PickerOpen,
+        generation: Option<u64>,
+    ) -> bool {
+        let host = self.host;
         let from_copy = self.opened_from_copy(&open);
         let replace = matches!(open, PickerOpen::FromCallback { .. });
         let direct = matches!(open, PickerOpen::Direct);
@@ -1286,48 +1391,10 @@ impl TerminalPane {
         } else {
             None
         };
-        if matches!(
-            options.source,
-            crate::picker::config::Source::FileSystem(_)
-                | crate::picker::config::Source::Items(_)
-                | crate::picker::config::Source::Command(_)
-                | crate::picker::config::Source::TextFile(_)
-        ) {
-            let previous = if replace {
-                self.pages
-                    .apply(Outcome::Back)
-                    .pop()
-                    .and_then(crate::picker::Page::into_picker)
-            } else {
-                None
-            };
-            self.place_page(
-                direct,
-                crate::picker::Picker::start_replacing(
-                    host,
-                    copy_generation,
-                    from_copy,
-                    0,
-                    ctx.clone(),
-                    options,
-                    &self.session.prompts(),
-                    previous,
-                ),
-            );
-        } else {
-            let generation = if let Some(generation) = copy_generation {
-                generation
-            } else {
-                let mut generation = 0;
-                if !begin_snapshot(host, &self.session, &mut generation) {
-                    self.show_error(
-                        "Picker unavailable",
-                        "Unable to create the scrollback snapshot".into(),
-                    );
-                    return false;
-                }
-                generation
-            };
+        let mut total_rows = 0;
+        if let Some(generation) = generation
+            && options.source.reads_terminal()
+        {
             let mut view = SnapshotView::default();
             if !unsafe { ghostty_ffi::nterm_host_snapshot_view(host, generation, &mut view) } {
                 if !from_copy {
@@ -1345,28 +1412,29 @@ impl TerminalPane {
             if !from_copy {
                 self.copy_mode.start(generation, view);
             }
-            let previous = if replace {
-                self.pages
-                    .apply(Outcome::Back)
-                    .pop()
-                    .and_then(crate::picker::Page::into_picker)
-            } else {
-                None
-            };
-            self.place_page(
-                direct,
-                crate::picker::Picker::start_replacing(
-                    host,
-                    Some(generation),
-                    from_copy,
-                    view.total_rows,
-                    ctx.clone(),
-                    options,
-                    &self.session.prompts(),
-                    previous,
-                ),
-            );
+            total_rows = view.total_rows;
         }
+        let previous = if replace {
+            self.pages
+                .apply(Outcome::Back)
+                .pop()
+                .and_then(crate::picker::Page::into_picker)
+        } else {
+            None
+        };
+        self.place_page(
+            direct,
+            crate::picker::Picker::start_replacing(
+                host,
+                generation,
+                from_copy,
+                total_rows,
+                ctx.clone(),
+                options,
+                &self.session.prompts(),
+                previous,
+            ),
+        );
         if let Some(page) = self.pages.top_mut() {
             page.set_cursor_row(cursor_row);
         }
@@ -1651,26 +1719,26 @@ impl TerminalPane {
             }
             AppAction::EnterCopyMode => {
                 if !self.copying() {
-                    self.open_copy_mode();
+                    self.open_copy_mode(None, false);
                 }
             }
             AppAction::ExitCopyMode => self.close_copy_mode(),
+            // Outside copy mode, they open it and are done in it once it is
+            // open.
             AppAction::PreviousCommand | AppAction::NextCommand => {
-                if !self.copying() {
-                    self.open_copy_mode();
-                }
                 if self.copying() {
                     let count = self.copy_mode.command_navigation_count();
                     self.navigate_copy_command(matches!(action, AppAction::NextCommand), count);
+                } else {
+                    self.open_copy_mode(Some(action.clone()), false);
                 }
             }
             AppAction::ScrollLineUp | AppAction::ScrollLineDown => {
-                if !self.copying() {
-                    self.open_copy_mode();
-                }
                 if self.copying() {
                     let count = self.copy_mode.command_navigation_count();
                     self.scroll_copy_lines(matches!(action, AppAction::ScrollLineDown), count, ctx);
+                } else {
+                    self.open_copy_mode(Some(action.clone()), false);
                 }
             }
             _ => {}
@@ -1762,12 +1830,29 @@ impl TerminalPane {
                 Event::Refused { ask, message } => {
                     if let Some(pending) = self.pending.take_if(|pending| pending.ask == ask) {
                         let why = match pending.waits {
+                            Waits::Snapshot(frozen) => {
+                                self.open_frozen(frozen, Err(message));
+                                continue;
+                            }
                             Waits::Picker(Asked { cwd: false, .. }) => {
                                 format!("{message}\nThe shell has not said which directory it is in.")
                             }
                             _ => message,
                         };
                         self.show_error("Could not open picker", why);
+                    }
+                }
+                // The pane's whole terminal, for what waited for it: that
+                // opens if the pane is still as it was when it was asked for.
+                Event::Snapshot { ask, bytes } => {
+                    if let Some(Waits::Snapshot(frozen)) = self.take_pending(ask, interactive) {
+                        let mut generation = 0;
+                        let begun = unsafe {
+                            ghostty_ffi::nterm_host_snapshot_begin_from(self.host, bytes.as_ptr(), bytes.len(), &mut generation)
+                        };
+                        let generation = begun.then_some(generation).ok_or_else(|| "Unable to read the session daemon's terminal".to_owned());
+                        self.open_frozen(frozen, generation);
+                        ctx.request_repaint();
                     }
                 }
                 Event::Shown(shown) => {
@@ -2076,22 +2161,23 @@ impl TerminalPane {
         &mut self,
         definition: std::rc::Rc<crate::config::quick_selects::Definition>,
     ) {
-        let host = self.host;
-        let copy_generation = self.copy_mode.generation;
-        let from_copy = copy_generation.is_some();
-        let generation = if let Some(generation) = copy_generation {
-            generation
-        } else {
-            let mut generation = 0;
-            if !begin_snapshot(host, &self.session, &mut generation) {
-                self.show_error(
-                    "Quick select unavailable",
-                    "Unable to create the terminal snapshot".into(),
-                );
-                return;
+        match self.copy_mode.generation {
+            Some(generation) => self.quick_select_at(definition, generation, true),
+            None => {
+                self.freeze(Frozen::QuickSelect(definition));
             }
-            generation
-        };
+        }
+    }
+
+    /// Open quick select over `generation` of the pane's terminal, frozen:
+    /// copy mode's, or one frozen for it.
+    fn quick_select_at(
+        &mut self,
+        definition: std::rc::Rc<crate::config::quick_selects::Definition>,
+        generation: u64,
+        from_copy: bool,
+    ) {
+        let host = self.host;
         let mut view = SnapshotView::default();
         if !unsafe { ghostty_ffi::nterm_host_snapshot_view(host, generation, &mut view) } {
             if !from_copy {
@@ -2406,9 +2492,13 @@ impl TerminalPane {
             focus_requested: true,
             ..SearchUi::default()
         };
-        self.next_search_open = self.next_search_open.wrapping_add(1);
-        self.pending_search_snapshot = Some(self.next_search_open);
+        self.freeze(Frozen::Search);
         self.wake.context.request_repaint();
+    }
+
+    /// Whether the search bar waits for the pane's terminal to search.
+    fn search_waits(&self) -> bool {
+        matches!(self.pending, Some(Pending { waits: Waits::Snapshot(Frozen::Search), .. }))
     }
 
     fn open_copy_search(&mut self, backward: bool) {
@@ -2467,19 +2557,10 @@ impl TerminalPane {
         }
     }
 
-    fn prepare_search_snapshot(&mut self) {
-        self.pending_search_snapshot = None;
+    /// Search `snapshot_generation` of the pane's terminal, frozen for the
+    /// search bar.
+    fn search_at(&mut self, snapshot_generation: u64) {
         let host = self.search_host();
-        let mut snapshot_generation = 0;
-        if !begin_snapshot(host, &self.session, &mut snapshot_generation) {
-            self.close_search();
-            self.show_error(
-                "Search unavailable",
-                "Unable to create terminal snapshot".into(),
-            );
-            return;
-        }
-
         let cursor =
             unsafe { ghostty_ffi::nterm_host_snapshot_cursor_new(host, snapshot_generation) };
         if cursor.is_null() {
@@ -2498,7 +2579,6 @@ impl TerminalPane {
     }
 
     fn close_search(&mut self) {
-        self.pending_search_snapshot = None;
         let host = self.search_host();
         if self.search.cursor != 0 {
             self.search_worker.cancel_and_wait();
@@ -2516,16 +2596,16 @@ impl TerminalPane {
         self.host
     }
 
-    fn open_copy_mode(&mut self) {
+    /// Open copy mode once the pane's terminal is frozen for it, and then
+    /// do `then` in it; `wheel` says the wheel opened it.
+    fn open_copy_mode(&mut self, then: Option<crate::actions::AppAction>, wheel: bool) {
         self.close_search();
-        let mut generation = 0;
-        if !begin_snapshot(self.host, &self.session, &mut generation) {
-            self.show_error(
-                "Copy mode failed",
-                "Could not capture the terminal contents. Try again.".into(),
-            );
-            return;
-        }
+        self.freeze(Frozen::CopyMode { then, wheel });
+    }
+
+    /// Open copy mode over `generation` of the pane's terminal, frozen for
+    /// it.
+    fn copy_mode_at(&mut self, generation: u64) {
         let mut state = SnapshotView::default();
         let mut actual = SnapshotCell::default();
         let ready =
@@ -2552,7 +2632,7 @@ impl TerminalPane {
         // usable if no match is ready yet or the query has no valid result.
         self.search.focus_requested = true;
         self.wake.context.request_repaint();
-        if self.search.waiting || self.pending_search_snapshot.is_some() {
+        if self.search.waiting || self.search_waits() {
             self.search.accept_requested = true;
             return;
         }
@@ -2599,7 +2679,6 @@ impl TerminalPane {
             self.copy_mode
                 .adopt_search(search.query_revision, search.matches);
         }
-        self.pending_search_snapshot = None;
         self.prompt_boundaries.clear();
         self.wake.context.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
@@ -3311,7 +3390,7 @@ impl TerminalPane {
     pub(super) fn show_search_bar(&mut self, ctx: &egui::Context, rect: egui::Rect) {
         let action = self
             .search
-            .show_bar(ctx, rect, self.pending_search_snapshot.is_some());
+            .show_bar(ctx, rect, self.search_waits());
         if action.changed {
             self.search.accept_requested = false;
             self.queue_search();
@@ -3993,33 +4072,6 @@ fn wheel_over(ui: &egui::Ui, rect: egui::Rect) -> f32 {
             })
             .sum()
     })
-}
-
-/// Freeze the pane's terminal for copy mode, search, quick select or a
-/// picker. A pane whose shell runs in the session daemon keeps only its
-/// screen, so the daemon's terminal, which holds the history, is the one
-/// frozen. If the daemon does not give it, nothing is frozen: the surface's
-/// own terminal would pass a bare screen off as the whole history.
-fn begin_snapshot(
-    host: *mut Host,
-    session: &crate::session::Link,
-    generation: &mut u64,
-) -> bool {
-    match session.snapshot() {
-        Ok(Some(bytes)) => unsafe {
-            ghostty_ffi::nterm_host_snapshot_begin_from(
-                host,
-                bytes.as_ptr(),
-                bytes.len(),
-                generation,
-            )
-        },
-        Err(()) => false,
-        // A shell that has not started yet.
-        Ok(None) => unsafe {
-            ghostty_ffi::nterm_host_snapshot_begin(host, generation)
-        },
-    }
 }
 #[cfg(test)]
 mod beside_tests {

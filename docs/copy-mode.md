@@ -12,6 +12,10 @@ scrollback when it opens. Search, copy, and quick select read this fixed copy
 while shell output continues updating the live terminal. Exiting removes the
 decorations and returns to the live terminal. Snapshot history remains resident;
 large histories require more memory and take longer to capture at mode entry.
+A pane whose shell runs in the session daemon has its copy from the daemon:
+copy mode, search, quick select and the pickers that read the terminal open
+once it has come, and keys typed meanwhile go to the shell. The pane must
+still be the one in use, with nothing else opened over it since.
 
 ## Copy mode
 
