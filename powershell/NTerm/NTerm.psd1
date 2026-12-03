@@ -7,7 +7,6 @@
     PowerShellVersion = '7.4'
     FunctionsToExport = @(
         'Invoke-NtermPicker'
-        'Disconnect-NtermPicker'
         'Enable-NtermShellIntegration'
         'Add-NtermPickedPath'
         'Set-NtermLocationFromPicker'

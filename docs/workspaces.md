@@ -100,8 +100,7 @@ in the remote's `directory`, or the home folder. A remote's daemon older than
 this one starts it there too.
 
 A folder that is named is another matter: a folder's row in the workspace
-picker, a `cwd` given from Lua, a pane asked for with a `cwd` through the
-[picker pipe](picker-pipe.md), or the `cwd` of a floating pane that a
+picker, a `cwd` given from Lua, or the `cwd` of a floating pane that a
 picker's action on the daemon's machine opens. It is a whole path on the
 machine the shell runs on, or one that starts with `~`, its home folder
 there: `C:\src\nterm`, `/home/me/src`, `~/src`, and not `src` or `..\other`.

@@ -145,17 +145,19 @@ restarting.
   - **[Factories](docs/pickers.md#dynamic-lua-picker-factories):** a Lua function
     that returns the picker definition when it opens, with the text before the
     cursor, the shell's working directory, and recent output as input.
-- **[The shell pipe](docs/picker-pipe.md)** opens a picker from the command
-  line. `Get-ChildItem | Invoke-NtermPicker` shows the piped objects and returns
-  the selection to the pipeline. Piping into a named picker uses its Lua preview
-  and actions. `npick` does the same from any shell. The pipe is disabled until
-  enabled in Lua.
+- **[Pickers from the shell](docs/picker-pipe.md)**: `npick NAME`, or
+  `Invoke-NtermPicker -DaemonPicker NAME` in PowerShell, opens a picker of the
+  session daemon's `nterm-daemon.lua` over the pane and gives the selection to
+  the command line or the pipeline. `Get-ChildItem | Invoke-NtermPicker`, or
+  `ls | npick`, picks from what is piped in. The daemon lists and searches on
+  the machine the shell is on, so they work the same in a workspace on another
+  machine. The window shows them once `picker_pipe.enabled` is set in Lua.
 
 #### Example: fzf-style shell pickers
 
 [profile.example.ps1](profile.example.ps1) binds PSReadLine keys that open
 the pickers of [nterm-daemon.example.lua](nterm-daemon.example.lua) through
-the [shell pipe](docs/picker-pipe.md), then edit the command line with the
+the [session daemon](docs/picker-pipe.md), then edit the command line with the
 result. The session daemon runs them on the machine the shell is on, so they
 work the same in a workspace on another machine:
 
@@ -175,22 +177,17 @@ profile from your `$PROFILE`: `. C:\path\to\nterm\profile.example.ps1`.
 
 <img src="https://raw.githubusercontent.com/e82eric/nterm-demo/main/fzf.gif" width="800" alt="Captioned fzf-style pickers demo: Ctrl+O changes to src\terminal, Ctrl+T inserts the path of workspace.rs after showing its preview, Alt+R finds cargo test in the history, and Ctrl+Shift+G ripgreps for default_layout, previews a match, and opens it in nvim at that line">
 
-A key can also open a picker of the window's own configuration. That has two
-halves. In Lua, a named picker and the pipe allowlist:
+A key can also open a picker of your own. That has two halves. In
+`~/nterm-daemon.lua`, on the machine the shell is on, the picker:
 
 ```lua
-return {
-  picker_pipe = {
-    enabled = true,
-    named = { "ProfileDirectories" },
-  },
-  pickers = {
-    ProfileDirectories = {
-      type = "FileSystem", roots = { "." }, directories_only = true,
-      max_depth = 0, position = "Cursor",
-    },
-  },
+local daemon = require("nterm.daemon")
+local config = daemon.defaults()
+config.pickers.Sources = daemon.directories {
+  roots = daemon.windows and { "C:\\src" } or { daemon.home .. "/src" },
+  max_depth = 5,
 }
+return config
 ```
 
 In the PowerShell profile, a key handler that opens it by name and uses the
@@ -201,11 +198,8 @@ result:
 # with it as NTERM_SHARE; this is the same module in a checkout.
 Import-Module C:\path\to\nterm\powershell\NTerm
 
-Set-PSReadLineKeyHandler -Chord Ctrl+o -ScriptBlock {
-    $result = Invoke-NtermPicker -Name ProfileDirectories -Parameters @{
-        roots = (ConvertTo-Json -InputObject @($PWD.Path) -Compress)
-        cwd = $PWD.Path
-    }
+Set-PSReadLineKeyHandler -Chord Alt+o -ScriptBlock {
+    $result = Invoke-NtermPicker -DaemonPicker Sources -Parameters @{ position = 'cursor' }
     if ($null -ne $result) {
         $quoted = "'" + ([string]$result).Replace("'", "''") + "'"
         [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
@@ -215,10 +209,10 @@ Set-PSReadLineKeyHandler -Chord Ctrl+o -ScriptBlock {
 }
 ```
 
-The daemon's pickers are made from the same parts, in `nterm-daemon.lua`: the
+The daemon's pickers are made from the same parts as the window's: the
 ripgrep picker is a Command source that runs `rg` with the text it is given,
 and the history picker is a File source over PSReadLine's history file. On
-Linux, `npick` opens pickers from bash; see
+Linux, `npick Sources` opens it from bash; see
 [Opening pickers from the shell](docs/picker-pipe.md).
 
 #### Example: snippets

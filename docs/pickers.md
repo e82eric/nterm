@@ -158,9 +158,9 @@ window with no workspace too, where the palette lists only the actions that
 need none. Pane actions target the active pane; choosing an action closes the
 picker before dispatching it. Terminal input is blocked while one is open. The
 palette opens over another picker, search or quick select, which is there
-still when it closes. A pane cannot open any of the three: `npick`, Lua
-`app:replace_picker` and `app:push_picker`, and a factory that returns one are
-refused, with `Could not open picker`.
+still when it closes. A pane cannot open any of the three: Lua
+`app:replace_picker` and `app:push_picker`, and a factory that returns one, are
+refused with `Could not open picker`.
 
 Define it and its shortcut alongside other pickers in the returned Lua table:
 
@@ -196,7 +196,7 @@ and built-in picker bindings you still want.
 | --- | --- | --- |
 | `Scrollback` | Frozen logical lines, or matches extracted with `regex`. | `Navigate` enters copy mode; `SendInput` pastes text. |
 | `FileSystem` | The configured `roots` and the paths under them, with depth and file/directory filters. | Paste the raw path without quoting or Enter. |
-| `Items` | An `items` Lua provider or JSON items from a named pipe request. | Paste the selected value by default. |
+| `Items` | An `items` Lua provider, or JSON items in the `items` parameter it is opened with. | Paste the selected value by default. |
 | `Command` | Lines streamed from an executable's stdout. | Paste the selected line by default. |
 | `File` | Lines of a text file, optionally newest first. | Paste the selected line. |
 | `Themes` | Installed themes. | Apply the selected theme. |
@@ -223,8 +223,9 @@ These fields belong inside the returned configuration table.
 
 ## Dynamic Lua picker factories
 
-Picker names can also map to functions. The function runs when its keybinding or
-named pipe request opens the picker, and returns the same table as a static picker:
+Picker names can also map to functions. The function runs when its keybinding,
+the command palette or `app:push_picker` opens the picker, and returns the same
+table as a static picker:
 
 ```lua
 pickers = {
@@ -364,17 +365,6 @@ Details = {
 }
 ```
 
-PowerShell stream requests use the same placement and row settings:
-
-```powershell
-'Example' | Invoke-NtermPicker -Options @{
-    position = 'FullPane'
-    result_rows = 7
-    preview_visible = $true
-    preview = @{ type = 'Text'; text = '{item}'; wrap = $true }
-}
-```
-
 Set the top-level `picker_defaults = { unique = true }` to enable deduplication
 by default for Scrollback and Command pickers, including function-defined
 pickers. Individual definitions can override it with `unique = false` or
@@ -420,12 +410,12 @@ Icons come from the file name, and directories get a folder icon.
 
 Search and the inserted value always use the full path, and `result_rows`
 still counts results, so `"NameOverDir"` makes the picker about twice as tall.
-A pipe request can override the layout with `params.layout`. With the card
+The parameters it is opened with can override the layout with `params.layout`. With the card
 layouts, match highlighting runs over the name and then the directory, so a
 query typed in path order, such as `srcmain`, ranks the same but may highlight
 only part of the match.
 
-`Items` takes its candidates from a named pipe request's `params.items`, a JSON-encoded
+`Items` takes its candidates from `params.items` (as `app:push_picker` gives it), a JSON-encoded
 array of `{ "text": "display label", "value": "text to insert" }`, or from an
 `items = function() ... end` Lua provider. The provider runs each time the picker
 opens, so it can read a file that changes during the session. Lua has
@@ -512,8 +502,9 @@ shows no more.
 
 `Command` runs the configured `args` array without a shell and streams stdout
 lines into the fuzzy picker. An argument consisting of `{pattern}` is replaced
-with the named pipe request's `params.pattern`; other `{name}` arguments can use other
-request parameters. The request's `params.cwd` overrides optional configured
+with `params.pattern`, from the parameters the picker is opened with (as
+`app:push_picker` gives them); other `{name}` arguments can use other
+parameters. `params.cwd` overrides optional configured
 `cwd`; without either, the command runs in the shell's working directory when
 known (see below), otherwise the application's. The command stops when the picker closes. Without an `action` callback,
 Enter pastes the selected line. The sample `Ripgrep` picker shows how to use
@@ -534,7 +525,7 @@ of each exact accepted value in the process output. Deduplication happens after
 continuation lines are joined. The default is `false`.
 
 `File` streams the lines of a text file without running a process. `path` is
-a file path, or `{name}` for a request parameter such as `{history}`; a
+a file path, or `{name}` for a parameter such as `{history}`; a
 relative path resolves against `params.cwd`. Set `reverse = true` to read from
 the end so the newest lines appear first, which suits history and log files.
 `line_continuation` and `unique` work as for `Command`: continued lines stay in
@@ -543,7 +534,7 @@ file order within their result in either direction, and with `reverse` the
 picker opens. File pickers only support `SendInput`.
 
 ```lua
-ProfileHistory = {
+History = {
   type = "File", position = "Cursor", sort = "Source",
   path = os.getenv("APPDATA") .. "/Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt",
   reverse = true, line_continuation = "`", unique = true,
@@ -554,7 +545,7 @@ ProfileHistory = {
 
 Pickers opened with a key binding run commands and previews in the shell's
 current directory when the shell reports it with OSC 7. The application then
-sets `params.cwd` to that directory, unless a pipe request supplied `cwd` or a
+sets `params.cwd` to that directory, unless the parameters give `cwd` or a
 `Command` definition configures its own `cwd`. Factories also receive it as
 `context.cwd`. Ghostty accepts `file://` URLs and `kitty-shell-cwd://` URLs
 from the local host only. For bash, report it before each prompt:
@@ -691,9 +682,7 @@ Dynamic limits inherit `picker_defaults.preview_max_bytes` and
 `preview_max_scrollback_lines`. Images preserve their aspect ratio and have no
 text copy mode; PNG, JPEG, GIF, BMP, WebP, and TIFF output is decoded with an
 8192-pixel dimension limit and a 128 MiB RGBA-pixel limit. Paging/repainting reuse
-the current result. Errors appear in the preview. Pipe clients must use an
-allowlisted named picker for Dynamic previews; inline stream previews remain
-restricted to Text/Ansi.
+the current result. Errors appear in the preview.
 
 `files.preview` in `lua/nterm/files.lua` demonstrates host-owned image/video extension routing and configurable
 FFmpeg/FFprobe paths.
@@ -707,8 +696,6 @@ For literal `Text` previews, set `wrap = true` inside the preview object to wrap
 at the pane width by character: `preview = { type = "Text", text = "{item}", wrap = true }`.
 Omitting `wrap` or setting it to `false` clips long lines. Copying preserves the
 original line breaks, including with wide and combining Unicode characters.
-PowerShell uses the same option through
-`Invoke-NtermPicker -Options @{ preview_visible = $true; preview = @{ type = 'Text'; text = 'A long line'; wrap = $true } }`.
 This option applies to literal `Text` previews; ANSI, command, dynamic, and
 scrollback previews retain their existing layout behavior.
 Commands run without a shell and are cancelled when selection changes or the
@@ -850,8 +837,7 @@ picker help; it defaults to "Run picker Lua action". Local bindings support the 
 modifier names as application bindings, with a Lua function as `action`. They also
 work in named picker definitions and tables returned by picker factories.
 They run only with a current selection; repeated keydown events do not invoke
-them again. Local callbacks are disabled for pipe-owned picker requests, which
-return their selection to the requesting process.
+them again.
 
 Use `key = "DoubleClick"` to override double-click acceptance on a result row:
 
@@ -889,8 +875,9 @@ files = {
 `item.text` contains the candidate text. Filesystem items also have `item.path`.
 `item.value` contains the text to insert (the same as `item.text` for scrollback
 and filesystem items). An action callback receives `(app, item, params)`, where
-`params` contains the named pipe request's string parameters, or an empty table for a
-keybinding.
+`params` contains the string parameters the picker was opened with: those
+`app:push_picker` or `app:replace_picker` gave, and `cwd` (see
+[Shell working directory](#shell-working-directory)).
 Scrollback items have `item.range.start` and `.end`, each with zero-based `x` and
 `y` cells, and `item.snapshot_generation`.
 
@@ -898,9 +885,8 @@ Scrollback items have `item.range.start` and `.end`, each with zero-based `x` an
 with line breaks translated to Enter keys. `app:navigate(item)` enters copy mode
 at a scrollback item's first cell. Paths are not automatically shell-quoted.
 `app:replace_picker(name, params)` switches to a named picker from an acceptance
-callback or picker-local key. `params` is an optional table of string values,
-using the same request parameters as named pipe requests (including `query`,
-`items`, and `roots`). The destination installs its own source, previews,
+callback or picker-local key. `params` is an optional table of string values
+(including `query`, `items`, and `roots`). The destination installs its own source, previews,
 callbacks, and local keys; it replaces the current picker without a back stack.
 For example, an acceptance callback or local key action can use:
 
@@ -915,7 +901,6 @@ picker as a page on top of the current one instead. Escape on that page comes
 back to the picker beneath, as it was left: its query, results and selection.
 Accepting a result, `app:close_picker()`, or anything else that closes the
 page on top closes the pickers beneath it too. Pages can be pushed on pages.
-A picker opened by a named pipe request has no callbacks, so it cannot push.
 
 ```lua
 action = function(app, item)
@@ -928,8 +913,9 @@ their displayed rows while new results load; changes to sorting or click
 acceptance create a fresh control. Picker factories resolve normally, with
 request parameters available to destination callbacks and preview resolvers.
 `app:replace_prompt(text, before, after)` sends `after` Delete and `before`
-Backspace key events, then pastes `text`; use the command-line cursor and length
-from the shell's named pipe request to replace text on both sides of the cursor.
+Backspace key events, then pastes `text`; with a factory's
+`context.line_before_cursor` and `context.line` it replaces text on both sides
+of the cursor.
 For PowerShell completions, the sample Lua callback uses `app:send_text` to send
 Backspace bytes and Delete escape sequences, then `app:paste(item.value)` to
 insert the completion without submitting the command.

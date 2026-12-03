@@ -1,100 +1,31 @@
 # Opening pickers from the shell
 
-Shells open allowlisted named pickers through the session daemon that runs
-them. `npick`, installed beside `nterm`, is the client on Windows and Linux;
-see [npick](#npick). For PowerShell there is also a script that starts no
-program: `Invoke-NtermPicker.ps1`, which requires PowerShell 7.3+.
-The same pipe can start a command in a new pane: see
-[Open a pane beside this one](#open-a-pane-beside-this-one).
-Pipe access is disabled by default. Add this to your returned Lua table, restart
-the application, then load the helper inside its newly launched shell:
+A program in a pane's shell opens a picker by asking the session daemon that
+runs the shell. The daemon lists and searches on the machine the shell is on;
+the window showing the pane only draws the rows it is sent and says what is
+typed and which row is chosen. So a picker works the same in a workspace on
+another machine. What is chosen goes back to the program, which does what it
+likes with it.
+
+`npick`, installed beside `nterm` and `nterm-daemon`, is the client for any
+shell on Windows and Linux: see [npick](#npick). In PowerShell, the NTerm
+module's `Invoke-NtermPicker` does the same without starting a program: see
+[PowerShell](#powershell).
+
+The window shows these pickers only when its Lua configuration says so:
 
 ```lua
-picker_pipe = {
-  enabled = true,
-  named = { "files", "builtin.lines" },
-  allow_stream = true,
-},
+picker_pipe = { enabled = true },
 ```
 
-`named` is an exact allowlist. `files` is a custom picker defined in Lua `pickers`,
-such as the FileSystem example in [Custom pickers in Lua](pickers.md#custom-pickers-in-lua);
-built-ins use their `builtin.` names. `allow_stream` permits candidates sent
-directly from the shell. The command palette, the theme picker and the
-messages picker open over the window, not in a pane: a request for one, by
-its built-in name or a picker of the configuration that is one, is answered
-with the error code `open_failed`.
+Otherwise the picker is refused, and the program is given an error result
+with code `refused` and the message `picker pipe is disabled in Lua
+configuration`. `enabled` is the only key `picker_pipe` has; any other makes
+the configuration an error.
 
-## Open a configured picker by name
+## The daemon's pickers
 
-```powershell
-. C:\src\nterm\Invoke-NtermPicker.ps1
-
-$path = Invoke-NtermPicker -Name files
-$line = Invoke-NtermPicker -Name builtin.lines
-
-# For a configured Command picker such as Ripgrep in the sample Lua file:
-$match = Invoke-NtermPicker -Name Ripgrep -Parameters @{ pattern = 'TODO'; cwd = $PWD.Path }
-```
-
-Allowlist `Ripgrep` as well to run that example. Named requests use the source,
-preview, and factory configured in Lua. String parameters are available to
-callbacks as `params`; Command sources substitute whole `{name}` arguments from
-them, and `params.cwd` overrides the command's configured directory. FileSystem
-roots still come from Lua, independently of the shell's working directory.
-
-Pipe acceptance returns the selected value to the caller. It bypasses terminal
-insertion, navigation, and acceptance callbacks, including for `builtin.lines`.
-The shell decides how to use the result.
-
-## Stream custom candidates from the shell
-
-No named Lua picker is needed; enable `allow_stream` and dot-source the helper
-as above. It returns the selected original object, or the property specified
-with `-ValueProperty`:
-
-```powershell
-# Return the selected FileInfo object.
-$file = Get-ChildItem -File | Invoke-NtermPicker -DisplayProperty Name
-
-# Return its FullName string instead.
-$path = Get-ChildItem -File |
-    Invoke-NtermPicker -DisplayProperty Name -ValueProperty FullName
-
-# Inspect status, query, and selection.
-'first', 'second', 'third' | Invoke-NtermPicker -PassThruResult
-```
-
-## Stream candidates into a named picker
-
-Piping into `-Name` streams the candidates into a configured `type = "Items"`
-picker. The Lua definition keeps its presentation and preview, including
-Command and Dynamic previews that a plain stream cannot use, and only the name
-needs to be in `named`:
-
-```powershell
-# ProfileCompletions: an Items picker of your nterm.lua, such as the one under
-# "Enable and test" below, whose preview shows Get-Help for each value.
-$completions.CompletionMatches |
-    Invoke-NtermPicker -Name ProfileCompletions -Parameters @{ commandName = 'Get-Item' } `
-        -DisplayProperty ListItemText -ValueProperty CompletionText
-```
-
-Enter accepts; Escape cancels. Ctrl+C disconnects the client and cancels its
-picker. Each request has a connection of its own, so nothing is held between
-requests. Another active overlay, or another request already open in the pane,
-returns `busy`; requests are not queued. Returned paths are not automatically
-shell-quoted.
-
-## Have the session daemon run the picker
-
-With `-DaemonPicker` the session daemon that runs the shell lists and searches,
-on the machine the shell is on, and the window only draws the rows it is sent
-and says what was typed and which row was chosen. It is the kind that works in
-a shell on another machine (a workspace on a remote), where the pickers above
-are refused: they would list the window's own files. The refusal is a `result` with
-`status` `error` and `code` `remote`, whose `message` says what to ask
-instead; a pane asked for from there is refused the same way.
+A picker is asked for by name, with parameters that are strings:
 
 ```powershell
 # A file under the current directory; returns its full path.
@@ -104,6 +35,11 @@ Invoke-NtermPicker -DaemonPicker Files -Parameters @{ cwd = $PWD.Path }
 Invoke-NtermPicker -DaemonPicker Directories -Parameters @{
     roots = (ConvertTo-Json -InputObject @('C:\src', 'D:\work') -Compress)
 }
+```
+
+```sh
+npick Files                      # cwd is this directory unless given
+npick Ripgrep pattern='fn main'
 ```
 
 The daemon has two pickers of its own, `items` and `prompt`. The rest are the pickers of the
@@ -127,7 +63,7 @@ return {
 
 For all of them `query` is the text the picker opens with, and `position =
 "cursor"` shows it at the pane's cursor instead of in the middle of the pane.
-The window needs `picker_pipe.enabled`, and nothing in `named`.
+The window needs `picker_pipe.enabled`.
 
 `files.files`, `files.directories` and `files.all` list the files, the
 folders, or both, under `roots`, a JSON list of whole paths, or under `cwd`
@@ -176,8 +112,8 @@ gives others.
 Invoke-NtermPicker -DaemonPicker Ripgrep -Parameters @{ cwd = $PWD.Path; pattern = 'fn main' }
 ```
 
-`items` lists what is piped in, as the window's own stream picker does, and
-is called `label`. It takes up to 100,000 rows. It has no previews.
+`items` lists what is piped in (see [Rows piped in](#rows-piped-in)), under
+the name `label` gives it. It takes up to 100,000 rows. It has no previews.
 
 ```powershell
 Get-Process | Invoke-NtermPicker -DaemonPicker items -DisplayProperty Name `
@@ -213,8 +149,8 @@ the match put on the line as a command opening it in an editor. In bash:
 ```bash
 __npick_grep() {
   local pattern match
-  while pattern=$(npick --daemon -q "$pattern" prompt prompt=Grep:) && [[ -n $pattern ]]; do
-    if match=$(npick --daemon Ripgrep pattern="$pattern"); then
+  while pattern=$(npick -q "$pattern" prompt prompt=Grep:) && [[ -n $pattern ]]; do
+    if match=$(npick Ripgrep pattern="$pattern"); then
       READLINE_LINE="${READLINE_LINE:0:READLINE_POINT}$match${READLINE_LINE:READLINE_POINT}"
       READLINE_POINT=$((READLINE_POINT + ${#match}))
       return
@@ -407,28 +343,75 @@ when it is opened, saying why, and the file's other pickers still open. The
 names `items` and `prompt` are the daemon's own and cannot be given to a
 picker of the file.
 
-## npick
+## Rows piped in
 
-With `picker_pipe` enabled as above, `npick` opens pickers from the shell
-running in a pane and prints the selected value:
+A picker that has no rows of its own takes the program's: `items`, and a
+picker of `nterm-daemon.lua` that has none, such as
+`completions.powershell()` or an `Items` with no `items`. The daemon says
+which when the picker opens, so a client sends rows only to one that takes
+them. One given no rows is empty; until the client says there are no more, it
+shows that it is still loading. A picker takes up to 100,000 rows: more are
+left out and counted.
 
-```sh
-npick files                        # a named picker from nterm.lua
-git branch --format='%(refname:short)' | npick --query main
+Rows piped into a picker that has rows of its own are refused: `npick` leaves
+its stdin unread for one, and `Invoke-NtermPicker` throws `NAME takes no rows:
+nothing can be piped into it.`
+
+```powershell
+# items: the piped objects; returns the chosen one, as it was.
+$file = Get-ChildItem -File | Invoke-NtermPicker -DisplayProperty Name
+
+# Its FullName instead.
+$path = Get-ChildItem -File |
+    Invoke-NtermPicker -DisplayProperty Name -ValueProperty FullName
+
+# Into a picker of nterm-daemon.lua, which keeps its preview: each row's
+# ToolTip is item.description to the preview's function.
+$completions.CompletionMatches |
+    Invoke-NtermPicker -DaemonPicker Completions -Parameters @{ commandName = 'Get-Item' } `
+        -DisplayProperty ListItemText -ValueProperty CompletionText -DescriptionProperty ToolTip
 ```
 
-Without a name, each stdin line is a candidate. `--display N` and `--value N`
-show and return tab-separated fields (`-d` sets the separator), and `--json`
-reads `{"text": ..., "value": ...}` lines. With `--stdin NAME`, the stdin lines
-fill the named Items picker instead, which keeps its Lua preview. It exits 0
-with the value on stdout,
-130 when cancelled, and 2 on errors. For example, bind Ctrl+T in bash to insert
-a file:
+```sh
+git branch --format='%(refname:short)' | npick -q main
+```
+
+## npick
+
+`npick` prints the value chosen. It exits 0 with the value on stdout, 130
+when cancelled, and 2 on errors, with the reason on stderr after `npick:`, so
+`sel=$(npick ...) || return` works in scripts.
+
+```
+npick [OPTIONS] NAME [KEY=VALUE...]
+COMMAND | npick [OPTIONS] [NAME [KEY=VALUE...]]
+```
+
+NAME is a picker of the `nterm-daemon.lua` of the machine the shell is on, or
+one of the daemon's own, `items` and `prompt`. Without a NAME it is `items`,
+whose rows are stdin's lines. A picker that takes rows is given stdin's lines
+whatever its name; any other leaves stdin alone, so a script, an editor or
+cron may run `npick` with a stdin that holds nothing for it. `KEY=VALUE` are
+the picker's parameters; `cwd` is the current directory unless one is given.
+
+- `-q`, `--query TEXT`: what the picker opens with.
+- `-d`, `--delimiter TEXT`: the field separator for `--display` and `--value`
+  (a tab unless given).
+- `--display N`: show field N (from 1) of each line instead of the whole line.
+- `--value N`: return field N instead of the whole line.
+- `--json`: each line is `{"text": ..., "value": ...}`.
+
+The four of them say how rows are read, so they are refused for a picker that
+takes none: `NAME takes no rows, so --json, --delimiter, --display and --value
+do not apply`. `items` with a terminal for its stdin is refused before the
+daemon is asked: `items reads its rows from stdin; pipe them in`.
+
+For example, bind Ctrl+T in bash to insert a file:
 
 ```bash
 __npick_file() {
   local file
-  file=$(npick files) || return
+  file=$(npick Files position=cursor) || return
   READLINE_LINE="${READLINE_LINE:0:READLINE_POINT}$file${READLINE_LINE:READLINE_POINT}"
   READLINE_POINT=$((READLINE_POINT + ${#file}))
 }
@@ -444,202 +427,64 @@ word, quoting file names. A key binding cannot enable readline's unquoting, so
 for words containing quotes, backslashes or `~` it falls back to bash's own
 file, directory and `$variable` completion.
 
-See [the protocol](#picker-pipe-protocol-version-1) below and
-[Invoke-NtermPicker.ps1](../Invoke-NtermPicker.ps1) for PSReadLine bindings,
-stream options, protocol limits and cancellation.
-For a portable PowerShell profile with file, directory, history and
-completion bindings, see [profile.example.ps1](../profile.example.ps1).
-Executable sources and command previews must be defined in allowlisted Lua
-pickers; clients cannot submit executable definitions.
+## PowerShell
 
-## Open a pane beside this one
+`Invoke-NtermPicker` is part of the NTerm PowerShell module
+(`powershell\NTerm`), which build.ps1 installs as `share\nterm\powershell\NTerm`
+beside the Lua modules. The session daemon names that folder to its shells as
+`NTERM_SHARE`, on its own machine; one a window names is never passed on.
+PowerShell 7.4+ and PSReadLine are required.
 
-With `allow_panes = true` in `picker_pipe`, a program in a pane can ask for
-another pane beside its own:
+- `-DaemonPicker NAME`: the picker, `items` unless given.
+- `-Parameters @{...}`: its parameters, each made a string.
+- `-DisplayProperty`, `-ValueProperty`: what a row piped in shows, and what is
+  returned for it. Without `-ValueProperty` the chosen object is returned as it
+  was piped in.
+- `-DescriptionProperty`: what the picker's preview is given of each row piped
+  in, as `item.description`.
+- `-PassThruResult`: the whole result (status, query, selection) instead of
+  the value.
+- `-CancelAfterSeconds N`: cancel the request N seconds after the picker
+  opens. It is looked at between rows and while waiting, not while whatever
+  feeds the pipeline is itself waiting.
 
-```sh
-npick --pane less -R notes.txt        # prints the new pane's id
-npick --pane --focus --cwd /src htop  # takes focus; starts in /src
-npick --pane                          # the configured shell
-```
-
-The pane is added to the group the asking pane is in: its workspace's tiled
-panes, or its float, whether or not that is what the window is showing. It
-starts in the caller's directory unless `--cwd` says, and keeps the focus
-where it was unless `--focus` is given. Everything after the command is the
-command's arguments; one with a space in it is passed on in quotes, and a
-single argument is taken as a whole command line, quotes and all. A pane in
-the session daemon closes when its command ends, so something that only
-prints needs to wait: a pager, or a shell that stays.
-
-`npick` answers once the command has started. One that cannot be started is
-an error (exit status 2), and its pane is closed.
-
-Unlike the picker requests, this lets a client choose what runs. It is a
-permission of its own and is off unless set; the checks on who may connect
-are the same.
-
-The request is `{"kind":"pane","command":"less -R notes.txt","cwd":"/src","focus":false}`,
-each field optional, and the result is `accepted` with the pane's id as its
-value, or an error with code `capability_denied`, `pane_failed`, or `remote`
-when the window showing the shell is on another machine. The pane
-that asked does not need focus, and an open overlay does not make it `busy`.
-
-## Picker pipe, protocol version 1
-
-A client connects to the session daemon that runs its shell, and the daemon
-passes its messages to the window showing the pane; see
-[Transport](#transport).
-
-### Enable and test
-
-For a portable set of PowerShell bindings, see [profile.example.ps1](../profile.example.ps1).
-It opens the session daemon's pickers (`-DaemonPicker`), those of
-`nterm-daemon.example.lua`, so the window's Lua configuration needs no named
-pickers for it: see [Pickers of your own](#pickers-of-your-own-nterm-daemonlua).
-
-The same functions open pickers of the window's own configuration with
-`-Picker NAME` in place of `-DaemonPicker NAME`. For that, merge these entries
-into your Lua configuration (preserving any existing pickers and permissions),
-and name them in the profile's bindings:
-
-```lua
-picker_pipe = {
-  enabled = true,
-  named = { "ProfileFiles", "ProfileDirectories", "ProfileRipgrep", "ProfileHistory", "ProfileCompletions" },
-},
-pickers = {
-  ProfileFiles = {
-    type = "FileSystem", roots = { "." }, files_only = true,
-    position = "Cursor", preview_visible = false,
-  },
-  ProfileDirectories = {
-    type = "FileSystem", roots = { "." }, directories_only = true,
-    position = "Cursor", preview_visible = false,
-  },
-  ProfileRipgrep = {
-    type = "Command", position = "Cursor", success_exit_codes = { 0, 1 },
-    args = { "rg", "--no-messages", "--color=never", "-i", "--vimgrep", "--", "{pattern}" },
-  },
-  ProfileHistory = {
-    type = "File", path = "{history}", reverse = true,
-    position = "Cursor", sort = "Source", line_continuation = "`", unique = true,
-  },
-  -- The profile streams its completions into this Items picker. For a
-  -- Get-Help preview, use require("nterm.completions").help().
-  ProfileCompletions = {
-    type = "Items", items = nterm.json_parse("[]"), position = "Cursor",
-  },
-},
-```
-
-Then add this to your PowerShell `$PROFILE`, replacing the path:
+It throws when the request fails, with the daemon's reason: `Picker request
+failed (CODE): MESSAGE`.
 
 ```powershell
-. 'C:\src\nterm\profile.example.ps1'
-```
-
-What each key does is in the NTerm PowerShell module (`powershell\NTerm`):
-`Add-NtermPickedPath`, `Set-NtermLocationFromPicker`, `Set-NtermLineFromHistory`,
-`Set-NtermLineFromRipgrep`, `Read-NtermPrompt`, `Complete-NtermLine` and `Enable-NtermShellIntegration`,
-with `Invoke-NtermPicker`. The example only says which key opens which picker,
-so a profile can copy it and change those. build.ps1 installs the module as
-`share\nterm\powershell\NTerm`, beside the Lua modules, and the session daemon
-names that folder to its shells as `NTERM_SHARE`, on its own machine: one a
-window names is never passed on. The example imports the module from there,
-or from beside itself when it is not set. Ctrl+T/Ctrl+O search
-files/directories under the current directory, Alt+R searches PSReadLine's
-saved history, and Ctrl+Space opens PowerShell completions. It binds no key
-for text search: `nterm.example.lua` takes Ctrl+Shift+G for its own Grep. To
-search from the shell for what is on the line, bind a key of your own to
-`Set-NtermLineFromRipgrep -DaemonPicker Ripgrep`, which inserts an `nvim`
-command for review. Customize the shortcuts as needed; dot-sourcing replaces
-those bindings.
-
-PowerShell 7.4+ (for `-CommandWithArgs`) and PSReadLine are required. Ripgrep
-is optional for text search.
-The script binds no keys outside an nterm pane, where `NTERM_DAEMON_PIPE` is
-not set. It turns on the prompt marks (`Enable-NtermShellIntegration`)
-wherever the module loads.
-File and directory bindings use nterm's builtin FileWalker through
-FileSystem pickers, passing the selected roots and current directory; no `fd` or
-custom history-reader executable is required.
-History opens a File picker, which reads PSReadLine's history
-file directly, newest first; the profile passes its `HistorySavePath` as
-`params.history`. Text search opens a Command picker, so nterm
-runs `rg` and results appear as they arrive. Completions pipe
-PowerShell's matches into an Items picker (for a window's named picker, a
-named stream: see [Requests](#requests)), so the Lua configuration supplies
-the preview and there is no item cap below the stream limits. The profile
-sends no client-defined streams, so `allow_stream` can stay `false`.
-
-Add this to the table returned by your nterm Lua configuration:
-
-```lua
-picker_pipe = {
-  enabled = true,
-  allow_stream = true,
-  named = { "files", "builtin.lines", "builtin.words" }, -- exact picker names
-},
-```
-
-`allow_panes = true` also permits [panes](#open-a-pane-beside-this-one).
-All permissions default to disabled. Named pickers require an explicit
-allowlist, including builtin names such as `builtin.lines` if that is the
-name used by your configuration. Only named and streamed requests are supported.
-Commands and command previews must be defined in an allowlisted Lua picker;
-clients cannot submit executable definitions or command previews. Lua factories
-and providers in allowlisted named pickers are trusted executable configuration.
-
-Build with `.\build.ps1`.
-Restart nterm, then dot-source the helper **inside the new shell**:
-
-```powershell
-. C:\src\nterm\Invoke-NtermPicker.ps1
-
-# Named picker; values return to PowerShell, normal accept callbacks do not run.
-Invoke-NtermPicker -Name files -Parameters @{ cwd = $PWD.Path }
-
-# Stream objects; return the selected original PowerShell object.
-Get-ChildItem | Invoke-NtermPicker -DisplayProperty Name
-
-# Stream display/value pairs; return the selected FullName property.
-Get-ChildItem | Invoke-NtermPicker -DisplayProperty Name -ValueProperty FullName
-
-# Stream items into a configured Items picker, which keeps its Lua preview.
-# Needs only the name in picker_pipe.named, not allow_stream.
-Get-ChildItem | Invoke-NtermPicker -Name ProfileCompletions -DisplayProperty Name -ValueProperty FullName
-
-# Inspect the complete result, including status and selected IDs.
+# Inspect status, query, and selection.
 'first', 'second', 'third' | Invoke-NtermPicker -PassThruResult
 
-# Exercise client cancellation while the picker is open.
+# Cancelled by the client two seconds after the picker opens.
 'first', 'second' | Invoke-NtermPicker -CancelAfterSeconds 2 -PassThruResult
 ```
 
-PowerShell 7.3+ is required. Escape cancels from the picker. Ctrl+C closes the
-client connection, cancelling its picker. A closed connection cannot receive a
-terminal result. The helper stops sending after an early result, but it cannot
-guarantee that arbitrary upstream pipeline commands stop producing objects.
-For pipeline input it retains an ID-to-original-object mapping. Use
-`-ValueProperty` to return a serializable property instead of the original object.
+For a portable set of bindings, see [profile.example.ps1](../profile.example.ps1).
+It opens the pickers of `nterm-daemon.example.lua` (see
+[Pickers of your own](#pickers-of-your-own-nterm-daemonlua)): Ctrl+T and
+Ctrl+O search files and directories under the current directory, Alt+R
+searches PSReadLine's saved history, and Ctrl+Space opens PowerShell's
+completions. What each key does is in the module: `Add-NtermPickedPath`,
+`Set-NtermLocationFromPicker`, `Set-NtermLineFromHistory`,
+`Set-NtermLineFromRipgrep`, `Read-NtermPrompt`, `Complete-NtermLine` and
+`Enable-NtermShellIntegration`, with `Invoke-NtermPicker`. The example only
+says which key opens which picker, so a profile can copy it and change those.
+It binds no key for text search: `nterm.example.lua` takes Ctrl+Shift+G for
+its own Grep. To search from the shell for what is on the line, bind a key of
+your own to `Set-NtermLineFromRipgrep -DaemonPicker Ripgrep`, which inserts an
+`nvim` command for review. The example binds no keys outside an nterm pane,
+where `NTERM_DAEMON_PIPE` is not set, and turns on the prompt marks
+(`Enable-NtermShellIntegration`) wherever the module loads.
 
-The helper is PowerShell alone: nothing is compiled and no program is started.
-Loading it defines the function and connects to nothing, inside nterm or
-outside it. Each call opens a connection, makes its one request, and closes
-it. A submitted request is never automatically replayed.
+Each call opens a connection, makes its one request, and closes it: nothing is
+held between calls, and a request is never sent again by itself. Escape
+cancels from the picker. Ctrl+C closes the connection, which cancels the
+picker; a closed connection receives no result. The function stops sending
+after an early result, but it cannot make the commands feeding the pipeline
+stop producing objects. For rows piped in it keeps each original object by
+its id; use `-ValueProperty` to return a property instead.
 
-`-BackgroundInitialize`, `-FreshConnection` and `Disconnect-NtermPicker` are
-still accepted, for profiles written for earlier versions, and do nothing.
-
-`-CancelAfterSeconds` is looked at between items and while the helper waits. A
-command that feeds the pipeline and stalls delays it.
-
-When the pipe is enabled, the status bar shows a two-arrow pipe icon: in the
-accent color while a request is open, and muted otherwise. Hovering it shows
-the state.
-
-Example PSReadLine binding (append to your profile after dot-sourcing):
+Example PSReadLine binding:
 
 ```powershell
 Set-PSReadLineKeyHandler -Chord Alt+f -ScriptBlock {
@@ -652,7 +497,9 @@ Set-PSReadLineKeyHandler -Chord Alt+f -ScriptBlock {
 ```
 
 Selections are returned as data; this binding quotes a path for PowerShell.
-The helper does not evaluate returned strings or run acceptance callbacks.
+Nothing returned is evaluated, and the picker's own `action` is not run.
+
+## Protocol
 
 ### Transport
 
@@ -666,138 +513,118 @@ NTERM_DAEMON_PIPE=/tmp/nterm-<uid>/<name>                     (Linux)
 NTERM_DAEMON_PROGRAM=<the daemon's own program, whole>
 ```
 
-The same conversation, with `{"type":"clipboard_read","request_id":"…"}` as
-its one message, asks for the text on the window's clipboard; see
-`nterm-daemon clipboard paste` in [configuration](configuration.md#pasting-the-clipboard).
-The answer is a `result` whose `status` is `ok` with the `text`, or `error`
-with a `code` (`denied`, `unavailable`, `result_limit`) and a `message`. A
-window showing a pane of another machine's daemon takes this and no other.
-
 These are not persisted or set globally. Shell descendants inherit them. None
 is a secret: the pipe decides who may connect, not knowledge of its name.
 
 A client opens the daemon's pipe (a Unix socket on Linux), the one the
-windows themselves use, and speaks the daemon's framing: a `u32 little-endian length`, then a kind byte,
-then for every kind but a control message a `u32` number, then the payload.
+windows themselves use, and speaks the daemon's framing: a `u32 little-endian
+length`, then a kind byte, then for every kind but a control message a `u32`
+number, then the payload.
 
 1. The client sends a control message (kind 0) whose payload is
-   `{"type":"shell","pane":<NTERM_PANE>}`.
-2. The daemon finds the window showing that pane. With no such pane, or no
-   window showing it, it answers with the control message
-   `{"type":"error","request":null,"message":"..."}` and closes.
-3. From then on each picker message below travels as the payload of a frame of
-   kind 5, numbered 0, in both directions. The daemon passes these on unread.
-   The client sends `open` straight after step 1, without waiting.
-4. When the window has finished with the request the daemon sends the control
-   message `{"type":"shell_closed","channel":0}` and closes the connection. A
-   client that has its `result` need not wait for it. Without a `result` before
-   it, it means the window left the pane or went away.
+   `{"type":"pick","pane":<NTERM_PANE>}`.
+2. From then on each message below travels as the payload of a frame of kind
+   5, numbered 0, in both directions. The client sends `open` straight after
+   step 1, without waiting.
+3. A pane the daemon does not have is answered with the control message
+   `{"type":"error","request":null,"message":"..."}`, and the connection is
+   closed.
 
-One connection is one request. There is no handshake, token or proof, and no
-`received` or `idle` (see [Streaming and results](#streaming-and-results)):
-closing the connection ends the request. A second request for a pane that has
-one open returns `busy`.
+One connection is one request. There is no handshake, token or proof:
+closing the connection ends the request.
+
+The window has one conversation of its own with a program: the clipboard.
+With `{"type":"shell","pane":<NTERM_PANE>}` as the first frame, the daemon
+passes the program's messages to the window showing the pane, whose one
+message may be `{"type":"clipboard_read","request_id":"…"}`, asking for the
+text on the window's clipboard; see `nterm-daemon clipboard paste` in
+[configuration](configuration.md#pasting-the-clipboard). The answer is a
+`result` whose `status` is `ok` with the `text`, or `error` with a `code`
+(`denied`, `unavailable`, `result_limit`) and a `message`; then the daemon
+sends the control message `{"type":"shell_closed","channel":0}` and closes the
+connection. Anything else the window is sent ends the conversation the same
+way, unanswered. Pickers are never asked of the window.
 
 ### Requests
 
-Only one request is active at a time per connection. Request IDs are
-nonempty strings up to 128 bytes.
-
-
-```json
-{"type":"open","request_id":"r1","request":{"kind":"named","name":"files","params":{"cwd":"G:\\src"}}}
-```
+A request's `request_id` is given back in every answer to it. A message is
+at most 1 MiB; a larger one is dropped unanswered.
 
 ```json
-{"type":"open","request_id":"r1","request":{"kind":"stream","options":{"initial_query":"","result_rows":7,"preview_rows":14,"preview_visible":false}}}
+{"type":"open","request_id":"r1","picker":"Files","params":{"cwd":"G:\\src"}}
 ```
 
-Stream options also accept a static `Text` or `Ansi` preview in the existing
-preview schema. Command previews are rejected. Streamed items do not currently
-support per-item previews or updates.
-
-A named request with `"stream":true` combines the two: the configured picker
-supplies the presentation and preview (including Command and Dynamic previews),
-and the client supplies its items in `items` frames as described below.
+The daemon answers once a window has been asked to show the picker:
 
 ```json
-{"type":"open","request_id":"r1","request":{"kind":"named","name":"ProfileCompletions","params":{"commandName":"Get-Item"},"stream":true}}
+{"type":"opened","request_id":"r1","rows":true}
 ```
 
-The name must be listed in `picker_pipe.named`; `allow_stream` is not required,
-because the configuration, not the client, defines the picker and its preview.
-The picker must be `type = "Items"`, or the request fails with
-`invalid_definition`. Streamed items replace any configured `items`. Previews
-receive each item's `value` when it is a string, otherwise its JSON encoding;
-the result returns the client's item ID and value, as for a stream.
-`Invoke-NtermPicker` sends this request when input is piped to `-Name`, and
-`npick --stdin NAME` sends it with the lines of stdin.
+`rows` says whether the picker takes the program's rows. The supplied clients
+treat an `opened` without it as an error: `the session daemon did not say
+whether the picker takes rows`.
 
-Server sends `opened` after UI creation, or a terminal error result. Another
-active overlay returns `busy`. There is no request queue or automatic request
-replay.
+A picker that cannot be opened ends the request with an error result: code
+`bad_request` for a name the daemon has no picker for, or a picker of the file
+that cannot be one (the message says why), and `no_window` when no window is
+showing the pane.
 
-### Streaming and results
+### Rows and results
 
-Items are append-only with unique IDs and arbitrary JSON values:
+Rows are sent in batches, each with the next `sequence` from 0, and each is
+answered with an `ack` of its sequence. The supplied clients send one batch at
+a time and keep each message under 1 MiB.
 
 ```json
 {"type":"items","request_id":"r1","sequence":0,"items":[{"id":"a","text":"README.md","value":"G:\\src\\README.md"}]}
 ```
 
-The server sends `ack` with the request ID and sequence after publication into
-nfm. Sequence numbers start at zero, with one batch in flight. Batches contain
-1–1024 items. ID length is at most 128 bytes. Combined encoded ID/text/value
-size is at most 64 KiB per item. Stream input is limited to one million items
-and 256 MiB of encoded item data; actual memory usage includes additional
-storage, indices, and search state.
-
 ```json
-{"type":"end_items","request_id":"r1","last_sequence":0}
+{"type":"ack","request_id":"r1","sequence":0}
 ```
 
-An empty stream uses `last_sequence:null`. The server sends `input_complete`.
-Input completion does not close the picker or connection. The picker may be
-accepted before input completion. Version 1 returns a single selection:
+A row's `id` and `value` are optional: the id is its place among the rows,
+and the value its `text`, without them. `description` is optional too: what a
+preview of the file is given as `item.description`. A row is one line: line
+breaks in its `text` show as spaces. Rows sent to a picker that takes none end
+it with an error result, code `bad_request`: `this picker takes no rows`.
+
+```json
+{"type":"end_items","request_id":"r1"}
+```
+
+says there are no more, and is answered `{"type":"input_complete",
+"request_id":"r1"}`. It does not close the picker, which may be accepted
+before it. Version 1 returns a single selection:
 
 ```json
 {"type":"result","request_id":"r1","status":"accepted","selected":[{"id":"a","text":"README.md","value":"G:\\src\\README.md"}],"query":"read"}
 ```
 
-Named results use the selected source index as their ID and return
-the source's normal accepted value; a named stream returns the streamed item's
-ID and value instead. They bypass application actions, terminal
-insertion, and configured acceptance callbacks.
-
-Cancellation:
+For a picker of its own rows the value is what the picker gives: a whole
+path, a line, a command.
 
 ```json
 {"type":"cancel","request_id":"r1"}
 ```
 
 ```json
-{"type":"result","request_id":"r1","status":"cancelled","reason":"client"}
+{"type":"result","request_id":"r1","status":"cancelled","reason":"cancelled"}
 ```
 
-Acceptance and cancellation race through one terminal transition; the first
-wins. Client disconnect, malformed messages, and pane closure cancel the owned
-picker. Command reader cancellation is requested when the picker is dropped;
-this cannot reverse command side effects already performed.
+The other reasons are `picker_closed` (Escape, or the picker closed in the
+window), `window_left` and `closed_by_key`. The request is over with its
+result. Errors are results with `status` `error`, a `code` and a `message`:
+besides those above, `refused` when the window will not show the picker (it is
+not enabled, another overlay is open, or the pane is not the one in use),
+`source_failed` when what the picker lists could not be read or run, and
+`no_such_row` when the row the window chose is no longer one of those sent. A client that leaves ends its
+picker.
 
-The request is over with its result.
-
-Errors are terminal results with `status:"error"`, `code`, and `message` when a
-valid request is available. Framing failures disconnect without echoing
-request content. UI acknowledgments have ten-second deadlines; partial
-payloads and blocked writes have five-second deadlines. Waiting for user selection has no
-deadline. Cancellation is read concurrently with response delivery. A reload
-refuses later requests and leaves one that is open; exit of the pane's shell,
-and the window leaving the pane, end it.
-
-### Security controls and remaining risks
+### Security
 
 A picker request is admitted by the session daemon's pipe or socket, as a
-window is, and by the Lua policy.
+window is.
 
 - On Linux the socket is in `/tmp/nterm-<uid>` (or the same under
   `$NTERM_TMPDIR`), a folder made with mode 0700 and refused if another
@@ -820,11 +647,13 @@ On Windows:
   shell's history. `npick` confirms that the process serving the connection
   has its own security context. `Invoke-NtermPicker` accepts only a local pipe
   named `nterm-session-...` and confirms that the pipe is owned by its user.
-- Disabled by default, separately permitted request types, explicit named
-  picker allowlist, bounded frames/batches/storage, and return-only acceptance.
-  The window showing the pane applies these, not the daemon.
-- Clients cannot submit command definitions or command previews. Executable
-  behavior is limited to trusted allowlisted Lua picker configuration.
+
+What a program can run is what the machine's `nterm-daemon.lua` names: it asks
+for a picker by name and gives it strings. It cannot send a command, a preview
+or a picker definition, and the program a `Command` picker runs is always the
+one the file names. A picker opened by a program returns its row: the file's
+`action` is not run. Its keys are, as when a window opens it. The window shows
+a program's picker only with `picker_pipe.enabled`.
 
 The daemon does not check that a client was started from the pane's shell: any
 program of the user may name any pane. Such a program could already connect as
@@ -834,15 +663,9 @@ Executing a script, executable or configuration that an attacker can modify is
 unsafe, more so in an elevated terminal. Argument arrays avoid implicit shell
 concatenation but do not make dangerous tools or arguments safe.
 
-The daemon's tests cover a request and its answer through a real pipe, the
-window leaving the pane, the shell ending, and the refusals. An elevated
-daemon with an unelevated client has not been tested, nor has the owner check
-in `Invoke-NtermPicker` when elevated. GUI focus and PSReadLine behavior need
-interactive testing in the rebuilt terminal.
+An elevated daemon with an unelevated client has not been tested, nor has the
+owner check in `Invoke-NtermPicker` when elevated.
 
 References: [pipe ACLs](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights),
 [pipe creation](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew),
 [effective client security context](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-impersonatenamedpipeclient).
-
-Picker requests and search-result updates wake the native window event loop
-and request a redraw directly. GPU presentation keeps its existing pacing.

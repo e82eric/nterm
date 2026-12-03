@@ -126,9 +126,9 @@ Of a workspace on a remote the window shows and types, and that is all the
 other machine has of this one, and its clipboard if its `clipboard_read` is
 `"allow"`. A new shell is given the daemon's environment and the home
 directory there, not this machine's. Pickers that a program in the shell asks
-for (`npick`) are refused, as they would run here; your own key bindings'
-pickers still open, and are about this machine. The workspace picker's first
-page lists the folders of `workspaces.new_roots`, which are this machine's,
+for (`npick`) are run by the daemon there, on that machine; your own key
+bindings' pickers are about this machine, unless they are `type = "Daemon"`.
+The workspace picker's first page lists the folders of `workspaces.new_roots`, which are this machine's,
 and a remote's page its own `new_roots`.
 A folder chosen there is the one folder the window names for a new shell on
 that machine: its daemon listed it. A new pane beside one there is started

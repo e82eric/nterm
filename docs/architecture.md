@@ -45,8 +45,7 @@ headers, `/` completion, keybinding help, and preview drawing. Ghostty supplies
 its existing Lua sources/actions, owned scrollback cell ranges, preview documents,
 theme colors, and exported terminal fonts and cell metrics. Main and floating
 pane bounds determine compact sizing and placement; inactive pane pickers cannot
-consume input or steal focus. Existing picker definitions and named pipe requests remain
-supported. Ctrl+P/Ctrl+Space toggle previews, Ctrl+Page Up/Down page previews,
+consume input or steal focus. Ctrl+P/Ctrl+Space toggle previews, Ctrl+Page Up/Down page previews,
 Ctrl+C copies the selected row, and Ctrl+Shift+/ opens keybinding help.
 
 The sample uses `nfm_search_core` and the other NFM crates from

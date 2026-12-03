@@ -1,5 +1,5 @@
 # Requires PowerShell 7.3+ (the clean block discards an interrupted request).
-# Dot-source this file from your profile.
+# The NTerm module loads this file.
 #
 # A picker is asked of the session daemon that runs this shell, which names its
 # pipe and the pane in the shell's environment. The daemon runs the picker: it
@@ -7,16 +7,6 @@
 # the rows, so it works the same when the window is on another machine. There
 # is no secret to keep and no connection to hold: one connection is one
 # request.
-#
-# Both switches are accepted for profiles that pass them. Nothing is compiled,
-# so there is nothing to prepare in the background.
-param([switch]$BackgroundInitialize, [switch]$FreshConnection)
-
-# Kept for profiles that call it: no connection is held between requests.
-function Disconnect-NtermPicker {
-    [CmdletBinding()]
-    param()
-}
 
 function Invoke-NtermPicker {
     [CmdletBinding()]
@@ -32,8 +22,6 @@ function Invoke-NtermPicker {
         # item.description: PowerShell's tooltip of a completion, say.
         [string] $DescriptionProperty,
         [switch] $PassThruResult,
-        # Accepted for profiles that pass it: every request has its own connection.
-        [switch] $FreshConnection,
         # The request is cancelled this long after the picker opens. It is
         # looked at between items and while waiting, not while whatever feeds
         # the pipeline is itself waiting.
