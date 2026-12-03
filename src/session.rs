@@ -2305,16 +2305,32 @@ impl Link {
         self.requests.1.try_recv().ok()
     }
 
-    /// Ask the daemon to run its picker `picker` over this pane, for the
-    /// pane itself. Returns the number the answer comes with: `Event::Shown`
-    /// of a picker asked for with it, or `Event::Refused`. None before the
-    /// pane has a shell.
+    /// Ask the session daemon to run its picker `picker` over this pane,
+    /// for the pane itself. Returns the number the answer comes with:
+    /// `Event::Shown` of a picker asked for with it, or `Event::Refused`.
+    /// See `ask` for when nothing is asked.
+    pub(crate) fn ask_picker(
+        self: &Arc<Self>,
+        picker: String,
+        params: std::collections::BTreeMap<String, String>,
+    ) -> Result<u64, &'static str> {
+        self.ask(|ask, pane| Control::PickerAsk { ask, pane, picker, params })
+    }
+
     /// Ask the session daemon what is at the pane's cursor. Returns the
     /// number the answer comes with: `Event::AtCursor`, or `Event::Refused`
-    /// when the daemon has no such pane or the connection is lost later.
-    /// Nothing is asked before the pane has a shell, or once the
-    /// connection is lost, when nothing would answer.
+    /// when the daemon has no such pane. See `ask` for when nothing is
+    /// asked.
     pub(crate) fn ask_at_cursor(self: &Arc<Self>) -> Result<u64, &'static str> {
+        self.ask(|ask, pane| Control::AtCursorAsk { ask, pane })
+    }
+
+    /// Send the daemon what `control` makes of a new ask's number and this
+    /// pane, for an answer routed back to the pane by that number; a lost
+    /// connection answers it with `Event::Refused`. Nothing is asked before
+    /// the pane has a shell, or once the connection is lost, when nothing
+    /// would answer: the error says which.
+    fn ask(self: &Arc<Self>, control: impl FnOnce(u64, PaneId) -> Control) -> Result<u64, &'static str> {
         let pane = self.state.lock().unwrap().pane().ok_or("the pane's shell has not started")?;
         let lost = "the connection to the session daemon was lost";
         if self.daemon.gone.load(Ordering::Acquire) {
@@ -2322,24 +2338,12 @@ impl Link {
         }
         let ask = NEXT_ASK.fetch_add(1, Ordering::Relaxed);
         self.daemon.asks.lock().unwrap().insert(ask, self.clone());
-        self.daemon.control(Control::AtCursorAsk { ask, pane });
+        self.daemon.control(control(ask, pane));
         // Lost as it was asked: the asks were answered before this one.
         if self.daemon.gone.load(Ordering::Acquire) && self.daemon.asks.lock().unwrap().remove(&ask).is_some() {
             return Err(lost);
         }
         Ok(ask)
-    }
-
-    pub(crate) fn ask_picker(
-        self: &Arc<Self>,
-        picker: String,
-        params: std::collections::BTreeMap<String, String>,
-    ) -> Option<u64> {
-        let pane = self.state.lock().unwrap().pane()?;
-        let ask = NEXT_ASK.fetch_add(1, Ordering::Relaxed);
-        self.daemon.asks.lock().unwrap().insert(ask, self.clone());
-        self.daemon.control(Control::PickerAsk { ask, pane, picker, params });
-        Some(ask)
     }
 
     /// Send `bytes` to the daemon to keep as a file on its machine, whose

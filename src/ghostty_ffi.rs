@@ -207,8 +207,8 @@ mod copy_mode_abi_tests {
         assert_eq!(offset_of!(super::SnapshotRow, wraps_to_next), 56);
         assert_eq!(offset_of!(super::SnapshotRow, semantic_prompt), 57);
         assert_eq!(offset_of!(super::SnapshotRow, input_column), 60);
-        assert_eq!(size_of::<super::LiveCursor>(), 12);
-        assert_eq!(offset_of!(super::LiveCursor, in_viewport), 8);
+        assert_eq!(size_of::<super::LiveCursor>(), 8);
+        assert_eq!(offset_of!(super::LiveCursor, in_viewport), 4);
     }
 
     #[test]
@@ -427,7 +427,6 @@ fn resolve_cell_in_row(
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct LiveCursor {
-    pub(crate) column: u32,
     pub(crate) row: u32,
     pub(crate) in_viewport: bool,
 }

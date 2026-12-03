@@ -1216,13 +1216,12 @@ impl TerminalPane {
                     .or_insert_with(|| context.copy_line_before_cursor.clone());
             }
             let cwd = params.contains_key("cwd");
-            let Some(ask) = self.session.ask_picker(name, params)
-            else {
-                self.show_error(
-                    "Could not open picker",
-                    "The pane's shell has not started yet".into(),
-                );
-                return false;
+            let ask = match self.session.ask_picker(name, params) {
+                Ok(ask) => ask,
+                Err(why) => {
+                    self.show_error("Could not open picker", why.into());
+                    return false;
+                }
             };
             self.asked = Some(Asked {
                 ask,
