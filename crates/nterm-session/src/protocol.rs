@@ -136,6 +136,24 @@ pub struct PickerPrompt {
 }
 
 /// One row a picker shows.
+/// What is at a pane's cursor, as the session daemon reads it from the
+/// shell's terminal: what a picker that is a function is given, a UI's
+/// and the daemon's alike.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AtCursor {
+    /// The cursor's row, its spaces at the end left off.
+    pub line: String,
+    /// The cells before the cursor, their spaces kept, a character waiting
+    /// at the last column to wrap among them.
+    pub before: String,
+    /// The cursor's cell column, from 0.
+    pub column: u16,
+    /// Up to ten lines that are not blank, oldest first, from the cursor's
+    /// row and the 255 above it: the last is the cursor's row when that is
+    /// not blank.
+    pub recent: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PickerRow {
     /// The row's number in the picker's source, which it is known by.
@@ -324,8 +342,9 @@ pub enum Control {
     /// From a UI: what is at the cursor of `pane`, for a picker of the UI's
     /// own whose definition is a function of it. Answered `AtCursor`, or
     /// `AtCursorRefused`, with the same `ask`, the UI's own number for it.
-    /// It is read when the daemon comes to it, after any input the UI sent
-    /// before it and before any it sent after.
+    /// The daemon handles a UI's frames in order, so it reads the screen
+    /// after it has passed on any input the UI sent before asking. What the
+    /// shell has not yet echoed of that input is not on the screen.
     AtCursorAsk { ask: u64, pane: PaneId },
     /// End every shell and the daemon.
     Shutdown,
@@ -463,12 +482,8 @@ pub enum Control {
     },
     /// To a UI: the picker it asked for with `ask` is not run, and why.
     PickerRefused { ask: u64, message: String },
-    /// To a UI that sent `AtCursorAsk`: the cursor's row (`line`, its
-    /// spaces at the end left off), the cells before the cursor (`before`,
-    /// a character waiting at the last column to wrap among them), the
-    /// cursor's column, and up to ten lines that are not blank, the last
-    /// the cursor's row, from the 256 rows up to it (`recent`).
-    AtCursor { ask: u64, line: String, before: String, column: u16, recent: Vec<String> },
+    /// To a UI that sent `AtCursorAsk`: what is at the pane's cursor.
+    AtCursor { ask: u64, at: AtCursor },
     /// To a UI that sent `AtCursorAsk` for a pane the daemon does not have.
     AtCursorRefused { ask: u64, message: String },
     /// To a UI that asked for the picker and accepted a row of it: what the
@@ -798,7 +813,8 @@ mod tests {
         round_trip(Control::Picker { picker: 4, said: PickerSaid::Close { refused: None } }.into());
         round_trip(Control::AtCursorAsk { ask: 7, pane: 2 }.into());
         let recent = vec!["$ ls".into(), "a  b".into(), "$ git st".into()];
-        round_trip(Control::AtCursor { ask: 7, line: "$ git st".into(), before: "$ git".into(), column: 5, recent }.into());
+        let at = AtCursor { line: "$ git st".into(), before: "$ git".into(), column: 5, recent };
+        round_trip(Control::AtCursor { ask: 7, at }.into());
         round_trip(Control::AtCursorRefused { ask: 7, message: "no pane 2".into() }.into());
         round_trip(
             Control::Hello {

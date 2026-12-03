@@ -1267,24 +1267,11 @@ pub(crate) enum Event {
     Refused { ask: u64, message: String },
     /// What the session daemon says is at the pane's cursor, asked for with
     /// the number `ask`.
-    AtCursor { ask: u64, at: AtCursor },
+    AtCursor { ask: u64, at: nterm_session::protocol::AtCursor },
     /// The session daemon has a note to show over the pane: what a
     /// function of its file asked to be said, or, with `error`, what it
     /// could not do for one.
     Note { title: Option<String>, message: String, duration_ms: Option<u64>, error: bool },
-}
-
-/// What is at a pane's cursor, as the session daemon reads it: the one
-/// reading of it, for the window's pickers and the daemon's alike.
-pub(crate) struct AtCursor {
-    /// The cursor's row, its spaces at the end left off.
-    pub(crate) line: String,
-    /// The cells before the cursor, a character waiting at the last column
-    /// to wrap among them.
-    pub(crate) before: String,
-    pub(crate) column: u16,
-    /// Up to ten lines that are not blank, the last the cursor's row.
-    pub(crate) recent: Vec<String>,
 }
 
 /// A picker the daemon runs for a program in a pane, shown here: the way
@@ -1788,10 +1775,9 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             }
             // What is at a pane's cursor, for a picker of the window's own
             // that the pane asked for: see `Link::ask_at_cursor`.
-            Frame::Control(Control::AtCursor { ask, line, before, column, recent }) => {
+            Frame::Control(Control::AtCursor { ask, at }) => {
                 let link = daemon.asks.lock().unwrap().remove(&ask);
                 if let Some(link) = link {
-                    let at = AtCursor { line, before, column, recent };
                     let _ = link.requests.0.send(Event::AtCursor { ask, at });
                     link.wake_pane();
                 }

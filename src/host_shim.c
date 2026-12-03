@@ -520,9 +520,8 @@ bool nterm_host_snapshot_logical_position(NtermHost *host, uint64_t generation, 
 bool nterm_host_snapshot_resolve_logical_range(NtermHost *host, uint64_t generation, ghostty_snapshot_logical_range_s range, ghostty_snapshot_resolved_range_s *result) {
     return ghostty_surface_snapshot_resolve_logical_range(host->surface, generation, range, result);
 }
-bool nterm_host_live_cursor(NtermHost *host, ghostty_live_cursor_s *result) {
-    ghostty_clear_error();
-    bool succeeded = ghostty_surface_live_cursor(host->surface, result); runtime_error(host, "nterm_host_live_cursor"); return succeeded;
+void nterm_host_live_cursor(NtermHost *host, ghostty_live_cursor_s *result) {
+    ghostty_surface_live_cursor(host->surface, result);
 }
 bool nterm_host_snapshot_apply_decorations(
     NtermHost *host, uint64_t generation,

@@ -957,8 +957,9 @@ The model and CLI arguments are configured in the Lua factory.
 send the recent terminal rows with what is asked.
 
 Picker factories receive `context.recent_lines`: up to ten nonblank rows, in
-order, the last of them the cursor's row. The session daemon reads them from
-the cursor's row and the 255 above it; rows below the cursor are not read.
+order, the last of them the cursor's row when that is not blank. The session
+daemon reads them from the cursor's row and the 255 above it; rows below the
+cursor are not read.
 Pickers of a machine's `nterm-daemon.lua` are given the same (see
 [picker-pipe.md](picker-pipe.md)).
 Pickers use the original seven-row layout. All picker definitions accept `sort`.

@@ -524,7 +524,7 @@ unsafe extern "C" {
         range: SnapshotLogicalRange,
         result: *mut SnapshotCellRange,
     ) -> bool;
-    pub(crate) fn nterm_host_live_cursor(host: *mut Host, result: *mut LiveCursor) -> bool;
+    pub(crate) fn nterm_host_live_cursor(host: *mut Host, result: *mut LiveCursor);
     pub(crate) fn nterm_host_snapshot_apply_decorations(
         host: *mut Host,
         generation: u64,

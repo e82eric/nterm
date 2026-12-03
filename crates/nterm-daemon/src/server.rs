@@ -1330,13 +1330,13 @@ fn converse(
             session.pickers.folders(id, outbox, *ask, roots, *depth);
             continue;
         }
-        // What is at a pane's cursor, read now: after what the UI typed
-        // before asking, before what it types after.
+        // What is at a pane's cursor, read now, after the input the UI sent
+        // before asking has been passed on: what the shell has not echoed of
+        // it yet is not on the screen.
         if let Control::AtCursorAsk { ask, pane } = control {
             send(match session.pane(pane) {
                 Some(of) => {
-                    let at = of.state.lock().unwrap().terminal.at_cursor();
-                    Control::AtCursor { ask, line: at.line, before: at.before, column: at.column, recent: at.recent }
+                    Control::AtCursor { ask, at: of.state.lock().unwrap().terminal.at_cursor() }
                 }
                 None => Control::AtCursorRefused { ask, message: format!("the session daemon has no pane {pane}") },
             });

@@ -1020,7 +1020,7 @@ impl Pickers {
         &self,
         name: &str,
         params: &BTreeMap<String, String>,
-        at_cursor: &dyn Fn() -> crate::vt::AtCursor,
+        at_cursor: &dyn Fn() -> nterm_session::protocol::AtCursor,
     ) -> Result<Definition, String> {
         if BUILT_IN.contains(&name) {
             return define(name, params);
@@ -1050,7 +1050,7 @@ impl Pickers {
 
     /// The message of a program that has no picker yet: one is opened when
     /// it asks for it.
-    pub(crate) fn opening(&self, bytes: &[u8], showing: impl FnOnce() -> Result<Showing, String>, program: &Outbox, at_cursor: &dyn Fn() -> crate::vt::AtCursor) -> Opening {
+    pub(crate) fn opening(&self, bytes: &[u8], showing: impl FnOnce() -> Result<Showing, String>, program: &Outbox, at_cursor: &dyn Fn() -> nterm_session::protocol::AtCursor) -> Opening {
         match Said::read(bytes) {
             Some(Said::Open { request_id, picker, params }) => {
                 let refuse = |code: &'static str, message: String| {
@@ -1362,7 +1362,7 @@ impl Pickers {
         name: &str,
         params: &BTreeMap<String, String>,
         shows: bool,
-        at_cursor: &dyn Fn() -> crate::vt::AtCursor,
+        at_cursor: &dyn Fn() -> nterm_session::protocol::AtCursor,
     ) {
         let definition = if shows { self.define(name, params, at_cursor) } else { Err(format!("pane {pane} is not shown here")) };
         let definition = match definition {
@@ -1395,7 +1395,7 @@ impl Pickers {
         pane: PaneId,
         name: &str,
         params: &BTreeMap<String, String>,
-        at_cursor: &dyn Fn() -> crate::vt::AtCursor,
+        at_cursor: &dyn Fn() -> nterm_session::protocol::AtCursor,
     ) -> Result<(), String> {
         let definition = match self.define(name, params, at_cursor)? {
             Definition { lists: Lists::Given | Lists::Typed(_), .. } => {

@@ -4,7 +4,7 @@
 //! writes, holds the history, and is the terminal the program talks to: every
 //! reply to a query comes from here, whether or not a UI is attached.
 
-use nterm_session::protocol::{CursorStyle, Identity, Size, TerminalSettings};
+use nterm_session::protocol::{AtCursor, CursorStyle, Identity, Size, TerminalSettings};
 use std::ffi::c_void;
 
 #[repr(C)]
@@ -757,12 +757,11 @@ impl Terminal {
     /// the cells before the cursor's column: spaces the shell wrote there,
     /// or moved the cursor over, are kept, and a wide character is one
     /// character over two columns. A cursor waiting to wrap at the last
-    /// column has that column's cell before it too, where the window's own
-    /// `before` leaves it off. A cursor on the second half of a wide
-    /// character has that character before it.
+    /// column has that column's cell before it too. A cursor on the second
+    /// half of a wide character has that character before it.
     ///
-    /// The recent lines end at the cursor's row; the window's own run to the
-    /// bottom of the screen.
+    /// The recent lines are read from the cursor's row and the rows above
+    /// it, never below: the last is the cursor's row when that is not blank.
     ///
     /// Only those rows are formatted; finding them walks the history's
     /// pages, not its rows.
@@ -937,15 +936,6 @@ impl Terminal {
         out.truncate(written);
         out
     }
-}
-
-/// What is at a shell's cursor: see `Terminal::at_cursor`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct AtCursor {
-    pub line: String,
-    pub before: String,
-    pub column: u16,
-    pub recent: Vec<String>,
 }
 
 impl Drop for Terminal {

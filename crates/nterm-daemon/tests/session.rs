@@ -3670,14 +3670,33 @@ fn a_ui_is_told_what_is_at_a_panes_cursor_or_that_there_is_no_such_pane() {
     ui.until_text("what was typed", |text| text.contains("rem marker-asked"));
     ui.send(Control::AtCursorAsk { ask: 4, pane });
     let told = ui.control(|c| matches!(c, Control::AtCursor { .. } | Control::AtCursorRefused { .. }));
-    let Control::AtCursor { ask, line, before, column, recent } = told else { panic!("{told:?}") };
+    let Control::AtCursor { ask, at } = told else { panic!("{told:?}") };
     assert_eq!(ask, 4);
-    assert!(line.ends_with("rem marker-asked"), "{line:?}");
-    assert_eq!(before, line, "the cursor is after what was typed");
-    assert_eq!(usize::from(column), before.chars().count());
-    // The cursor's row is the last of the recent ones: rows below it are
-    // not read.
-    assert_eq!(recent.last(), Some(&line), "{recent:?}");
+    assert!(at.line.ends_with("rem marker-asked"), "{:?}", at.line);
+    assert_eq!(at.before, at.line, "the cursor is after what was typed");
+    assert_eq!(usize::from(at.column), at.before.chars().count());
+    // The cursor's row, which is not blank, is the last of the recent ones.
+    assert_eq!(at.recent.last(), Some(&at.line), "{:?}", at.recent);
+
+    // Rows below the cursor are not read: a program prints two lines and
+    // moves the cursor back up to the first.
+    let tree = Tree::new("at-cursor");
+    let printed = tree.0.join("printed.txt");
+    std::fs::write(&printed, "marker-above\r\nmarker-below\r\n\x1b[2A").unwrap();
+    let file = printed.display();
+    let command = os!(
+        format!("cmd.exe /d /q /c type \"{file}\" & ping -n 60 127.0.0.1 >nul"),
+        format!("sh -c 'cat \"{file}\"; sleep 60'"),
+    );
+    let moved = ui.spawn(&command, size(80, 24)).pane;
+    ui.show(moved);
+    ui.until_text("both lines", |text| text.contains("marker-below"));
+    ui.send(Control::AtCursorAsk { ask: 6, pane: moved });
+    let told = ui.control(|c| matches!(c, Control::AtCursor { .. } | Control::AtCursorRefused { .. }));
+    let Control::AtCursor { ask: 6, at } = told else { panic!("{told:?}") };
+    assert_eq!(at.line, "marker-above", "{at:?}");
+    assert_eq!(at.recent.last().map(String::as_str), Some("marker-above"), "{at:?}");
+    assert!(!at.recent.iter().any(|line| line.contains("marker-below")), "{at:?}");
 
     ui.send(Control::AtCursorAsk { ask: 5, pane: pane + 100 });
     let told = ui.control(|c| matches!(c, Control::AtCursor { .. } | Control::AtCursorRefused { .. }));

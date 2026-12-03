@@ -307,15 +307,16 @@ A picker may be a function, as in `nterm.lua`: `Name = function(context)
 return { type = ..., ... } end`. It is called each time the picker is opened,
 and what it keeps is what its `preview`, `action` and `keys` see. `context`
 has `line`, `line_before_cursor`, `cursor_column` and `recent_lines` (the
-last ten lines that are not blank, up to and including the cursor's, from
-the cursor's row and the 255 above it), which the daemon reads from the
-pane's shell itself, so they are there however the picker was opened; `cwd`;
-and `copy_line` and `copy_line_before_cursor`, which only a window knows and
-sends when the picker was opened from its copy mode. The daemon reads a row
-of the screen as a line: one that wrapped is given as the row the cursor is
-on. `line` has the spaces at its end left off; `line_before_cursor` is the
-cells before the cursor with its spaces kept, a wide character once, and,
-at the last column with the cursor waiting to wrap, that column's character.
+last ten lines that are not blank, from the cursor's row and the 255 above
+it: the last is the cursor's row when that is not blank), which the daemon
+reads from the pane's shell itself, so they are there however the picker was
+opened; `cwd`; and `copy_line` and `copy_line_before_cursor`, which only a
+window knows and sends when the picker was opened from its copy mode. The
+daemon reads a row of the screen as a line: one that wrapped is given as
+the row the cursor is on. `line` has the spaces at its end left off;
+`line_before_cursor` is the cells before the cursor with its spaces kept, a
+wide character once, and, at the last column with the cursor waiting to wrap,
+that column's character.
 A picker of a window's own `nterm.lua` that is a function is given the same,
 read the same way: the window asks the daemon.
 

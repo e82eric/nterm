@@ -262,10 +262,51 @@ impl SpawnOptions {
     }
 }
 
-/// A picker the pane asked the session daemon to run, by the pane's number
-/// for it, and where it goes once the daemon says it is open.
-struct Asked {
+/// What a pane waits on its session daemon for before a picker opens: one
+/// at a time. Any picker opened after replaces it, and the answer to it is
+/// then dropped; the pane going drops it too.
+struct Pending {
+    /// The pane's number for the ask, which the answer comes with.
     ask: u64,
+    /// What was over the pane when it was asked for. The picker opens only
+    /// if that is unchanged when the answer comes: see `refuses`.
+    overlays: Overlays,
+    waits: Waits,
+}
+
+enum Waits {
+    /// The daemon runs the picker and says when it is open.
+    Picker(Asked),
+    /// The picker's definition is a function of what is at the cursor, which
+    /// the daemon says: see `Link::ask_at_cursor`.
+    AtCursor(AskedAtCursor),
+}
+
+/// What is over a pane that a picker opens over, or in relation to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Overlays {
+    /// How many pickers and pages are stacked over it.
+    pages: usize,
+    search: bool,
+    quick_select: bool,
+}
+
+/// Why a picker may not open over a pane now: the pane is not the one in
+/// use, or what is over it (`now`) is not what the picker opens with
+/// (`expected`). None when it may.
+fn refuses(interactive: bool, now: Overlays, expected: Overlays) -> Option<&'static str> {
+    if !interactive {
+        Some("the pane is not the one in use: a picker is shown over the pane that is")
+    } else if now != expected {
+        Some("another overlay is active")
+    } else {
+        None
+    }
+}
+
+/// A picker the session daemon runs for the pane, and where it goes once
+/// the daemon says it is open.
+struct Asked {
     accept: crate::picker::Accept,
     /// Shown alone, and not on the page that asked for it.
     direct: bool,
@@ -276,10 +317,8 @@ struct Asked {
 }
 
 /// A picker that opens once the session daemon has said what is at the
-/// cursor: see `Link::ask_at_cursor`. Another asked for in its place, or
-/// the pane going, drops it, and the answer with it.
+/// cursor.
 struct AskedAtCursor {
-    ask: u64,
     entry: crate::picker::config::PickerEntry,
     params: Option<std::collections::BTreeMap<String, String>>,
     open: PickerOpen,
@@ -373,12 +412,8 @@ pub(super) struct TerminalPane {
     pub(super) pending_callback: Option<PendingCallback>,
     /// What its Lua functions asked for that answers later.
     later: super::later::Laters,
-    /// A picker this pane asked the session daemon for, until the daemon
-    /// says it is open or will not be.
-    asked: Option<Asked>,
-    /// A picker whose definition is a function of what is at the cursor,
-    /// until the session daemon says what is.
-    at_cursor: Option<AskedAtCursor>,
+    /// What the pane waits on the session daemon for before a picker opens.
+    pending: Option<Pending>,
 }
 
 #[unsafe(no_mangle)]
@@ -480,8 +515,7 @@ impl TerminalPane {
             prompt_patterns: Default::default(),
             pending_callback: None,
             later: Default::default(),
-            asked: None,
-            at_cursor: None,
+            pending: None,
         }
     }
 
@@ -604,13 +638,21 @@ impl TerminalPane {
     /// if it is not: the pane is not the one in use (`interactive`), or
     /// something else is shown over it.
     fn refuses_picker(&self, interactive: bool) -> Option<&'static str> {
-        if !interactive {
-            Some("the pane is not the one in use: a picker is shown over the pane that is")
-        } else if !self.pages.is_empty() || self.search.active || self.quick_select.is_some() {
-            Some("another overlay is active")
-        } else {
-            None
-        }
+        refuses(interactive, self.overlays(), Overlays::default())
+    }
+
+    /// What is over the pane now.
+    fn overlays(&self) -> Overlays {
+        Overlays { pages: self.pages.len(), search: self.search.active, quick_select: self.quick_select.is_some() }
+    }
+
+    /// What the pane waited for with `ask`, now answered: taken, and given
+    /// back if its picker may open, which it may when the pane is the one
+    /// in use and what is over it is as it was when it was asked for.
+    /// Anything else is dropped.
+    fn take_pending(&mut self, ask: u64, interactive: bool) -> Option<Waits> {
+        let pending = self.pending.take_if(|pending| pending.ask == ask)?;
+        refuses(interactive, self.overlays(), pending.overlays).is_none().then_some(pending.waits)
     }
 
     /// The terminal's size in cells: columns, then rows.
@@ -1045,6 +1087,8 @@ impl TerminalPane {
     /// Show `picker`: alone when the user opened it, and otherwise on top of
     /// the pages there are.
     fn place_page(&mut self, alone: bool, page: impl Into<crate::picker::Page>) {
+        // Whatever the pane still waited for is not wanted now.
+        self.pending = None;
         if alone {
             self.pages.open(page.into());
         } else {
@@ -1137,6 +1181,8 @@ impl TerminalPane {
         bindings: &crate::picker::config::Bindings,
         open: PickerOpen,
     ) -> bool {
+        // This picker is the one wanted now, not any still waited for.
+        self.pending = None;
         if !entry.needs_context() {
             let context = crate::config::PickerContext::default();
             return self.open_with_context(ctx, entry, request_params, bindings, open, &context);
@@ -1152,7 +1198,8 @@ impl TerminalPane {
         match self.session.ask_at_cursor() {
             Ok(ask) => {
                 let params = request_params;
-                self.at_cursor = Some(AskedAtCursor { ask, entry, params, open, copy_line, copy_line_before_cursor });
+                let waits = Waits::AtCursor(AskedAtCursor { entry, params, open, copy_line, copy_line_before_cursor });
+                self.pending = Some(Pending { ask, overlays: self.overlays(), waits });
                 true
             }
             Err(why) => {
@@ -1223,13 +1270,13 @@ impl TerminalPane {
                     return false;
                 }
             };
-            self.asked = Some(Asked {
-                ask,
+            let waits = Waits::Picker(Asked {
                 accept: crate::picker::Accept { callback: options.callback.clone(), params: options.params },
                 direct: matches!(open, PickerOpen::Direct),
                 replace: matches!(open, PickerOpen::FromCallback { .. }),
                 cwd,
             });
+            self.pending = Some(Pending { ask, overlays: self.overlays(), waits });
             return true;
         }
         if options.source.opens_on_window() {
@@ -1466,9 +1513,8 @@ impl TerminalPane {
                 .and_then(|row| u32::try_from(row).ok())
         } else {
             let mut cursor = ghostty_ffi::LiveCursor::default();
-            (unsafe { ghostty_ffi::nterm_host_live_cursor(self.host, &mut cursor) }
-                && cursor.in_viewport)
-                .then_some(cursor.row)
+            unsafe { ghostty_ffi::nterm_host_live_cursor(self.host, &mut cursor) };
+            cursor.in_viewport.then_some(cursor.row)
         }
     }
 
@@ -1688,13 +1734,9 @@ impl TerminalPane {
                     ctx.request_repaint();
                 }
                 Event::Shown(shown) if shown.asked.is_some() => {
-                    let asked = self.asked.take_if(|asked| Some(asked.ask) == shown.asked);
-                    let fits = asked.as_ref().is_some_and(|asked| asked.direct == self.pages.is_empty())
-                        && interactive
-                        && !self.search.active
-                        && self.quick_select.is_none();
-                    match asked {
-                        Some(asked) if fits => {
+                    let ask = shown.asked.unwrap_or_default();
+                    match self.take_pending(ask, interactive) {
+                        Some(Waits::Picker(asked)) => {
                             if asked.replace {
                                 drop(self.pages.apply(Outcome::Back));
                             }
@@ -1712,13 +1754,7 @@ impl TerminalPane {
                 // What is at the cursor, for the picker that asked: it opens
                 // if the pane is still as it was when it was asked for.
                 Event::AtCursor { ask, at } => {
-                    let Some(asked) = self.at_cursor.take_if(|asked| asked.ask == ask) else { continue };
-                    let direct = matches!(asked.open, PickerOpen::Direct);
-                    let fits = direct == self.pages.is_empty()
-                        && interactive
-                        && !self.search.active
-                        && self.quick_select.is_none();
-                    if fits {
+                    if let Some(Waits::AtCursor(asked)) = self.take_pending(ask, interactive) {
                         let context = crate::config::PickerContext {
                             line: at.line,
                             line_before_cursor: at.before,
@@ -1732,16 +1768,13 @@ impl TerminalPane {
                         ctx.request_repaint();
                     }
                 }
-                Event::Refused { ask, message } if self.at_cursor.as_ref().is_some_and(|asked| asked.ask == ask) => {
-                    self.at_cursor = None;
-                    self.show_error("Could not open picker", message);
-                }
                 Event::Refused { ask, message } => {
-                    if let Some(asked) = self.asked.take_if(|asked| asked.ask == ask) {
-                        let why = if asked.cwd {
-                            message
-                        } else {
-                            format!("{message}\nThe shell has not said which directory it is in.")
+                    if let Some(pending) = self.pending.take_if(|pending| pending.ask == ask) {
+                        let why = match pending.waits {
+                            Waits::Picker(Asked { cwd: false, .. }) => {
+                                format!("{message}\nThe shell has not said which directory it is in.")
+                            }
+                            _ => message,
                         };
                         self.show_error("Could not open picker", why);
                     }
@@ -3438,6 +3471,35 @@ impl Ending {
 /// each reads. A pane has one snapshot, so a page that reads any reads it.
 fn reads_snapshot(pages: impl IntoIterator<Item = Option<u64>>) -> bool {
     pages.into_iter().any(|generation| generation.is_some())
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+
+    /// A picker the pane waits on its daemon for opens when the answer
+    /// comes if the pane is as it was when it was asked for, whatever was
+    /// over it then; and not if that changed meanwhile.
+    #[test]
+    fn a_picker_waited_for_opens_if_the_pane_is_as_it_was_when_asked() {
+        let bare = Overlays::default();
+        let over_files = Overlays { pages: 1, ..bare };
+        // The palette, over an open Files picker, chose a function picker
+        // or a daemon picker: it opens in Files' place.
+        assert_eq!(refuses(true, over_files, over_files), None);
+        // A quick select's action asked for one in its place: the quick
+        // select had already gone, and nothing else was over the pane.
+        assert_eq!(refuses(true, bare, bare), None);
+        // Asked for from the terminal, as always.
+        assert_eq!(refuses(true, bare, bare), None);
+        // Changed since: a picker opened or closed, a search began, a quick
+        // select is showing, or another pane is the one in use.
+        assert!(refuses(true, over_files, bare).is_some());
+        assert!(refuses(true, bare, over_files).is_some());
+        assert!(refuses(true, Overlays { search: true, ..bare }, bare).is_some());
+        assert!(refuses(true, Overlays { quick_select: true, ..bare }, bare).is_some());
+        assert!(refuses(false, bare, bare).is_some());
+    }
 }
 
 #[cfg(test)]
