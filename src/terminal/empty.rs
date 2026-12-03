@@ -19,7 +19,6 @@ impl TerminalView {
             accent: palette.muted_text,
             separator: palette.panel_background,
             detail: None,
-            pipe_status: None,
         }
     }
 

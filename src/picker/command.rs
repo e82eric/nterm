@@ -77,11 +77,6 @@ pub(crate) fn start(
     if let Some(codes) = options.success_exit_codes {
         source.success_exit_codes = codes;
     }
-    let ipc = params.contains_key("__ipc_request");
-    let budget_store = store.clone();
-    let budget_cancel = cancelled.clone();
-    let budget_error = error.clone();
-    let usage = Mutex::new((0usize, 0usize));
     let sink = StreamSink {
         store,
         payload: SnapshotCellRange::default(),
@@ -91,31 +86,6 @@ pub(crate) fn start(
     let control = StreamControl {
         cancelled,
         changed: Arc::new(move || {
-            if ipc {
-                use nfm_search_core::store::ItemsSource;
-                if let Some(snapshot) = budget_store.snapshot() {
-                    let mut usage = usage.lock().unwrap();
-                    let mut stack = [0u8; 1024];
-                    let mut heap = Vec::new();
-                    for index in usage.0..snapshot.len() {
-                        // Include the separate continuation value and metadata
-                        // conservatively in the retained-storage budget.
-                        usage.1 = usage.1.saturating_add(
-                            snapshot
-                                .get_string(index, &mut stack, &mut heap)
-                                .len()
-                                .saturating_mul(2)
-                                + 128,
-                        );
-                    }
-                    usage.0 = snapshot.len();
-                    if usage.0 > super::pipe::MAX_ITEMS || usage.1 > super::pipe::MAX_STORAGE {
-                        *budget_error.lock().unwrap() =
-                            Some("IPC command output exceeds server limits".into());
-                        budget_cancel.store(true, std::sync::atomic::Ordering::Release);
-                    }
-                }
-            }
             crate::app::wake(&ctx);
         }),
         failed: Arc::new(|message| {
@@ -216,20 +186,16 @@ fn split_record(line: &[u8], delimiter: &str, columns: usize) -> csv::StringReco
 }
 
 /// Add one output line as a row, recording the line itself as the row's
-/// accepted value. Returns false once `max_rows` is reached.
+/// accepted value.
 fn add_row(
     rows: &mut nfm_picker_sources::structured::StructuredStreamingStore,
     values: &StreamValues,
     line: &[u8],
     columns: &CommandColumns,
-    max_rows: usize,
-) -> bool {
+) {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     if line.is_empty() {
-        return true;
-    }
-    if rows.len() >= max_rows {
-        return false;
+        return;
     }
     let record = split_record(line, &columns.delimiter, columns.names.len());
     // Values are installed before their rows are published.
@@ -239,7 +205,6 @@ fn add_row(
         .insert(rows.len(), String::from_utf8_lossy(line).into_owned());
     rows.add_record(&record)
         .expect("record matches column count");
-    true
 }
 
 /// Run a command with `columns`: split each stdout line on the delimiter and
@@ -288,19 +253,12 @@ pub(crate) fn start_structured(
             vec![0]
         }
     });
-    // Requests from npick share the IPC limits of plain command pickers.
-    let max_rows = if params.contains_key("__ipc_request") {
-        super::pipe::MAX_ITEMS
-    } else {
-        usize::MAX
-    };
     let worker = std::thread::Builder::new()
         .name("picker structured command".into())
         .spawn(move || {
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                     let mut pending = Vec::new();
-                    let mut too_many = false;
                     let output = run_streaming(
                         &spec,
                         || cancelled.load(Ordering::Acquire),
@@ -313,13 +271,7 @@ pub(crate) fn start_structured(
                             while let Some(end) =
                                 pending[start..].iter().position(|&byte| byte == b'\n')
                             {
-                                too_many |= !add_row(
-                                    &mut rows,
-                                    &values,
-                                    &pending[start..start + end],
-                                    &columns,
-                                    max_rows,
-                                );
+                                add_row(&mut rows, &values, &pending[start..start + end], &columns);
                                 start += end + 1;
                             }
                             pending.drain(..start);
@@ -327,16 +279,13 @@ pub(crate) fn start_structured(
                                 store.publish(rows.snapshot());
                                 crate::app::wake(&ctx);
                             }
-                            !too_many
+                            true
                         },
                     );
                     if cancelled.load(Ordering::Acquire) {
                         return Ok(());
                     }
-                    too_many |= !add_row(&mut rows, &values, &pending, &columns, max_rows);
-                    if too_many {
-                        return Err("command output exceeds the picker's row limit".into());
-                    }
+                    add_row(&mut rows, &values, &pending, &columns);
                     let output = output?;
                     if !output
                         .status

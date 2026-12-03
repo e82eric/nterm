@@ -1571,24 +1571,6 @@ impl Bindings {
         self.pipe_policy = policy;
         self
     }
-    pub(crate) fn pipe_stream(options: &super::pipe::StreamOptions) -> Result<PickerEntry, String> {
-        let value = serde_json::json!({"type":"Items","items":[],"position":options.position,"result_rows":options.result_rows.unwrap_or(7),"initial_query":options.initial_query,"preview_visible":options.preview_visible,"preview":options.preview});
-        if let Some(preview) = value.get("preview") {
-            if preview
-                .get("max_bytes")
-                .and_then(serde_json::Value::as_u64)
-                .is_some_and(|n| n > 10 * 1024 * 1024)
-                || preview
-                    .get("max_scrollback_lines")
-                    .and_then(serde_json::Value::as_u64)
-                    .is_some_and(|n| n > 8192)
-            {
-                return Err("IPC preview exceeds server limits".into());
-            }
-        }
-        let definition: Definition = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        definition.resolve("ipc", PickerDefaults::default())
-    }
     pub(crate) fn compile(
         definitions: Option<BTreeMap<String, Definition>>,
         keys: impl Into<Keys>,
@@ -2911,7 +2893,7 @@ mod tests {
         options.default_cwd(shell.clone());
         assert_eq!(options.params["cwd"], "/srv");
 
-        // A request's cwd (e.g. from the picker pipe) is never replaced.
+        // A cwd the picker was opened with is never replaced.
         let mut options = command(None);
         options.params.insert("cwd".into(), "/tmp".into());
         options.default_cwd(shell.clone());

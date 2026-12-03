@@ -2838,7 +2838,7 @@ mod tests {
     }
 
     #[test]
-    fn ripgrep_pipe_parameters_resolve_to_command_picker() {
+    fn ripgrep_parameters_resolve_to_command_picker() {
         let config = parse(include_str!("../nterm.lua")).unwrap();
         let bindings = crate::picker::config::Bindings::compile_with_actions(
             config.pickers,
@@ -2847,12 +2847,9 @@ mod tests {
             config.actions,
         )
         .unwrap();
-        let request: crate::picker::pipe::Open = serde_json::from_str(r#"{"kind":"named","name":"Ripgrep","params":{"pattern":"ghostty","cwd":"C:\\src\\ghostty2","cursor":"0","length":"0"}}"#).unwrap();
-        let crate::picker::pipe::Open::Named { name, params, .. } = request else {
-            panic!("expected named picker")
-        };
+        let params: std::collections::BTreeMap<String, String> = serde_json::from_str(r#"{"pattern":"ghostty","cwd":"C:\\src\\ghostty2","cursor":"0","length":"0"}"#).unwrap();
         let options = bindings
-            .named(&name)
+            .named("Ripgrep")
             .unwrap()
             .resolve(&PickerContext::default())
             .unwrap()
@@ -2866,7 +2863,7 @@ mod tests {
     }
 
     #[test]
-    fn filesystem_pipe_parameters_override_configured_roots() {
+    fn filesystem_parameters_override_configured_roots() {
         let config = parse(
             r#"return { pickers = { files = { type = 'FileSystem', roots = { [[C:\default]] } } } }"#,
         )
@@ -2878,15 +2875,10 @@ mod tests {
             config.actions,
         )
         .unwrap();
-        let request: crate::picker::pipe::Open = serde_json::from_str(
-            r#"{"kind":"named","name":"files","params":{"roots":"[\"G:\\\\src\",\"C:\\\\src\"]"}}"#,
-        )
-        .unwrap();
-        let crate::picker::pipe::Open::Named { name, params, .. } = request else {
-            panic!("expected named picker")
-        };
+        let params: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(r#"{"roots":"[\"G:\\\\src\",\"C:\\\\src\"]"}"#).unwrap();
         let options = bindings
-            .named(&name)
+            .named("files")
             .unwrap()
             .resolve(&PickerContext::default())
             .unwrap()
@@ -3276,16 +3268,14 @@ mod tests {
     }
 
     #[test]
-    fn picker_pipe_permissions_are_opt_in_and_strict() {
+    fn picker_pipe_is_off_unless_enabled_and_has_nothing_else() {
         assert!(!parse("return {}").unwrap().picker_pipe.enabled);
-        let config =
-            parse("return { picker_pipe={enabled=true,allow_stream=true,named={'files'}} }")
-                .unwrap();
-        assert!(config.picker_pipe.enabled);
-        assert!(config.picker_pipe.allow_stream);
-        assert!(parse("return { picker_pipe={allow_definitions=true} }").is_err());
-        assert_eq!(config.picker_pipe.named, vec!["files"]);
-        assert!(parse("return { picker_pipe={enabled=true,unknown=true} }").is_err());
+        assert!(parse("return { picker_pipe={enabled=true} }").unwrap().picker_pipe.enabled);
+        // What the window's own pickers for programs took is gone with them.
+        for gone in ["allow_stream=true", "allow_panes=true", "named={'files'}", "unknown=true"] {
+            let error = parse(&format!("return {{ picker_pipe={{enabled=true,{gone}}} }}")).err();
+            assert!(error.is_some(), "{gone} was taken");
+        }
     }
 
     #[test]

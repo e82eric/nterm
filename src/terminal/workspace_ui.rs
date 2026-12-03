@@ -939,29 +939,6 @@ impl TerminalView {
             None => Vec::new(),
         }
     }
-    /// A new pane in the group pane `from` is in, a float's or a workspace's
-    /// tiled panes, wherever that is shown or not. It starts where `from`
-    /// is unless `spawn` says. The pane is here once its daemon says its
-    /// shell runs.
-    pub(super) fn create_pane_beside(
-        &mut self,
-        from: PaneAt,
-        mut spawn: super::pane::SpawnOptions,
-        focus: bool,
-    ) -> Result<(), String> {
-        spawn.validate()?;
-        // In the place of the workspace `from` is in, tiled or in a float.
-        let gone = "the pane that asked has gone";
-        let owner = self.workspaces.iter().find(|w| w.id == from.workspace).ok_or(gone)?;
-        let place = owner.place.clone();
-        spawn.place = Some(place.clone());
-        let spawn = super::pane::beside(owner.terminals.get(&from.pane), spawn, &place);
-        let float = owner.layout.floats.iter().find(|float| float.arranged.panes.contains(&from.pane)).map(|float| float.id);
-        if float.is_none() && !owner.tiled().panes.contains(&from.pane) {
-            return Err(gone.into());
-        }
-        self.place_pane(spawn, from.workspace, float, focus)
-    }
     /// Do `act` to a group of panes: the tiled panes of workspace
     /// `workspace`, or those of its float `float`. The daemon that keeps
     /// the workspace is asked to, and the group is so here once it says:
@@ -1922,25 +1899,10 @@ impl TerminalView {
         let bindings = self.picker_bindings.clone();
         #[cfg(any(windows, unix))]
         {
-            let origin_id = origin;
-            let mut asked = Vec::new();
             for w in self.workspaces.iter_mut() {
                 for (pane, p) in &mut w.terminals {
                     let at = PaneAt { workspace: w.id, pane: *pane };
-                    p.handle_pipe_requests(&ctx, &bindings, origin_id == Some(at));
-                    asked.extend(p.pipe_panes.drain(..).map(|asks| (at, asks)));
-                }
-            }
-            for (from, (spawn, focus, session)) in asked {
-                // Asked of the daemon, and no more is known here: the
-                // pane is there when the daemon says, and what it will
-                // not do it says in this window.
-                match self.create_pane_beside(from, spawn, focus) {
-                    Ok(()) => session.finish("accepted", serde_json::json!({"selected":[]})),
-                    Err(message) => session.finish(
-                        "error",
-                        serde_json::json!({"code":"pane_failed","message":message}),
-                    ),
+                    p.handle_pipe_requests(&ctx, &bindings, origin == Some(at));
                 }
             }
         }

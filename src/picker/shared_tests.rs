@@ -96,58 +96,24 @@ fn scrollback_resize_closes_an_unfinished_capture() {
 }
 
 #[test]
-fn full_pane_pipe_options_set_placement_and_result_rows() {
-    let stream: pipe::StreamOptions = serde_json::from_value(serde_json::json!({
-        "position":"FullPane", "result_rows":5, "preview_rows":1,
-        "preview_visible":true, "preview":{"type":"Text", "text":"preview", "wrap":true}
-    }))
-    .unwrap();
-    let options = config::Bindings::pipe_stream(&stream)
-        .unwrap()
-        .resolve(&Default::default())
-        .unwrap();
-    let ctx = egui::Context::default();
-    let mut picker = Picker::start(std::ptr::null_mut(), None, false, 0, ctx.clone(), options);
-    assert_eq!(picker.result_rows, 5);
-    assert_eq!(picker.position, config::Position::FullPane);
-    let bounds = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 600.0));
-    assert_eq!(
-        picker.placement(bounds).position,
-        nfm_egui::Position::FullPane
-    );
-    let (session, _replies) = pipe::Session::new("full-pane".into());
-    picker
-        .attach_pipe(&ctx, session, &pipe::Open::Stream { options: stream })
-        .unwrap();
-    assert_eq!(picker.result_rows, 5);
-    assert_eq!(picker.position, config::Position::FullPane);
-}
-
-#[test]
-fn text_preview_wrap_pipe_options_validate() {
+fn text_preview_wrap_options_validate() {
+    let items = |preview: serde_json::Value| {
+        let definition = serde_json::json!({"type":"Items","items":[],"preview":preview});
+        serde_json::from_value::<config::Definition>(definition)
+            .map_err(|e| e.to_string())
+            .and_then(|definition| definition.resolve("items", config::PickerDefaults::default()))
+    };
     for (field, expected) in [(None, false), (Some(false), false), (Some(true), true)] {
         let mut preview = serde_json::json!({"type":"Text", "text":"long line"});
         if let Some(wrap) = field {
             preview["wrap"] = wrap.into();
         }
-        let options = config::Bindings::pipe_stream(&pipe::StreamOptions {
-            preview: Some(preview),
-            ..Default::default()
-        })
-        .unwrap()
-        .resolve(&Default::default())
-        .unwrap();
+        let options = items(preview).unwrap().resolve(&Default::default()).unwrap();
         assert!(
             matches!(options.preview, Some(config::Preview::Text { wrap, .. }) if wrap == expected)
         );
     }
-    assert!(
-        config::Bindings::pipe_stream(&pipe::StreamOptions {
-            preview: Some(serde_json::json!({"type":"Text", "text":"long line", "wrap":"true"})),
-            ..Default::default()
-        })
-        .is_err()
-    );
+    assert!(items(serde_json::json!({"type":"Text", "text":"long line", "wrap":"true"})).is_err());
 }
 
 #[test]
@@ -515,229 +481,6 @@ fn lua_preview_worker_cancels_busy_lua_and_retains_helpers_and_closures() {
             Err(error) => panic!("command did not release its fixture: {error}"),
         }
     }
-}
-
-#[test]
-fn dynamic_preview_survives_stream_publications_before_completion() {
-    let ctx = egui::Context::default();
-    let mut picker = Picker::start(
-        std::ptr::null_mut(),
-        None,
-        false,
-        0,
-        ctx.clone(),
-        config::Options {
-            source: config::Source::Items(config::ItemsOptions {
-                values: Vec::new(),
-                provider: None,
-            }),
-            preview: Some(config::Preview::Dynamic {
-                line_numbers: None,
-                resolve: Some(worker_resolver(
-                    "function(item) calls=(calls or 0)+1; return {type='Text',text='preview call '..calls} end",
-                )),
-                max_bytes: None,
-                max_scrollback_lines: None,
-            }),
-            sort: config::Sort::SourceOrder,
-            ..Default::default()
-        },
-    );
-    let (session, rx) = pipe::Session::new("preview-stream-test".into());
-    picker
-        .attach_pipe(
-            &ctx,
-            session.clone(),
-            &pipe::Open::Stream {
-                options: pipe::StreamOptions {
-                    preview_visible: true,
-                    ..Default::default()
-                },
-            },
-        )
-        .unwrap();
-    for sequence in 0..4 {
-        let previous_version = picker.shared.selection().map(|s| s.source_version);
-        picker.pipe_event(
-            &ctx,
-            pipe::Event::Items {
-                sequence,
-                items: vec![pipe::Item {
-                    id: format!("item-{sequence}"),
-                    text: format!("item {sequence}"),
-                    value: serde_json::json!(format!("value-{sequence}")),
-                }],
-                session: session.clone(),
-            },
-        );
-        assert_eq!(rx.try_recv().unwrap()["type"], "ack");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            frame(&ctx, &mut picker, Vec::new());
-            if picker
-                .shared
-                .selection()
-                .is_some_and(|s| Some(s.source_version) != previous_version)
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "stream publication was not displayed"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        wait_preview_rendered_text(&ctx, &mut picker, "preview call 1");
-    }
-}
-
-#[test]
-fn pipe_stream_publishes_before_end_and_returns_value_without_pasting() {
-    let ctx = egui::Context::default();
-    let mut picker = items(&ctx);
-    let (session, rx) = pipe::Session::new("stream-test".into());
-    picker
-        .attach_pipe(
-            &ctx,
-            session.clone(),
-            &pipe::Open::Stream {
-                options: Default::default(),
-            },
-        )
-        .unwrap();
-    picker.pipe_event(
-        &ctx,
-        pipe::Event::Items {
-            sequence: 0,
-            items: vec![pipe::Item {
-                id: "original".into(),
-                text: "streamed item".into(),
-                value: serde_json::json!({"path":"selected-value"}),
-            }],
-            session: session.clone(),
-        },
-    );
-    assert_eq!(rx.try_recv().unwrap()["type"], "ack");
-    wait_selection(&ctx, &mut picker);
-    let (action, output) = frame(
-        &ctx,
-        &mut picker,
-        vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-    );
-    assert!(matches!(action, Some(Action::Close)));
-    assert!(output.is_empty());
-    let result = rx.try_recv().unwrap();
-    assert_eq!(result["status"], "accepted");
-    assert_eq!(result["selected"][0]["id"], "original");
-    assert_eq!(result["selected"][0]["value"]["path"], "selected-value");
-}
-
-#[test]
-fn named_stream_feeds_configured_preview_and_returns_item() {
-    let ctx = egui::Context::default();
-    let mut picker = Picker::start(
-        std::ptr::null_mut(),
-        None,
-        false,
-        0,
-        ctx.clone(),
-        config::Options {
-            source: config::Source::Items(config::ItemsOptions {
-                values: Vec::new(),
-                provider: None,
-            }),
-            preview: Some(config::Preview::Dynamic {
-                line_numbers: None,
-                resolve: Some(worker_resolver(
-                    "function(item) return {type='Text',text='help for '..item.value} end",
-                )),
-                max_bytes: None,
-                max_scrollback_lines: None,
-            }),
-            ..Default::default()
-        },
-    );
-    let (session, rx) = pipe::Session::new("named-stream-test".into());
-    picker
-        .attach_pipe(
-            &ctx,
-            session.clone(),
-            &pipe::Open::Named {
-                name: "completions".into(),
-                params: Default::default(),
-                stream: true,
-            },
-        )
-        .unwrap();
-    picker.pipe_event(
-        &ctx,
-        pipe::Event::Items {
-            sequence: 0,
-            items: vec![pipe::Item {
-                id: "7".into(),
-                text: "Path".into(),
-                value: serde_json::json!("-Path"),
-            }],
-            session: session.clone(),
-        },
-    );
-    assert_eq!(rx.try_recv().unwrap()["type"], "ack");
-    picker.pipe_event(
-        &ctx,
-        pipe::Event::End {
-            session: session.clone(),
-        },
-    );
-    assert_eq!(rx.try_recv().unwrap()["type"], "input_complete");
-    assert_eq!(wait_selection(&ctx, &mut picker).text, "Path");
-    // The preview gets the streamed value, not the displayed text.
-    wait_preview_rendered_text(&ctx, &mut picker, "help for -Path");
-    let (action, _) = frame(
-        &ctx,
-        &mut picker,
-        vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-    );
-    assert!(matches!(action, Some(Action::Close)));
-    let result = rx.try_recv().unwrap();
-    assert_eq!(result["status"], "accepted");
-    assert_eq!(result["selected"][0]["id"], "7");
-    assert_eq!(result["selected"][0]["value"], "-Path");
-}
-
-#[test]
-fn named_stream_requires_an_items_picker() {
-    let ctx = egui::Context::default();
-    let mut picker = Picker::start(
-        std::ptr::null_mut(),
-        None,
-        false,
-        0,
-        ctx.clone(),
-        config::Options {
-            source: config::Source::Command(config::CommandOptions {
-                args: vec!["nterm-test-missing-command".into()],
-                cwd: None,
-                line_continuation: None,
-                unique: false,
-                success_exit_codes: None,
-                columns: None,
-            }),
-            ..Default::default()
-        },
-    );
-    let (session, _rx) = pipe::Session::new("named-stream-command".into());
-    let error = picker
-        .attach_pipe(
-            &ctx,
-            session,
-            &pipe::Open::Named {
-                name: "files".into(),
-                params: Default::default(),
-                stream: true,
-            },
-        )
-        .unwrap_err();
-    assert!(error.contains("Items picker"), "{error}");
 }
 
 #[test]

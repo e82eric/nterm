@@ -4,11 +4,10 @@ local snippets_path = (os.getenv("USERPROFILE") or os.getenv("HOME")) .. "/.wtd/
 local claude = require("nterm.claude")
 local snippets = require("nterm.snippets")
 return {
-  -- Local picker IPC is opt-in. See docs/picker-pipe.md and Invoke-NtermPicker.ps1.
+  -- Pickers programs in the shells ask the session daemon for (npick,
+  -- Invoke-NtermPicker) are shown only when enabled; see docs/picker-pipe.md.
   picker_pipe = {
     enabled = false,
-    allow_stream = false,
-    named = {},
   },
   actions = {
     -- The selection kept in the snippets file; see lua/nterm/snippets.lua.

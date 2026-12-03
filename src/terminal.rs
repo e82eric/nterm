@@ -216,8 +216,7 @@ impl TerminalView {
     }
 
     /// Creates a tiled or floating pane's terminal in the window's app,
-    /// for a shell the daemon of `place` runs, with the configured pipe
-    /// policy applied.
+    /// for a shell the daemon of `place` runs.
     fn create_pane(
         &self,
         gl: &glow::Context,
@@ -227,8 +226,6 @@ impl TerminalView {
         let pane =
             TerminalPane::create(&self.app, &self.context, gl, self.proxy.clone(), self.window, start, place)
                 .map_err(|e| e.to_string())?;
-        #[cfg(any(windows, unix))]
-        pane.set_pipe_policy(&self.picker_bindings.pipe_policy);
         Ok(pane)
     }
 
@@ -523,13 +520,6 @@ impl TerminalView {
                         }
                     }
                     self.picker_bindings = std::rc::Rc::new(config.bindings);
-                    #[cfg(any(windows, unix))]
-                    {
-                        let policy = &self.picker_bindings.pipe_policy;
-                        for pane in self.workspaces.iter().flat_map(|w| w.terminals.values()) {
-                            pane.set_pipe_policy(policy);
-                        }
-                    }
                     self.floating_padding = config.padding;
                     // The reloaded tables may not include the active one.
                     self.key_table = None;
@@ -1055,42 +1045,7 @@ impl TerminalView {
                 });
             right_edge = chip.left() - 12.0;
         }
-        if let Some(connected) = status.pipe_status {
-            let palette = crate::colors::palette();
-            let color = if connected {
-                palette.accent
-            } else {
-                palette.muted_text
-            };
-            let left = right_edge - 26.0 * scale;
-            if left > label_rect.right() + 8.0 {
-                let icon = egui::Rect::from_center_size(
-                    egui::pos2(left + 13.0 * scale, rect.center().y + 1.0),
-                    egui::vec2(26.0, 18.0) * scale,
-                );
-                let point = |x, y| icon.left_top() + egui::vec2(x, y) * scale;
-                let stroke = egui::Stroke::new(1.5, color);
-                // Two opposing arrows indicate bidirectional picker IPC.
-                painter.line_segment([point(2.0, 6.0), point(24.0, 6.0)], stroke);
-                painter.add(egui::Shape::line(
-                    vec![point(20.0, 3.0), point(24.0, 6.0), point(20.0, 9.0)],
-                    stroke,
-                ));
-                painter.line_segment([point(2.0, 12.0), point(24.0, 12.0)], stroke);
-                painter.add(egui::Shape::line(
-                    vec![point(6.0, 9.0), point(2.0, 12.0), point(6.0, 15.0)],
-                    stroke,
-                ));
-                ui.interact(icon, ui.id().with("pipe_status"), egui::Sense::hover())
-                    .on_hover_text(if connected {
-                        "Picker pipe: client connected"
-                    } else {
-                        "Picker pipe: no client connected"
-                    });
-                right_edge = left - 12.0;
-            }
-        }
-        // Reserve workspace controls immediately to the left of the pipe icon.
+        // Reserve workspace controls immediately to the left of what is on the right.
         let workspace_width =
             self.workspace_bar_width(ui, (right_edge - label_rect.right() - 24.0).max(0.0));
         let workspace_rect = egui::Rect::from_min_max(

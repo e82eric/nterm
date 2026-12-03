@@ -103,8 +103,6 @@ impl nfm_egui::copy_controller::CopyNavigationDocument for SnapshotNavigationDoc
 }
 
 struct WakeState {
-    /// Whether the configuration lets programs in the shell open pickers.
-    pipe_enabled: AtomicBool,
     context: egui::Context,
     proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
     /// The window the pane is in, which native threads wake.
@@ -335,10 +333,6 @@ pub(super) struct TerminalPane {
     copy_mode: CopyMode,
     quick_select: Option<ActiveQuickSelect>,
 
-    /// Panes a client of this pane's pipe asked for, for the window to make:
-    /// what to start, whether it takes focus, and who to answer.
-    #[cfg(any(windows, unix))]
-    pub(super) pipe_panes: Vec<(SpawnOptions, bool, std::sync::Arc<crate::picker::pipe::Session>)>,
     /// The open picker and the pages beneath it: pickers whose action showed
     /// another on top with `app:push_picker`. The top one shows; Escape comes
     /// back to the one beneath, and closing any other way drops them all.
@@ -457,9 +451,6 @@ impl TerminalPane {
             search_worker,
             copy_mode: command_blocks::copy_mode(),
             quick_select: None,
-            #[cfg(any(windows, unix))]
-
-            pipe_panes: Vec::new(),
             pages: PageStack::new(),
             picker_font,
             toasts: crate::toast::Toasts::default(),
@@ -787,7 +778,6 @@ pub(super) struct PaneStatus<'a> {
     pub(super) accent: egui::Color32,
     pub(super) separator: egui::Color32,
     pub(super) detail: Option<String>,
-    pub(super) pipe_status: Option<bool>,
 }
 
 /// Have a pane's window draw. `wake` is the pane's `WakeState`. From the
@@ -816,7 +806,6 @@ impl TerminalPane {
     ) -> Result<Self, crate::native_error::FatalError> {
         use crate::native_error::FatalError;
         let mut wake = Box::new(WakeState {
-            pipe_enabled: AtomicBool::new(false),
             context: ctx.clone(),
             proxy,
             window_id: window.id,
@@ -936,7 +925,6 @@ impl TerminalPane {
             accent,
             separator,
             detail,
-            pipe_status: self.program_status(),
         }
     }
 
@@ -1636,22 +1624,13 @@ impl TerminalPane {
         }
         ctx.request_repaint();
     }
-    /// Whether a program in the shell is connected to the pane, or `None`
-    /// when the configuration lets none open pickers.
-    fn program_status(&self) -> Option<bool> {
-        Some(self.session.has_program()).filter(|_| self.wake.pipe_enabled.load(Ordering::Acquire))
-    }
-    /// What a program in the shell asks next, through the session daemon.
+    /// What the session daemon tells the pane next of its pickers.
     #[cfg(any(windows, unix))]
     fn next_request(&self) -> Option<crate::picker::pipe::Event> {
         self.session.request()
     }
-    /// Applies the configured pipe policy. The window calls this when the pane
-    /// is created and when configuration reloads.
-    #[cfg(any(windows, unix))]
-    pub(super) fn set_pipe_policy(&self, policy: &crate::picker::pipe::Policy) {
-        self.wake.pipe_enabled.store(policy.enabled, Ordering::Release);
-    }
+    /// Take what the session daemon has said of its pickers over this pane:
+    /// one to show, one it refused, or a note.
     #[cfg(any(windows, unix))]
     pub(super) fn handle_pipe_requests(
         &mut self,
@@ -1660,70 +1639,10 @@ impl TerminalPane {
         interactive: bool,
     ) {
         use crate::picker::pipe::Event;
-        if self
-            .pages
-            .top()
-            .and_then(crate::picker::Page::picker)
-            .is_some_and(|p| p.pipe_cancelled())
-        {
-            let picker = self.take_pages().unwrap();
-            let (generation, from_copy) = (picker.generation(), picker.from_copy());
-            drop(picker);
-            self.handle_picker_action(crate::picker::Action::Cancel, generation, from_copy);
-        }
         self.end_closed_picker(ctx);
-        // A producer can refill the queue as batches are acknowledged. Yield to
-        // input and preview painting instead of draining it indefinitely.
-        let pipe_deadline = std::time::Instant::now() + std::time::Duration::from_millis(4);
-        let mut pipe_events_processed = 0;
-        loop {
-            if pipe_events_processed >= 8 || std::time::Instant::now() >= pipe_deadline {
-                ctx.request_repaint();
-                break;
-            }
-            let event = self.next_request();
-            let Some(event) = event else {
-                break;
-            };
-            pipe_events_processed += 1;
+        while let Some(event) = self.next_request() {
             match event {
-                Event::Open { request, session } => {
-                    if session.cancelled.load(Ordering::Acquire) {
-                        continue;
-                    }
-                    // A pane is the window's to make, and shows nothing over
-                    // this one, so it needs neither focus nor a free overlay.
-                    if let crate::picker::pipe::Open::Pane { command, cwd, focus } = request {
-                        let asked = crate::picker::pipe::Open::Pane { command, cwd, focus };
-                        if let Err(message) = bindings.pipe_policy.authorize(&asked) {
-                            session.finish(
-                                "error",
-                                serde_json::json!({"code":"capability_denied","message":message}),
-                            );
-                            continue;
-                        }
-                        let crate::picker::pipe::Open::Pane { command, cwd, focus } = asked else {
-                            continue;
-                        };
-                        self.pipe_panes.push((SpawnOptions { command, cwd, ..Default::default() }, focus, session));
-                        ctx.request_repaint();
-                        continue;
-                    }
-                    if let Some(why) = self.refuses_picker(interactive) {
-                        session.finish("error", serde_json::json!({"code":"busy","message":why}));
-                        continue;
-                    }
-                    if let Err(message) = bindings.pipe_policy.authorize(&request) {
-                        session.finish(
-                            "error",
-                            serde_json::json!({"code":"capability_denied","message":message}),
-                        );
-                        continue;
-                    }
-                    self.open_pipe_picker(ctx, bindings, request, session);
-                }
-                // The daemon finds the rows and this pane draws them. It is
-                // refused where a program's own request for a picker is.
+                // The daemon finds the rows and this pane draws them.
                 // The picker this pane asked the daemon for is open. It goes
                 // where it was asked from, if that is still as it was.
                 // One the daemon opened of itself, where another of its
@@ -1804,77 +1723,7 @@ impl TerminalPane {
                         }
                     }
                 }
-                other => {
-                    if let Some(picker) = self
-                        .pages
-                        .top_mut()
-                        .and_then(crate::picker::Page::picker_mut)
-                    {
-                        picker.pipe_event(ctx, other);
-                    }
-                }
             }
-        }
-    }
-    /// Opens the picker an accepted pipe request asked for.
-    #[cfg(any(windows, unix))]
-    fn open_pipe_picker(
-        &mut self,
-        ctx: &egui::Context,
-        bindings: &crate::picker::config::Bindings,
-        request: crate::picker::pipe::Open,
-        session: std::sync::Arc<crate::picker::pipe::Session>,
-    ) {
-        use crate::picker::pipe::Open;
-        let (entry, params) = match &request {
-            Open::Named { name, params, .. } => (
-                bindings
-                    .named(name)
-                    .ok_or_else(|| "unknown named picker".to_owned()),
-                Some(params.clone()),
-            ),
-            Open::Stream { options } => {
-                (crate::picker::config::Bindings::pipe_stream(options), None)
-            }
-            // Taken by the window before a picker is thought of.
-            Open::Pane { .. } => (Err("not a picker".to_owned()), None),
-        };
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(message) => {
-                session.finish(
-                    "error",
-                    serde_json::json!({"code":"invalid_definition","message":message}),
-                );
-                return;
-            }
-        };
-        let mut params = params.unwrap_or_default();
-        params.insert("__ipc_request".into(), "1".into());
-        self.open_picker(ctx, entry, Some(params), bindings);
-        if let Some(picker) = self
-            .pages
-            .top_mut()
-            .and_then(crate::picker::Page::picker_mut)
-        {
-            if let Err(message) = picker.attach_pipe(ctx, session.clone(), &request) {
-                session.finish(
-                    "error",
-                    serde_json::json!({"code":"invalid_definition","message":message}),
-                );
-                let picker = self.take_pages().unwrap();
-                let (generation, from_copy) = (picker.generation(), picker.from_copy());
-                drop(picker);
-                self.handle_picker_action(crate::picker::Action::Cancel, generation, from_copy);
-                return;
-            }
-            picker.bind_pipe_search_wake(self.wake.proxy.clone(), self.wake.window_id);
-            session.reply(serde_json::json!({"type":"opened","request_id":session.id}));
-        } else {
-            session.finish(
-                "error",
-                serde_json::json!({"code":"open_failed","message":"unable to open picker"}),
-            );
         }
     }
 

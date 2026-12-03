@@ -1,7 +1,7 @@
 -- Test VM config: Ctrl+Alt chords do not reach nterm through VBoxManage
 -- scancodes, so the pane keys get Ctrl+Shift ones.
 return {
-  picker_pipe = { enabled = true, named = { "builtin.lines" }, allow_stream = true },
+  picker_pipe = { enabled = true },
   keys = {
     { key = "p", mods = "CTRL|SHIFT", action = "CreatePane" },
     { key = "h", mods = "CTRL|SHIFT", action = "FocusLeft" },

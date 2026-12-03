@@ -39,11 +39,10 @@ local config = {
   font = {
     size = 12,
   },
+  -- Show the pickers programs in the shells ask the session daemon for
+  -- (npick, Invoke-NtermPicker); see docs/picker-pipe.md.
   picker_pipe = {
     enabled = true,
-    allow_stream = true,
-    allow_panes = true,
-    named = {},
   },
   actions = {
     -- The clipboard's picture, sent to the machine the pane's shell is on

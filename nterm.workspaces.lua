@@ -190,8 +190,6 @@ local config = {
   },
   picker_pipe = {
     enabled = true,
-    allow_stream = true,
-    named = { "ProfileFiles", "ProfileFilesPreview", "ProfileDirectories", "ProfileRipgrep", "ProfileHistory", "ProfileCompletions" },
   },
   actions = {
     SaveSnippet = {

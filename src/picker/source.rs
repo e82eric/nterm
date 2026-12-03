@@ -186,15 +186,6 @@ impl PickerSource {
             end: convert(range.end)?,
         })
     }
-    pub(super) fn begin_pipe_stream(
-        &mut self,
-    ) -> PublishingStreamingItemStoreWithPayload<SnapshotCellRange> {
-        let Self::Items { runtime, .. } = self else {
-            panic!("pipe stream requires Items source");
-        };
-        runtime.store = Arc::new(SnapshotStore::new_append_only());
-        PublishingStreamingItemStoreWithPayload::new(runtime.store.clone())
-    }
     pub(super) fn split_line(
         host: *mut Host,
         generation: u64,
@@ -618,9 +609,6 @@ impl PickerSource {
     }
     pub(super) fn is_filesystem(&self) -> bool {
         matches!(self, Self::FileSystem(_))
-    }
-    pub(super) fn is_items(&self) -> bool {
-        matches!(self, Self::Items { .. })
     }
     pub(super) fn label(&self) -> &'static str {
         match self {

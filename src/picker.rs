@@ -79,10 +79,6 @@ pub(crate) struct Picker {
     #[cfg(test)]
     session_id: u64,
     error: Arc<std::sync::Mutex<Option<String>>>,
-    pipe_session: Option<Arc<pipe::Session>>,
-    pipe_items: Vec<pipe::Item>,
-    pipe_publisher:
-        Option<nfm_search_core::store::PublishingStreamingItemStoreWithPayload<SnapshotCellRange>>,
 }
 
 /// What a page reports the user did, for the pane to act on.
@@ -125,41 +121,6 @@ impl Picker {
             }
         });
         self.context.request_repaint();
-    }
-    pub(crate) fn attach_pipe(
-        &mut self,
-        ctx: &egui::Context,
-        session: Arc<pipe::Session>,
-        request: &pipe::Open,
-    ) -> Result<(), String> {
-        self.pipe_session = Some(session.clone());
-        match request {
-            pipe::Open::Stream { options } => {
-                self.pipe_publisher = Some(self.source.begin_pipe_stream());
-                self.shared
-                    .replace_source(ctx, self.source.provider(), &options.initial_query);
-                self.result_rows = options.result_rows.unwrap_or(7);
-                self.preview_rows = options.preview_rows.unwrap_or(14);
-                self.shared.set_presentation(
-                    self.result_rows,
-                    self.preview_rows,
-                    options.preview_visible,
-                );
-            }
-            // The definition keeps its presentation and preview; only its
-            // items come from the client.
-            pipe::Open::Named { stream: true, .. } => {
-                if !self.source.is_items() {
-                    return Err("streamed items require an Items picker".into());
-                }
-                self.pipe_publisher = Some(self.source.begin_pipe_stream());
-                let query = self.shared.query().to_owned();
-                self.shared
-                    .replace_source(ctx, self.source.provider(), query);
-            }
-            pipe::Open::Named { .. } | pipe::Open::Pane { .. } => {}
-        }
-        Ok(())
     }
     /// Give a picker of workspaces or sessions its rows again, keeping what
     /// is typed in it and where the selection is in the list, whatever row
@@ -209,61 +170,6 @@ impl Picker {
         self.shared.set_search_wake_callback(Arc::new(move |_| {
             let _ = proxy.send_event(crate::app::UserEvent::PickerWake { window_id });
         }));
-    }
-    pub(crate) fn bind_pipe_search_wake(
-        &self,
-        proxy: egui_winit::winit::event_loop::EventLoopProxy<crate::app::UserEvent>,
-        window_id: egui_winit::winit::window::WindowId,
-    ) {
-        let Some(session) = self.pipe_session.clone() else {
-            return;
-        };
-        self.shared
-            .set_search_wake_callback(Arc::new(move |timings| {
-                if session.done() {
-                    return;
-                }
-                if timings.first_matches_ready.is_some() {
-                    let _ = proxy.send_event(crate::app::UserEvent::PickerWake { window_id });
-                }
-            }));
-    }
-    pub(crate) fn pipe_event(&mut self, ctx: &egui::Context, event: pipe::Event) {
-        let Some(session) = &self.pipe_session else {
-            return;
-        };
-        match event {
-            pipe::Event::Items {
-                sequence,
-                items,
-                session: sender,
-            } if Arc::ptr_eq(session, &sender) && !sender.done() => {
-                if let Some(publisher) = &mut self.pipe_publisher {
-                    for item in items {
-                        publisher.add_item(item.text.as_bytes(), SnapshotCellRange::default());
-                        self.pipe_items.push(item);
-                    }
-                    publisher.publish();
-                    sender.reply(serde_json::json!({"type":"ack","request_id":sender.id,"sequence":sequence}));
-                    ctx.request_repaint();
-                }
-            }
-            pipe::Event::End { session: sender }
-                if Arc::ptr_eq(session, &sender) && !sender.done() =>
-            {
-                if let Some(publisher) = &mut self.pipe_publisher {
-                    publisher.complete();
-                }
-                sender.reply(serde_json::json!({"type":"input_complete","request_id":sender.id}));
-                ctx.request_repaint();
-            }
-            _ => {}
-        }
-    }
-    pub(crate) fn pipe_cancelled(&self) -> bool {
-        self.pipe_session
-            .as_ref()
-            .is_some_and(|s| s.cancelled.load(Ordering::Acquire))
     }
     pub(crate) fn is_command_palette(&self) -> bool {
         self.source.is_command_palette()
@@ -465,9 +371,6 @@ impl Picker {
         Self {
             context: ctx.clone(),
             keys: options.keys,
-            pipe_session: None,
-            pipe_items: Vec::new(),
-            pipe_publisher: None,
             shared,
             cursor_row: None,
             position: options.position,
@@ -607,15 +510,6 @@ impl Picker {
         bounds: egui::Rect,
         interactive: bool,
     ) -> Option<Action> {
-        if let Some(session) = &self.pipe_session {
-            if let Some(message) = self.error.lock().unwrap().clone() {
-                session.finish(
-                    "error",
-                    serde_json::json!({"code":"source_failed","message":message}),
-                );
-                return Some(Action::Cancel);
-            }
-        }
         let appearance = self.appearance(ctx);
         // A row command's key is bound to it as it is numbered below.
         let row_keys = self.source.row_commands().iter().enumerate().filter_map(|(at, command)| {
@@ -627,24 +521,21 @@ impl Picker {
                 description: None,
             })
         });
-        let bindings: Vec<_> = if self.pipe_session.is_none() {
-            self.keys
-                .iter()
-                .enumerate()
-                .map(|(action, binding)| nfm_egui::PickerBinding {
-                    trigger: match binding.trigger {
-                        config::BindingTrigger::Key(key) => nfm_egui::PickerTrigger::Key(key),
-                        config::BindingTrigger::DoubleClick => nfm_egui::PickerTrigger::DoubleClick,
-                    },
-                    modifiers: binding.mods,
-                    action: nfm_egui::PickerAction::Custom(action),
-                    description: Some(binding.description.clone()),
-                })
-                .chain(row_keys)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let bindings: Vec<_> = self
+            .keys
+            .iter()
+            .enumerate()
+            .map(|(action, binding)| nfm_egui::PickerBinding {
+                trigger: match binding.trigger {
+                    config::BindingTrigger::Key(key) => nfm_egui::PickerTrigger::Key(key),
+                    config::BindingTrigger::DoubleClick => nfm_egui::PickerTrigger::DoubleClick,
+                },
+                modifiers: binding.mods,
+                action: nfm_egui::PickerAction::Custom(action),
+                description: Some(binding.description.clone()),
+            })
+            .chain(row_keys)
+            .collect();
         self.shared.set_bindings(bindings);
         // Numbered after the keys' actions, which is how one is told from
         // the other when it is chosen.
@@ -677,7 +568,6 @@ impl Picker {
                 }
                 self.refresh_scrollback_preview(ctx);
             } else if !self.line_split
-                && self.pipe_session.is_none()
                 && ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::B))
             {
                 if let Some(selection) = self.shared.selection() {
@@ -747,22 +637,11 @@ impl Picker {
         if let Some(preview) = &mut self.resolved_preview {
             if output.preview_rect.is_some() && !self.shared.is_closed() {
                 if let Some(selection) = selection {
-                    let value = self
-                        .pipe_items
-                        .get(selection.item.node_index)
-                        .map(|item| {
-                            item.value
-                                .as_str()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| item.value.to_string())
-                        })
-                        .unwrap_or_else(|| {
-                            self.source.accepted_value(&SearchResult {
-                                node_index: selection.item.node_index,
-                                score: 0,
-                                path: selection.text.clone(),
-                            })
-                        });
+                    let value = self.source.accepted_value(&SearchResult {
+                        node_index: selection.item.node_index,
+                        score: 0,
+                        path: selection.text.clone(),
+                    });
                     preview.prepare(
                         ctx,
                         &mut self.shared,
@@ -777,22 +656,11 @@ impl Picker {
         if let Some(preview) = &mut self.command_preview {
             if output.preview_rect.is_some() && !self.shared.is_closed() {
                 if let Some(selection) = selection {
-                    let value = self
-                        .pipe_items
-                        .get(selection.item.node_index)
-                        .map(|item| {
-                            item.value
-                                .as_str()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| item.value.to_string())
-                        })
-                        .unwrap_or_else(|| {
-                            self.source.accepted_value(&SearchResult {
-                                node_index: selection.item.node_index,
-                                score: 0,
-                                path: selection.text.clone(),
-                            })
-                        });
+                    let value = self.source.accepted_value(&SearchResult {
+                        node_index: selection.item.node_index,
+                        score: 0,
+                        path: selection.text.clone(),
+                    });
                     preview.prepare(
                         ctx,
                         &mut self.shared,
@@ -870,27 +738,6 @@ impl Picker {
     }
     fn accept(&self, selection: nfm_egui::Selection<source::Candidate>) -> Option<Action> {
         let unmoved = selection.index == 0 && selection.member == 0;
-        if let Some(session) = &self.pipe_session {
-            let index = selection.item.node_index;
-            let value = self
-                .pipe_items
-                .get(index)
-                .map(|item| item.value.clone())
-                .unwrap_or_else(|| {
-                    serde_json::Value::String(self.source.accepted_value(&SearchResult {
-                        node_index: index,
-                        score: 0,
-                        path: selection.text.clone(),
-                    }))
-                });
-            let id = self
-                .pipe_items
-                .get(index)
-                .map(|item| item.id.clone())
-                .unwrap_or_else(|| index.to_string());
-            session.finish("accepted",serde_json::json!({"selected":[{"id":id,"text":selection.text,"value":value}],"query":self.shared.query()}));
-            return Some(Action::Close);
-        }
         let result = SearchResult {
             node_index: selection.item.node_index,
             score: 0,
@@ -1092,9 +939,6 @@ fn placement(
 
 impl Drop for Picker {
     fn drop(&mut self) {
-        if let Some(session) = &self.pipe_session {
-            session.finish("cancelled", serde_json::json!({"reason":"picker_closed"}));
-        }
         if let Some(reader) = &self.snapshot_preview {
             reader.close();
         }
