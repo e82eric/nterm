@@ -166,34 +166,39 @@ marks, such as debuggers, nested shells, and AI CLIs.
 The patterns are a machine's: they are listed as `prompt_patterns` in the
 `nterm-daemon.lua` of the machine the programs run on (see
 [Pickers of your own](picker-pipe.md#pickers-of-your-own-nterm-daemonlua)),
-and its daemon sends them to each window that connects, and again whenever the
-file changes, so there is nothing to restart. A pane uses the patterns of its
-own machine. There are none unless the file lists some: without them only
-marked prompts are found.
+and its daemon sends them to each window that connects, and again within a
+second whenever the file changes, so there is nothing to restart. A pane uses
+the patterns of its own machine. There are none unless the file lists some:
+without them only marked prompts are found.
 
 Each pattern is a Rust regex that matches the beginning of a logical line and
 includes the prompt text to leave out of the command. A list that is not a list
 of text, or has one that is not a pattern, fails the whole file: that machine
-then has no pickers of its file and no patterns, and the window shows a note
-naming the file and the pattern's place in the list (`prompt_patterns[2]: ...`).
-[nterm-daemon.example.lua](../nterm-daemon.example.lua) has a list to start
-from, commented out:
+then has no pickers of its file and no patterns, and each window shows an error
+naming the file and the pattern's place in the list (`prompt_patterns[2]: ...`),
+which stays in its Messages list.
+
+A file of your own takes the place of the daemon's default pickers, so to add
+patterns and keep them, start from the defaults:
 
 ```lua
 -- nterm-daemon.lua
-return {
-  prompt_patterns = {
-    [[^PS [^>]*>\s*]],          -- PowerShell without the integration
-    [[^\d+:\d+>\s*]],           -- CDB and WinDbg
-    [[^›\s*]],                  -- Codex
-    [[^────────────────────*]], -- Claude Code's input box
-  },
-  pickers = { },
+local config = require("nterm.daemon").defaults()
+config.prompt_patterns = {
+  [[^PS [^>]*>\s*]],          -- PowerShell without the integration
+  [[^\d+:\d+>\s*]],           -- CDB and WinDbg
+  [[^›\s*]],                  -- Codex
+  [[^────────────────────*]], -- Claude Code's input box
 }
+return config
 ```
 
+[nterm-daemon.example.lua](../nterm-daemon.example.lua), which names its
+pickers itself, has the same list commented out beside them.
+
 `nterm.lua` no longer reads `prompt_patterns`: a file that still sets it fails
-to load, with a message saying to move the list to `nterm-daemon.lua`.
+to load with ``unknown field `prompt_patterns` ``. Move the list to
+`nterm-daemon.lua`.
 
 ## Quick selects
 

@@ -7,9 +7,9 @@
 //! It also lists the patterns of the machine's prompts, `prompt_patterns`,
 //! which the daemon sends to each window: see `Configured::prompts`.
 //!
-//! The file is read when a picker of it is first asked for or a window
-//! connects, and again when it has changed since: while a window is
-//! connected, the daemon looks every second. Without one of the user's,
+//! The file is read when a picker of it is first asked for, and again when
+//! it has changed since: while a window is connected, the daemon looks
+//! every second. Without one of the user's,
 //! the daemon reads the default installed with it,
 //! `share/nterm/lua/nterm-daemon.lua`, which is
 //! `require("nterm.daemon").defaults()`: it lists no prompts.
@@ -197,9 +197,6 @@ struct Read {
 /// What the file says of the machine's prompts: see `Configured::prompts`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Prompts {
-    /// How many times the file has been read, or found gone: what is
-    /// known of it changes only with this.
-    pub(crate) times: u64,
     pub(crate) patterns: Vec<String>,
     /// Why the file could not be read, when it could not.
     pub(crate) error: Option<String>,
@@ -211,8 +208,6 @@ struct Last {
     /// The file, and when it had last changed when it was read.
     at: Option<(PathBuf, SystemTime)>,
     read: Read,
-    /// How many times it has been read.
-    times: u64,
 }
 
 /// The file, as last read.
@@ -280,7 +275,7 @@ impl Configured {
         let error = last.read.error.as_ref().zip(last.at.as_ref()).map(|(error, (path, _))| {
             format!("{} gives no pickers and no prompt patterns: {error}", path.display())
         });
-        Prompts { times: last.times, patterns: last.read.prompts.clone(), error }
+        Prompts { patterns: last.read.prompts.clone(), error }
     }
 
     /// The file as it is: read again first when it has changed, or another
@@ -308,7 +303,6 @@ impl Configured {
                 None => Read::default(),
             };
             last.at = at;
-            last.times += 1;
         }
         last
     }
@@ -813,9 +807,8 @@ mod tests {
         let path = file("prompts", r#"return { prompt_patterns = { [[^\d+:\d+>\s*]], "^› " } }"#);
         let configured = Configured::new(Some(path.clone()));
         let prompts = configured.prompts();
-        assert_eq!(prompts, Prompts { times: 1, patterns: vec![r"^\d+:\d+>\s*".into(), "^› ".into()], error: None });
-        // It is read again only when it has changed.
-        assert_eq!(configured.prompts().times, 1);
+        assert_eq!(prompts, Prompts { patterns: vec![r"^\d+:\d+>\s*".into(), "^› ".into()], error: None });
+        assert_eq!(configured.prompts(), prompts);
 
         let path = file("prompts-bad", r#"return { prompt_patterns = { "ok", "[" }, pickers = { Fixed = { type = "Items" } } }"#);
         let configured = Configured::new(Some(path.clone()));

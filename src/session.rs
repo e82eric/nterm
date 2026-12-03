@@ -445,6 +445,21 @@ pub(crate) fn refusals(place: &Place, window: u64) -> Vec<Refused> {
     taken
 }
 
+/// What the daemon at `place` said for no pane since this was last asked,
+/// such as why its file of pickers and prompts could not be read: for the
+/// window to show.
+pub(crate) fn notes(place: &Place) -> Vec<Note> {
+    daemon(place).map(|daemon| std::mem::take(&mut *daemon.notes.lock().unwrap())).unwrap_or_default()
+}
+
+/// A note of a daemon's for no pane: see `Control::Note`.
+pub(crate) struct Note {
+    pub(crate) title: Option<String>,
+    pub(crate) message: String,
+    pub(crate) duration_ms: Option<u64>,
+    pub(crate) error: bool,
+}
+
 /// A layout change a daemon would not make, as it said it.
 pub(crate) struct Refused {
     /// What was asked.
@@ -901,6 +916,9 @@ struct Daemon {
     /// The patterns of the prompts of the daemon's machine, as it last
     /// sent them: see `Control::Prompts`. None until it has.
     prompts: Mutex<Arc<crate::config::prompts::Patterns>>,
+    /// What the daemon said for no pane, until the window takes it: see
+    /// `notes`.
+    notes: Mutex<Vec<Note>>,
     next_request: AtomicU32,
     /// What the daemon was last told.
     settings: Mutex<TerminalSettings>,
@@ -1121,6 +1139,7 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
             kept: Mutex::default(),
             sessions: Mutex::new(Arc::new(Listing { sessions, daemon: number, place: client.place.clone() })),
             prompts: Mutex::new(Arc::new(crate::config::prompts::Patterns::none())),
+            notes: Mutex::default(),
             next_request: AtomicU32::new(1),
             settings: Mutex::default(),
             gone: AtomicBool::new(false),
@@ -1770,15 +1789,18 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     );
                 }
             }
-            // A note for the pane to show; one of no pane here is kept
-            // with what went wrong.
+            // A note for the pane to show; one of no pane here is the
+            // window's to show: see `notes`.
             Frame::Control(Control::Note { pane, title, message, duration_ms, error }) => {
                 match pane.and_then(|pane| daemon.pane(pane)) {
                     Some(link) => {
                         let _ = link.requests.0.send(Event::Note { title, message, duration_ms, error });
                         link.wake_pane();
                     }
-                    None => report(title.as_deref().unwrap_or("The session daemon says"), &message),
+                    None => {
+                        daemon.notes.lock().unwrap().push(Note { title, message, duration_ms, error });
+                        wake_ui();
+                    }
                 }
             }
             Frame::Control(Control::PickerChosen { picker, text, value, .. }) => {

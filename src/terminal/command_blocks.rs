@@ -6,6 +6,7 @@ use crate::ghostty_ffi::{self, Host, SnapshotCell, SnapshotCellRange};
 use nfm_egui::copy_mode::{CopyMode, CopySelection, TextRow, WordObject};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The copy-mode text object for commands: `yic`, `yac`, `vic`, `vac`.
 pub(super) const OBJECT_KEY: char = 'c';
@@ -18,9 +19,11 @@ pub(super) fn copy_mode() -> CopyMode {
     mode
 }
 
-/// The first row of each command in a snapshot, read once per generation.
+/// The first row of each command in a snapshot, read once per generation
+/// and list of patterns. The list is held, so one the daemon sends in its
+/// place cannot come to the same address while these are kept.
 #[derive(Default)]
-pub(super) struct Boundaries(RefCell<Option<(u64, Rc<[u64]>)>>);
+pub(super) struct Boundaries(RefCell<Option<(u64, Arc<Patterns>, Rc<[u64]>)>>);
 
 impl Boundaries {
     pub(super) fn get(
@@ -28,10 +31,11 @@ impl Boundaries {
         host: *mut Host,
         generation: u64,
         rows: u64,
-        patterns: &Patterns,
+        patterns: &Arc<Patterns>,
     ) -> Option<Rc<[u64]>> {
-        if let Some((cached, boundaries)) = &*self.0.borrow()
+        if let Some((cached, found_with, boundaries)) = &*self.0.borrow()
             && *cached == generation
+            && Arc::ptr_eq(found_with, patterns)
         {
             return Some(boundaries.clone());
         }
@@ -48,7 +52,7 @@ impl Boundaries {
             ))
         })?
         .into();
-        *self.0.borrow_mut() = Some((generation, boundaries.clone()));
+        *self.0.borrow_mut() = Some((generation, patterns.clone(), boundaries.clone()));
         Some(boundaries)
     }
 
@@ -60,7 +64,7 @@ impl Boundaries {
 /// What a copy-mode document needs to resolve the command text object.
 pub(super) struct Commands<'a> {
     pub(super) boundaries: &'a Boundaries,
-    pub(super) patterns: &'a Patterns,
+    pub(super) patterns: &'a Arc<Patterns>,
     pub(super) columns: u32,
 }
 

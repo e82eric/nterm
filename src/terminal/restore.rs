@@ -212,6 +212,9 @@ impl TerminalView {
             }
         }
         for place in places {
+            for note in crate::session::notes(&place) {
+                self.show_daemon_note(note);
+            }
             // What its daemon would not do, of what this window asked:
             // the daemon says which window asked.
             for refused in crate::session::refusals(&place, self.asks_as) {

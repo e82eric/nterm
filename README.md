@@ -110,7 +110,11 @@ keys.
   [nterm-daemon.example.lua](nterm-daemon.example.lua) has a list, commented
   out, for PowerShell without the shell integration, CDB and WinDbg
   (`0:000>`), Codex (`›`), and Claude Code's input box; add your own, such as
-  `[[^\(gdb\)\s*]]` for GDB. In practice the matches are accurate, but
+  `[[^\(gdb\)\s*]]` for GDB. A file of your own replaces the daemon's default
+  pickers, so start it from `require("nterm.daemon").defaults()` and set
+  `prompt_patterns` on that, as
+  [Prompt patterns](docs/configuration.md#prompt-patterns) shows. In practice
+  the matches are accurate, but
   output that looks like a prompt can create a false boundary.
 
   <img src="https://raw.githubusercontent.com/e82eric/nterm-demo/main/prompts.gif" width="800" alt="Captioned prompts demo: Ctrl+Shift+Up steps through prompts from a shell that sends OSC 133 marks and from a nested PowerShell matched by a pattern, yic copies a command's output, and the prompts picker lists the commands from both and opens copy mode at git status">

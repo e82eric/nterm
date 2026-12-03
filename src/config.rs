@@ -3,11 +3,6 @@ pub(crate) mod model;
 pub(crate) mod prompts;
 pub(crate) mod quick_selects;
 
-/// Why a file with the old `prompt_patterns` is refused: the patterns of
-/// a machine's prompts are now listed in its `nterm-daemon.lua`, which
-/// its daemon sends to each window.
-const PROMPTS_MOVED: &str = "prompt_patterns is no longer read from nterm.lua: list them in nterm-daemon.lua on each machine whose prompts they are, and remove them here";
-
 use mlua::{Lua, LuaSerdeExt};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -791,12 +786,6 @@ impl AppConfig {
             mlua::Value::Table(root) => quick_selects::parse(&lua, root)?,
             _ => Default::default(),
         };
-        // A machine's prompts are its daemon's to know: see `PROMPTS_MOVED`.
-        if let mlua::Value::Table(root) = &value
-            && root.contains_key("prompt_patterns").map_err(|error| error.to_string())?
-        {
-            return Err(PROMPTS_MOVED.into());
-        }
         let mut config: Self = lua.from_value(value).map_err(|error| error.to_string())?;
         config.quick_selects = parsed_quick_selects;
         config.builtin_pickers.validate()?;
@@ -3105,14 +3094,6 @@ mod tests {
         for value in ["-1", "1.5", "'two'", "4294967296"] {
             assert!(parse(&format!("return {{ cursor_scroll_padding={value} }}")).is_err());
         }
-    }
-
-    #[test]
-    fn an_old_prompt_patterns_key_fails_the_file_and_says_where_they_are_now() {
-        let error = parse(r#"return { prompt_patterns = { [[^custom>\s*]] } }"#).err().unwrap();
-        assert_eq!(error, PROMPTS_MOVED);
-        assert!(error.contains("nterm-daemon.lua"), "{error}");
-        assert_eq!(parse("return { prompt_patterns = {} }").err().as_deref(), Some(PROMPTS_MOVED));
     }
 
     #[test]

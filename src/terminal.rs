@@ -128,6 +128,17 @@ impl TerminalView {
     fn show_notice(&mut self, title: &str, message: String) {
         self.toasts.push(title.into(), message, 3000);
     }
+    /// A note a daemon sent for no pane, as a pane shows one for it: an
+    /// error for a while and kept with the others (see `show_error`), any
+    /// other for as long as it asks.
+    fn show_daemon_note(&mut self, note: crate::session::Note) {
+        let title = note.title.as_deref().unwrap_or("The session daemon says");
+        if note.error {
+            self.show_error(title, note.message);
+        } else {
+            self.toasts.push(title.into(), note.message, note.duration_ms.unwrap_or(2000).clamp(1, 60_000));
+        }
+    }
 
     pub(crate) fn new(
         app: std::rc::Rc<GhosttyApp>,

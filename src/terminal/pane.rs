@@ -402,10 +402,6 @@ pub(super) struct TerminalPane {
     /// were last applied. Decorations only cover that viewport, so they must
     /// be reapplied once it scrolls.
     decorated_viewport: std::cell::Cell<Option<(u64, u64, u32)>>,
-    /// The prompt patterns of the pane's machine, as its daemon last sent
-    /// them. Held, so a list the daemon sends in its place cannot come to
-    /// the same address while the boundaries found with it are kept.
-    prompt_patterns: Arc<crate::config::prompts::Patterns>,
     /// A picker or quick select action for the window to run, which the pane
     /// cannot: the action may ask for things only the window has. With it go
     /// the snapshot generation, whether it was opened from copy mode, and
@@ -480,7 +476,6 @@ impl TerminalPane {
         session: Arc<crate::session::Link>,
         gl: &glow::Context,
     ) -> Self {
-        let prompts = session.prompts();
         let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(gl)));
         let callback_painter = Arc::clone(&painter);
 
@@ -516,7 +511,6 @@ impl TerminalPane {
             yank_pulse_step: None,
             prompt_boundaries: Default::default(),
             decorated_viewport: std::cell::Cell::new(None),
-            prompt_patterns: prompts,
             pending_callback: None,
             later: Default::default(),
             pending: None,
@@ -998,11 +992,6 @@ impl TerminalPane {
         bounds: egui::Rect,
         bindings: &crate::picker::config::Bindings,
     ) -> PaneInput {
-        let patterns = self.session.prompts();
-        if !Arc::ptr_eq(&self.prompt_patterns, &patterns) {
-            self.prompt_patterns = patterns;
-            self.prompt_boundaries.clear();
-        }
         self.copy_mode
             .set_scroll_padding(bindings.cursor_scroll_padding);
         let (picker_consumed, action) = self.handle_picker(ui, bounds, bindings);
@@ -1321,7 +1310,7 @@ impl TerminalPane {
                     0,
                     ctx.clone(),
                     options,
-                    &self.prompt_patterns,
+                    &self.session.prompts(),
                     previous,
                 ),
             );
@@ -1373,7 +1362,7 @@ impl TerminalPane {
                     view.total_rows,
                     ctx.clone(),
                     options,
-                    &self.prompt_patterns,
+                    &self.session.prompts(),
                     previous,
                 ),
             );
@@ -2697,13 +2686,16 @@ impl TerminalPane {
                 self.copy_controller_error("The copy-mode snapshot is no longer available".into());
                 break;
             }
+            // The patterns of the pane's machine as they are now: see
+            // `command_blocks::Boundaries`.
+            let patterns = self.session.prompts();
             let document = SnapshotNavigationDocument {
                 host: self.host,
                 generation,
                 rows: view.total_rows,
                 commands: Some(command_blocks::Commands {
                     boundaries: &self.prompt_boundaries,
-                    patterns: &self.prompt_patterns,
+                    patterns: &patterns,
                     columns: view.columns,
                 }),
             };
@@ -2949,7 +2941,7 @@ impl TerminalPane {
             self.host,
             generation,
             self.copy_mode.total_rows(),
-            &self.prompt_patterns,
+            &self.session.prompts(),
         ) else {
             return false;
         };

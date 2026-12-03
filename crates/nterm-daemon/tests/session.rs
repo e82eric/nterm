@@ -3023,10 +3023,12 @@ fn a_window_is_told_the_prompts_of_the_machines_file_and_told_again_when_it_chan
         _ => unreachable!(),
     };
 
-    // After the sessions, which a window waits for when it connects.
+    // After the sessions, which a window waits for when it connects. The
+    // file is not read for it: none, and then the file's within a second.
     let mut ui = Ui::connect(&session);
     let first = ui.control(|c| matches!(c, Control::Sessions { .. } | Control::Prompts { .. }));
     assert!(matches!(first, Control::Sessions { .. }), "{first:?}");
+    assert_eq!(prompts(&mut ui), Vec::<String>::new());
     assert_eq!(prompts(&mut ui), [r"^\d+:\d+>\s*"]);
 
     // The file changed: told again, without asking.

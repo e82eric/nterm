@@ -85,9 +85,9 @@ struct Session {
     next_channel: AtomicU32,
     /// The pickers the daemon is running for programs in shells.
     pickers: Pickers,
-    /// How many times the machine's file had been read when the UIs were
-    /// last told of its prompts: see `tell_prompts`.
-    prompts_told: Mutex<u64>,
+    /// What the UIs were last told of the machine's prompts: see
+    /// `tell_prompts`. Held while a UI that joins is told of them.
+    prompts: Mutex<crate::configured::Prompts>,
 }
 
 /// A program in a pane's shell talking to the UI attached to that pane. The
@@ -251,31 +251,24 @@ impl Session {
         }
     }
 
-    /// Tells the UIs of the machine's prompts when its file has been read
-    /// again since they were last told, and `joining`, a UI that has just
-    /// been sent the sessions, of them as they are. With them goes why
-    /// the file could not be read, if it could not. Under `prompts_told`,
-    /// so each UI hears of each reading once.
-    fn tell_prompts(&self, joining: Option<&Outbox>) {
-        let mut told = self.prompts_told.lock().unwrap();
+    /// Tells the UIs of the machine's prompts when they, or why its file
+    /// could not be read, are not what the UIs were last told. Only the
+    /// thread that tells of the sessions calls this, so a slow file holds
+    /// up no UI that connects: see `serve`. A file saved again with the
+    /// same error is not told of again.
+    fn tell_prompts(&self) {
         let prompts = self.pickers.prompts();
-        let mut frames = vec![Frame::Control(Control::Prompts { patterns: prompts.patterns }).encode()];
-        if let Some(message) = prompts.error {
-            let title = Some(crate::configured::FILE.to_owned());
-            let note = Control::Note { pane: None, title, message, duration_ms: None, error: true };
-            frames.push(Frame::Control(note).encode());
+        let mut told = self.prompts.lock().unwrap();
+        if *told == prompts {
+            return;
         }
-        let to: Vec<Outbox> = match (prompts.times != *told, joining) {
-            (true, _) => self.clients.lock().unwrap().values().cloned().collect(),
-            (false, Some(joining)) => vec![joining.clone()],
-            (false, None) => return,
-        };
-        for outbox in to {
+        let frames = prompt_frames(&prompts);
+        for outbox in self.clients.lock().unwrap().values() {
             for frame in &frames {
                 let _ = outbox.send(frame.clone());
             }
         }
-        *told = prompts.times;
+        *told = prompts;
     }
 
     /// The sessions may have changed; the UIs are told if they have. Nothing
@@ -1070,7 +1063,7 @@ pub fn run(options: Options) -> io::Result<()> {
         channels: Mutex::default(),
         next_channel: AtomicU32::new(1),
         pickers: Pickers::new(options.pickers.clone()),
-        prompts_told: Mutex::default(),
+        prompts: Mutex::default(),
     });
     let carries = Arc::downgrade(&session);
     session.pickers.carried_by(Arc::new(move |ui, pane, steps| {
@@ -1132,7 +1125,7 @@ pub fn run(options: Options) -> io::Result<()> {
                     told = frame;
                 }
                 // The machine's file may have changed what its prompts are.
-                session.tell_prompts(None);
+                session.tell_prompts();
             }
         })?;
     }
@@ -1152,6 +1145,18 @@ pub fn run(options: Options) -> io::Result<()> {
             }
         }
     }
+}
+
+/// What a UI is told of the machine's prompts: the patterns, and with them
+/// why the file could not be read, if it could not.
+fn prompt_frames(prompts: &crate::configured::Prompts) -> Vec<Vec<u8>> {
+    let mut frames = vec![Frame::Control(Control::Prompts { patterns: prompts.patterns.clone() }).encode()];
+    if let Some(message) = &prompts.error {
+        let title = Some(crate::configured::FILE.to_owned());
+        let note = Control::Note { pane: None, title, message: message.clone(), duration_ms: None, error: true };
+        frames.push(Frame::Control(note).encode());
+    }
+    frames
 }
 
 fn serve(session: &Arc<Session>, connection: Connection) {
@@ -1288,11 +1293,18 @@ fn converse(
         connection.peer_pid()
     ));
     session.defaults.lock().unwrap().insert(id, (command, directory));
+    // A UI starts from what there is, and hears of changes from then on:
+    // the sessions, and then the machine's prompts as last read, which it
+    // reads after them. The file is not read here: a daemon's first UI is
+    // told of none, and then of the file's within a second. Under
+    // `prompts`, so a reading told of meanwhile comes after these, once.
+    let told = session.prompts.lock().unwrap();
     session.clients.lock().unwrap().insert(id, outbox.clone());
-    // A UI starts from what there is, and hears of changes from then on.
     send(Control::Sessions { sessions: session.sessions() });
-    // And then of the machine's prompts, which it reads after the sessions.
-    session.tell_prompts(Some(outbox));
+    for frame in prompt_frames(&told) {
+        let _ = outbox.send(frame);
+    }
+    drop(told);
 
     loop {
         let frame = match Frame::read(&mut reader) {
