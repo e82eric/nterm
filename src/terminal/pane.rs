@@ -975,14 +975,13 @@ impl TerminalPane {
         } else {
             command_label
         };
-        let accent = if visual {
-            crate::colors::palette().accent
-        } else if copying || self.search.active || self.quick_selecting() {
+        let accented = copying || self.search.active || self.quick_selecting();
+        let accent = if accented {
             crate::colors::palette().accent
         } else {
             crate::colors::palette().muted_text
         };
-        let separator = if copying || self.search.active || self.quick_selecting() {
+        let separator = if accented {
             accent
         } else {
             crate::colors::palette().panel_background
@@ -1354,7 +1353,12 @@ impl TerminalPane {
             page.set_cursor_row(cursor_row);
         }
         if reads_terminal {
-            self.take_copy(false, None);
+            match generation {
+                Some(generation) => {
+                    self.give_pickers(Ok(generation));
+                }
+                None => self.take_copy(false, None),
+            }
         }
     }
     /// Show a prompt for text, which an `Argument` definition opens.
@@ -2509,8 +2513,9 @@ impl TerminalPane {
                 }
             }
             Err(why) => {
+                // The copy goes once nothing else reads it: `settle_snapshot`.
                 if copy {
-                    self.end_copy_view();
+                    self.close_search();
                 }
                 if !self.give_pickers(Err(why.clone())) {
                     self.show_error(title, why);
@@ -2600,10 +2605,10 @@ impl TerminalPane {
         }
     }
 
-    /// Leave copy mode and what reads its held copy of the terminal, the
-    /// search bar among them, back to live output, and let go of the copy, or
-    /// of waiting for it: one that comes then is dropped. The pickers are not
-    /// touched: `close_copy_mode` closes those too.
+    /// Leave copy mode, the search bar and quick select, back to live
+    /// output, and let go of the copy, or of waiting for it: one that comes
+    /// then is dropped. The pickers that read it are closed first
+    /// (`close_copy_mode`).
     fn end_copy_view(&mut self) {
         self.close_search();
         self.quick_wait = None;

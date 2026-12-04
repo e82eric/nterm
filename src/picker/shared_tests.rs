@@ -2196,11 +2196,15 @@ fn a_scrollback_picker_is_given_the_terminal_once_or_why_not() {
             std::thread::sleep(Duration::from_millis(2));
         }
     };
-    // Told why it did not come, it says so, and is told once.
-    let mut picker = start();
+    // Told why it did not come, it says so, and is told once. Its page reads
+    // the terminal until then, and not after.
+    let mut page = Page::Picker(start());
+    assert!(page.reads_copy());
+    let picker = page.picker_mut().unwrap();
     assert!(picker.give(Err("refused".into())));
     assert!(!picker.give(Err("again".into())));
-    assert_eq!(said(&picker), "refused");
+    assert_eq!(said(picker), "refused");
+    assert!(!page.reads_copy());
     // Closed while it waits, it does not wait to close.
     let picker = start();
     let closed = Instant::now();
