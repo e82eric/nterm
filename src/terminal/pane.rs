@@ -395,7 +395,7 @@ pub(super) struct TerminalPane {
     search: SearchUi,
     search_worker: SnapshotSearchAdapter,
     /// The held copy of the terminal that copy mode and the search bar show:
-    /// see `snapshot.rs`.
+    /// see `Snapshot`.
     snapshot: Snapshot,
     copy_mode: CopyMode,
     quick_select: Option<ActiveQuickSelect>,
@@ -1460,6 +1460,11 @@ impl TerminalPane {
     pub(super) fn copying(&self) -> bool {
         self.copy_mode.generation.is_some() || self.copy_waits()
     }
+    /// Whether copy mode waits for the held copy. It takes the keys, clicks
+    /// and the wheel meanwhile, and gives the shell none of them.
+    fn copy_waits(&self) -> bool {
+        self.snapshot.asked().is_some()
+    }
     /// Copy mode's held copy while copy mode is shown and has the keys: it
     /// has the copy, and no search bar is open over it.
     fn shown_copy(&self) -> Option<u64> {
@@ -1773,8 +1778,8 @@ impl TerminalPane {
                 }
                 // The pane's whole terminal, for copy mode or the search bar
                 // that waits for it, or the daemon's refusal to send it.
-                Event::Snapshot { ask, bytes } => self.frozen_came(ask, Ok(bytes)),
-                Event::Refused { ask, message } if self.snapshot.asked() == Some(ask) => self.frozen_came(ask, Err(message)),
+                Event::Snapshot { ask, bytes } => self.snapshot_came(ask, Ok(bytes)),
+                Event::Refused { ask, message } if self.snapshot.asked() == Some(ask) => self.snapshot_came(ask, Err(message)),
                 Event::Refused { ask, message } => {
                     if let Some(pending) = self.pending.take_if(|pending| pending.ask == ask) {
                         let why = match pending.waits {
@@ -2482,10 +2487,75 @@ impl TerminalPane {
     }
 
     /// Enter copy mode, and then do `then` in it, once it has the held copy
-    /// of the terminal: see `freeze`.
+    /// of the terminal: at once, or when it comes (`snapshot_came`). A
+    /// picker still waited for is not wanted now.
     fn enter_copy_mode(&mut self, then: Option<crate::actions::AppAction>) {
-        self.freeze(then);
+        self.pending = None;
+        if let Some((generation, then)) = self.snapshot.freeze(self.host, &self.session, then) {
+            self.arrived(generation, then);
+        }
         self.wake.context.request_repaint();
+    }
+
+    /// The held copy asked for with `ask` has come, `bytes`, or will not,
+    /// and why. One no longer asked for is dropped unread.
+    fn snapshot_came(&mut self, ask: u64, bytes: Result<Vec<u8>, String>) {
+        if let Some((generation, then)) = self.snapshot.came(self.host, ask, bytes) {
+            self.arrived(generation, then);
+            self.wake.context.request_repaint();
+        }
+    }
+
+    /// Copy mode's held copy is `generation`, or could not be had, and why.
+    /// Copy mode starts over it and does `then`, and what was opened over
+    /// copy mode meanwhile opens over it: a quick select, the pickers, or
+    /// the search bar. If it could not, they leave, and a picker says why,
+    /// or else a toast.
+    fn arrived(&mut self, generation: Result<u64, String>, then: Option<crate::actions::AppAction>) {
+        let quick = self.quick_wait.take();
+        let title = if quick.is_some() {
+            "Quick select unavailable"
+        } else if self.search.active {
+            "Search unavailable"
+        } else {
+            "Copy mode failed"
+        };
+        match generation.and_then(|generation| self.copy_mode_at(generation).map(|()| generation)) {
+            Ok(generation) => {
+                if let Some(action) = then {
+                    self.execute_action(&action, &self.wake.context.clone());
+                }
+                if let Some(QuickWait { definition, from_copy }) = quick {
+                    self.quick_select_at(definition, generation, from_copy);
+                }
+                self.give_pickers(Ok(generation));
+                if self.search.active {
+                    self.search_at(generation);
+                }
+            }
+            Err(why) => {
+                self.end_copy_view();
+                if !self.give_pickers(Err(why.clone())) {
+                    self.show_error(title, why);
+                }
+            }
+        }
+    }
+
+    /// Give the pickers that wait for the held copy `generation`, or why it
+    /// did not come. Whether any waited.
+    fn give_pickers(&mut self, generation: Result<u64, String>) -> bool {
+        let copy = generation.and_then(|generation| {
+            let mut view = SnapshotView::default();
+            unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) }
+                .then_some(crate::picker::TerminalCopy { generation, rows: view.total_rows })
+                .ok_or_else(|| "Unable to read the scrollback snapshot".to_owned())
+        });
+        let mut given = false;
+        for picker in self.pages.iter_mut().filter_map(crate::picker::Page::picker_mut) {
+            given |= picker.give(copy.clone());
+        }
+        given
     }
 
     /// Start copy mode over the held copy of the terminal, `generation`, its
@@ -2592,7 +2662,7 @@ impl TerminalPane {
             self.prompt_boundaries.clear();
             self.wake.context.request_repaint();
         }
-        self.thaw();
+        self.snapshot.release(self.host);
     }
 
     fn handle_copy_keys(

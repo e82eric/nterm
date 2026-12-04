@@ -462,21 +462,12 @@ unsafe extern "C" {
         unshifted: u32,
         text: *const c_char,
     ) -> bool;
-    pub(crate) fn nterm_host_snapshot_begin(host: *mut Host, snapshot_generation: *mut u64)
-    -> bool;
     pub(crate) fn nterm_host_wheel_wants_history(host: *mut Host) -> bool;
-    pub(crate) fn nterm_host_snapshot_begin_from(
-        host: *mut Host,
-        snapshot: *const u8,
-        len: usize,
-        snapshot_generation: *mut u64,
-    ) -> bool;
     pub(crate) fn nterm_host_selection_text(
         host: *mut Host,
         result: *mut SnapshotSelectionText,
     ) -> bool;
     pub(crate) fn nterm_host_selection_text_free(result: *mut SnapshotSelectionText);
-    pub(crate) fn nterm_host_snapshot_end(host: *mut Host, snapshot_generation: u64) -> bool;
     pub(crate) fn nterm_host_snapshot_view(
         host: *mut Host,
         generation: u64,

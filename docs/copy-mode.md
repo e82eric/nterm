@@ -142,8 +142,8 @@ line, but cannot span separate logical lines.
 
 Press Enter to return to copy mode at the selected match. If the search is still
 running, Enter waits; an invalid query or no matches leaves the field open.
-Escape cancels the field and restores the copy cursor and selection from before
-the search. Use `n` to repeat the accepted search direction and `N` to reverse
+Escape cancels the field and returns the copy cursor to where it was before the
+search. `/` and `?` end a visual selection. Use `n` to repeat the accepted search direction and `N` to reverse
 it; navigation wraps through the snapshot. `*` and `#` start a search for the
 word under the cursor toward newer and older output respectively.
 
@@ -245,7 +245,9 @@ the field, back to copy mode as it was; Escape again returns to the live
 terminal. Enter closes the search field and moves the copy cursor to the
 selected match's first cell. If a query is still running, Enter waits for its
 result; no matches or an invalid regex leave search open. In copy mode,
-<kbd>n</kbd>/<kbd>N</kbd> can continue navigating the matches.
+<kbd>n</kbd>/<kbd>N</kbd> can continue navigating the matches. The mouse wheel scrolls the held copy beneath the open field. A
+search that cannot start once copy mode has its copy closes the field, says
+why, and leaves copy mode open rather than returning to the live terminal.
 In the floating pane, Enter places its copy cursor at the selected match;
 the same copy-mode motions and selections work there.
 
