@@ -3,7 +3,8 @@ use crate::app::UserEvent;
 mod command_blocks;
 #[path = "snapshot_resize.rs"]
 mod snapshot_resize;
-use super::snapshot::{Had, Snapshot, WAIT_SHOWN};
+use super::quick_select::Hints;
+use super::snapshot::{Had, Snapshot, WAIT_SHOWN, read_row};
 
 use crate::ghostty_ffi::{
     self, GpuFrame, Host, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer,
@@ -20,7 +21,7 @@ use nfm_egui::copy_mode::{
     copy_viewport_position_key, is_copy_modifier_key,
 };
 use nfm_egui::copy_mode::{CopyMode, CopySelection, Motion, TextRow, VisualMode};
-use nfm_egui::quick_select::{self, Purpose as QuickSelectPurpose, QuickSelect};
+use nfm_egui::quick_select::{InputAction, Purpose as QuickSelectPurpose};
 use nfm_egui::{Outcome, PageStack};
 use std::ffi::{c_char, c_void};
 use std::sync::{
@@ -62,7 +63,7 @@ impl nfm_egui::copy_controller::CopyNavigationDocument for SnapshotNavigationDoc
         if row >= self.rows {
             return Ok(None);
         }
-        TerminalPane::read_snapshot_row_from(self.host, self.generation, row)
+        read_row(self.host, self.generation, row)
             .map(Some)
             .ok_or_else(|| "Unable to read copy-mode snapshot row".into())
     }
@@ -283,12 +284,6 @@ enum Waits {
     AtCursor(AskedAtCursor),
 }
 
-/// Quick select, open, waiting for the held copy of the terminal, which it
-/// is built over when that comes: see `arrived`.
-struct QuickWait {
-    definition: std::rc::Rc<crate::config::quick_selects::Definition>,
-}
-
 /// What is over a pane that a picker opens over, or in relation to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Overlays {
@@ -358,13 +353,6 @@ pub(super) struct PendingCallback {
     pub(super) generation: Option<u64>,
 }
 
-/// An open quick select and the definition its hints came from. Paging and
-/// resizing rebuild the hints with its patterns; a label runs its action.
-struct ActiveQuickSelect {
-    state: QuickSelect,
-    definition: std::rc::Rc<crate::config::quick_selects::Definition>,
-}
-
 pub(super) struct TerminalPane {
     pub(super) workspace_bounds: Option<egui::Rect>,
     host: *mut Host,
@@ -389,9 +377,10 @@ pub(super) struct TerminalPane {
     /// see `Snapshot`.
     snapshot: Snapshot,
     copy_mode: CopyMode,
-    quick_select: Option<ActiveQuickSelect>,
-    /// Quick select opened, before copy mode has the held copy.
-    quick_wait: Option<QuickWait>,
+    quick_select: Option<Hints>,
+    /// Quick select opened, waiting for the held copy of the terminal, which
+    /// it is made over when that comes: see `arrived`.
+    quick_wait: Option<std::rc::Rc<crate::config::quick_selects::Definition>>,
 
     /// The open picker and the pages beneath it: pickers whose action showed
     /// another on top with `app:push_picker`. The top one shows; Escape comes
@@ -1048,64 +1037,35 @@ impl TerminalPane {
     }
 
     fn handle_quick_select_keys(&mut self, ui: &egui::Ui) -> bool {
-        if self.quick_select.is_none() {
+        let Some(quick) = &mut self.quick_select else {
             return false;
-        }
+        };
         let events = ui.input(|input| input.events.clone());
-        for index in 0..events.len() {
-            let action = self
-                .quick_select
-                .as_mut()
-                .expect("quick select is active")
-                .state
-                .input(&events, index);
-            match action {
-                quick_select::InputAction::Cancel => {
-                    self.cancel_quick_select();
-                    break;
-                }
-                quick_select::InputAction::Page(down) => {
-                    if !self.page_quick_select(down) {
-                        self.cancel_quick_select();
-                        break;
-                    }
-                }
-                quick_select::InputAction::Changed => {
-                    self.publish_quick_select();
-                }
-                quick_select::InputAction::Select { cell, shifted } => {
-                    if matches!(
-                        self.quick_select
-                            .as_ref()
-                            .map(|quick| quick.state.purpose()),
-                        Some(QuickSelectPurpose::YankLines { .. })
-                    ) {
-                        self.complete_quick_select(ui.ctx(), cell);
-                    } else if shifted {
-                        self.paste_quick_select(cell);
-                    } else {
-                        use crate::config::quick_selects::Accept;
-                        let action = self
-                            .quick_select
-                            .as_ref()
-                            .expect("quick select is active")
-                            .definition
-                            .action
-                            .clone();
-                        match action {
-                            Accept::Navigate => self.complete_quick_select(ui.ctx(), cell),
-                            Accept::Copy => self.copy_quick_select(ui.ctx(), cell),
-                            Accept::Paste => self.paste_quick_select(cell),
-                            Accept::Lua(callback) => {
-                                self.call_quick_select(callback, cell);
-                                ui.ctx().request_repaint();
-                            }
-                        }
-                    }
-                    break;
-                }
-                quick_select::InputAction::None => {}
+        match quick.keys(self.host, &events) {
+            Err(error) => {
+                self.cancel_quick_select();
+                self.show_error("Quick select failed", error);
             }
+            Ok(InputAction::Cancel) => self.cancel_quick_select(),
+            Ok(InputAction::Page(_) | InputAction::Changed) => {
+                if !self.publish_quick_select() {
+                    self.cancel_quick_select();
+                }
+                ui.ctx().request_repaint();
+            }
+            Ok(InputAction::Select { cell, shifted }) => {
+                use crate::config::quick_selects::Accept;
+                match quick.accept(shifted) {
+                    Accept::Navigate => self.complete_quick_select(ui.ctx(), cell),
+                    Accept::Copy => self.copy_quick_select(ui.ctx(), cell),
+                    Accept::Paste => self.paste_quick_select(cell),
+                    Accept::Lua(callback) => {
+                        self.call_quick_select(callback, cell);
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+            Ok(InputAction::None) => {}
         }
         true
     }
@@ -2073,20 +2033,22 @@ impl TerminalPane {
         definition: std::rc::Rc<crate::config::quick_selects::Definition>,
     ) {
         if let Some(generation) = self.copy_mode.generation {
-            self.quick_select_at(definition, generation);
+            self.quick_select_at(definition, generation, QuickSelectPurpose::Navigate);
             return;
         }
         // A copy nothing reads any more is let go before it waits.
         self.settle_snapshot();
-        self.quick_wait = Some(QuickWait { definition });
+        self.quick_wait = Some(definition);
         self.take_copy(false, None);
     }
 
-    /// Open quick select over the held copy of the terminal, `generation`.
+    /// Open quick select over the held copy of the terminal, `generation`,
+    /// for `purpose`.
     fn quick_select_at(
         &mut self,
         definition: std::rc::Rc<crate::config::quick_selects::Definition>,
         generation: u64,
+        purpose: QuickSelectPurpose,
     ) {
         let mut view = SnapshotView::default();
         if !unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) } {
@@ -2096,7 +2058,8 @@ impl TerminalPane {
             );
             return;
         }
-        self.quick_select = self.build_quick_select(definition, generation, view, false);
+        let from_copy = self.copying();
+        self.quick_select = Hints::over(self.host, definition, generation, from_copy, view, purpose);
         if self.quick_select.is_none() {
             return;
         }
@@ -2111,126 +2074,9 @@ impl TerminalPane {
     }
 
     fn publish_quick_select(&self) -> bool {
-        self.publish_quick_select_with_viewport(std::ptr::null())
-    }
-
-    fn build_quick_select(
-        &self,
-        definition: std::rc::Rc<crate::config::quick_selects::Definition>,
-        generation: u64,
-        view: SnapshotView,
-        _paged: bool,
-    ) -> Option<ActiveQuickSelect> {
-        let read = |row| Self::read_snapshot_row_from(self.quick_host(), generation, row);
-        let state = QuickSelect::new_matching(
-            generation,
-            self.copying(),
-            view,
-            &definition.patterns,
-            &definition.alphabet,
-            read,
-            |_| true,
-        )?;
-        Some(ActiveQuickSelect { state, definition })
-    }
-
-    fn page_quick_select(&mut self, down: bool) -> bool {
-        let Some(quick) = &self.quick_select else {
-            return false;
-        };
-        let definition = quick.definition.clone();
-        let quick = &quick.state;
-        let (generation, purpose) = (quick.generation, quick.purpose());
-        let host = self.quick_host();
-        let mut view = SnapshotView::default();
-        if !unsafe { ghostty_ffi::nterm_host_snapshot_view(host, generation, &mut view) } {
-            self.cancel_quick_select();
-            self.show_error(
-                "Quick select failed",
-                "The saved terminal view has expired. Open quick select again.".into(),
-            );
-            return false;
-        }
-        let view = QuickSelect::paged_view(view, down);
-        let Some(mut quick) =
-            self.build_quick_select(definition, generation, view, true)
-        else {
-            return false;
-        };
-        quick.state.set_purpose(purpose);
-        self.quick_select = Some(quick);
-        // Move the viewport and replace labels in the same Ghostty operation.
-        let viewport = SnapshotViewportOptions {
-            top_row: &view.viewport_top,
-            ..Default::default()
-        };
-        let published = self.publish_quick_select_with_viewport(&viewport);
-        self.wake.context.request_repaint();
-        published
-    }
-
-    fn publish_quick_select_with_viewport(&self, viewport: *const SnapshotViewportOptions) -> bool {
-        let Some(quick) = &self.quick_select.as_ref().map(|quick| &quick.state) else {
-            return false;
-        };
-        let palette = crate::colors::palette();
-        let ranges: Vec<_> = quick.visible_hints().map(|hint| hint.range).collect();
-        let text: Vec<_> = quick
-            .cell_text()
-            .into_iter()
-            .map(|hint| ghostty_ffi::SnapshotCellText {
-                cell: hint.cell,
-                codepoint: hint.codepoint,
-                style: SnapshotDecorationStyle {
-                    foreground_rgb: crate::colors::rgb(palette.accent),
-                    background_rgb: crate::colors::rgb(palette.background),
-                    flags: 7,
-                },
-                bold: true,
-            })
-            .collect();
-        let style = SnapshotDecorationStyle {
-            foreground_rgb: crate::colors::rgb(palette.selection_text),
-            background_rgb: crate::colors::rgb(palette.selection_background),
-            flags: 3,
-        };
-        // Linewise yanks start from the origin row, so mark it with a
-        // cursorline bar. It sits after the hints because earlier layers win.
-        let origin_row = quick.origin_row().map(|y| SnapshotCellRange {
-            start: SnapshotCell { x: 0, y },
-            end: SnapshotCell {
-                x: quick.view.columns.saturating_sub(1) as _,
-                y,
-            },
-        });
-        let mut layers = vec![SnapshotDecorationLayer {
-            ranges: ranges.as_ptr(),
-            range_count: ranges.len(),
-            style,
-        }];
-        if let Some(range) = &origin_row {
-            layers.push(SnapshotDecorationLayer {
-                ranges: range,
-                range_count: 1,
-                style: SnapshotDecorationStyle {
-                    foreground_rgb: crate::colors::rgb(palette.cursor_line_text),
-                    background_rgb: crate::colors::rgb(palette.cursor_line_background),
-                    flags: 3,
-                },
-            });
-        }
-        let applied = unsafe {
-            ghostty_ffi::nterm_host_snapshot_apply_cell_text(
-                self.quick_host(),
-                quick.generation,
-                layers.as_ptr(),
-                layers.len(),
-                text.as_ptr(),
-                text.len(),
-                viewport,
-            )
-        };
-        self.decorations_applied(quick.generation, applied)
+        self.quick_select.as_ref().is_some_and(|quick| {
+            self.decorations_applied(quick.state.generation, quick.draw(self.host))
+        })
     }
 
     /// Leave quick select, or waiting for it: back to copy mode, with its
@@ -2276,52 +2122,35 @@ impl TerminalPane {
         }
     }
 
-    /// The text of the hint starting at `target`. On failure the quick select
-    /// is canceled and an error titled `failure` is shown.
-    fn quick_select_text(&mut self, target: SnapshotCell, failure: &str) -> Option<Vec<u8>> {
-        let quick = &self.quick_select.as_ref()?.state;
-        let hint = quick.hints.iter().find(|hint| hint.range.start == target)?;
-        let mut result = ghostty_ffi::SnapshotSelectionText::default();
-        if !unsafe {
-            ghostty_ffi::nterm_host_snapshot_selection_text(
-                self.quick_host(),
-                quick.generation,
-                hint.range,
-                false,
-                false,
-                &mut result,
-            )
-        } {
+    /// The hint starting at `target` and its text. On failure the quick
+    /// select is canceled and an error titled `failure` is shown.
+    fn quick_select_text(
+        &mut self,
+        target: SnapshotCell,
+        failure: &str,
+    ) -> Option<(SnapshotCellRange, Vec<u8>)> {
+        let text = self.quick_select.as_ref()?.text(self.host, target);
+        if text.is_none() {
             self.cancel_quick_select();
             self.show_error(failure, "Unable to read the selected text".into());
-            return None;
         }
-        // Own the original text before releasing the snapshot. Ghostty's
-        // selection formatter handles Unicode and joins soft-wrapped rows.
-        let text = if result.len == 0 {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(result.text, result.len) }.to_vec()
-        };
-        unsafe { ghostty_ffi::nterm_host_snapshot_selection_text_free(&mut result) };
-        Some(text)
+        text
     }
 
     fn paste_quick_select(&mut self, target: SnapshotCell) {
-        let Some(text) = self.quick_select_text(target, "Quick select paste failed") else {
+        let Some((_, text)) = self.quick_select_text(target, "Quick select paste failed") else {
             return;
         };
         self.quick_select = None;
         self.close_copy_mode();
-        let host = self.quick_host();
-        unsafe { ghostty_ffi::nterm_host_text(host, text.as_ptr().cast(), text.len()) };
+        unsafe { ghostty_ffi::nterm_host_text(self.host, text.as_ptr().cast(), text.len()) };
         self.wake.context.request_repaint();
     }
 
     /// Copy the match and leave quick select; a quick select opened from copy
     /// mode returns to it.
     fn copy_quick_select(&mut self, ctx: &egui::Context, target: SnapshotCell) {
-        let Some(text) = self.quick_select_text(target, "Quick select copy failed") else {
+        let Some((_, text)) = self.quick_select_text(target, "Quick select copy failed") else {
             return;
         };
         ctx.copy_text(String::from_utf8_lossy(&text).into_owned());
@@ -2336,17 +2165,13 @@ impl TerminalPane {
         callback: std::rc::Rc<crate::lua_callbacks::Callback>,
         target: SnapshotCell,
     ) {
-        let Some(text) = self.quick_select_text(target, "Quick select action failed") else {
+        let Some((range, text)) = self.quick_select_text(target, "Quick select action failed")
+        else {
             return;
         };
         let Some(quick) = self.quick_select.take().map(|quick| quick.state) else {
             return;
         };
-        let range = quick
-            .hints
-            .iter()
-            .find(|hint| hint.range.start == target)
-            .map(|hint| hint.range);
         // Remove the labels; a picker the callback opens shows the snapshot.
         if self.copying() {
             self.publish_copy_decoration(quick.generation, self.copy_mode.cursor, false);
@@ -2367,17 +2192,13 @@ impl TerminalPane {
                 callback,
                 text: text.clone(),
                 filesystem: false,
-                range,
+                range: Some(range),
                 value: text,
                 params: Default::default(),
                 accepted: false,
             },
             generation: Some(quick.generation),
         });
-    }
-
-    fn quick_host(&self) -> *mut Host {
-        self.host
     }
 
     /// Open the search bar over copy mode, entering copy mode from the live
@@ -2504,8 +2325,8 @@ impl TerminalPane {
                 if let Some(action) = then {
                     self.execute_action(&action, &self.wake.context.clone());
                 }
-                if let Some(QuickWait { definition }) = quick {
-                    self.quick_select_at(definition, generation);
+                if let Some(definition) = quick {
+                    self.quick_select_at(definition, generation, QuickSelectPurpose::Navigate);
                 }
                 self.give_pickers(Ok(generation));
                 if self.search.active {
@@ -2791,17 +2612,11 @@ impl TerminalPane {
                         return false;
                     };
                     // Linewise yanks hint words: every row with text gets a label.
-                    self.open_quick_select(bindings.quick_selects.words.clone());
-                    if let Some(quick) = &mut self.quick_select {
-                        quick
-                            .state
-                            .set_purpose(QuickSelectPurpose::YankLines { origin });
-                        // open_quick_select published before the purpose was
-                        // known; republish so the origin row is decorated.
-                        if !self.publish_quick_select() {
-                            self.cancel_quick_select();
-                        }
-                    }
+                    self.quick_select_at(
+                        bindings.quick_selects.words.clone(),
+                        generation,
+                        QuickSelectPurpose::YankLines { origin },
+                    );
                 }
                 // Enter: nothing is opened from copy mode here.
                 CopyEffect::Open { .. } => {}
@@ -2852,7 +2667,7 @@ impl TerminalPane {
         {
             let host = self.host;
             self.copy_mode.moved_with_rows(motion, actual, |row| {
-                Self::read_snapshot_row_from(host, generation, row)
+                read_row(host, generation, row)
             });
             true
         } else {
@@ -2888,16 +2703,7 @@ impl TerminalPane {
     }
 
     fn read_snapshot_row(&self, generation: u64, row: u64) -> Option<TextRow> {
-        Self::read_snapshot_row_from(self.host, generation, row)
-    }
-
-    fn read_snapshot_row_from(host: *mut Host, generation: u64, row: u64) -> Option<TextRow> {
-        let data = ghostty_ffi::read_snapshot_row(host, generation, row, false)?;
-        Some(TextRow {
-            text: String::from_utf8(data.text).ok()?,
-            columns: data.columns,
-            wraps_to_next: data.wraps_to_next,
-        })
+        read_row(self.host, generation, row)
     }
 
     fn navigate_copy_command(&mut self, forward: bool, count: u32) -> bool {

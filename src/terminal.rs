@@ -10,6 +10,7 @@ mod layout;
 mod miniature;
 mod later;
 mod pane;
+mod quick_select;
 mod snapshot;
 pub(crate) use pane::wake_from_session as wake_pane_from_session;
 mod move_keys;

@@ -198,17 +198,9 @@ impl TerminalPane {
             restore(&mut self.copy_mode, anchors, &cells, view, &document)?;
         }
         self.prompt_boundaries.clear();
-        if let Some(quick) = &self.quick_select {
-            let definition = quick.definition.clone();
-            let mut rebuilt =
-                self.build_quick_select(definition, generation, view, false);
-            if let (Some(quick), Some(index)) = (&mut rebuilt, purpose) {
-                quick.state.set_purpose(QuickSelectPurpose::YankLines {
-                    origin: cells[index],
-                });
-            }
-            self.quick_select = rebuilt;
-        }
+        let origin = purpose.map(|index| cells[index]);
+        self.quick_select = (self.quick_select.as_ref())
+            .and_then(|quick| quick.resized(self.host, view, origin));
         self.search.matches.clear();
         self.search.selected = None;
         self.search.accept_requested = false;
