@@ -599,17 +599,12 @@ impl Picker {
                     if let (Some(generation), Some(range)) =
                         (self.generation, self.selected_range(&selection.item))
                     {
-                        let mut view = ghostty_ffi::SnapshotView::default();
-                        if !unsafe {
-                            ghostty_ffi::nterm_host_snapshot_view(
-                                self.host as *mut Host,
-                                generation,
-                                &mut view,
-                            )
-                        } {
+                        let Some(view) =
+                            ghostty_ffi::snapshot_view(self.host as *mut Host, generation)
+                        else {
                             *self.error.lock().unwrap() = Some("Snapshot unavailable".into());
                             return None;
-                        }
+                        };
                         match PickerSource::split_line(
                             self.host as *mut Host,
                             generation,

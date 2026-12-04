@@ -36,8 +36,14 @@ struct SnapshotNavigationDocument<'a> {
     host: *mut Host,
     generation: u64,
     rows: u64,
-    /// Present while handling copy input, where `ic`/`ac` select commands.
+    /// Present when copy mode's controller runs, where `ic`/`ac` select
+    /// commands.
     commands: Option<command_blocks::Commands<'a>>,
+}
+impl SnapshotNavigationDocument<'_> {
+    fn new(host: *mut Host, generation: u64, rows: u64) -> Self {
+        Self { host, generation, rows, commands: None }
+    }
 }
 impl nfm_egui::copy_controller::CopyNavigationDocument for SnapshotNavigationDocument<'_> {
     fn host_object(
@@ -761,17 +767,14 @@ impl TerminalPane {
     }
 
     fn snapshot_viewport(&self, generation: u64) -> Option<(u64, u64, u32)> {
-        let mut view = SnapshotView::default();
-        unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) }
-            .then_some((generation, view.viewport_top, view.viewport_rows))
+        ghostty_ffi::snapshot_view(self.host, generation)
+            .map(|view| (generation, view.viewport_top, view.viewport_rows))
     }
 
     /// Whether the frozen view is scrolled all the way down.
     fn snapshot_at_end(&self, generation: u64) -> bool {
-        let mut view = SnapshotView::default();
-        let known =
-            unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) };
-        known && view.viewport_top + u64::from(view.viewport_rows) >= view.total_rows
+        ghostty_ffi::snapshot_view(self.host, generation)
+            .is_some_and(|view| view.viewport_top + u64::from(view.viewport_rows) >= view.total_rows)
     }
 
     /// Record the viewport that successfully applied decorations cover.
@@ -1436,10 +1439,7 @@ impl TerminalPane {
 
     pub(super) fn picker_cursor_row(&self) -> Option<u32> {
         if let Some(generation) = self.copy_mode.generation {
-            let mut view = SnapshotView::default();
-            if !unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) } {
-                return None;
-            }
+            let view = ghostty_ffi::snapshot_view(self.host, generation)?;
             self.copy_mode
                 .cursor
                 .y
@@ -1458,16 +1458,12 @@ impl TerminalPane {
             return text.to_owned();
         }
         if let Some(generation) = self.copy_mode.generation {
-            let document = SnapshotNavigationDocument {
-                host: self.host,
-                generation,
-                rows: self.copy_mode.total_rows(),
-                commands: None,
-            };
+            let rows = self.copy_mode.total_rows();
+            let document = SnapshotNavigationDocument::new(self.host, generation, rows);
             let selection = self
                 .copy_mode
                 .visual_selection_to(self.copy_mode.cursor, |row| {
-                    self.read_snapshot_row(generation, row)
+                    read_row(self.host, generation, row)
                 });
             use nfm_egui::copy_controller::CopyNavigationDocument;
             return selection
@@ -2050,14 +2046,13 @@ impl TerminalPane {
         generation: u64,
         purpose: QuickSelectPurpose,
     ) {
-        let mut view = SnapshotView::default();
-        if !unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) } {
+        let Some(view) = ghostty_ffi::snapshot_view(self.host, generation) else {
             self.show_error(
                 "Quick select unavailable",
                 "Unable to read the terminal snapshot".into(),
             );
             return;
-        }
+        };
         let from_copy = self.copying();
         self.quick_select = Hints::over(self.host, definition, generation, from_copy, view, purpose);
         if self.quick_select.is_none() {
@@ -2099,27 +2094,10 @@ impl TerminalPane {
         if !self.land_in_copy(quick.generation) {
             return;
         }
-        let mut view = SnapshotView::default();
-        if !unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, quick.generation, &mut view) }
-        {
-            self.copy_controller_error("Quick-select snapshot expired".into());
-            return;
-        }
-        let document = SnapshotNavigationDocument {
-            host: self.host,
-            generation: quick.generation,
-            rows: view.total_rows,
-            commands: None,
-        };
-        match nfm_egui::copy_controller::CopyController::new(&mut self.copy_mode, &document, view)
-            .select_quick(quick.purpose(), target)
-        {
-            Ok(update) => {
-                self.start_yank_pulse(&update);
-                self.apply_copy_update(update, quick.generation, ctx, None);
-            }
-            Err(error) => self.copy_controller_error(error),
-        }
+        let expired = "Quick-select snapshot expired";
+        self.run_copy(quick.generation, expired, ctx, None, |mut controller| {
+            controller.select_quick(quick.purpose(), target)
+        });
     }
 
     /// The hint starting at `target` and its text. On failure the quick
@@ -2253,10 +2231,6 @@ impl TerminalPane {
         self.search = SearchUi::default();
     }
 
-    fn search_host(&self) -> *mut Host {
-        self.host
-    }
-
     /// Enter copy mode, and then do `then` in it, once it has the held copy
     /// of the terminal: at once, or when it comes (`snapshot_came`).
     fn enter_copy_mode(&mut self, then: Option<crate::actions::AppAction>) {
@@ -2349,9 +2323,8 @@ impl TerminalPane {
     /// did not come. Whether any waited.
     fn give_pickers(&mut self, generation: Result<u64, String>) -> bool {
         let copy = generation.and_then(|generation| {
-            let mut view = SnapshotView::default();
-            unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) }
-                .then_some(crate::picker::TerminalCopy { generation, rows: view.total_rows })
+            ghostty_ffi::snapshot_view(self.host, generation)
+                .map(|view| crate::picker::TerminalCopy { generation, rows: view.total_rows })
                 .ok_or_else(|| "Unable to read the scrollback snapshot".to_owned())
         });
         let mut given = false;
@@ -2364,17 +2337,13 @@ impl TerminalPane {
     /// Start copy mode over the held copy of the terminal, `generation`, its
     /// cursor showing, or say why it could not.
     fn copy_mode_at(&mut self, generation: u64) -> Result<(), String> {
-        let mut state = SnapshotView::default();
-        let mut actual = SnapshotCell::default();
-        let ready =
-            unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut state) }
-                && ghostty_ffi::resolve_snapshot_cell(self.host, generation, state.cursor, false)
-                    .map(|cell| actual = cell)
-                    .is_some();
-        if !ready || !self.publish_copy_decoration(generation, actual, true) {
-            return Err("Could not locate the cursor in the saved terminal view. Try again.".into());
+        const LOST: &str = "Could not locate the cursor in the saved terminal view. Try again.";
+        let mut state = ghostty_ffi::snapshot_view(self.host, generation).ok_or(LOST)?;
+        state.cursor = ghostty_ffi::resolve_snapshot_cell(self.host, generation, state.cursor, false)
+            .ok_or(LOST)?;
+        if !self.publish_copy_decoration(generation, state.cursor, true) {
+            return Err(LOST.into());
         }
-        state.cursor = actual;
         self.copy_mode.start(generation, state);
         self.prompt_boundaries.clear();
         self.wake.context.request_repaint();
@@ -2469,45 +2438,16 @@ impl TerminalPane {
             }
             let action = self.copy_mode.input(event);
             let generation = self.copy_mode.generation.expect("copy mode is active");
-            let mut view = SnapshotView::default();
-            if !unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) } {
-                self.copy_controller_error("The copy-mode snapshot is no longer available".into());
-                break;
-            }
-            // The patterns of the pane's machine as they are now: see
-            // `command_blocks::Boundaries`.
-            let patterns = self.session.prompts();
-            let document = SnapshotNavigationDocument {
-                host: self.host,
-                generation,
-                rows: view.total_rows,
-                commands: Some(command_blocks::Commands {
-                    boundaries: &self.prompt_boundaries,
-                    patterns: &patterns,
-                    columns: view.columns,
-                }),
-            };
-            let update = match nfm_egui::copy_controller::CopyController::new(
-                &mut self.copy_mode,
-                &document,
-                view,
-            )
-            .execute(action)
-            {
-                Ok(update) => update,
-                Err(error) => {
-                    self.copy_controller_error(error);
-                    break;
-                }
-            };
-            self.start_yank_pulse(&update);
-            let begins_search = update.effects.iter().any(|effect| {
-                matches!(
-                    effect,
-                    nfm_egui::copy_controller::CopyEffect::BeginSearch { .. }
-                )
-            });
-            let success = self.apply_copy_update(update, generation, ui.ctx(), Some(bindings));
+            let expired = "The copy-mode snapshot is no longer available";
+            let mut begins_search = false;
+            let success =
+                self.run_copy(generation, expired, ui.ctx(), Some(bindings), |mut controller| {
+                    let update = controller.execute(action)?;
+                    begins_search = update.effects.iter().any(|effect| {
+                        matches!(effect, nfm_egui::copy_controller::CopyEffect::BeginSearch { .. })
+                    });
+                    Ok(update)
+                });
             if begins_search {
                 // Egui may emit a key and its text together. Neither trigger
                 // belongs in the newly opened search prompt.
@@ -2528,16 +2468,47 @@ impl TerminalPane {
         true
     }
 
-    /// Start the pulse for a yank in `update`.
-    fn start_yank_pulse(&mut self, update: &nfm_egui::copy_controller::CopyUpdate) {
-        use nfm_egui::copy_controller::CopyEffect;
-        if update
-            .effects
-            .iter()
-            .any(|effect| matches!(effect, CopyEffect::CopyText { .. }))
-        {
+    /// Ask copy mode's controller over the held copy `generation` for an
+    /// update, with `ask`, and apply it: a yank pulses. The copy gone
+    /// (`expired`) or the controller failing closes copy mode. Whether copy
+    /// mode goes on taking input.
+    fn run_copy(
+        &mut self,
+        generation: u64,
+        expired: &str,
+        ctx: &egui::Context,
+        bindings: Option<&crate::picker::config::Bindings>,
+        ask: impl FnOnce(
+            nfm_egui::copy_controller::CopyController<'_, SnapshotNavigationDocument<'_>>,
+        ) -> Result<nfm_egui::copy_controller::CopyUpdate, String>,
+    ) -> bool {
+        use nfm_egui::copy_controller::{CopyController, CopyEffect};
+        let Some(view) = ghostty_ffi::snapshot_view(self.host, generation) else {
+            self.copy_controller_error(expired.into());
+            return false;
+        };
+        // The patterns of the pane's machine as they are now: see
+        // `command_blocks::Boundaries`.
+        let patterns = self.session.prompts();
+        let document = SnapshotNavigationDocument {
+            commands: Some(command_blocks::Commands {
+                boundaries: &self.prompt_boundaries,
+                patterns: &patterns,
+                columns: view.columns,
+            }),
+            ..SnapshotNavigationDocument::new(self.host, generation, view.total_rows)
+        };
+        let update = match ask(CopyController::new(&mut self.copy_mode, &document, view)) {
+            Ok(update) => update,
+            Err(error) => {
+                self.copy_controller_error(error);
+                return false;
+            }
+        };
+        if update.effects.iter().any(|effect| matches!(effect, CopyEffect::CopyText { .. })) {
             self.yank_pulse_step = Some(0);
         }
+        self.apply_copy_update(update, generation, ctx, bindings)
     }
 
     fn copy_controller_error(&mut self, error: String) {
@@ -2628,20 +2599,16 @@ impl TerminalPane {
                         );
                         return false;
                     };
-                    let mut view = SnapshotView::default();
-                    let picker = if unsafe {
-                        ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view)
-                    } {
-                        crate::picker::Picker::start_line_split(
+                    let picker = match ghostty_ffi::snapshot_view(self.host, generation) {
+                        Some(view) => crate::picker::Picker::start_line_split(
                             self.host,
                             generation,
                             view,
                             cursor.y,
                             ctx.clone(),
                             bindings.builtin_pickers,
-                        )
-                    } else {
-                        Err("Unable to read the copy-mode snapshot".into())
+                        ),
+                        None => Err("Unable to read the copy-mode snapshot".into()),
                     };
                     match picker {
                         Ok(picker) => self.place_page(true, picker),
@@ -2662,7 +2629,9 @@ impl TerminalPane {
         requested: SnapshotCell,
         snap_right: bool,
     ) -> bool {
-        if let Some(actual) = self.resolve_copy_cell(generation, requested, snap_right)
+        let resolved =
+            ghostty_ffi::resolve_snapshot_cell(self.host, generation, requested, snap_right);
+        if let Some(actual) = resolved
             && self.publish_copy_decoration(generation, actual, true)
         {
             let host = self.host;
@@ -2680,30 +2649,17 @@ impl TerminalPane {
         }
     }
 
-    fn resolve_copy_cell(
-        &self,
-        generation: u64,
-        requested: SnapshotCell,
-        snap_right: bool,
-    ) -> Option<SnapshotCell> {
-        ghostty_ffi::resolve_snapshot_cell(self.host, generation, requested, snap_right)
-    }
-
     /// The line the copy-mode cursor is on, and the part of it before the
     /// cursor. A line that wraps is given whole.
     fn copy_cursor_line(&self) -> Option<(String, String)> {
         let generation = self.copy_mode.generation?;
         let (mut line, byte) = self
             .copy_mode
-            .line_under_cursor(|row| self.read_snapshot_row(generation, row))?;
+            .line_under_cursor(|row| read_row(self.host, generation, row))?;
         // A terminal row is blank cells out to the window's width.
         line.truncate(line.trim_end().len());
         let before = line[..byte.min(line.len())].to_owned();
         Some((line, before))
-    }
-
-    fn read_snapshot_row(&self, generation: u64, row: u64) -> Option<TextRow> {
-        read_row(self.host, generation, row)
     }
 
     fn navigate_copy_command(&mut self, forward: bool, count: u32) -> bool {
@@ -2731,25 +2687,10 @@ impl TerminalPane {
         let Some(generation) = self.copy_mode.generation else {
             return;
         };
-        let mut view = SnapshotView::default();
-        if !unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) } {
-            self.copy_controller_error("The copy-mode snapshot is no longer available".into());
-            return;
-        }
-        let document = SnapshotNavigationDocument {
-            host: self.host,
-            generation,
-            rows: view.total_rows,
-            commands: None,
-        };
-        match nfm_egui::copy_controller::CopyController::new(&mut self.copy_mode, &document, view)
-            .execute(nfm_egui::copy_mode::CopyAction::Scroll { down, count })
-        {
-            Ok(update) => {
-                self.apply_copy_update(update, generation, ctx, None);
-            }
-            Err(error) => self.copy_controller_error(error),
-        }
+        let expired = "The copy-mode snapshot is no longer available";
+        self.run_copy(generation, expired, ctx, None, |mut controller| {
+            controller.execute(nfm_egui::copy_mode::CopyAction::Scroll { down, count })
+        });
     }
 
     fn queue_search(&mut self) {
@@ -2832,29 +2773,11 @@ impl TerminalPane {
             self.show_error("Copy search failed", error);
             return;
         }
-        let mut view = SnapshotView::default();
-        if !unsafe {
-            ghostty_ffi::nterm_host_snapshot_view(self.host, result.document_revision, &mut view)
-        } {
-            self.copy_controller_error("Copy-search snapshot expired".into());
-            return;
-        }
-        let document = SnapshotNavigationDocument {
-            host: self.host,
-            generation: result.document_revision,
-            rows: view.total_rows,
-            commands: None,
-        };
-        let update =
-            nfm_egui::copy_controller::CopyController::new(&mut self.copy_mode, &document, view)
-                .finish_search(result.query_revision, result.matches, None);
-        match update {
-            Ok(update) => {
-                let ctx = self.wake.context.clone();
-                self.apply_copy_update(update, result.document_revision, &ctx, None);
-            }
-            Err(error) => self.copy_controller_error(error),
-        }
+        let ctx = self.wake.context.clone();
+        let expired = "Copy-search snapshot expired";
+        self.run_copy(result.document_revision, expired, &ctx, None, |mut controller| {
+            controller.finish_search(result.query_revision, result.matches, None)
+        });
     }
 
     fn navigate_search(&mut self, previous: bool) {
@@ -2927,7 +2850,7 @@ impl TerminalPane {
         };
         let selection = self
             .copy_mode
-            .visual_selection_to(cell, |row| self.read_snapshot_row(generation, row));
+            .visual_selection_to(cell, |row| read_row(self.host, generation, row));
         let selection_ranges = self
             .copy_mode
             .reflow_selection_ranges()
@@ -3009,12 +2932,11 @@ impl TerminalPane {
         if !rectangle {
             return vec![range];
         }
-        let mut view = SnapshotView::default();
-        if !unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) }
-            || view.viewport_rows == 0
-        {
+        let Some(view) = ghostty_ffi::snapshot_view(self.host, generation)
+            .filter(|view| view.viewport_rows != 0)
+        else {
             return Vec::new();
-        }
+        };
         let height = u64::from(view.viewport_rows);
         let max_top = view.total_rows.saturating_sub(height);
         let mut top = view.viewport_top.min(max_top);
@@ -3066,7 +2988,7 @@ impl TerminalPane {
         layers.push(matches_layer);
         let applied = unsafe {
             ghostty_ffi::nterm_host_snapshot_apply_decorations(
-                self.search_host(),
+                self.host,
                 snapshot_generation,
                 layers.as_ptr(),
                 layers.len(),

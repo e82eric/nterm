@@ -74,14 +74,11 @@ impl Hints {
             match self.state.input(events, index) {
                 InputAction::Page(down) => {
                     let generation = self.state.generation;
-                    let mut view = SnapshotView::default();
-                    if !unsafe {
-                        ghostty_ffi::nterm_host_snapshot_view(host, generation, &mut view)
-                    } {
+                    let Some(view) = ghostty_ffi::snapshot_view(host, generation) else {
                         return Err(
                             "The saved terminal view has expired. Open quick select again.".into(),
                         );
-                    }
+                    };
                     let view = QuickSelect::paged_view(view, down);
                     let read = |row| read_row(host, generation, row);
                     let Some(state) = self.state.at(view, read, |_| true) else {

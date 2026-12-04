@@ -114,10 +114,9 @@ impl TerminalPane {
             return Ok(());
         };
         let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
-        let mut before = SnapshotView::default();
-        if !unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut before) } {
+        let Some(before) = ghostty_ffi::snapshot_view(self.host, generation) else {
             return Err("Snapshot unavailable during resize".into());
-        }
+        };
         if before.columns == u32::from(size.columns) && before.viewport_rows == u32::from(size.rows)
         {
             return Ok(());
@@ -146,12 +145,7 @@ impl TerminalPane {
                 *cursor = 0;
             }
         }
-        let document = SnapshotNavigationDocument {
-            host: self.host,
-            generation,
-            rows: before.total_rows,
-            commands: None,
-        };
+        let document = SnapshotNavigationDocument::new(self.host, generation, before.total_rows);
         let mut cells = Vec::new();
         let mode = self
             .copy_mode
@@ -184,16 +178,10 @@ impl TerminalPane {
         }
         // Resizing clears every decoration.
         self.decorated_viewport.set(None);
-        let mut view = SnapshotView::default();
-        if !unsafe { ghostty_ffi::nterm_host_snapshot_view(self.host, generation, &mut view) } {
+        let Some(view) = ghostty_ffi::snapshot_view(self.host, generation) else {
             return Err("Resized snapshot unavailable".into());
-        }
-        let document = SnapshotNavigationDocument {
-            host: self.host,
-            generation,
-            rows: view.total_rows,
-            commands: None,
         };
+        let document = SnapshotNavigationDocument::new(self.host, generation, view.total_rows);
         if let Some(anchors) = mode {
             restore(&mut self.copy_mode, anchors, &cells, view, &document)?;
         }

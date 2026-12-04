@@ -392,6 +392,13 @@ pub(crate) fn read_snapshot_row(
     Some(data)
 }
 
+/// The held copy `generation`: its size and where it is scrolled to. None
+/// once it has gone.
+pub(crate) fn snapshot_view(host: *mut Host, generation: u64) -> Option<SnapshotView> {
+    let mut view = SnapshotView::default();
+    unsafe { nterm_host_snapshot_view(host, generation, &mut view) }.then_some(view)
+}
+
 /// Move a cell that lands on the second half of a wide character to the
 /// character's first cell, or to the cell after it when moving right.
 pub(crate) fn resolve_snapshot_cell(
