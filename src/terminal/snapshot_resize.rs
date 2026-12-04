@@ -133,11 +133,9 @@ impl TerminalPane {
             capturing |= picker.prepare_snapshot_resize();
         }
         if capturing {
-            let picker = self.take_pages().unwrap();
-            let from_copy = picker.from_copy();
-            drop(picker);
-            self.handle_picker_action(crate::picker::Action::Cancel, Some(generation), from_copy);
-            if !from_copy {
+            drop(self.take_pages());
+            self.restore_copy();
+            if !self.snapshot_read() {
                 return Ok(());
             }
         }
@@ -201,9 +199,9 @@ impl TerminalPane {
         }
         self.prompt_boundaries.clear();
         if let Some(quick) = &self.quick_select {
-            let (definition, from_copy) = (quick.definition.clone(), quick.state.from_copy);
+            let definition = quick.definition.clone();
             let mut rebuilt =
-                self.build_quick_select(definition, generation, from_copy, view, false);
+                self.build_quick_select(definition, generation, view, false);
             if let (Some(quick), Some(index)) = (&mut rebuilt, purpose) {
                 quick.state.set_purpose(QuickSelectPurpose::YankLines {
                     origin: cells[index],

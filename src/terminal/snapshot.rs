@@ -16,16 +16,16 @@ unsafe extern "C" {
     fn nterm_host_snapshot_end(host: *mut Host, snapshot_generation: u64) -> bool;
 }
 
-/// How long copy mode waits for the held copy before it says that it does:
-/// one that comes sooner shows nothing of the wait.
+/// How long the held copy is waited for before the wait is said: one that
+/// comes sooner shows nothing of it.
 pub(super) const WAIT_SHOWN: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// What the held copy is, or why it could not be had, and what was to be
-/// done once it was.
-pub(super) type Had = (Result<u64, String>, Option<AppAction>);
+/// What the held copy is, or why it could not be had; whether copy mode
+/// wanted it; and what copy mode was to do once it was had.
+pub(super) type Had = (Result<u64, String>, bool, Option<AppAction>);
 
 /// The pane's held copy of the terminal, which copy mode, and the search
-/// bar, quick select and history pickers over it, show or read.
+/// bar, quick select and history pickers, show or read.
 #[derive(Default)]
 pub(super) enum Snapshot {
     /// None is held: the pane shows its live terminal.
@@ -35,7 +35,8 @@ pub(super) enum Snapshot {
     Asked {
         ask: u64,
         since: Instant,
-        /// What to do once it comes.
+        /// Copy mode waits for it, and does `then` once it comes.
+        copy: bool,
         then: Option<AppAction>,
     },
     /// Held, as this generation.
@@ -58,6 +59,11 @@ impl Snapshot {
         }
     }
 
+    /// Whether copy mode waits for it.
+    pub(super) fn copy_waits(&self) -> bool {
+        matches!(self, Self::Asked { copy: true, .. })
+    }
+
     /// How long it has been asked for, while it is.
     pub(super) fn waited(&self) -> Option<std::time::Duration> {
         match self {
@@ -66,20 +72,34 @@ impl Snapshot {
         }
     }
 
-    /// Take the held copy of `host`'s terminal, to do `then` once it is had.
-    /// A pane whose shell runs in the session daemon keeps only its screen,
-    /// so the daemon's terminal, which holds the history, is asked for, and
-    /// comes to `came`: None meanwhile. Before the shell has started there
-    /// is no history, and the surface's own terminal is held at once.
-    pub(super) fn freeze(
+    /// Read the held copy of `host`'s terminal: for copy mode if `copy`,
+    /// which does `then` once it is had, or else for what is shown over the
+    /// terminal. One held is shared, and one asked for is waited for: None
+    /// meanwhile. Otherwise it is taken. A pane whose shell runs in the
+    /// session daemon keeps only its screen, so the daemon's terminal, which
+    /// holds the history, is asked for, and comes to `came`. Before the shell
+    /// has started there is no history, and the surface's own terminal is
+    /// held at once.
+    pub(super) fn read(
         &mut self,
         host: *mut Host,
         session: &std::sync::Arc<crate::session::Link>,
+        copy: bool,
         then: Option<AppAction>,
     ) -> Option<Had> {
+        match self {
+            Self::At(generation) => return Some((Ok(*generation), copy, then)),
+            Self::Asked { copy: waits, then: wanted, .. } => {
+                if copy {
+                    (*waits, *wanted) = (true, then);
+                }
+                return None;
+            }
+            Self::Live => {}
+        }
         let generation = match session.ask_snapshot() {
             Some(Ok(ask)) => {
-                *self = Self::Asked { ask, since: Instant::now(), then };
+                *self = Self::Asked { ask, since: Instant::now(), copy, then };
                 return None;
             }
             Some(Err(why)) => Err(why.to_owned()),
@@ -91,14 +111,14 @@ impl Snapshot {
             }
         };
         *self = generation.as_ref().map_or(Self::Live, |generation| Self::At(*generation));
-        Some((generation, then))
+        Some((generation, copy, then))
     }
 
     /// The held copy asked for with `ask` has come, `bytes`, or will not,
     /// and why. None if it is no longer asked for: it is dropped unread.
     pub(super) fn came(&mut self, host: *mut Host, ask: u64, bytes: Result<Vec<u8>, String>) -> Option<Had> {
-        let then = match self {
-            Self::Asked { ask: asked, then, .. } if *asked == ask => then.take(),
+        let (copy, then) = match self {
+            Self::Asked { ask: asked, copy, then, .. } if *asked == ask => (*copy, then.take()),
             _ => return None,
         };
         let generation = bytes.and_then(|bytes| {
@@ -108,7 +128,7 @@ impl Snapshot {
                 .ok_or_else(|| "Unable to read the session daemon's terminal".to_owned())
         });
         *self = generation.as_ref().map_or(Self::Live, |generation| Self::At(*generation));
-        Some((generation, then))
+        Some((generation, copy, then))
     }
 
     /// Let go of the held copy of `host`'s terminal, or of asking for it:

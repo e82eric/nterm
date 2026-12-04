@@ -62,14 +62,9 @@ impl Page {
     pub(crate) fn generation(&self) -> Option<u64> {
         self.picker().and_then(|picker| picker.generation)
     }
-    /// Whether it was opened from copy mode, which closing it returns to.
-    pub(crate) fn from_copy(&self) -> bool {
-        match self {
-            Self::Picker(picker) => picker.from_copy,
-            Self::Prompt(prompt) => prompt.from_copy,
-            Self::Output(output) => output.from_copy,
-            Self::Fed(_) => false,
-        }
+    /// Whether the page reads the terminal snapshot, or waits for it.
+    pub(crate) fn reads_copy(&self) -> bool {
+        self.picker().is_some_and(|picker| picker.generation.is_some() || picker.terminal.is_some())
     }
     pub(crate) fn label(&self) -> &str {
         match self {

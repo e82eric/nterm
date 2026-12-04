@@ -10,6 +10,7 @@ mod layout;
 mod miniature;
 mod later;
 mod pane;
+mod snapshot;
 pub(crate) use pane::wake_from_session as wake_pane_from_session;
 mod move_keys;
 mod restore;
@@ -315,12 +316,8 @@ impl TerminalView {
         let Some(pane) = self.terminal_mut(origin) else {
             return;
         };
-        let Some(pane::PendingCallback {
-            action,
-            generation,
-            from_copy,
-        }) = pane.pending_callback.take()
-        else {
+        // It stays in the pane while it runs, and the copy it reads with it.
+        let Some(pane::PendingCallback { action, generation }) = pane.pending_callback.clone() else {
             return;
         };
         let selection = pane.selected_text();
@@ -340,14 +337,7 @@ impl TerminalView {
                 });
         let bindings = self.picker_bindings.clone();
         if let Some(pane) = self.terminal_mut(origin) {
-            pane.finish_picker_callback(
-                result,
-                generation,
-                from_copy,
-                action.accepted,
-                ctx,
-                &bindings,
-            );
+            pane.finish_picker_callback(result, action.accepted, ctx, &bindings);
         }
     }
     fn floating_request(
@@ -849,7 +839,6 @@ impl TerminalView {
         let mut picker = Box::new(crate::picker::Picker::start_replacing(
             std::ptr::null_mut(),
             None,
-            false,
             ctx.clone(),
             options,
             &crate::config::prompts::Patterns::none(),

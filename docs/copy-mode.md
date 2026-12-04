@@ -23,14 +23,15 @@ meanwhile do nothing. When the copy comes it opens in the pane that asked for
 it, whether or not that pane is still the one in use; one that comes after the
 mode was left is dropped, so leaving and entering again fetches the copy again.
 
-Quick select and a scrollback picker opened over the live terminal enter copy
-mode beneath them, and leaving them leaves copy mode. Copy mode's cursor shows
-beneath a scrollback picker wherever the picker leaves the terminal in view.
-If copy mode cannot find the terminal's cursor in the copy, it says so ("Could
-not locate the cursor in the saved terminal view. Try again."), and so do
-search, quick select and a scrollback picker opened over the live terminal. A
-scrollback picker lists its lines when the copy comes; if it does not come, the
-picker says why, and otherwise a toast does.
+Quick select and a scrollback picker opened over the live terminal read the
+copy with no copy mode beneath them: the terminal shows frozen, without a copy
+cursor, and leaving them returns to the live terminal. Choosing a place in them,
+such as a line in a scrollback picker or a label that navigates, starts copy
+mode there. If copy mode cannot find the terminal's cursor in the copy, it says
+so ("Could not locate the cursor in the saved terminal view. Try again."), and
+so does search opened over the live terminal. A scrollback picker lists its
+lines when the copy comes; if it does not come, the picker says why, and
+otherwise a toast does.
 
 ## Copy mode
 
@@ -245,9 +246,10 @@ the field, back to copy mode as it was; Escape again returns to the live
 terminal. Enter closes the search field and moves the copy cursor to the
 selected match's first cell. If a query is still running, Enter waits for its
 result; no matches or an invalid regex leave search open. In copy mode,
-<kbd>n</kbd>/<kbd>N</kbd> can continue navigating the matches. The mouse wheel scrolls the held copy beneath the open field. A
-search that cannot start once copy mode has its copy closes the field, says
-why, and leaves copy mode open rather than returning to the live terminal.
+<kbd>n</kbd>/<kbd>N</kbd> can continue navigating the matches. The mouse wheel
+scrolls the held copy beneath the open field. A search that cannot start once
+copy mode has its copy closes the field, says why, and leaves copy mode open
+rather than returning to the live terminal.
 In the floating pane, Enter places its copy cursor at the selected match;
 the same copy-mode motions and selections work there.
 

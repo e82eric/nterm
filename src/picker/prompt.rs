@@ -9,7 +9,6 @@ pub(crate) struct Prompt {
     pub(crate) scope: config::Scope,
     anchor_bounds: Option<egui::Rect>,
     pub(crate) cursor_row: Option<u32>,
-    pub(crate) from_copy: bool,
     pub(crate) typography: font::Typography,
     /// What Enter does with the text typed.
     action: config::PromptAction,
@@ -20,7 +19,6 @@ impl Prompt {
     /// The `query` parameter is the text the prompt opens with.
     pub(crate) fn start(
         ctx: egui::Context,
-        from_copy: bool,
         options: config::PromptOptions,
     ) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -44,7 +42,6 @@ impl Prompt {
             scope: options.scope,
             anchor_bounds: None,
             cursor_row: None,
-            from_copy,
             typography: font::Typography::default(),
             action: options.action,
             request_params: options.params,
@@ -183,7 +180,6 @@ mod tests {
         let callback = callback();
         let mut prompt = Prompt::start(
             ctx.clone(),
-            false,
             options(callback.clone(), [("cwd".into(), "C:\\src".into())].into()),
         );
         assert_eq!(prompt.label(), "ARGUMENT");
@@ -221,10 +217,8 @@ mod tests {
         let ctx = egui::Context::default();
         let prompt = Prompt::start(
             ctx,
-            true,
             options(callback(), [("query".into(), "café".into())].into()),
         );
         assert_eq!(prompt.text(), "café");
-        assert!(prompt.from_copy);
     }
 }

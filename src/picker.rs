@@ -53,7 +53,6 @@ pub(crate) struct Picker {
     pub(crate) scope: config::Scope,
     anchor_bounds: Option<egui::Rect>,
     pub(crate) generation: Option<u64>,
-    pub(crate) from_copy: bool,
     pub(crate) typography: font::Typography,
     command_preview: Option<preview::CommandPreview>,
     resolved_preview: Option<preview::ResolvedPreview>,
@@ -108,6 +107,7 @@ pub(crate) enum Action {
     SendInput(String),
 }
 /// A Lua action and the item it runs with.
+#[derive(Clone)]
 pub(crate) struct CustomAction {
     pub(crate) callback: std::rc::Rc<crate::lua_callbacks::Callback>,
     /// The item as shown.
@@ -211,14 +211,12 @@ impl Picker {
     pub(crate) fn start(
         host: *mut Host,
         generation: Option<u64>,
-        from_copy: bool,
         ctx: egui::Context,
         options: config::Options,
     ) -> Self {
         Self::start_replacing(
             host,
             generation,
-            from_copy,
             ctx,
             options,
             &crate::config::prompts::Patterns::none(),
@@ -229,7 +227,6 @@ impl Picker {
     pub(crate) fn start_replacing(
         host: *mut Host,
         generation: Option<u64>,
-        from_copy: bool,
         ctx: egui::Context,
         mut options: config::Options,
         prompt_patterns: &crate::config::prompts::Patterns,
@@ -405,7 +402,6 @@ impl Picker {
             scope: options.scope,
             anchor_bounds: None,
             generation,
-            from_copy,
             typography: font::Typography::default(),
             snapshot_preview,
             previewed: None,
@@ -879,7 +875,6 @@ impl Picker {
         let mut picker = Self::start(
             host,
             Some(generation),
-            true,
             ctx.clone(),
             config::Options {
                 keys: Vec::new(),

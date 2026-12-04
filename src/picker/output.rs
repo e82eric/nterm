@@ -14,7 +14,6 @@ pub(crate) struct Output {
     pub(crate) scope: config::Scope,
     anchor_bounds: Option<egui::Rect>,
     pub(crate) cursor_row: Option<u32>,
-    pub(crate) from_copy: bool,
     pub(crate) typography: font::Typography,
     /// The program's lines, for a definition that says what to show for each.
     lines: Option<Lines>,
@@ -24,7 +23,6 @@ impl Output {
     /// Start the program and show what it prints.
     pub(crate) fn start(
         ctx: egui::Context,
-        from_copy: bool,
         options: config::OutputOptions,
     ) -> Result<Self, String> {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -56,7 +54,6 @@ impl Output {
             scope: options.scope,
             anchor_bounds: None,
             cursor_row: None,
-            from_copy,
             typography: font::Typography::default(),
             lines,
         })

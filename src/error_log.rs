@@ -188,7 +188,6 @@ mod tests {
         let mut picker = crate::picker::Picker::start(
             std::ptr::null_mut(),
             None,
-            false,
             ctx.clone(),
             options,
         );

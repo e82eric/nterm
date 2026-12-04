@@ -550,7 +550,6 @@ impl TerminalView {
         let mut picker = Box::new(crate::picker::Picker::start_replacing(
             std::ptr::null_mut(),
             None,
-            false,
             ctx.clone(),
             entry_picker(rows),
             &crate::config::prompts::Patterns::none(),
@@ -1971,6 +1970,9 @@ impl TerminalView {
         for p in self.workspaces.iter_mut().flat_map(|w| w.terminals.values_mut()) {
             p.drain_clipboard(&ctx);
             p.answer_laters(&ctx);
+            // Last, before anything is drawn: a held copy that nothing reads
+            // any more, closed this frame on this pane or another, is let go.
+            p.settle_snapshot();
         }
         self.toasts
             .show(&ctx, content, egui::Id::new("window-toasts"), None, 0.0);
