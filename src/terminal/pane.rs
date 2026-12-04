@@ -595,7 +595,6 @@ impl TerminalPane {
     pub(super) fn destroy(&mut self) {
         self.pages.apply(Outcome::Close);
         self.cancel_quick_select();
-        self.close_search();
         self.close_copy_mode();
         self.painter.lock().destroy();
         // Stop the daemon feeding the surface before it goes. The surface's
@@ -698,7 +697,6 @@ impl TerminalPane {
         if let Err(error) = self.resize_snapshot() {
             self.pages.apply(Outcome::Close);
             self.quick_select = None;
-            self.close_search();
             self.close_copy_mode();
             self.show_error("Snapshot resize failed", error);
         }
@@ -720,7 +718,6 @@ impl TerminalPane {
         if let Err(error) = self.resize_snapshot() {
             self.pages.apply(Outcome::Close);
             self.quick_select = None;
-            self.close_search();
             self.close_copy_mode();
             self.show_error("Snapshot resize failed", error);
         }
@@ -730,7 +727,7 @@ impl TerminalPane {
         self.refresh_decorations();
         if self.quick_select.is_none()
             && self.pages.is_empty()
-            && let Some(generation) = self.copy_mode.generation
+            && let Some(generation) = self.shown_copy()
         {
             let now = Instant::now();
             if self.copy_mode.clear_expired_yank_highlight(now) {
@@ -842,7 +839,7 @@ impl TerminalPane {
             // would have.
             if self.wheel_copy
                 && wheel < 0.0
-                && let Some(generation) = self.copy_mode.generation
+                && let Some(generation) = self.shown_copy()
                 && self.snapshot_at_end(generation)
             {
                 self.close_copy_mode();
@@ -1035,9 +1032,10 @@ impl TerminalPane {
             .set_scroll_padding(bindings.cursor_scroll_padding);
         let (picker_consumed, action) = self.handle_picker(ui, bounds, bindings);
         // Copy mode that waits for the held copy takes the keys, and Escape
-        // leaves it, or the quick select opened over it.
+        // leaves it, or the quick select opened over it. A search bar open
+        // over it has Escape first: see `show_search_bar`.
         let waits = !picker_consumed && self.copy_waits();
-        if waits && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if waits && !self.search.active && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             if self.quick_wait.is_some() {
                 self.cancel_quick_select();
             } else {
@@ -1462,6 +1460,11 @@ impl TerminalPane {
     pub(super) fn copying(&self) -> bool {
         self.copy_mode.generation.is_some() || self.copy_waits()
     }
+    /// Copy mode's held copy while copy mode is shown and has the keys: it
+    /// has the copy, and no search bar is open over it.
+    fn shown_copy(&self) -> Option<u64> {
+        self.copy_mode.generation.filter(|_| !self.search.active)
+    }
     pub(super) fn show_toasts(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
         let issues = std::mem::take(
             &mut *self
@@ -1474,7 +1477,6 @@ impl TerminalPane {
             if matches!(cause.as_str(), "SnapshotExpired" | "SnapshotUnavailable") {
                 self.pages.apply(Outcome::Close);
                 self.cancel_quick_select();
-                self.close_search();
                 self.close_copy_mode();
             }
             self.toasts.push_error(
@@ -1654,7 +1656,7 @@ impl TerminalPane {
                 if self.search.active {
                     self.search.focus_requested = true;
                 } else {
-                    self.open_search(String::new());
+                    self.open_search(true);
                 }
             }
             AppAction::EnterCopyMode => {
@@ -2423,78 +2425,36 @@ impl TerminalPane {
         self.close_copy_mode();
     }
 
-    fn open_search(&mut self, needle: String) {
+    /// Open the search bar over copy mode, entering copy mode from the live
+    /// terminal; `backward` searches toward older output from copy mode's
+    /// cursor. It searches once copy mode has the held copy: see `arrived`.
+    fn open_search(&mut self, backward: bool) {
         self.copy_mode.cancel_pending_search();
-        self.close_copy_mode();
-        self.close_search();
-
         self.search = SearchUi {
             active: true,
-            query: needle,
             focus_requested: true,
+            backward,
             ..SearchUi::default()
         };
-        self.freeze(None);
-        self.wake.context.request_repaint();
-    }
-
-    fn open_copy_search(&mut self, backward: bool) {
-        let Some(generation) = self.copy_mode.generation else {
-            return;
-        };
-        self.search_worker.cancel_and_wait();
-        let cursor = if self.copy_search_cursor != 0 {
-            self.copy_search_cursor
-        } else {
-            (unsafe { ghostty_ffi::nterm_host_snapshot_cursor_new(self.host, generation) }) as usize
-        };
-        if cursor == 0 {
-            self.show_error(
-                "Search unavailable",
-                "Unable to create snapshot cursor".into(),
-            );
-            return;
+        match self.copy_mode.generation {
+            Some(generation) => self.search_at(generation),
+            None if !self.copying() => self.enter_copy_mode(None),
+            None => {}
         }
-        self.copy_mode.cancel_pending_search();
-        let padding = self.copy_mode.scroll_padding();
-        let origin = std::mem::take(&mut self.copy_mode);
-        self.copy_mode.set_scroll_padding(padding);
-        self.copy_search_cursor = 0;
-        self.search = SearchUi {
-            active: true,
-            focus_requested: true,
-            cursor,
-            copy_origin: Some(origin),
-            backward,
-            ..Default::default()
-        };
-        self.publish_search_matches(false);
-        self.queue_search();
         self.wake.context.request_repaint();
     }
 
+    /// Close the search bar, back to copy mode as it was before the search.
     fn cancel_search(&mut self) {
-        if self.search.copy_origin.is_some() {
-            self.search_worker.cancel_and_wait();
-            let mut search = std::mem::take(&mut self.search);
-            self.copy_mode = search.copy_origin.take().unwrap();
-            self.copy_search_cursor = search.cursor;
-            if let Some(generation) = self.copy_mode.generation {
-                self.apply_copy_target(
-                    generation,
-                    Motion::CharacterJump,
-                    self.copy_mode.cursor,
-                    false,
-                );
-            }
-            self.wake.context.request_repaint();
-        } else {
-            self.close_search();
+        self.close_search();
+        if let Some(generation) = self.copy_mode.generation {
+            self.publish_copy_decoration(generation, self.copy_mode.cursor, true);
         }
+        self.wake.context.request_repaint();
     }
 
-    /// Search the held copy of the terminal, `generation`, which the search
-    /// bar took, or close the search bar and say why it cannot.
+    /// Search copy mode's held copy of the terminal, `generation`, or close
+    /// the search bar and say why it cannot.
     fn search_at(&mut self, generation: u64) {
         let cursor = unsafe { ghostty_ffi::nterm_host_snapshot_cursor_new(self.host, generation) };
         if cursor.is_null() {
@@ -2503,11 +2463,10 @@ impl TerminalPane {
             return;
         }
         self.search.cursor = cursor as usize;
+        self.publish_search_matches(false);
         self.queue_search();
     }
 
-    /// Close the search bar, and let go of the held copy if it was open:
-    /// nothing else holds it then.
     fn close_search(&mut self) {
         if self.search.cursor != 0 {
             self.search_worker.cancel_and_wait();
@@ -2515,9 +2474,7 @@ impl TerminalPane {
         } else {
             self.search_worker.cancel();
         }
-        if std::mem::take(&mut self.search).active {
-            self.thaw();
-        }
+        self.search = SearchUi::default();
     }
 
     fn search_host(&self) -> *mut Host {
@@ -2527,7 +2484,6 @@ impl TerminalPane {
     /// Enter copy mode, and then do `then` in it, once it has the held copy
     /// of the terminal: see `freeze`.
     fn enter_copy_mode(&mut self, then: Option<crate::actions::AppAction>) {
-        self.close_search();
         self.freeze(then);
         self.wake.context.request_repaint();
     }
@@ -2557,7 +2513,7 @@ impl TerminalPane {
         // usable if no match is ready yet or the query has no valid result.
         self.search.focus_requested = true;
         self.wake.context.request_repaint();
-        let Some(generation) = self.snapshot.generation().filter(|_| !self.search.waiting) else {
+        let Some(generation) = self.copy_mode.generation.filter(|_| !self.search.waiting) else {
             self.search.accept_requested = true;
             return;
         };
@@ -2565,51 +2521,19 @@ impl TerminalPane {
         let Some(target) = self.search.copy_target() else {
             return;
         };
-        let host = self.host;
-        let mut view = SnapshotView::default();
-        if !unsafe { ghostty_ffi::nterm_host_snapshot_view(host, generation, &mut view) } {
-            self.close_search();
-            self.show_error(
-                "Search navigation failed",
-                "The saved search view has expired. Start a new search.".into(),
-            );
-            return;
-        }
-        let Some(actual) = ghostty_ffi::resolve_snapshot_cell(host, generation, target, false)
-        else {
-            self.close_search();
-            self.show_error(
-                "Search navigation failed",
-                "Unable to resolve the selected match".into(),
-            );
-            return;
-        };
-        self.search_worker.cancel_and_wait();
-        // Transfer ownership instead of closing search: ending this snapshot
-        // would invalidate the match coordinates and briefly show live output.
-        let search = std::mem::take(&mut self.search);
-        self.copy_search_query = Some((search.query.clone(), search.regex));
-        view.cursor = actual;
-        self.copy_mode.start(generation, view);
-        self.copy_search_cursor = search.cursor;
-        if search.copy_origin.is_some() {
-            self.copy_mode
-                .begin_search(search.query_revision, !search.backward, 1);
-            self.copy_mode
-                .finish_search(search.query_revision, search.matches);
-        } else {
-            self.copy_mode
-                .adopt_search(search.query_revision, search.matches);
-        }
-        self.prompt_boundaries.clear();
+        // Copy mode keeps the matches for n and N, in the bar's direction.
+        let search = std::mem::take(&mut self.search.matches);
+        let (revision, forward) = (self.search.query_revision, !self.search.backward);
+        self.copy_search_query = Some((self.search.query.clone(), self.search.regex));
+        self.close_search();
+        self.copy_mode.begin_search(revision, forward, 1);
+        self.copy_mode.finish_search(revision, search);
         self.wake.context.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
                 memory.surrender_focus(id);
             }
         });
-        if !self.publish_copy_decoration(generation, actual, true) {
-            self.close_copy_mode();
-        }
+        self.apply_copy_target(generation, Motion::CharacterJump, target, false);
         self.wake.context.request_repaint();
     }
 
@@ -2644,11 +2568,12 @@ impl TerminalPane {
         }
     }
 
-    /// Leave copy mode and what reads its held copy of the terminal, back to
-    /// live output, and let go of the copy, or of waiting for it: one that
-    /// comes then is dropped. The pickers are not touched: `close_copy_mode`
-    /// closes those too.
+    /// Leave copy mode and what reads its held copy of the terminal, the
+    /// search bar among them, back to live output, and let go of the copy, or
+    /// of waiting for it: one that comes then is dropped. The pickers are not
+    /// touched: `close_copy_mode` closes those too.
     fn end_copy_view(&mut self) {
+        self.close_search();
         self.quick_wait = None;
         self.quick_select = None;
         if self.copy_mode.generation.is_some() {
@@ -2675,10 +2600,9 @@ impl TerminalPane {
         ui: &egui::Ui,
         bindings: &crate::picker::config::Bindings,
     ) -> bool {
-        if self.search.active {
+        if self.shown_copy().is_none() {
             return false;
         }
-        let was_active = self.copy_mode.generation.is_some();
         let events = ui.input(|input| input.events.clone());
         self.copy_mode.begin_input_batch();
         for (event_index, event) in events.iter().enumerate() {
@@ -2743,7 +2667,7 @@ impl TerminalPane {
                 break;
             }
         }
-        was_active || self.copy_mode.generation.is_some()
+        true
     }
 
     /// Start the pulse for a yank in `update`.
@@ -2798,7 +2722,7 @@ impl TerminalPane {
             use nfm_egui::copy_controller::CopyEffect;
             match effect {
                 CopyEffect::BeginSearch { forward } => {
-                    self.open_copy_search(!forward);
+                    self.open_search(!forward);
                     return false;
                 }
                 CopyEffect::Exit => {
@@ -3023,7 +2947,7 @@ impl TerminalPane {
                 return;
             }
         };
-        if self.copy_mode.generation == Some(result.document_revision)
+        if self.shown_copy() == Some(result.document_revision)
             && self.copy_search_refresh == Some(result.query_revision)
         {
             self.copy_search_refresh = None;
@@ -3040,7 +2964,7 @@ impl TerminalPane {
             }
             return;
         }
-        if self.copy_mode.generation == Some(result.document_revision)
+        if self.shown_copy() == Some(result.document_revision)
             && self.copy_mode.search_accepts_result(result.query_revision)
         {
             self.finish_copy_search_result(result);
@@ -3052,7 +2976,7 @@ impl TerminalPane {
         {
             return;
         }
-        self.search.apply_result(result.matches, result.error);
+        self.search.apply_result(result.matches, result.error, self.copy_mode.cursor);
         self.publish_search_matches(true);
         if self.search.accept_requested {
             self.accept_search();

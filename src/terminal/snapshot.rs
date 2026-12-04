@@ -5,11 +5,9 @@ use super::*;
 /// one that comes sooner shows nothing of the wait.
 pub(super) const WAIT_SHOWN: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// The pane's held copy of the terminal, which copy mode, quick select, the
-/// search bar and history pickers show or read. There is one at a time:
-/// copy mode or the search bar takes it (`freeze`), quick select and the
-/// pickers read copy mode's, and it is let go once neither copy mode nor
-/// the search bar holds it (`thaw`).
+/// The pane's held copy of the terminal, which copy mode, and the search
+/// bar, quick select and history pickers over it, show or read. Copy mode
+/// takes it (`freeze`) and lets it go when it leaves (`thaw`).
 #[derive(Default)]
 pub(super) enum Snapshot {
     /// None is held: the pane shows its live terminal.
@@ -51,31 +49,19 @@ impl Snapshot {
     }
 }
 
-/// Whether copy mode waits for the held copy: it is asked for, and not by
-/// the search bar, the only other that asks.
-fn copy_waits(asked: bool, search: bool) -> bool {
-    asked && !search
-}
-
-/// Whether nothing holds the held copy: copy mode has none, and no search
-/// bar is open. Quick select and the pickers read copy mode's.
-fn lets_go(copy_started: bool, search: bool) -> bool {
-    !copy_started && !search
-}
-
 impl TerminalPane {
     /// Whether copy mode waits for the held copy. It takes the keys, clicks
     /// and the wheel meanwhile, and gives the shell none of them.
     pub(super) fn copy_waits(&self) -> bool {
-        copy_waits(self.snapshot.asked().is_some(), self.search.active)
+        self.snapshot.asked().is_some()
     }
 
-    /// Take the held copy for copy mode, which then does `then`, or for the
-    /// search bar, which is open already. A pane whose shell runs in the
-    /// session daemon keeps only its screen, so the daemon's terminal, which
-    /// holds the history, is asked for, and comes to `frozen_came`. Before
-    /// the shell has started there is no history, and the surface's own
-    /// terminal is held at once. A picker still waited for is not wanted now.
+    /// Take the held copy for copy mode, which then does `then`. A pane
+    /// whose shell runs in the session daemon keeps only its screen, so the
+    /// daemon's terminal, which holds the history, is asked for, and comes
+    /// to `frozen_came`. Before the shell has started there is no history,
+    /// and the surface's own terminal is held at once. A picker still waited
+    /// for is not wanted now.
     pub(super) fn freeze(&mut self, then: Option<crate::actions::AppAction>) {
         self.pending = None;
         match self.session.ask_snapshot() {
@@ -108,24 +94,21 @@ impl TerminalPane {
         self.wake.context.request_repaint();
     }
 
-    /// The held copy is `generation`, or could not be had, and why. What
-    /// took it starts over it: the search bar, or else copy mode, which does
-    /// `then`, with the quick select and pickers opened over it meanwhile.
-    /// If it could not, they leave, and a picker says why, or else a toast.
+    /// The held copy is `generation`, or could not be had, and why. Copy
+    /// mode starts over it and does `then`, and what was opened over copy
+    /// mode meanwhile opens over it: a quick select, the pickers, or the
+    /// search bar. If it could not, they leave, and a picker says why, or
+    /// else a toast.
     fn arrived(&mut self, generation: Result<u64, String>, then: Option<crate::actions::AppAction>) {
         self.snapshot = generation.as_ref().map_or(Snapshot::Live, |generation| Snapshot::At(*generation));
-        if self.search.active {
-            match generation {
-                Ok(generation) => self.search_at(generation),
-                Err(why) => {
-                    self.close_search();
-                    self.show_error("Search unavailable", why);
-                }
-            }
-            return;
-        }
         let quick = self.quick_wait.take();
-        let title = if quick.is_some() { "Quick select unavailable" } else { "Copy mode failed" };
+        let title = if quick.is_some() {
+            "Quick select unavailable"
+        } else if self.search.active {
+            "Search unavailable"
+        } else {
+            "Copy mode failed"
+        };
         match generation.and_then(|generation| self.copy_mode_at(generation).map(|()| generation)) {
             Ok(generation) => {
                 if let Some(action) = then {
@@ -135,6 +118,9 @@ impl TerminalPane {
                     self.quick_select_at(definition, generation, from_copy);
                 }
                 self.give_pickers(Ok(generation));
+                if self.search.active {
+                    self.search_at(generation);
+                }
             }
             Err(why) => {
                 self.end_copy_view();
@@ -145,12 +131,9 @@ impl TerminalPane {
         }
     }
 
-    /// Let go of the held copy, or of asking for it, if nothing holds it.
-    /// Copy mode leaving calls this, and so does a search bar that was open.
+    /// Let go of the held copy, or of asking for it. Copy mode leaving calls
+    /// this: nothing else holds it.
     pub(super) fn thaw(&mut self) {
-        if !lets_go(self.copy_mode.generation.is_some(), self.search.active) {
-            return;
-        }
         if let Snapshot::At(generation) = std::mem::take(&mut self.snapshot) {
             unsafe { ghostty_ffi::nterm_host_snapshot_end(self.host, generation) };
         }
@@ -170,25 +153,5 @@ impl TerminalPane {
             given |= picker.give(copy.clone());
         }
         given
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn copy_mode_waits_for_a_copy_asked_for_unless_the_search_bar_asked() {
-        assert!(copy_waits(true, false));
-        assert!(!copy_waits(true, true));
-        assert!(!copy_waits(false, false));
-        assert!(!copy_waits(false, true));
-    }
-
-    #[test]
-    fn the_copy_is_let_go_once_neither_copy_mode_nor_a_search_bar_holds_it() {
-        assert!(lets_go(false, false));
-        assert!(!lets_go(true, false));
-        assert!(!lets_go(false, true));
     }
 }

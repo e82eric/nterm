@@ -160,12 +160,6 @@ impl TerminalPane {
             .generation
             .map(|_| capture(&self.copy_mode, &document, &mut cells))
             .transpose()?;
-        let origin = self
-            .search
-            .copy_origin
-            .as_ref()
-            .map(|mode| capture(mode, &document, &mut cells))
-            .transpose()?;
         let purpose = self
             .quick_select
             .as_ref()
@@ -205,15 +199,6 @@ impl TerminalPane {
         if let Some(anchors) = mode {
             restore(&mut self.copy_mode, anchors, &cells, view, &document)?;
         }
-        if let Some(anchors) = origin {
-            restore(
-                self.search.copy_origin.as_mut().unwrap(),
-                anchors,
-                &cells,
-                view,
-                &document,
-            )?;
-        }
         self.prompt_boundaries.clear();
         if let Some(quick) = &self.quick_select {
             let (definition, from_copy) = (quick.definition.clone(), quick.state.from_copy);
@@ -240,10 +225,7 @@ impl TerminalPane {
         } else if let Some((pattern, regex)) = self.copy_search_query.clone() {
             self.restart_copy_search(pattern, regex, generation)?;
         }
-        if self.copy_mode.generation.is_some()
-            && self.quick_select.is_none()
-            && !self.search.active
-        {
+        if self.shown_copy().is_some() && self.quick_select.is_none() {
             // Reflow preserves the old viewport's text position, but a shorter
             // viewport can leave the translated selection cursor off screen.
             // Reveal it using the same scroll padding as ordinary movement.

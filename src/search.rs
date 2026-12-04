@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 pub(crate) struct SearchUi {
-    pub(crate) copy_origin: Option<nfm_egui::copy_mode::CopyMode>,
     pub(crate) backward: bool,
     pub(crate) active: bool,
     pub(crate) query: String,
@@ -23,11 +22,13 @@ pub(crate) struct SearchUi {
 }
 
 impl SearchUi {
-    pub(crate) fn apply_result(&mut self, matches: Vec<SnapshotCellRange>, error: Option<String>) {
+    /// The search's results: the match selected first is the next one from
+    /// copy mode's cursor, `origin`, in the bar's direction.
+    pub(crate) fn apply_result(&mut self, matches: Vec<SnapshotCellRange>, error: Option<String>, origin: SnapshotCell) {
         self.matches = matches;
         self.selected = nfm_egui::document_search::initial_match_index(
             &self.matches,
-            self.copy_origin.as_ref().map(|origin| origin.cursor),
+            Some(origin),
             !self.backward,
         );
         self.error = error;
@@ -385,22 +386,21 @@ mod tests {
                 end: SnapshotCell { x: x + 1, y: 10 },
             })
             .collect();
-        let mut origin = nfm_egui::copy_mode::CopyMode::default();
-        origin.cursor = SnapshotCell { x: 8, y: 10 };
+        let origin = SnapshotCell { x: 8, y: 10 };
         let mut search = SearchUi {
             active: true,
-            copy_origin: Some(origin),
             ..Default::default()
         };
-        search.apply_result(matches.clone(), None);
+        search.apply_result(matches.clone(), None, origin);
         assert_eq!(search.copy_target(), Some(SnapshotCell { x: 14, y: 10 }));
         search.backward = true;
-        search.apply_result(matches, None);
+        search.apply_result(matches, None, origin);
         assert_eq!(search.copy_target(), Some(SnapshotCell { x: 2, y: 10 }));
     }
 
     #[test]
     fn copy_target_uses_selected_start_and_rejects_pending_or_invalid_results() {
+        let origin = SnapshotCell { x: 0, y: 15 };
         let mut search = SearchUi {
             active: true,
             ..Default::default()
@@ -415,7 +415,7 @@ mod tests {
                 end: SnapshotCell { x: 1, y: 11 },
             },
         ];
-        search.apply_result(matches, None);
+        search.apply_result(matches, None, origin);
         search.navigate(false);
         assert_eq!(search.copy_target(), Some(SnapshotCell { x: 2, y: 10 }));
         search.waiting = true;
@@ -423,7 +423,7 @@ mod tests {
         search.waiting = false;
         search.error = Some("invalid regex".into());
         assert_eq!(search.copy_target(), None);
-        search.apply_result(Vec::new(), None);
+        search.apply_result(Vec::new(), None, origin);
         assert_eq!(search.copy_target(), None);
     }
 
