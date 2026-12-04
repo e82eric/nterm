@@ -13,10 +13,6 @@ pub(crate) struct SearchUi {
     pub(crate) query: String,
     pub(crate) regex: bool,
     pub(crate) error: Option<String>,
-    pub(crate) snapshot_generation: Option<u64>,
-    /// The pane's number for its ask for the terminal to search, while the
-    /// search bar waits for that: see `TerminalPane::terminal_came`.
-    pub(crate) waiting_for: Option<u64>,
     pub(crate) cursor: usize,
     pub(crate) matches: Vec<SnapshotCellRange>,
     pub(crate) selected: Option<usize>,

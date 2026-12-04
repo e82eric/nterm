@@ -110,12 +110,7 @@ fn restore<D: nfm_egui::copy_controller::CopyNavigationDocument>(
 
 impl TerminalPane {
     pub(super) fn resize_snapshot(&mut self) -> Result<(), String> {
-        let generation = self
-            .copy_mode
-            .generation
-            .or(self.search.snapshot_generation)
-            .or_else(|| self.pages.iter().find_map(crate::picker::Page::generation));
-        let Some(generation) = generation else {
+        let Some(generation) = self.snapshot.generation() else {
             return Ok(());
         };
         let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
@@ -247,7 +242,7 @@ impl TerminalPane {
         }
         if self.copy_mode.generation.is_some()
             && self.quick_select.is_none()
-            && self.search.snapshot_generation.is_none()
+            && !self.search.active
         {
             // Reflow preserves the old viewport's text position, but a shorter
             // viewport can leave the translated selection cursor off screen.

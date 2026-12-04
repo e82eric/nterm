@@ -107,7 +107,6 @@ mod tests {
             std::ptr::null_mut(),
             None,
             false,
-            0,
             ctx.clone(),
             picker_options(vec!["Dracula".into()]),
         );
@@ -164,7 +163,6 @@ mod tests {
             std::ptr::null_mut(),
             None,
             false,
-            0,
             ctx.clone(),
             options,
         );

@@ -189,7 +189,6 @@ mod tests {
             std::ptr::null_mut(),
             None,
             false,
-            0,
             ctx.clone(),
             options,
         );

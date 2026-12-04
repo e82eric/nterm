@@ -138,10 +138,6 @@ impl Picker {
         let _ = terminal.send(copy);
         true
     }
-    /// Whether it is a scrollback picker not yet given the pane's terminal.
-    pub(crate) fn waits(&self) -> bool {
-        self.terminal.is_some()
-    }
     pub(crate) fn surrender_focus(&self) {
         self.context.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
@@ -216,7 +212,6 @@ impl Picker {
         host: *mut Host,
         generation: Option<u64>,
         from_copy: bool,
-        rows: u64,
         ctx: egui::Context,
         options: config::Options,
     ) -> Self {
@@ -224,7 +219,6 @@ impl Picker {
             host,
             generation,
             from_copy,
-            rows,
             ctx,
             options,
             &crate::config::prompts::Patterns::none(),
@@ -236,7 +230,6 @@ impl Picker {
         host: *mut Host,
         generation: Option<u64>,
         from_copy: bool,
-        rows: u64,
         ctx: egui::Context,
         mut options: config::Options,
         prompt_patterns: &crate::config::prompts::Patterns,
@@ -250,7 +243,7 @@ impl Picker {
             .map(|query| query.chars().take(4096).collect())
             .unwrap_or_default();
         // A scrollback picker reads the pane's terminal, which it is given:
-        // below, if it is here, or once it comes.
+        // see `give`.
         let (terminal, copy) = if options.source.reads_terminal() {
             let (terminal, copy) = std::sync::mpsc::channel();
             (Some(terminal), Some(copy))
@@ -403,7 +396,7 @@ impl Picker {
             }
             _ => None,
         };
-        let mut picker = Self {
+        Self {
             context: ctx.clone(),
             keys: options.keys,
             shared,
@@ -438,11 +431,7 @@ impl Picker {
             #[cfg(test)]
             session_id,
             error,
-        };
-        if let Some(generation) = generation {
-            picker.give(Ok(TerminalCopy { generation, rows }));
         }
-        picker
     }
     /// Returns true when resize must close an unfinished native capture.
     pub(crate) fn prepare_snapshot_resize(&mut self) -> bool {
@@ -891,7 +880,6 @@ impl Picker {
             host,
             Some(generation),
             true,
-            view.total_rows,
             ctx.clone(),
             config::Options {
                 keys: Vec::new(),

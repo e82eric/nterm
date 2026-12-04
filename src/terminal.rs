@@ -850,7 +850,6 @@ impl TerminalView {
             std::ptr::null_mut(),
             None,
             false,
-            0,
             ctx.clone(),
             options,
             &crate::config::prompts::Patterns::none(),

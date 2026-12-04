@@ -551,7 +551,6 @@ impl TerminalView {
             std::ptr::null_mut(),
             None,
             false,
-            0,
             ctx.clone(),
             entry_picker(rows),
             &crate::config::prompts::Patterns::none(),
