@@ -87,6 +87,10 @@ struct Session {
     /// told when what one runs has ended, and the name it gave its
     /// request. See `float_for`.
     floats: Mutex<HashMap<PaneId, (Outbox, serde_json::Value)>>,
+    /// The panes of floats the daemon added for a picker or a program
+    /// while no float showed: none shows again once such a float has
+    /// gone. See `went`.
+    over_none: Mutex<std::collections::HashSet<PaneId>>,
     /// The pickers the daemon is running for programs in shells.
     pickers: Pickers,
     /// What the UIs were last told of the machine's prompts: see
@@ -598,7 +602,13 @@ impl Session {
                 let space = space.expect("it is shown");
                 // As with a pane: changed whole, or not at all.
                 let mut layout = saved.layout.clone();
-                layout.apply(&change, &space, || self.new_group()).map(|()| {
+                let applied = match change {
+                    Change::Close { pane } => {
+                        self.went(&mut layout, pane, |layout| layout.apply(&change, &space, || self.new_group()))
+                    }
+                    _ => layout.apply(&change, &space, || self.new_group()),
+                };
+                applied.map(|()| {
                     saved.layout = layout;
                     (saved, Vec::new())
                 })
@@ -729,14 +739,15 @@ impl Session {
         let _in_order = self.news.lock().unwrap();
         // For the window that shows the pane's workspace, which the
         // picker is in: one of this client's.
-        let (who, name) = {
+        let (who, name, none_showed) = {
             let sessions = self.sessions.lock().unwrap();
             let name = holding(&sessions, beside).cloned().ok_or("the pane is in no workspace")?;
             let who = sessions[&name].shows().ok_or("no window shows the pane's workspace")?;
             if client.is_some_and(|client| who.client != client) {
                 return Err("the pane's workspace is shown over another connection".into());
             }
-            (who, name)
+            let none_showed = sessions[&name].layout.visible.is_none();
+            (who, name, none_showed)
         };
         let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
         let asks = if client.is_some() { "a picker over" } else { "a program in" };
@@ -754,6 +765,9 @@ impl Session {
             panes,
         };
         let added = told_pane(&told).ok_or("the float has no pane")?;
+        if none_showed {
+            self.over_none.lock().unwrap().insert(added);
+        }
         self.tell_layout(Some(who), &name, told);
         Ok(added)
     }
@@ -809,6 +823,19 @@ impl Session {
         }
     }
 
+    /// Take pane `pane` out of `layout` with `take`. A float that goes
+    /// with it, and showed, leaves the float that showed before it
+    /// showing: but none, when the daemon added the float while none
+    /// showed. What asked for it is back where it was.
+    fn went<T>(&self, layout: &mut nterm_session::layout::Workspace, pane: PaneId, take: impl FnOnce(&mut nterm_session::layout::Workspace) -> T) -> T {
+        let showed = layout.floats.iter().any(|float| Some(float.id) == layout.visible && float.arranged.panes == [pane]);
+        let taken = take(layout);
+        if showed && !layout.contains(pane) && self.over_none.lock().unwrap().contains(&pane) && !layout.tiled.arranged.panes.is_empty() {
+            layout.visible = None;
+        }
+        taken
+    }
+
     /// Pane `pane` has no shell any more, and nobody asked for it to be
     /// closed: its shell ended, or could not be started. It goes from the
     /// workspace it is in, and the UI that shows the workspace is told
@@ -818,7 +845,9 @@ impl Session {
         let mut sessions = self.sessions.lock().unwrap();
         let Some(name) = holding(&sessions, pane).cloned() else { return false };
         let saved = sessions.get_mut(&name).expect("the session just found");
-        saved.layout.remove(pane);
+        self.went(&mut saved.layout, pane, |layout| {
+            layout.remove(pane);
+        });
         debug_assert_eq!(saved.layout.check(), Ok(()));
         saved.changes += 1;
         let shows = saved.shows();
@@ -1074,6 +1103,7 @@ impl Session {
                 // from there already, and from here: no UI has to ask.
                 session.left(pane.id);
                 session.panes.lock().unwrap().remove(&pane.id);
+                session.over_none.lock().unwrap().remove(&pane.id);
                 session.sessions_changed();
             })
             .map_err(|error| error.to_string())?;
@@ -1169,6 +1199,7 @@ pub fn run(options: Options) -> io::Result<()> {
         channels: Mutex::default(),
         next_channel: AtomicU32::new(1),
         floats: Mutex::default(),
+        over_none: Mutex::default(),
         pickers: Pickers::new(options.pickers.clone()),
         prompts: Mutex::default(),
     });

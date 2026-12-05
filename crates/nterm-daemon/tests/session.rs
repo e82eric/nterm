@@ -3962,6 +3962,11 @@ fn a_program_is_given_a_float_and_told_how_what_it_ran_ended() {
     let session = session("pick-float");
     let mut ui = Ui::connect(&session);
     let (pane, _) = ui.workspace("w", size(60, 20));
+    // A float of the window's own, which does not show: it is not the one
+    // to show when a float the program asked for has gone.
+    let own = ui.added("w", Change::AddFloat { command: Some(SHELL.into()), cwd: None, beside: Some(pane) });
+    let hidden = ui.asked("w", Change::ShowFloat { float: None });
+    assert!(matches!(hidden, Control::LayoutChanged { .. }), "{hidden:?}");
     let ask = |pane: PaneId, command: &str| {
         let mut asker = Asker(nterm_session::shell::Program::pick(&session, pane).expect("connect"));
         let float = serde_json::json!({"type": "float", "request_id": "r1", "command": command});
@@ -3973,11 +3978,14 @@ fn a_program_is_given_a_float_and_told_how_what_it_ran_ended() {
         let told = ui.control(|c| matches!(c, Control::LayoutChanged { change: Some(Change::AddFloat { .. }), .. }));
         let Control::LayoutChanged { request: None, panes, layout, .. } = told else { panic!("{told:?}") };
         let float = one(&panes).expect("the float's pane as it runs").pane;
-        assert_eq!(layout.floats[0].arranged.panes, vec![float]);
+        assert_eq!((layout.floats[1].arranged.panes.clone(), layout.visible), (vec![float], Some(layout.floats[1].id)));
         float
     };
     let gone = |ui: &mut Ui, float: PaneId| {
-        ui.control(|c| matches!(c, Control::LayoutChanged { change: Some(Change::Close { pane }), .. } if *pane == float));
+        let told = ui.control(|c| matches!(c, Control::LayoutChanged { change: Some(Change::Close { pane }), .. } if *pane == float));
+        let Control::LayoutChanged { layout, .. } = told else { unreachable!() };
+        // Back where the program is: the window's own float stays hidden.
+        assert_eq!((layout.floats[0].arranged.panes.clone(), layout.floats.len(), layout.visible), (vec![own], 1, None));
     };
     let floated = |asker: &Asker, float: PaneId| {
         assert_eq!(asker.told(), serde_json::json!({"type": "floated", "request_id": "r1", "pane": float}));
