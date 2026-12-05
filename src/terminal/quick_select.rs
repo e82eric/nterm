@@ -97,7 +97,10 @@ impl Hints {
                     };
                     let view = QuickSelect::paged_view(view, down);
                     let read = |row| read_row(host, generation, row);
-                    self.state = self.state.at(view, read, |_| true)?;
+                    let Some(state) = self.state.at(view, read, |_| true) else {
+                        return Some(Leave::Done);
+                    };
+                    self.state = state;
                     changed = true;
                 }
                 InputAction::Changed => changed = true,
