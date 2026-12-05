@@ -184,5 +184,5 @@ impl Terminal {
 
 /// The held copy `generation`'s view: its top and rows.
 fn view(host: *mut Host, generation: u64) -> Option<(u64, u32)> {
-    ghostty_ffi::snapshot_view(host, generation).map(|view| (view.viewport_top, view.viewport_rows))
+    super::HeldCopies(host).view(generation).map(|view| (view.viewport_top, view.viewport_rows))
 }

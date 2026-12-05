@@ -12,7 +12,8 @@ mod shared_tests;
 mod source;
 pub(crate) mod wire;
 
-use crate::ghostty_ffi::{self, Host, SnapshotCell, SnapshotCellRange};
+use crate::ghostty_ffi::{self, SnapshotCell, SnapshotCellRange};
+use crate::terminal::HeldCopies;
 use nfm_search_core::search::SearchResult;
 pub(crate) use fed::{Accept, Fed};
 pub(crate) use output::Output;
@@ -85,7 +86,9 @@ pub(crate) struct Picker {
     /// Where a scrollback picker is given the pane's terminal, until it is:
     /// see `give`. None for any other picker.
     terminal: Option<std::sync::mpsc::Sender<Result<TerminalCopy, String>>>,
-    host: usize,
+    /// The pane's held copies, which a scrollback picker reads; none over
+    /// the window.
+    copies: Option<HeldCopies>,
     #[cfg(test)]
     session_id: u64,
     error: Arc<std::sync::Mutex<Option<String>>>,
@@ -208,13 +211,13 @@ impl Picker {
     /// only OSC 133 marked commands: a line split's, and a test's. A pane
     /// and the window use `start_replacing`.
     pub(crate) fn start(
-        host: *mut Host,
+        copies: Option<HeldCopies>,
         generation: Option<u64>,
         ctx: egui::Context,
         options: config::Options,
     ) -> Self {
         Self::start_replacing(
-            host,
+            copies,
             generation,
             ctx,
             options,
@@ -224,7 +227,7 @@ impl Picker {
     }
 
     pub(crate) fn start_replacing(
-        host: *mut Host,
+        copies: Option<HeldCopies>,
         generation: Option<u64>,
         ctx: egui::Context,
         mut options: config::Options,
@@ -247,7 +250,7 @@ impl Picker {
             (None, None)
         };
         let (source, error) = PickerSource::start(
-            host,
+            copies,
             copy,
             ctx.clone(),
             &mut options,
@@ -422,7 +425,7 @@ impl Picker {
             line_split: false,
             label: options.label,
             terminal,
-            host: host as usize,
+            copies,
             #[cfg(test)]
             session_id,
             error,
@@ -510,16 +513,10 @@ impl Picker {
                 *self.error.lock().unwrap() = Some("Scrollback document unavailable".into());
                 return None;
             };
-            let mut resolved = SnapshotCellRange::default();
-            if unsafe {
-                ghostty_ffi::nterm_host_snapshot_resolve_logical_range(
-                    self.host as *mut Host,
-                    self.generation?,
-                    logical,
-                    &mut resolved,
-                )
-            } {
-                Some(resolved)
+            let generation = self.generation?;
+            let resolved = self.copies.and_then(|copies| copies.resolve_logical_range(generation, logical));
+            if resolved.is_some() {
+                resolved
             } else {
                 *self.error.lock().unwrap() = Some("Unable to resolve scrollback selection".into());
                 None
@@ -598,14 +595,14 @@ impl Picker {
                     if let (Some(generation), Some(range)) =
                         (self.generation, self.selected_range(&selection.item))
                     {
-                        let Some(view) =
-                            ghostty_ffi::snapshot_view(self.host as *mut Host, generation)
+                        let Some((copies, view)) =
+                            self.copies.and_then(|copies| Some((copies, copies.view(generation)?)))
                         else {
                             *self.error.lock().unwrap() = Some("Snapshot unavailable".into());
                             return None;
                         };
                         match PickerSource::split_line(
-                            self.host as *mut Host,
+                            copies,
                             generation,
                             range.start.y,
                             view.total_rows,
@@ -850,7 +847,7 @@ impl Picker {
     }
 
     pub(crate) fn start_line_split(
-        host: *mut Host,
+        copies: HeldCopies,
         generation: u64,
         view: ghostty_ffi::SnapshotView,
         row: u64,
@@ -858,7 +855,7 @@ impl Picker {
         builtin_pickers: config::BuiltinPickers,
     ) -> Result<Self, String> {
         let source = PickerSource::split_line(
-            host,
+            copies,
             generation,
             row,
             view.total_rows,
@@ -867,7 +864,7 @@ impl Picker {
         // An empty source avoids starting a whole-scrollback scan. The completed
         // split source uses the same frozen snapshot and preview lifetime.
         let mut picker = Self::start(
-            host,
+            Some(copies),
             Some(generation),
             ctx.clone(),
             config::Options {

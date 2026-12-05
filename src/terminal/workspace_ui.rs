@@ -548,7 +548,7 @@ impl TerminalView {
         }
         let rows = self.workspace_picker_rows(page.as_ref());
         let mut picker = Box::new(crate::picker::Picker::start_replacing(
-            std::ptr::null_mut(),
+            None,
             None,
             ctx.clone(),
             entry_picker(rows),

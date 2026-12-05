@@ -1,4 +1,4 @@
-use crate::ghostty_ffi::{self, Host};
+use crate::ghostty_ffi;
 
 #[derive(Clone)]
 pub(crate) struct Typography {
@@ -24,23 +24,19 @@ pub(crate) struct PickerFont {
 }
 
 impl PickerFont {
-    pub(crate) fn new(ctx: &egui::Context, host: *mut Host) -> Self {
+    /// Text drawn in the terminal's `font`, or its bold one: see
+    /// `Terminal::font`.
+    pub(crate) fn new(ctx: &egui::Context, font: impl Fn(bool) -> Option<egui::FontData>) -> Self {
         let mut definitions = egui::FontDefinitions::default();
         let mut load = |bold, name: &str| {
-            let mut data = ghostty_ffi::FontData::default();
-            if !unsafe { ghostty_ffi::nterm_host_read_font(host, bold, &mut data) } {
+            let Some(font) = font(bold) else {
                 crate::error_log::warning(
                     "picker font",
                     "Terminal font export failed",
                     "Using egui monospace fallback",
                 );
                 return egui::FontFamily::Monospace;
-            }
-            let bytes = unsafe { std::slice::from_raw_parts(data.data, data.len) }.to_vec();
-            let mut font = egui::FontData::from_owned(bytes);
-            font.index = data.face_index;
-            font.tweak.coords = variation_coords(&data);
-            unsafe { ghostty_ffi::ghostty_font_data_free(&mut data) };
+            };
             let family = egui::FontFamily::Name(name.into());
             definitions
                 .font_data
@@ -60,9 +56,9 @@ impl PickerFont {
         }
     }
 
-    pub(crate) fn typography(&mut self, ctx: &egui::Context, host: *mut Host) -> Typography {
-        let size = unsafe { ghostty_ffi::nterm_host_surface_size(host) };
-        self.for_cells(ctx, size.cell_width_px, size.cell_height_px)
+    /// Sized to the terminal's `cells`, across and down in pixels.
+    pub(crate) fn typography(&mut self, ctx: &egui::Context, (width, height): (u32, u32)) -> Typography {
+        self.for_cells(ctx, width, height)
     }
 
     fn for_cells(&mut self, ctx: &egui::Context, width: u32, height: u32) -> Typography {
@@ -88,7 +84,7 @@ impl PickerFont {
     }
 }
 
-fn variation_coords(data: &ghostty_ffi::FontData) -> egui::epaint::text::VariationCoords {
+pub(crate) fn variation_coords(data: &ghostty_ffi::FontData) -> egui::epaint::text::VariationCoords {
     let mut coords = egui::epaint::text::VariationCoords::default();
     for axis in data.variations.iter().take(data.variation_count as usize) {
         coords.push(&axis.tag.to_be_bytes(), axis.value);

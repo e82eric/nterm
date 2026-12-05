@@ -111,18 +111,18 @@ impl Pages {
     pub(super) fn new(terminal: &Terminal) -> Self {
         Self {
             stack: PageStack::new(),
-            font: crate::picker::font::PickerFont::new(terminal.context(), terminal.host()),
+            font: crate::picker::font::PickerFont::new(terminal.context(), |bold| terminal.font(bold)),
             pending: None,
         }
     }
 
     pub(super) fn refresh_font(&mut self, ctx: &egui::Context, terminal: &Terminal) {
-        self.font = crate::picker::font::PickerFont::new(ctx, terminal.host());
+        self.font = crate::picker::font::PickerFont::new(ctx, |bold| terminal.font(bold));
     }
 
     /// How a picker's text is sized to match the terminal's cells.
     pub(super) fn typography(&mut self, ctx: &egui::Context, terminal: &Terminal) -> crate::picker::font::Typography {
-        self.font.typography(ctx, terminal.host())
+        self.font.typography(ctx, terminal.cells())
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -490,9 +490,9 @@ impl Pages {
         } else {
             None
         };
-        // The picker holds the surface, to read the held copy as it goes.
+        // The picker reads the held copy as it goes.
         let picker = crate::picker::Picker::start_replacing(
-            terminal.host(),
+            Some(terminal.held_copies()),
             terminal.held(),
             terminal.context().clone(),
             options,

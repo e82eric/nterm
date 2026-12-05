@@ -122,7 +122,7 @@ fn text_preview_wrap_copy_preserves_hard_breaks_and_unicode() {
         let ctx = egui::Context::default();
         let text = "a猫e\u{301}".repeat(80) + "\nsecond";
         let mut picker = Picker::start(
-            std::ptr::null_mut(),
+            None,
             None,
             ctx.clone(),
             config::Options {
@@ -244,7 +244,7 @@ fn git_module_preview(
     });
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -381,7 +381,7 @@ fn lua_preview_worker_cancels_busy_lua_and_retains_helpers_and_closures() {
     });
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -521,7 +521,7 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
 fn dynamic_preview_survives_stream_publications_before_completion() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -666,7 +666,7 @@ fn command_preview_runs_through_nfm_using_the_accepted_value_and_cwd() {
     let ctx = egui::Context::default();
     let cwd = std::env::temp_dir().display().to_string();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -712,7 +712,7 @@ fn lua_command_preview_resolves_once_and_nfm_owns_centering_paging_and_selection
     end"#,
     );
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -774,7 +774,7 @@ fn lua_command_preview_resolves_once_and_nfm_owns_centering_paging_and_selection
 }
 fn items(ctx: &egui::Context) -> Picker {
     Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -830,7 +830,7 @@ fn unicode_display_copy_and_insert_value_survive_migration() {
 fn complete_preview_uses_accepted_value_and_nfm_paging_and_copy() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -942,7 +942,7 @@ fn native_file_preview_callback_centers_pages_caches_and_copies_original_text() 
     );
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1020,7 +1020,7 @@ fn dynamic_preview_switches_between_native_file_image_and_text_and_caches_comman
     );
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1129,7 +1129,7 @@ fn floating_palette_selection_returns_id_instead_of_display_label() {
     let float = |id| crate::terminal::workspace::FloatAt { workspace: 4, float: nterm_session::layout::GroupId(id) };
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1160,7 +1160,7 @@ fn floating_palette_selection_returns_id_instead_of_display_label() {
 fn structured_command_palette_returns_typed_action() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1205,7 +1205,7 @@ fn workspace_picker_uses_workspace_bottom_and_returns_stable_targets() {
     assert_eq!(options.scope, config::Scope::Workspace);
     assert!(matches!(options.position, config::Position::Bottom));
     options.params.insert("query".into(), "2".into());
-    let mut picker = Picker::start(std::ptr::null_mut(), None, ctx.clone(), options);
+    let mut picker = Picker::start(None, None, ctx.clone(), options);
     let selected = wait_selection(&ctx, &mut picker);
     assert!(selected.text.contains("2"));
     assert_eq!(picker.source.label(), "WORKSPACES");
@@ -1475,7 +1475,7 @@ fn replace_picker_from_accept_and_local_key_resets_source_and_callbacks() {
         .with_request(params.clone())
         .unwrap();
         let mut replacement = Picker::start_replacing(
-            std::ptr::null_mut(),
+            None,
             None,
             ctx.clone(),
             target,
@@ -1501,7 +1501,7 @@ fn command_palette_reload_entry_returns_reload_action() {
     let ctx = egui::Context::default();
     let entries = crate::actions::catalog(&config::Bindings::default(), false);
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1655,7 +1655,7 @@ fn line_split_word_before_distant_exported_whitespace_has_exact_range() {
 fn command_source_order_survives_shared_search_and_navigation() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1722,7 +1722,7 @@ fn file_source_reads_newest_first_and_accepts_joined_continuations() {
     .unwrap();
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1816,7 +1816,7 @@ fn scrollback_selection_retains_owned_cell_range_across_publication() {
 fn preview_toggle_and_help_use_shared_control() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1962,7 +1962,7 @@ fn filesystem_picker_accepts_path_without_terminal_snapshot() {
     std::fs::write(&file, "fixture").unwrap();
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -2074,7 +2074,7 @@ fn preview_line_numbers_apply_when_a_picker_opens_or_is_replaced() {
     };
     let start = |line_numbers, previous| {
         Picker::start_replacing(
-            std::ptr::null_mut(),
+            None,
             None,
             ctx.clone(),
             options(line_numbers),
@@ -2125,7 +2125,7 @@ fn workspace_rows(remote: &str) -> Vec<crate::actions::Entry> {
 }
 fn workspace_picker(ctx: &egui::Context, rows: Vec<crate::actions::Entry>) -> Picker {
     Picker::start(
-        std::ptr::null_mut(),
+        None,
         None,
         ctx.clone(),
         config::Options {
@@ -2184,7 +2184,7 @@ fn a_scrollback_picker_is_given_the_terminal_once_or_why_not() {
             prompts: false,
         };
         let options = config::Options { source, ..Default::default() };
-        Picker::start(std::ptr::null_mut(), None, ctx.clone(), options)
+        Picker::start(None, None, ctx.clone(), options)
     };
     let said = |picker: &Picker| {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2212,5 +2212,5 @@ fn a_scrollback_picker_is_given_the_terminal_once_or_why_not() {
     assert!(closed.elapsed() < Duration::from_secs(1));
     // Other pickers wait for nothing.
     let options = config::Options { source: config::Source::CommandPalette(Vec::new()), ..Default::default() };
-    assert!(!Page::Picker(Picker::start(std::ptr::null_mut(), None, ctx.clone(), options)).reads_copy());
+    assert!(!Page::Picker(Picker::start(None, None, ctx.clone(), options)).reads_copy());
 }

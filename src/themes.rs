@@ -104,7 +104,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let mut picker = crate::picker::Picker::start(
-            std::ptr::null_mut(),
+            None,
             None,
             ctx.clone(),
             picker_options(vec!["Dracula".into()]),
@@ -159,7 +159,7 @@ mod tests {
         let mut options = picker_options(vec!["Dracula".into(), "Gruvbox Dark".into()]);
         options.params.insert("query".into(), "Dracula".into());
         let mut picker = crate::picker::Picker::start(
-            std::ptr::null_mut(),
+            None,
             None,
             ctx.clone(),
             options,

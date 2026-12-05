@@ -1,5 +1,6 @@
 use super::{Items, command, config};
-use crate::ghostty_ffi::{self, Host, SnapshotCell, SnapshotCellRange};
+use crate::ghostty_ffi::{self, SnapshotCell, SnapshotCellRange};
+use crate::terminal::HeldCopies;
 use nfm_egui::copy_mode::TextRow;
 use nfm_picker_sources::structured::{
     StructuredSchema, StructuredStreamingSnapshot, StructuredStreamingStore,
@@ -191,7 +192,7 @@ impl PickerSource {
         })
     }
     pub(super) fn split_line(
-        host: *mut Host,
+        copies: HeldCopies,
         generation: u64,
         row: u64,
         total_rows: u64,
@@ -202,20 +203,12 @@ impl PickerSource {
         let mut lines = Vec::new();
         let mut document = nfm_egui::styled_document::DocumentBuilder::default()
             .with_source_origin(start as usize);
-        let mut origin = ghostty_ffi::SnapshotLogicalPosition::default();
-        if !unsafe {
-            ghostty_ffi::nterm_host_snapshot_logical_position(
-                host,
-                generation,
-                SnapshotCell { x: 0, y: start },
-                &mut origin,
-            )
-        } {
-            return Err("Unable to locate line-split document".into());
-        }
+        let origin = copies
+            .logical_position(generation, SnapshotCell { x: 0, y: start })
+            .ok_or("Unable to locate line-split document")?;
         for y in start..end {
             let (text, styles, _) =
-                read_styled_row(host, generation, y).ok_or("Unable to read line-split snapshot")?;
+                read_styled_row(copies, generation, y).ok_or("Unable to read line-split snapshot")?;
             document.push_row(&text.text, &text.columns, text.wraps_to_next, &styles)?;
             lines.push(split_line_cells(y, &text, columns));
         }
@@ -258,7 +251,7 @@ impl PickerSource {
         })
     }
     pub(super) fn start(
-        host: *mut Host,
+        copies: Option<HeldCopies>,
         terminal: Option<std::sync::mpsc::Receiver<Result<super::TerminalCopy, String>>>,
         ctx: egui::Context,
         options: &mut config::Options,
@@ -422,7 +415,6 @@ impl PickerSource {
             let prompts = prompts.then(|| prompt_patterns.clone());
             let mut seen = unique.then(std::collections::HashSet::new);
             let (cancelled, error) = (cancelled.clone(), error.clone());
-            let host = host as usize;
             let failure_error = error.clone();
             let failure_ctx = ctx.clone();
             let failure_store = document_items.clone();
@@ -464,7 +456,8 @@ impl PickerSource {
                             complete_document_source(&document_items);
                             return;
                         }
-                        let captured = read_styled_row(host as *mut Host, generation, row)
+                        let captured = copies
+                            .and_then(|copies| read_styled_row(copies, generation, row))
                             .ok_or_else(|| "Unable to read scrollback snapshot".to_owned())
                             .and_then(|(text, styles, prompt)| {
                                 if prompts.is_some() {
@@ -913,7 +906,7 @@ pub(super) fn split_line_cells(
 }
 
 fn read_styled_row(
-    host: *mut Host,
+    copies: HeldCopies,
     generation: u64,
     row: u64,
 ) -> Option<(
@@ -926,7 +919,7 @@ fn read_styled_row(
     // may read while the original scrollback source is still publishing rows.
     static ROW_READ: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _read = ROW_READ.lock().unwrap_or_else(|error| error.into_inner());
-    let data = ghostty_ffi::read_snapshot_row(host, generation, row, true)?;
+    let data = copies.row(generation, row, true)?;
     let mut text = TextRow {
         text: String::from_utf8(data.text).ok()?,
         columns: data.columns,
@@ -1453,7 +1446,7 @@ mod grouped_rows_tests {
         let patterns = crate::config::prompts::Patterns::none();
         let ctx = egui::Context::default();
         let (mut source, _) =
-            PickerSource::start(std::ptr::null_mut(), None, ctx, &mut options, &patterns);
+            PickerSource::start(None, None, ctx, &mut options, &patterns);
         // Its rows and its folders are two members from the start.
         let members = source.members().expect("a picker of workspaces has members");
         assert_eq!(members.len(), 2);
@@ -1480,7 +1473,7 @@ mod grouped_rows_tests {
             config::Options { source: config::Source::CommandPalette(vec![]), ..Default::default() };
         let ctx = egui::Context::default();
         let (mut palette, _) =
-            PickerSource::start(std::ptr::null_mut(), None, ctx, &mut options, &patterns);
+            PickerSource::start(None, None, ctx, &mut options, &patterns);
         assert!(palette.members().is_none() && palette.list_folders(place).is_none());
     }
     #[test]

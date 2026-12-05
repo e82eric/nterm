@@ -22,6 +22,7 @@ pub(crate) mod workspace;
 pub(crate) mod workspace_ui;
 use pane::PaneController;
 use surface::Terminal;
+pub(crate) use surface::HeldCopies;
 
 pub(crate) struct TerminalView {
     /// Terminals that are panes no more, to be destroyed after this
@@ -831,7 +832,7 @@ impl TerminalView {
         };
         self.close_window_picker();
         let mut picker = Box::new(crate::picker::Picker::start_replacing(
-            std::ptr::null_mut(),
+            None,
             None,
             ctx.clone(),
             options,

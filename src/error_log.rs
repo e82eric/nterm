@@ -186,7 +186,7 @@ mod tests {
         assert!(items.values[0].value.contains("full diagnostic details"));
         let ctx = egui::Context::default();
         let mut picker = crate::picker::Picker::start(
-            std::ptr::null_mut(),
+            None,
             None,
             ctx.clone(),
             options,

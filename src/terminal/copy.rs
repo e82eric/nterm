@@ -631,9 +631,9 @@ impl On {
                         continue;
                     };
                     let picker = match terminal.view(self.generation) {
-                        // The picker holds the surface, to read the held copy as it goes.
+                        // The picker reads the held copy as it goes.
                         Some(view) => crate::picker::Picker::start_line_split(
-                            terminal.host(),
+                            terminal.held_copies(),
                             self.generation,
                             view,
                             cursor.y,
