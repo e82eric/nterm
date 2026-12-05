@@ -619,7 +619,7 @@ impl On {
                         // Linewise yanks hint words: every row with text gets a label.
                         let words = bindings.quick_selects.words.clone();
                         let purpose = Purpose::YankLines { origin };
-                        if !over.hints(terminal, words, self.generation, purpose) {
+                        if !over.quick_select(terminal, words, self.generation, purpose) {
                             self.draw(terminal, false);
                         }
                     }

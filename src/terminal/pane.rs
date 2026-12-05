@@ -1,5 +1,5 @@
 use super::copy::Copy;
-use super::quick_select::Hints;
+use super::quick_select::QuickSelect;
 use super::surface::{Terminal, WAIT_SHOWN};
 
 use crate::ghostty_ffi::SnapshotCell;
@@ -20,22 +20,22 @@ pub(super) struct PendingCallback {
 /// What is shown over copy mode, lent to it so that its keys can open
 /// quick select or a page there, and do nothing else with them.
 pub(super) struct Over<'a> {
-    hints: &'a mut Option<Hints>,
+    quick_select: &'a mut Option<QuickSelect>,
     pages: &'a mut Pages,
 }
 
 impl Over<'_> {
     /// Open quick select of `definition` over the held copy `generation`,
     /// for `purpose`. False if its labels could not be shown.
-    pub(super) fn hints(
+    pub(super) fn quick_select(
         &mut self,
         terminal: &mut Terminal,
         definition: std::rc::Rc<crate::config::quick_selects::Definition>,
         generation: u64,
         purpose: QuickSelectPurpose,
     ) -> bool {
-        *self.hints = Hints::open(terminal, definition, generation, true, purpose);
-        self.hints.is_some()
+        *self.quick_select = QuickSelect::open(terminal, definition, generation, true, purpose);
+        self.quick_select.is_some()
     }
 
     /// Show `page` alone over copy mode.
@@ -70,7 +70,7 @@ pub(super) struct PaneController {
     copy: Option<Copy>,
     /// How many rows copy mode keeps between its cursor and the edge.
     scroll_padding: u32,
-    quick_select: Option<Hints>,
+    quick_select: Option<QuickSelect>,
 
     pages: Pages,
     /// A picker or quick select action for the window to run, which the pane
@@ -89,7 +89,7 @@ pub(super) struct PaneController {
 enum Top {
     Picker,
     /// Quick select's hints.
-    Hints,
+    QuickSelect,
     Copy,
     /// The live terminal, which has the keys.
     Shell,
@@ -198,7 +198,7 @@ impl PaneController {
             self.terminal.show_error("Snapshot resize failed", error);
         }
         self.copy_frame();
-        self.hints_frame();
+        self.quick_select_frame();
         // Native code invalidates decorations when their presentation changes,
         // including a reflow that leaves the viewport at the same row.
         self.refresh_decorations();
@@ -270,10 +270,10 @@ impl PaneController {
 
     pub(super) fn status<'a>(&'a self, command_label: &'a str) -> PaneStatus<'a> {
         let copy = self.copy.as_ref().map(Copy::status);
-        let hints = self.quick_select.as_ref().map(Hints::status);
+        let quick_select = self.quick_select.as_ref().map(QuickSelect::status);
         let label = if let Some(label) = self.pages.label() {
             label
-        } else if let Some((label, _)) = &hints {
+        } else if let Some((label, _)) = &quick_select {
             label
         } else if let Some((label, _)) = &copy {
             label
@@ -291,7 +291,7 @@ impl PaneController {
         } else {
             crate::colors::palette().panel_background
         };
-        let detail = hints
+        let detail = quick_select
             .and_then(|(_, status)| status)
             .or_else(|| match self.terminal.waited() {
                 // Nothing at first: a copy that comes soon shows nothing of
@@ -321,7 +321,7 @@ impl PaneController {
         let ended = self.pages.show(ui, &mut self.terminal, bounds, self.workspace_bounds, bindings, lua);
         let action = ended.and_then(|ended| self.finish(ended));
         match top {
-            Top::Hints => self.handle_quick_select_keys(ui),
+            Top::QuickSelect => self.handle_quick_select_keys(ui),
             Top::Copy => self.handle_copy_keys(ui, bindings),
             Top::Picker | Top::Shell => {}
         }
@@ -330,7 +330,7 @@ impl PaneController {
             // Nor clicks or turns of the wheel, which a picker or the hints
             // take, and which, while the held copy is waited for, have
             // nothing to go to.
-            suppress_forward: matches!(top, Top::Picker | Top::Hints) || self.terminal.asked().is_some(),
+            suppress_forward: matches!(top, Top::Picker | Top::QuickSelect) || self.terminal.asked().is_some(),
             action,
         }
     }
@@ -340,7 +340,7 @@ impl PaneController {
         if !self.pages.is_empty() {
             Top::Picker
         } else if self.quick_select.is_some() {
-            Top::Hints
+            Top::QuickSelect
         } else if self.copy.is_some() {
             Top::Copy
         } else {
@@ -354,11 +354,11 @@ impl PaneController {
         };
         let events = ui.input(|input| input.events.clone());
         let ended = quick.keys(&mut self.terminal, ui.ctx(), &events);
-        self.hints_ended(ended);
+        self.quick_select_ended(ended);
     }
 
     /// Quick select has ended, if it has: it goes.
-    fn hints_ended(&mut self, ended: Option<Ended>) {
+    fn quick_select_ended(&mut self, ended: Option<Ended>) {
         if let Some(ended) = ended {
             self.cancel_quick_select();
             self.finish(ended);
@@ -366,12 +366,12 @@ impl PaneController {
     }
 
     /// Quick select waiting opens once the terminal has the held copy: see
-    /// `Hints::frame`.
-    fn hints_frame(&mut self) {
+    /// `QuickSelect::frame`.
+    fn quick_select_frame(&mut self) {
         let from_copy = self.copying();
         if let Some(quick) = &mut self.quick_select {
             let ended = quick.frame(&mut self.terminal, from_copy);
-            self.hints_ended(ended);
+            self.quick_select_ended(ended);
         }
     }
 
@@ -654,9 +654,9 @@ impl PaneController {
             self.pages.forget_wait();
             self.settle_snapshot();
         }
-        self.quick_select = Some(Hints::Waiting(definition));
+        self.quick_select = Some(QuickSelect::Waiting(definition));
         // It opens at once if the terminal has the copy already.
-        self.hints_frame();
+        self.quick_select_frame();
     }
 
     /// Leave quick select, or waiting for it: back to copy mode, with its
@@ -726,7 +726,7 @@ impl PaneController {
             return;
         };
         let events = ui.input(|input| input.events.clone());
-        let over = Over { hints: &mut self.quick_select, pages: &mut self.pages };
+        let over = Over { quick_select: &mut self.quick_select, pages: &mut self.pages };
         let ended = copy.keys(&mut self.terminal, over, ui.ctx(), &events, bindings);
         self.copy_ended(ended);
     }
@@ -808,7 +808,7 @@ impl PaneController {
             Some(copy) => copy.cells(&self.terminal, before.total_rows, &mut cells)?,
             None => None,
         };
-        let purpose = self.quick_select.as_ref().and_then(Hints::origin).map(|origin| {
+        let purpose = self.quick_select.as_ref().and_then(QuickSelect::origin).map(|origin| {
             let index = cells.len();
             cells.push(origin);
             index

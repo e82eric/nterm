@@ -7,12 +7,12 @@ use crate::ghostty_ffi::{
     self, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
     SnapshotView, SnapshotViewportOptions,
 };
-use nfm_egui::quick_select::{InputAction, Purpose, QuickSelect};
+use nfm_egui::quick_select::{InputAction, Purpose, QuickSelect as Labels};
 use std::rc::Rc;
 
 /// Quick select, from when it is asked for: waiting for the held copy,
 /// which it asks the terminal for each frame (`frame`), or open over it.
-pub(super) enum Hints {
+pub(super) enum QuickSelect {
     /// Of this definition.
     Waiting(Rc<Definition>),
     Open(Box<Open>),
@@ -21,11 +21,11 @@ pub(super) enum Hints {
 /// An open quick select and the definition its hints came from. Paging and
 /// resizing make the hints again with its patterns; a label runs its action.
 pub(super) struct Open {
-    state: QuickSelect,
+    state: Labels,
     definition: Rc<Definition>,
 }
 
-impl Hints {
+impl QuickSelect {
     /// Quick select of `definition` over the held copy `generation`, for
     /// `purpose`, its labels drawn. None when there is none to show: a
     /// toast says why if the copy could not be read or the labels drawn.
@@ -150,7 +150,7 @@ impl Hints {
                         );
                         return Some(Ended::Nothing);
                     };
-                    let view = QuickSelect::paged_view(view, down);
+                    let view = Labels::paged_view(view, down);
                     let read = |row| terminal.row(generation, row);
                     let Some(state) = open.state.at(view, read, |_| true) else {
                         return Some(Ended::Nothing);
@@ -196,7 +196,7 @@ impl Open {
         view: SnapshotView,
         purpose: Purpose,
     ) -> Option<Self> {
-        let mut state = QuickSelect::new_matching(
+        let mut state = Labels::new_matching(
             generation,
             from_copy,
             view,
@@ -376,7 +376,7 @@ mod tests {
             })
         };
         let (patterns, alphabet) = (&definition.patterns, &definition.alphabet);
-        let state = QuickSelect::new_matching(1, false, view, patterns, alphabet, read, |_| true);
+        let state = Labels::new_matching(1, false, view, patterns, alphabet, read, |_| true);
         let mut hints = Open {
             state: state.unwrap(),
             definition,
