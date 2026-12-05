@@ -333,6 +333,26 @@ impl Terminal {
         self.toasts.push(title, message, duration_ms);
     }
 
+    /// A note the session daemon sent for this pane: an error, titled as it
+    /// says or as the daemon's, for a while and logged (see `show_error`);
+    /// any other for as long as it asks, between a millisecond and a minute,
+    /// or two seconds.
+    pub(super) fn daemon_note(
+        &mut self,
+        title: Option<String>,
+        message: String,
+        duration_ms: Option<u64>,
+        error: bool,
+    ) {
+        if error {
+            self.show_error(title.as_deref().unwrap_or("The session daemon says"), message);
+        } else {
+            let shown = duration_ms.unwrap_or(2000).clamp(1, 60_000);
+            self.toast(title.unwrap_or_default(), message, shown);
+        }
+        self.context().request_repaint();
+    }
+
     pub(super) fn has_toasts(&self) -> bool {
         !self.toasts.is_empty()
     }

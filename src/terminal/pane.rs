@@ -611,13 +611,7 @@ impl TerminalPane {
         while let Some(event) = self.terminal.session().request() {
             match event {
                 Event::Note { title, message, duration_ms, error } => {
-                    if error {
-                        self.terminal.show_error(title.as_deref().unwrap_or("The session daemon says"), message);
-                    } else {
-                        let shown = duration_ms.unwrap_or(2000).clamp(1, 60_000);
-                        self.terminal.toast(title.unwrap_or_default(), message, shown);
-                    }
-                    ctx.request_repaint();
+                    self.terminal.daemon_note(title, message, duration_ms, error);
                 }
                 // The pane's whole terminal, or the daemon's refusal to send it:
                 // the terminal holds it, and what waits for it reads it there.
