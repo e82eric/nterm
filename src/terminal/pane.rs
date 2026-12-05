@@ -860,7 +860,9 @@ impl TerminalPane {
             self.quick_select_at(definition, generation);
             return;
         }
-        // A copy nothing reads any more is let go before it waits.
+        // A picker still waited for is not wanted now, and a copy nothing
+        // reads any more is let go before it waits.
+        self.pages.forget_wait();
         self.settle_snapshot();
         self.waits.hints = Some(definition);
         self.take_copy();
@@ -924,9 +926,11 @@ impl TerminalPane {
     }
 
     /// Enter copy mode, as `wait` says, once it has the held copy of the
-    /// terminal: at once, or when it comes (`snapshot_came`). A copy nothing
-    /// reads any more is let go before it waits.
+    /// terminal: at once, or when it comes (`snapshot_came`). A picker still
+    /// waited for is not wanted now, and a copy nothing reads any more is let
+    /// go before it waits.
     fn enter_copy_mode(&mut self, wait: CopyWait) {
+        self.pages.forget_wait();
         self.settle_snapshot();
         self.waits.copy = Some(wait);
         self.take_copy();
@@ -934,11 +938,9 @@ impl TerminalPane {
 
     /// Read the held copy of the terminal for what waits for it: copy mode,
     /// quick select or the pickers. They have it at once, or when it comes
-    /// (`snapshot_came`). One that nothing reads any more is let go first,
-    /// and a fresh one taken. A picker still waited for is not wanted now.
+    /// (`snapshot_came`). A copy nothing reads any more is let go before they
+    /// wait: see the callers.
     fn take_copy(&mut self) {
-        self.pages.forget_wait();
-        self.settle_snapshot();
         if let Some(generation) = self.terminal.read_held() {
             self.arrived(generation);
         }
