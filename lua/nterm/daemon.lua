@@ -20,6 +20,8 @@ local completions = require("nterm.completions")
 local files = require("nterm.files")
 local git = require("nterm.git")
 local history = require("nterm.history")
+local find = require("nterm.find")
+local places = require("nterm.places")
 local ripgrep = require("nterm.ripgrep")
 
 local M = {}
@@ -118,6 +120,12 @@ function M.defaults(options)
   pickers.Directories = M.directories()
   pickers.Near = files.files { max_depth = 4, relative = true, position = "Cursor" }
   pickers.Ripgrep = M.ripgrep { editor = options.editor }
+  -- Neovim's pickers, in place of Telescope's (nterm.lsp, nterm.find): the
+  -- places it gives, the files under its directory as rg lists them, and
+  -- the folders under it. Ripgrep is its grep.
+  pickers.Places = places.picker()
+  pickers["Project files"] = find.files_picker()
+  pickers.Folders = find.directories_picker()
   if M.windows then
     pickers.History = history.powershell { position = "Cursor", preview = history.preview() }
     pickers.Completions = completions.powershell()

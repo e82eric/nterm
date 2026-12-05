@@ -187,6 +187,60 @@ local completions = require("nterm.completions")
 directory), `History` to Alt+R, and PowerShell's completions to Ctrl+Space,
 through `CompletionsHelp` with `Get-Help` as the preview.
 
+### Neovim
+
+Neovim in a pane can use the daemon's pickers in place of Telescope's. The
+modules below are in `NTERM_SHARE`, so putting that folder on Neovim's
+`runtimepath` is enough to load them. They reach the daemon with
+`nterm.pipe`, which on Windows speaks the protocol below on the daemon's pipe
+itself, so no program is started for a picker: it opens the pipe as `npick`
+does (`SECURITY_IDENTIFICATION`) and checks, as `npick` does, that the
+process serving it is the account's own, at its integrity and elevation.
+Elsewhere it runs `npick`.
+
+- `nterm.places` is the daemon's `Places` picker, `places.picker()`: rows
+  Neovim gives, each a place in a file, shown round its line. A buffer
+  Neovim has changed, or one that is not a file, is shown as it is in
+  Neovim: its text is written to a file of Neovim's temporary folder, which
+  the row's `description` names. `places.resume()` shows the last picker
+  again, with what was typed when its row was chosen.
+- `nterm.lsp`: `references`, `document_symbols` and `diagnostics` open the
+  picker at once, loading, and its rows come when the server answers; none
+  closes it. `definitions`, `declarations`, `type_definitions` and
+  `implementations` wait for the server, so as to go straight to the one
+  place there is without a picker. `workspace_symbols` first asks for a
+  query with the `prompt` picker, and Escape on its symbols goes back to the
+  query.
+- `nterm.find`: `files` (the daemon's `Project files`,
+  `find.files_picker()`: `rg --files`, so `.gitignore` is kept), `directories`
+  (`Folders`, `find.directories_picker()`; Enter changes Neovim's
+  directory), `grep` and `grep_string` (`Ripgrep`, for the text as it is
+  unless `regex`; with none given it is asked for), `buffers`, `oldfiles`,
+  `lines` (the buffer's) and `resume`.
+
+Each takes `{ fallback = fn }`, run instead when Neovim is not in a pane or
+the window will not show the picker, and `{ position = "cursor" }`. The
+defaults have the daemon's half: `Places`, `Project files` and `Folders`.
+
+```lua
+-- nterm-daemon.lua
+local find = require("nterm.find")
+local places = require("nterm.places")
+-- pickers = { Places = places.picker(), ["Project files"] = find.files_picker(),
+--             Folders = find.directories_picker(), Ripgrep = ..., ... }
+
+-- Neovim
+if vim.env.NTERM_SHARE then vim.opt.rtp:append(vim.env.NTERM_SHARE) end
+local lsp = require("nterm.lsp")
+local find = require("nterm.find")
+vim.keymap.set("n", "grr", function()
+  lsp.references { fallback = require("telescope.builtin").lsp_references }
+end)
+vim.keymap.set("n", "<leader>b", function()
+  find.buffers { fallback = require("telescope.builtin").buffers }
+end)
+```
+
 ### Pickers of your own: `nterm-daemon.lua`
 
 The daemon also runs the pickers of a file on its own machine,
@@ -204,7 +258,7 @@ read, or whose `prompt_patterns` are not patterns, gives no pickers and no
 patterns, and each window shows a note saying why.
 
 The default is `require("nterm.daemon").defaults()`: `Files`, `Directories`,
-`Near`, `Ripgrep`, `Commits` and the `Git ...` pickers of `nterm.git` on every
+`Near`, `Ripgrep`, `Places`, `Project files`, `Folders`, `Commits` and the `Git ...` pickers of `nterm.git` on every
 machine, and `History` and `Completions` of PowerShell on Windows. They work
 the same on Windows and Linux, so one file serves every machine: what they
 type at the prompt (going to a folder, opening a match in nvim, the names the
