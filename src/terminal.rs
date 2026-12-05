@@ -20,7 +20,7 @@ mod move_keys;
 mod restore;
 pub(crate) mod workspace;
 pub(crate) mod workspace_ui;
-use pane::TerminalPane;
+use pane::PaneController;
 use surface::Terminal;
 
 pub(crate) struct TerminalView {
@@ -260,7 +260,7 @@ impl TerminalView {
     /// is unless it names a directory: see `spawn::beside`.
     fn beside_active(&self, spawn: spawn::SpawnOptions) -> spawn::SpawnOptions {
         let place = spawn.place.clone().unwrap_or_else(|| self.current_place());
-        let terminal = self.active_pane().and_then(|at| self.terminal(at)).map(pane::TerminalPane::terminal);
+        let terminal = self.active_pane().and_then(|at| self.terminal(at)).map(pane::PaneController::terminal);
         spawn::beside(terminal, spawn, &place)
     }
 

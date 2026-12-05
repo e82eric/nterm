@@ -1,7 +1,7 @@
 //! Coordinate an in-place frozen-terminal resize without retaining its old pages.
 use super::*;
 
-impl TerminalPane {
+impl PaneController {
     pub(super) fn resize_snapshot(&mut self) -> Result<(), String> {
         let Some(generation) = self.terminal.held() else {
             return Ok(());

@@ -10,7 +10,7 @@
 //! Everything here runs on the UI thread.
 
 use super::{
-    TerminalPane, TerminalView,
+    PaneController, TerminalView,
     workspace,
 };
 use crate::{actions::AppAction, graphics as glow};
@@ -323,10 +323,10 @@ impl TerminalView {
                 Ok(terminal) => {
                     // The number it is kept by is the one its link has.
                     debug_assert!(terminal.session_pane().is_none_or(|linked| linked == number));
-                    let before = self.workspaces[at].terminals.insert(number, TerminalPane::new(terminal));
+                    let before = self.workspaces[at].terminals.insert(number, PaneController::new(terminal));
                     // None was there. One that was is destroyed, as a
                     // terminal dropped is not.
-                    self.closed_panes.extend(before.map(TerminalPane::close));
+                    self.closed_panes.extend(before.map(PaneController::close));
                 }
                 // A session taken is shown whole or not at all.
                 Err(error) if taken => return Err(error),
@@ -353,7 +353,7 @@ impl TerminalView {
         // are destroyed: its panes are those its groups have.
         let terminals = &mut self.workspaces[at].terminals;
         for gone in shown.iter().filter(|pane| !members.contains(pane)) {
-            self.closed_panes.extend(terminals.remove(gone).map(TerminalPane::close));
+            self.closed_panes.extend(terminals.remove(gone).map(PaneController::close));
         }
         Ok(())
     }

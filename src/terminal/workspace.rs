@@ -212,7 +212,7 @@ pub(crate) struct Workspace {
     /// by the number its daemon knows the pane by. They are the workspace's: they
     /// leave the window with it, through `TerminalView::release`, which
     /// destroys them; a terminal is not destroyed by being dropped.
-    pub(super) terminals: std::collections::BTreeMap<PaneId, super::TerminalPane>,
+    pub(super) terminals: std::collections::BTreeMap<PaneId, super::PaneController>,
     /// How its daemon last said the workspace is laid out: its tiled
     /// panes, its floats and which of them shows, what it is called and
     /// how it is drawn are read from this, and nothing of them is kept

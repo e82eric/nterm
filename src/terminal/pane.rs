@@ -63,7 +63,7 @@ pub(super) enum Ended {
     App(crate::actions::AppAction),
 }
 
-pub(super) struct TerminalPane {
+pub(super) struct PaneController {
     pub(super) workspace_bounds: Option<egui::Rect>,
     /// The terminal the pane shows, under whatever is shown over it.
     terminal: Terminal,
@@ -86,7 +86,7 @@ pub(super) struct TerminalPane {
     later: super::later::Laters,
 }
 
-impl TerminalPane {
+impl PaneController {
     pub(super) fn new(terminal: Terminal) -> Self {
         Self {
             pages: Pages::new(&terminal),
@@ -134,7 +134,7 @@ impl TerminalPane {
     }
 }
 
-impl TerminalPane {
+impl PaneController {
 
     pub(super) fn set_active(&mut self, ctx: &egui::Context, active: bool, window_focused: bool) {
         if self.active != active {
@@ -275,7 +275,7 @@ pub(super) struct PaneStatus<'a> {
     pub(super) detail: Option<String>,
 }
 
-impl TerminalPane {
+impl PaneController {
     pub(super) fn status<'a>(&'a self, command_label: &'a str) -> PaneStatus<'a> {
         let copy = self.copy.as_ref().map(Copy::status);
         let hints = self.quick_select.as_ref().map(Hints::status);
@@ -384,7 +384,7 @@ impl TerminalPane {
     }
 }
 
-impl TerminalPane {
+impl PaneController {
     /// How a picker's text is sized to match this terminal's cells.
     pub(super) fn picker_typography(&mut self, ctx: &egui::Context) -> crate::picker::font::Typography {
         self.pages.typography(ctx, &self.terminal)

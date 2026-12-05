@@ -1,5 +1,5 @@
 use super::{
-    TerminalPane, TerminalView,
+    PaneController, TerminalView,
     move_keys::{self, KeyOverlay},
     workspace::{self, FloatAt, Layout, PaneAt, Request, Workspace},
 };
@@ -754,10 +754,10 @@ impl TerminalView {
         self.current()?.tiled().focused
     }
     /// The terminal of a pane of this window.
-    pub(super) fn terminal(&self, at: PaneAt) -> Option<&super::TerminalPane> {
+    pub(super) fn terminal(&self, at: PaneAt) -> Option<&super::PaneController> {
         self.workspaces.iter().find(|w| w.id == at.workspace)?.terminals.get(&at.pane)
     }
-    pub(super) fn terminal_mut(&mut self, at: PaneAt) -> Option<&mut super::TerminalPane> {
+    pub(super) fn terminal_mut(&mut self, at: PaneAt) -> Option<&mut super::PaneController> {
         self.workspaces.iter_mut().find(|w| w.id == at.workspace)?.terminals.get_mut(&at.pane)
     }
     /// Workspace `id`, to ask its daemon about a pane or a group of it.
@@ -1183,7 +1183,7 @@ impl TerminalView {
             let leave = nterm_session::layout::Change::Leave;
             crate::session::change_layout(&workspace.place, self.asks_as, workspace.session.clone(), leave);
         }
-        self.closed_panes.extend(workspace.terminals.into_values().map(TerminalPane::close));
+        self.closed_panes.extend(workspace.terminals.into_values().map(PaneController::close));
     }
     /// Workspaces whose daemon says they have no tiled pane go: one with
     /// no tiled pane has no float either, as its daemon makes a float's
