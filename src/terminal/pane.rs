@@ -378,14 +378,11 @@ impl TerminalPane {
     pub(super) fn status<'a>(&'a self, command_label: &'a str) -> PaneStatus<'a> {
         let copying = self.copying();
         let copy = self.copy.as_ref().map(Copy::status);
+        let hints = self.quick_select.as_ref().map(Hints::status);
         let label = if let Some(label) = self.pages.label() {
             label
-        } else if let Some(quick) = &self.quick_select {
-            if matches!(quick.state.purpose(), QuickSelectPurpose::YankLines { .. }) {
-                "YANK LINES"
-            } else {
-                "QUICK SELECT"
-            }
+        } else if let Some((label, _)) = &hints {
+            label
         } else if self.waits.hints.is_some() {
             "QUICK SELECT"
         } else if let Some((label, _)) = &copy {
@@ -408,10 +405,8 @@ impl TerminalPane {
         } else {
             crate::colors::palette().panel_background
         };
-        let detail = self
-            .quick_select
-            .as_ref()
-            .map(|quick| quick.state.status_text())
+        let detail = hints
+            .map(|(_, status)| status)
             .or_else(|| match self.terminal.waited() {
                 // Nothing at first: a copy that comes soon shows nothing of
                 // the wait. The search bar shows its own.

@@ -13,7 +13,7 @@ use std::rc::Rc;
 /// An open quick select and the definition its hints came from. Paging and
 /// resizing make the hints again with its patterns; a label runs its action.
 pub(super) struct Hints {
-    pub(super) state: QuickSelect,
+    state: QuickSelect,
     definition: Rc<Definition>,
 }
 
@@ -68,6 +68,23 @@ impl Hints {
         )?;
         state.set_purpose(purpose);
         Some(Self { state, definition })
+    }
+
+    /// What the status bar says of it: its name, and its own status.
+    pub(super) fn status(&self) -> (&'static str, String) {
+        let label = match self.state.purpose() {
+            Purpose::YankLines { .. } => "YANK LINES",
+            Purpose::Navigate => "QUICK SELECT",
+        };
+        (label, self.state.status_text())
+    }
+
+    /// Where a linewise yank starts, if it is one: a resize carries it.
+    pub(super) fn origin(&self) -> Option<SnapshotCell> {
+        match self.state.purpose() {
+            Purpose::YankLines { origin } => Some(origin),
+            Purpose::Navigate => None,
+        }
     }
 
     /// The hints again over the reflowed copy, in `view`; a linewise yank

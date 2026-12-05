@@ -26,19 +26,11 @@ impl TerminalPane {
             Some(copy) => Some(copy.cells(&self.terminal, before.total_rows, &mut cells)?),
             None => None,
         };
-        let purpose = self
-            .quick_select
-            .as_ref()
-            .map(|quick| {
-                if let QuickSelectPurpose::YankLines { origin } = quick.state.purpose() {
-                    let index = cells.len();
-                    cells.push(origin);
-                    Some(index)
-                } else {
-                    None
-                }
-            })
-            .flatten();
+        let purpose = self.quick_select.as_ref().and_then(Hints::origin).map(|origin| {
+            let index = cells.len();
+            cells.push(origin);
+            index
+        });
         // Ghostty carries every retained position through the reflow in place.
         if !self.terminal.reflow_held(&mut cells) {
             return Err("Unable to reflow snapshot".into());
