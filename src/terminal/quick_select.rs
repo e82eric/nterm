@@ -1,7 +1,7 @@
 //! Quick select over the pane's held copy of the terminal: its hints, made,
 //! paged and made again over the copy, and drawn on it as labels.
-use super::pane::{paste, show_error, PendingCallback, Terminal};
-use super::snapshot::{read_row, Snapshot};
+use super::pane::PendingCallback;
+use super::surface::{Terminal, read_row};
 use crate::config::quick_selects::{Accept, Definition};
 use crate::ghostty_ffi::{
     self, Host, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
@@ -25,6 +25,8 @@ pub(super) enum Leave {
     ToShell,
     /// Copy mode lands at the cell, or yanks the lines to it.
     Pick(Purpose, SnapshotCell),
+    /// Its Lua action, for the window to run: it is handed the match.
+    Lua(PendingCallback),
 }
 
 impl Hints {
@@ -81,15 +83,14 @@ impl Hints {
         ctx: &egui::Context,
         events: &[egui::Event],
     ) -> Option<Leave> {
-        let host = terminal.host;
+        let host = terminal.host();
         let mut changed = false;
         for index in 0..events.len() {
             match self.state.input(events, index) {
                 InputAction::Page(down) => {
                     let generation = self.state.generation;
                     let Some(view) = ghostty_ffi::snapshot_view(host, generation) else {
-                        show_error(
-                            terminal.toasts,
+                        terminal.show_error(
                             "Quick select failed",
                             "The saved terminal view has expired. Open quick select again.".into(),
                         );
@@ -112,7 +113,7 @@ impl Hints {
             }
         }
         if changed {
-            if !self.draw(host, terminal.snapshot) {
+            if !self.draw(terminal) {
                 return Some(Leave::Done);
             }
             ctx.request_repaint();
@@ -137,7 +138,7 @@ impl Hints {
             }
             Accept::Paste => {
                 if let Some((_, text)) = self.read(terminal, cell, "Quick select paste failed") {
-                    paste(terminal.host, &text);
+                    terminal.paste(&text);
                     return Leave::ToShell;
                 }
             }
@@ -146,7 +147,7 @@ impl Hints {
             // stays while it runs.
             Accept::Lua(callback) => {
                 if let Some((range, text)) = self.read(terminal, cell, "Quick select action failed") {
-                    *terminal.lua = Some(PendingCallback {
+                    return Leave::Lua(PendingCallback {
                         action: crate::picker::CustomAction {
                             callback,
                             text: text.clone(),
@@ -171,9 +172,9 @@ impl Hints {
         cell: SnapshotCell,
         failure: &str,
     ) -> Option<(SnapshotCellRange, String)> {
-        let read = self.text(terminal.host, cell);
+        let read = self.text(terminal.host(), cell);
         if read.is_none() {
-            show_error(terminal.toasts, failure, "Unable to read the selected text".into());
+            terminal.show_error(failure, "Unable to read the selected text".into());
         }
         read.map(|(range, text)| (range, String::from_utf8_lossy(&text).into_owned()))
     }
@@ -226,7 +227,7 @@ impl Hints {
 
     /// Draw the labels, and the origin row of a linewise yank, on the held
     /// copy, scrolled to the screen the hints were made for.
-    pub(super) fn draw(&self, host: *mut Host, snapshot: &Snapshot) -> bool {
+    pub(super) fn draw(&self, terminal: &Terminal) -> bool {
         let quick = &self.state;
         let palette = crate::colors::palette();
         let ranges: Vec<_> = quick.visible_hints().map(|hint| hint.range).collect();
@@ -278,7 +279,7 @@ impl Hints {
             top_row: &quick.view.viewport_top,
             ..Default::default()
         };
-        snapshot.apply(host, &layers, &text, &viewport)
+        terminal.draw_held(&layers, &text, &viewport)
     }
 }
 

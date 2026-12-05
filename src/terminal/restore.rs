@@ -10,7 +10,7 @@
 //! Everything here runs on the UI thread.
 
 use super::{
-    TerminalView,
+    TerminalPane, TerminalView,
     workspace,
 };
 use crate::{actions::AppAction, graphics as glow};
@@ -319,14 +319,14 @@ impl TerminalView {
         for adopt in described {
             let number = adopt.info.pane;
             debug_assert!(members.contains(&number) && !self.workspaces[at].terminals.contains_key(&number));
-            match self.create_pane(gl, &crate::session::Start::Adopt(Box::new(adopt)), &place) {
-                Ok(pane) => {
+            match self.create_terminal(gl, &crate::session::Start::Adopt(Box::new(adopt)), &place) {
+                Ok(terminal) => {
                     // The number it is kept by is the one its link has.
-                    debug_assert!(pane.session_pane().is_none_or(|linked| linked == number));
-                    let before = self.workspaces[at].terminals.insert(number, pane);
+                    debug_assert!(terminal.session_pane().is_none_or(|linked| linked == number));
+                    let before = self.workspaces[at].terminals.insert(number, TerminalPane::new(terminal));
                     // None was there. One that was is destroyed, as a
                     // terminal dropped is not.
-                    self.closed_panes.extend(before);
+                    self.closed_panes.extend(before.map(TerminalPane::close));
                 }
                 // A session taken is shown whole or not at all.
                 Err(error) if taken => return Err(error),
@@ -353,7 +353,7 @@ impl TerminalView {
         // are destroyed: its panes are those its groups have.
         let terminals = &mut self.workspaces[at].terminals;
         for gone in shown.iter().filter(|pane| !members.contains(pane)) {
-            self.closed_panes.extend(terminals.remove(gone));
+            self.closed_panes.extend(terminals.remove(gone).map(TerminalPane::close));
         }
         Ok(())
     }

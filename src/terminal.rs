@@ -12,18 +12,19 @@ mod later;
 mod copy;
 mod pane;
 mod quick_select;
-mod snapshot;
-pub(crate) use pane::wake_from_session as wake_pane_from_session;
+mod surface;
+pub(crate) use surface::wake_from_session as wake_pane_from_session;
 mod move_keys;
 mod restore;
 pub(crate) mod workspace;
 pub(crate) mod workspace_ui;
 use pane::TerminalPane;
+use surface::Terminal;
 
 pub(crate) struct TerminalView {
     /// Terminals that are panes no more, to be destroyed after this
     /// frame's paint: a terminal is not destroyed by being dropped.
-    closed_panes: Vec<TerminalPane>,
+    closed_panes: Vec<Terminal>,
     workspaces: workspace::Workspaces,
     /// What this window is to a daemon it asks to make a workspace: sent
     /// with what it asks, and sent back with the answer. See `restore::Asked`.
@@ -229,18 +230,16 @@ impl TerminalView {
         }
     }
 
-    /// Creates a tiled or floating pane's terminal in the window's app,
-    /// for a shell the daemon of `place` runs.
-    fn create_pane(
+    /// Creates a terminal in the window's app, for a shell the daemon of
+    /// `place` runs: a tiled or floating pane's, or a preview's.
+    fn create_terminal(
         &self,
         gl: &glow::Context,
         start: &crate::session::Start,
         place: &crate::session::Place,
-    ) -> Result<TerminalPane, String> {
-        let pane =
-            TerminalPane::create(&self.app, &self.context, gl, self.proxy.clone(), self.window, start, place)
-                .map_err(|e| e.to_string())?;
-        Ok(pane)
+    ) -> Result<Terminal, String> {
+        Terminal::create(&self.app, &self.context, gl, self.proxy.clone(), self.window, start, place)
+            .map_err(|e| e.to_string())
     }
 
     /// Where the current workspace's shells run, which is where a new pane
@@ -747,7 +746,7 @@ impl TerminalView {
                     if let Some(terminal) = self.terminal(workspace::PaneAt { workspace, pane: *id }) {
                         painter.add(egui::PaintCallback {
                             rect: style.content_rect(*pane_rect),
-                            callback: terminal.paint_callback(),
+                            callback: terminal.terminal().paint_callback(),
                         });
                     }
                     // Where the pane sits among those the layout hides.
@@ -1057,7 +1056,7 @@ impl TerminalView {
         let searching =
             self.active_pane().and_then(|at| self.terminal(at)).is_some_and(|pane| pane.search_active()) && table.is_none();
         let detail = if table.is_some() {
-            let (columns, rows) = self.active_pane().and_then(|at| self.terminal(at)).map_or((0, 0), |pane| pane.grid_size());
+            let (columns, rows) = self.active_pane().and_then(|at| self.terminal(at)).map_or((0, 0), |pane| pane.terminal().grid_size());
             Some(format!("{columns}×{rows}"))
         } else {
             status.detail.filter(|_| !searching)
@@ -1105,8 +1104,8 @@ impl TerminalView {
             pane.destroy();
         }
         for workspace in self.workspaces.iter_mut() {
-            for (_, mut pane) in std::mem::take(&mut workspace.terminals) {
-                pane.destroy();
+            for (_, pane) in std::mem::take(&mut workspace.terminals) {
+                pane.close().destroy();
             }
         }
     }

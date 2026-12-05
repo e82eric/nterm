@@ -1,16 +1,10 @@
-use crate::app::UserEvent;
 #[path = "snapshot_resize.rs"]
 mod snapshot_resize;
 use super::copy::{Copy, SnapshotNavigationDocument};
 use super::quick_select::{Hints, Leave};
-use super::snapshot::{Had, Snapshot, WAIT_SHOWN, read_row};
+use super::surface::{Had, Terminal, WAIT_SHOWN, read_row};
 
-use crate::ghostty_ffi::{
-    self, GpuFrame, Host, SnapshotCell, SnapshotViewportOptions,
-};
-use crate::graphics as glow;
-use crate::input;
-use crate::painter::TerminalPainter;
+use crate::ghostty_ffi::{self, SnapshotCell, SnapshotViewportOptions};
 use crate::search::SearchUi;
 #[cfg(test)]
 use nfm_egui::copy_mode::{
@@ -21,107 +15,8 @@ use nfm_egui::copy_mode::{
 use nfm_egui::copy_mode::{Motion, VisualMode};
 use nfm_egui::quick_select::Purpose as QuickSelectPurpose;
 use nfm_egui::{Outcome, PageStack};
-use std::ffi::{c_char, c_void};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 use std::time::Instant;
 
-struct WakeState {
-    context: egui::Context,
-    proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
-    /// The window the pane is in, which native threads wake.
-    window_id: egui_winit::winit::window::WindowId,
-    frame_ready_pending: AtomicBool,
-    title: std::sync::Mutex<String>,
-    /// The shell's working directory from OSC 7, if it reported one.
-    pwd: std::sync::Mutex<Option<String>>,
-    clipboard_text: std::sync::Mutex<Option<String>>,
-    runtime_issues: std::sync::Mutex<Vec<(String, String)>>,
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn nterm_title(userdata: *mut c_void, title: *const c_char) {
-    crate::native_error::ffi_boundary("handle terminal title", || {
-        if userdata.is_null() || title.is_null() {
-            return;
-        }
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
-        *state.title.lock().unwrap() = unsafe { std::ffi::CStr::from_ptr(title) }
-            .to_string_lossy()
-            .into_owned();
-    });
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn nterm_pwd(userdata: *mut c_void, pwd: *const c_char) {
-    crate::native_error::ffi_boundary("handle terminal pwd", || {
-        if userdata.is_null() || pwd.is_null() {
-            return;
-        }
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
-        // An empty path means the shell no longer knows its directory.
-        let pwd = unsafe { std::ffi::CStr::from_ptr(pwd) }.to_string_lossy();
-        let pwd = shell_path(&pwd);
-        *state.pwd.lock().unwrap() = (!pwd.is_empty()).then(|| pwd.to_owned());
-    });
-}
-
-/// An OSC 7 URL path for a Windows drive is `/C:/dir`; drop the leading slash
-/// so it names `C:/dir`.
-fn shell_path(pwd: &str) -> &str {
-    let bytes = pwd.as_bytes();
-    if cfg!(windows)
-        && bytes.len() >= 3
-        && bytes[0] == b'/'
-        && bytes[1].is_ascii_alphabetic()
-        && bytes[2] == b':'
-    {
-        &pwd[1..]
-    } else {
-        pwd
-    }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn nterm_frame_ready(userdata: *mut c_void) {
-    crate::native_error::ffi_boundary("handle native callback nterm_frame_ready", || {
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
-        if !state.frame_ready_pending.swap(true, Ordering::AcqRel)
-            && state
-                .proxy
-                .send_event(UserEvent::FrameReady(state.window_id))
-                .is_err()
-        {
-            state.frame_ready_pending.store(false, Ordering::Release);
-        }
-    });
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn nterm_close(userdata: *mut c_void) {
-    crate::native_error::ffi_boundary("handle native callback nterm_close", || {
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
-        // Asked by the terminal library, which closes no pane here: a
-        // pane goes when its daemon says its workspace is without it.
-        crate::app::wake(&state.context);
-    });
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn nterm_write_clipboard(userdata: *mut c_void, bytes: *const u8, len: usize) {
-    crate::native_error::ffi_boundary("handle native callback nterm_write_clipboard", || {
-        if bytes.is_null() {
-            return;
-        }
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
-        let text =
-            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(bytes, len) }).into_owned();
-        *state.clipboard_text.lock().unwrap() = Some(text);
-        crate::app::wake(&state.context);
-    });
-}
 
 /// What a daemon is asked to start a shell with. Omitted fields use the
 /// terminal defaults.
@@ -154,7 +49,7 @@ pub(super) fn beside(
     place: &crate::session::Place,
 ) -> SpawnOptions {
     let Some(pane) = pane else { return spawn };
-    let daemon = pane.session_pane().map(|id| (id, pane.place()));
+    let daemon = pane.terminal.session_pane().map(|id| (id, pane.terminal.place()));
     start_beside(spawn, place, daemon)
 }
 
@@ -277,48 +172,14 @@ pub(super) struct PendingCallback {
     pub(super) generation: Option<u64>,
 }
 
-/// The terminal a mode shown over it acts on: its surface, the held copy it
-/// draws on, the toasts it says what went wrong in, and the slot a Lua
-/// action waits in for the window to run it.
-pub(super) struct Terminal<'a> {
-    pub(super) host: *mut Host,
-    pub(super) snapshot: &'a Snapshot,
-    pub(super) toasts: &'a mut crate::toast::Toasts,
-    pub(super) lua: &'a mut Option<PendingCallback>,
-}
-
-/// Say what went wrong, `title`, and why, and log it.
-pub(super) fn show_error(toasts: &mut crate::toast::Toasts, title: &str, error: String) {
-    crate::error_log::error("terminal", title, &error);
-    toasts.push_error(title.into(), error, 10000);
-}
-
-/// Write `text` to the shell, as a paste.
-pub(super) fn paste(host: *mut Host, text: &str) {
-    unsafe { ghostty_ffi::nterm_host_text(host, text.as_ptr().cast(), text.len()) };
-}
-
 pub(super) struct TerminalPane {
     pub(super) workspace_bounds: Option<egui::Rect>,
-    host: *mut Host,
-    wake: Box<WakeState>,
-    /// The shell in the session daemon that this surface mirrors.
-    session: Arc<crate::session::Link>,
+    /// The terminal the pane shows, under whatever is shown over it.
+    terminal: Terminal,
     /// Copy mode was opened by the wheel, and scrolling back down to the end
     /// leaves it.
     wheel_copy: bool,
-
-    painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
-    paint_callback: crate::painter::PaintCallback,
-    size: [u32; 2],
-    /// The pixels of the frame the painter holds; zero before the first.
-    frame_size: [u32; 2],
-    scale: f32,
-    focused: bool,
     active: bool,
-    /// The held copy of the terminal that copy mode and the search bar show:
-    /// see `Snapshot`.
-    snapshot: Snapshot,
     /// Copy mode, while it is on and has the held copy.
     copy: Option<Copy>,
     /// The search bar, opened while copy mode waits for the held copy; it
@@ -336,7 +197,6 @@ pub(super) struct TerminalPane {
     /// back to the one beneath, and closing any other way drops them all.
     pages: PageStack<crate::picker::Page>,
     picker_font: crate::picker::font::PickerFont,
-    toasts: crate::toast::Toasts,
     /// A picker or quick select action for the window to run, which the pane
     /// cannot: the action may ask for things only the window has. With it go
     /// the snapshot generation, which is held until it is done, and
@@ -350,46 +210,38 @@ pub(super) struct TerminalPane {
     pending: Option<Pending>,
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn nterm_runtime_issue(
-    userdata: *mut c_void,
-    operation: *const c_char,
-    cause: *const c_char,
-) {
-    crate::native_error::ffi_boundary("report a native operational failure", || {
-        if operation.is_null() || cause.is_null() {
-            return;
-        }
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
-        let operation = unsafe { std::ffi::CStr::from_ptr(operation) }
-            .to_string_lossy()
-            .into_owned();
-        let cause = unsafe { std::ffi::CStr::from_ptr(cause) }
-            .to_string_lossy()
-            .into_owned();
-        crate::error_log::error("libghostty", &operation, &cause);
-        let mut issues = state
-            .runtime_issues
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if issues.len() < 32
-            && !issues
-                .iter()
-                .any(|issue| issue == &(operation.clone(), cause.clone()))
-        {
-            issues.push((operation, cause));
-        }
-        crate::app::wake(&state.context);
-    });
-}
-
 impl TerminalPane {
-    pub(super) fn show_error(&mut self, title: &str, error: String) {
-        show_error(&mut self.toasts, title, error);
+    pub(super) fn new(terminal: Terminal) -> Self {
+        let picker_font = crate::picker::font::PickerFont::new(terminal.context(), terminal.host());
+        Self {
+            workspace_bounds: None,
+            terminal,
+            wheel_copy: false,
+            active: false,
+            copy: None,
+            waiting_bar: None,
+            scroll_padding: 0,
+            quick_select: None,
+            quick_wait: None,
+            pages: PageStack::new(),
+            picker_font,
+            pending_callback: None,
+            later: Default::default(),
+            pending: None,
+        }
     }
 
-    pub(super) fn has_toasts(&self) -> bool {
-        !self.toasts.is_empty()
+    /// The terminal the pane shows.
+    pub(super) fn terminal(&self) -> &Terminal {
+        &self.terminal
+    }
+
+    pub(super) fn acquire_frame(&mut self) -> bool {
+        self.terminal.acquire_frame()
+    }
+
+    pub(super) fn dismiss_toasts(&mut self) {
+        self.terminal.dismiss_toasts();
     }
 
     /// Whether Escape is free to dismiss toasts: an open picker or search
@@ -398,131 +250,17 @@ impl TerminalPane {
         self.pages.is_empty() && !self.search_active()
     }
 
-    pub(super) fn dismiss_toasts(&mut self) {
-        self.toasts.clear();
-    }
     pub(super) fn refresh_picker_font(&mut self, ctx: &egui::Context) {
-        self.picker_font = crate::picker::font::PickerFont::new(ctx, self.host);
-    }
-    fn new(
-        host: *mut Host,
-        wake: Box<WakeState>,
-        session: Arc<crate::session::Link>,
-        gl: &glow::Context,
-    ) -> Self {
-        let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(gl)));
-        let callback_painter = Arc::clone(&painter);
-
-        let paint_callback = crate::painter::callback(callback_painter);
-        let picker_font = crate::picker::font::PickerFont::new(&wake.context, host);
-        Self {
-            workspace_bounds: None,
-            host,
-            wake,
-            session,
-            wheel_copy: false,
-
-            painter,
-            paint_callback,
-            size: [0, 0],
-            frame_size: [0, 0],
-            scale: 0.0,
-            focused: false,
-            active: false,
-            copy: None,
-            waiting_bar: None,
-            scroll_padding: 0,
-            snapshot: Snapshot::Live,
-            quick_select: None,
-            quick_wait: None,
-            pages: PageStack::new(),
-            picker_font,
-            toasts: crate::toast::Toasts::default(),
-            pending_callback: None,
-            later: Default::default(),
-            pending: None,
-        }
+        self.picker_font = crate::picker::font::PickerFont::new(ctx, self.terminal.host());
     }
 
-    pub(super) fn acquire_frame(&mut self) -> bool {
-        // Clear before taking the mailbox so a concurrent publication cannot
-        // lose its notification. The callback always draws the current frame.
-        self.wake
-            .frame_ready_pending
-            .store(false, Ordering::Release);
-        let mut frame = GpuFrame::default();
-        if !unsafe { ghostty_ffi::nterm_host_take_frame(self.host, &mut frame) } {
-            return false;
-        }
-        self.frame_size = [frame.width, frame.height];
-        self.painter.lock().replace_frame(frame);
-        true
-    }
-
-    /// A callback that draws the pane's last frame fitted to a smaller
-    /// rectangle, and the frame's pixels: it is the size the pane had when
-    /// it was drawn, which may not be the one it has now. `None` for a pane
-    /// that has not drawn.
-    pub(super) fn miniature(&self) -> Option<(crate::painter::PaintCallback, [u32; 2])> {
-        let size = self.frame_size;
-        (size[0] != 0 && size[1] != 0)
-            .then(|| (crate::painter::miniature(Arc::clone(&self.painter), size), size))
-    }
-
-    /// Ask the daemon for the screen of the pane looked at again.
-    pub(super) fn look_again(&self) {
-        self.session.look_again();
-    }
-
-    /// Of the pane's pixels at its last layout, those that are not cells:
-    /// padding, and what is left over from a whole cell. With the size of a
-    /// cell. `None` before the terminal has a grid.
-    pub(super) fn pixel_metrics(&self) -> Option<([u32; 2], [u32; 2])> {
-        let surface = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
-        let cell = [surface.cell_width_px, surface.cell_height_px];
-        if surface.columns == 0 || surface.rows == 0 || cell[0] == 0 || cell[1] == 0 {
-            return None;
-        }
-        let extra = [
-            self.size[0].saturating_sub(u32::from(surface.columns) * cell[0]),
-            self.size[1].saturating_sub(u32::from(surface.rows) * cell[1]),
-        ];
-        Some((extra, cell))
-    }
-
-    /// Where this pane's shell runs.
-    pub(super) fn place(&self) -> crate::session::Place {
-        self.session.place()
-    }
-
-    /// The number its daemon knows this pane's shell by, which is what
-    /// its workspace keeps the pane by. None once the connection it was
-    /// made on is lost: the number is not one the place's next connection
-    /// knows this pane by. See `TerminalView::to_ask`.
-    pub(super) fn session_pane(&self) -> Option<u32> {
-        self.session.pane_id().filter(|_| !self.session.lost())
-    }
-
-    pub(super) fn destroy(&mut self) {
+    /// Close what is shown over the terminal, and hand the terminal back,
+    /// to be destroyed after the frame whose paint may still draw it.
+    pub(super) fn close(mut self) -> Terminal {
         self.pages.apply(Outcome::Close);
         self.cancel_quick_select();
         self.close_copy_mode();
-        self.painter.lock().destroy();
-        // Stop the daemon feeding the surface before it goes. The surface's
-        // callbacks borrow this pane's reference to the link, so that is
-        // let go only once the surface can make no more of them.
-        self.session.detach();
-        unsafe { ghostty_ffi::nterm_host_destroy(self.host) };
-        self.host = std::ptr::null_mut();
-    }
-}
-
-/// A terminal is let go only by `destroy`, after the frame whose paint
-/// may still draw it: one dropped without it would leave its surface, and
-/// the shell it shows, with nothing to end them.
-impl Drop for TerminalPane {
-    fn drop(&mut self) {
-        debug_assert!(self.host.is_null() || std::thread::panicking(), "a terminal was dropped without being destroyed");
+        self.terminal
     }
 }
 
@@ -542,20 +280,7 @@ impl TerminalPane {
             }
             self.active = active;
         }
-        let focused = active && window_focused;
-        if self.focused != focused {
-            self.focused = focused;
-            unsafe {
-                ghostty_ffi::nterm_host_focus(self.host, focused);
-            }
-        }
-    }
-
-    /// The size of one of the terminal's cells in pixels: across, then
-    /// down. Nothing before it has a font.
-    pub(super) fn cells(&self) -> (u32, u32) {
-        let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
-        (size.cell_width_px, size.cell_height_px)
+        self.terminal.set_focus(active && window_focused);
     }
 
     /// Why a picker a program asks for is not shown over this pane now,
@@ -585,43 +310,19 @@ impl TerminalPane {
         refuses(interactive, self.overlays(), pending.overlays).is_none().then_some(pending.waits)
     }
 
-    /// The terminal's size in cells: columns, then rows.
-    pub(super) fn grid_size(&self) -> (u16, u16) {
-        let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
-        (size.columns, size.rows)
-    }
-
     pub(super) fn resize(&mut self, rect: egui::Rect, scale: f32) -> bool {
-        let size = [
-            (rect.width() * scale).round().max(1.0) as u32,
-            (rect.height() * scale).round().max(1.0) as u32,
-        ];
-        if self.size == size && self.scale == scale {
-            self.layout_session();
-            return false;
-        }
         // Resize the live surface, then coordinate frozen-terminal reflow.
         // Readers are stopped before any frozen pages change.
-        self.size = size;
-        self.scale = scale;
-        unsafe { ghostty_ffi::nterm_host_resize(self.host, size[0], size[1], scale as f64) };
-        if let Err(error) = self.resize_snapshot() {
+        let resized = self.terminal.resize(rect, scale);
+        if resized
+            && let Err(error) = self.resize_snapshot()
+        {
             self.pages.apply(Outcome::Close);
             self.quick_select = None;
             self.close_copy_mode();
-            self.show_error("Snapshot resize failed", error);
+            self.terminal.show_error("Snapshot resize failed", error);
         }
-        self.layout_session();
-        true
-    }
-
-    /// The pane starts its shell once its size has settled; see
-    /// `session::Link::layout`.
-    fn layout_session(&self) {
-        if self.session.layout(unsafe { ghostty_ffi::nterm_host_surface_size(self.host) }) {
-            // Come back even if nothing else asks for a frame.
-            self.wake.context.request_repaint();
-        }
+        resized
     }
 
     pub(super) fn update_modes(&mut self, ctx: &egui::Context) {
@@ -630,7 +331,7 @@ impl TerminalPane {
             self.pages.apply(Outcome::Close);
             self.quick_select = None;
             self.close_copy_mode();
-            self.show_error("Snapshot resize failed", error);
+            self.terminal.show_error("Snapshot resize failed", error);
         }
         self.apply_search_result();
         // Native code invalidates decorations when their presentation changes,
@@ -657,7 +358,7 @@ impl TerminalPane {
         // The held copy waited for is said to be once it has been for long
         // enough: see `status`.
         if self.snapshot_read()
-            && let Some(left) = self.snapshot.waited().and_then(|waited| WAIT_SHOWN.checked_sub(waited))
+            && let Some(left) = self.terminal.waited().and_then(|waited| WAIT_SHOWN.checked_sub(waited))
         {
             ctx.request_repaint_after(left);
         }
@@ -666,7 +367,7 @@ impl TerminalPane {
     /// Draw on the held copy again once its view has moved: what was drawn
     /// covers only the view it was drawn for.
     pub(super) fn refresh_decorations(&mut self) {
-        if self.snapshot.stale(self.host) {
+        if self.terminal.held_stale() {
             self.redraw();
         }
     }
@@ -676,18 +377,18 @@ impl TerminalPane {
     /// Whether it could be drawn.
     fn redraw(&self) -> bool {
         if let Some(quick) = &self.quick_select {
-            quick.draw(self.host, &self.snapshot)
+            quick.draw(&self.terminal)
         } else if let Some(copy) = &self.copy {
-            copy.draw(self.host, &self.snapshot, false)
+            copy.draw(&self.terminal, false)
         } else {
-            self.snapshot.clear(self.host);
+            self.terminal.clear_held();
             true
         }
     }
 
     /// Whether the frozen view is scrolled all the way down.
     fn snapshot_at_end(&self, generation: u64) -> bool {
-        ghostty_ffi::snapshot_view(self.host, generation)
+        ghostty_ffi::snapshot_view(self.terminal.host(), generation)
             .is_some_and(|view| view.viewport_top + u64::from(view.viewport_rows) >= view.total_rows)
     }
 
@@ -712,15 +413,15 @@ impl TerminalPane {
         let wheel = wheel_over(ui, rect);
         if wheel > 0.0
             && !self.copying()
-            && unsafe { ghostty_ffi::nterm_host_wheel_wants_history(self.host) }
+            && self.terminal.wheel_wants_history()
         {
             self.wheel_copy = true;
             self.enter_copy_mode(None);
-            if self.snapshot.copy_waits() {
+            if self.terminal.copy_waits() {
                 return;
             }
         }
-        let scrolled = input::forward(self.host, self.size, ui, rect, self.scale, keyboard_blocked);
+        let scrolled = self.terminal.forward(ui, rect, keyboard_blocked);
         if scrolled {
             self.refresh_decorations();
             // Scrolled back down to the end: leave, as the wheel alone
@@ -732,12 +433,6 @@ impl TerminalPane {
             {
                 self.close_copy_mode();
             }
-        }
-    }
-
-    pub(super) fn drain_clipboard(&self, ctx: &egui::Context) {
-        if let Some(text) = self.wake.clipboard_text.lock().unwrap().take() {
-            ctx.copy_text(text);
         }
     }
 }
@@ -770,94 +465,6 @@ pub(super) struct PaneStatus<'a> {
     pub(super) detail: Option<String>,
 }
 
-/// Have a pane's window draw. `wake` is the pane's `WakeState`. From the
-/// session thread, where asking the egui context would not be heard.
-pub(crate) fn wake_from_session(wake: *mut c_void) {
-    let state = unsafe { &*(wake.cast::<WakeState>()) };
-    let _ = state.proxy.send_event(UserEvent::PickerWake { window_id: state.window_id });
-}
-
-impl TerminalPane {
-    /// Creates a terminal of `app` in `window`, for the shell `start`
-    /// says, which the daemon of `place` runs. The window decides whether
-    /// it is tiled or floating.
-    ///
-    /// The link is made first, because the surface
-    /// is created with its callbacks; then the surface; then the link is
-    /// told the surface. A failure in between drops the link.
-    pub(super) fn create(
-        app: &super::ghostty_app::GhosttyApp,
-        ctx: &egui::Context,
-        gl: &glow::Context,
-        proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
-        window: crate::graphics::PaneWindow,
-        start: &crate::session::Start,
-        place: &crate::session::Place,
-    ) -> Result<Self, crate::native_error::FatalError> {
-        use crate::native_error::FatalError;
-        let mut wake = Box::new(WakeState {
-            context: ctx.clone(),
-            proxy,
-            window_id: window.id,
-            frame_ready_pending: AtomicBool::new(false),
-            title: std::sync::Mutex::new(String::new()),
-            // Not known until the shell reports it.
-            pwd: std::sync::Mutex::new(None),
-            runtime_issues: std::sync::Mutex::new(Vec::new()),
-            clipboard_text: std::sync::Mutex::new(None),
-        });
-
-        let userdata: *mut c_void = (&mut *wake as *mut WakeState).cast();
-        let session = crate::session::Link::prepare(userdata, start, place)
-            .map_err(|e| FatalError::new("show a running shell", e))?;
-        let backend = session.backend();
-        let asked = ghostty_ffi::HostOptions {
-            userdata,
-            window: window.native,
-            driver: gl.driver(),
-            scale: ctx.pixels_per_point() as f64,
-            // The terminal runs nothing: its daemon is asked to, by the link.
-            command: std::ptr::null(),
-            cwd: std::ptr::null(),
-            backend: &backend,
-        };
-        let mut error_buffer = [0 as c_char; 2048];
-        let host = unsafe {
-            ghostty_ffi::nterm_host_create(
-                app.raw(),
-                &asked,
-                error_buffer.as_mut_ptr(),
-                error_buffer.len(),
-            )
-        };
-        if host.is_null() {
-            let detail =
-                unsafe { std::ffi::CStr::from_ptr(error_buffer.as_ptr()) }.to_string_lossy();
-            return Err(FatalError::new("create a terminal", detail));
-        }
-        session.attach(host);
-        Ok(Self::new(host, wake, session, gl))
-    }
-
-    /// Whether the connection to the daemon this pane's shell is in has
-    /// been lost: see `Link::lost`. The pane has nothing more to show.
-    pub(super) fn lost(&self) -> bool {
-        self.session.lost()
-    }
-    pub(super) fn set_corner_radius(&self, radius: f32) {
-        self.painter.lock().set_corner_radius(radius);
-    }
-    pub(super) fn title(&self) -> String {
-        self.wake.title.lock().unwrap().clone()
-    }
-    pub(super) fn pwd(&self) -> Option<String> {
-        self.wake.pwd.lock().unwrap().clone()
-    }
-
-    pub(super) fn paint_callback(&self) -> crate::painter::PaintCallback {
-        self.paint_callback.clone()
-    }
-}
 
 impl TerminalPane {
     pub(super) fn status<'a>(&'a self, command_label: &'a str) -> PaneStatus<'a> {
@@ -903,7 +510,7 @@ impl TerminalPane {
             .quick_select
             .as_ref()
             .map(|quick| quick.state.status_text())
-            .or_else(|| match self.snapshot.waited() {
+            .or_else(|| match self.terminal.waited() {
                 // Nothing at first: a copy that comes soon shows nothing of
                 // the wait. The search bar shows its own.
                 Some(waited) if self.snapshot_read() => {
@@ -956,7 +563,7 @@ impl TerminalPane {
             // Nor clicks or turns of the wheel, which a picker or the hints
             // take, and which, while the held copy is waited for, have
             // nothing to go to.
-            suppress_forward: matches!(top, Top::Picker | Top::Hints) || self.snapshot.asked().is_some(),
+            suppress_forward: matches!(top, Top::Picker | Top::Hints) || self.terminal.asked().is_some(),
             action,
         }
     }
@@ -969,7 +576,7 @@ impl TerminalPane {
             Top::Hints
         } else if self.search_active() {
             Top::Search
-        } else if self.snapshot.asked().is_some() {
+        } else if self.terminal.asked().is_some() {
             Top::Waiting
         } else if self.copy.is_some() {
             Top::Copy
@@ -983,19 +590,17 @@ impl TerminalPane {
             return;
         };
         let events = ui.input(|input| input.events.clone());
-        let mut terminal = Terminal {
-            host: self.host,
-            snapshot: &self.snapshot,
-            toasts: &mut self.toasts,
-            lua: &mut self.pending_callback,
-        };
-        let Some(leave) = quick.keys(&mut terminal, ui.ctx(), &events) else {
+        let Some(leave) = quick.keys(&mut self.terminal, ui.ctx(), &events) else {
             return;
         };
         let generation = quick.state.generation;
         self.quick_select = None;
         match leave {
             Leave::Done => {
+                self.redraw();
+            }
+            Leave::Lua(callback) => {
+                self.pending_callback = Some(callback);
                 self.redraw();
             }
             Leave::ToShell => self.close_copy_mode(),
@@ -1031,52 +636,15 @@ impl TerminalPane {
     }
     /// How a picker's text is sized to match this terminal's cells.
     pub(super) fn picker_typography(&mut self, ctx: &egui::Context) -> crate::picker::font::Typography {
-        self.picker_font.typography(ctx, self.host)
+        self.picker_font.typography(ctx, self.terminal.host())
     }
     pub(super) fn show_background_overlays(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
         if let Some(page) = self.pages.top_mut() {
-            page.set_typography(self.picker_font.typography(ctx, self.host));
+            page.set_typography(self.picker_font.typography(ctx, self.terminal.host()));
             page.show_scoped(ctx, bounds, self.workspace_bounds, false);
         }
     }
 
-    // Text is typed input; line breaks are Enter keys, never bracketed paste.
-    fn send_picker_text(host: *mut Host, text: &str) {
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        let enter_usb = crate::input::key_to_usb(egui::Key::Enter)
-            .expect("Enter must have a USB key code")
-            .0;
-        for (index, chunk) in normalized.split('\n').enumerate() {
-            if index > 0 {
-                unsafe {
-                    ghostty_ffi::nterm_host_key(host, 1, 0, enter_usb, 0, std::ptr::null());
-                    ghostty_ffi::nterm_host_key(host, 0, 0, enter_usb, 0, std::ptr::null());
-                }
-            }
-            if !chunk.is_empty() {
-                if let Ok(text) = std::ffi::CString::new(chunk) {
-                    unsafe {
-                        ghostty_ffi::nterm_host_key(host, 1, 0, 0, 0, text.as_ptr());
-                    }
-                }
-            }
-        }
-    }
-
-    fn replace_picker_prompt(host: *mut Host, text: &str, before: u32, after: u32) {
-        for (key, count) in [(egui::Key::Delete, after), (egui::Key::Backspace, before)] {
-            let usb = crate::input::key_to_usb(key)
-                .expect("prompt editing key must have a USB code")
-                .0;
-            for _ in 0..count {
-                unsafe {
-                    ghostty_ffi::nterm_host_key(host, 1, 0, usb, 0, std::ptr::null());
-                    ghostty_ffi::nterm_host_key(host, 0, 0, usb, 0, std::ptr::null());
-                }
-            }
-        }
-        unsafe { ghostty_ffi::nterm_host_text(host, text.as_ptr().cast(), text.len()) };
-    }
     /// A picker the daemon runs, which the daemon ended, goes from here:
     /// its file did what is done with a row, its program went, or the
     /// daemon did.
@@ -1086,7 +654,7 @@ impl TerminalPane {
                 page.surrender_focus();
             }
             if let Some(message) = ended {
-                self.show_error("The picker ended", message);
+                self.terminal.show_error("The picker ended", message);
             }
             ctx.request_repaint();
         }
@@ -1116,8 +684,8 @@ impl TerminalPane {
         // session daemon says what is, and the picker opens when it has.
         // The window goes on meanwhile, and keys typed go to the shell.
         let (copy_line, copy_line_before_cursor) =
-            self.copy.as_ref().and_then(|copy| copy.cursor_line(self.host)).unwrap_or_default();
-        match self.session.ask_at_cursor() {
+            self.copy.as_ref().and_then(|copy| copy.cursor_line(self.terminal.host())).unwrap_or_default();
+        match self.terminal.session().ask_at_cursor() {
             Ok(ask) => {
                 let params = request_params;
                 let waits = Waits::AtCursor(AskedAtCursor { entry, params, open, copy_line, copy_line_before_cursor });
@@ -1125,7 +693,7 @@ impl TerminalPane {
                 true
             }
             Err(why) => {
-                self.show_error("Could not open picker", why.into());
+                self.terminal.show_error("Could not open picker", why.into());
                 false
             }
         }
@@ -1156,11 +724,11 @@ impl TerminalPane {
                 return self.open_output(ctx, options, open);
             }
             Err(error) => {
-                self.show_error("Could not open picker", error);
+                self.terminal.show_error("Could not open picker", error);
                 return false;
             }
         };
-        options.default_cwd(self.pwd());
+        options.default_cwd(self.terminal.pwd());
         if let crate::picker::config::Source::Daemon(name) = &options.source {
             // The session daemon runs it, where the pane's shell is, and
             // the page is placed when the daemon says it is open: see
@@ -1183,10 +751,10 @@ impl TerminalPane {
                     .or_insert_with(|| context.copy_line_before_cursor.clone());
             }
             let cwd = params.contains_key("cwd");
-            let ask = match self.session.ask_picker(name, params) {
+            let ask = match self.terminal.session().ask_picker(name, params) {
                 Ok(ask) => ask,
                 Err(why) => {
-                    self.show_error("Could not open picker", why.into());
+                    self.terminal.show_error("Could not open picker", why.into());
                     return false;
                 }
             };
@@ -1200,7 +768,7 @@ impl TerminalPane {
             return true;
         }
         if options.source.opens_on_window() {
-            self.show_error(
+            self.terminal.show_error(
                 "Could not open picker",
                 "The command palette, the theme picker and the messages picker open over the window, not in a pane".into(),
             );
@@ -1215,8 +783,8 @@ impl TerminalPane {
     /// given it now if it is held, or once it comes (see `arrived`).
     fn place_picker(&mut self, ctx: &egui::Context, options: crate::picker::config::Options, open: PickerOpen) {
         self.settle_snapshot();
-        let host = self.host;
-        let generation = self.snapshot.generation();
+        let host = self.terminal.host();
+        let generation = self.terminal.held();
         let reads_terminal = options.source.reads_terminal();
         let replace = matches!(open, PickerOpen::FromCallback);
         let direct = matches!(open, PickerOpen::Direct);
@@ -1240,7 +808,7 @@ impl TerminalPane {
                 generation,
                 ctx.clone(),
                 options,
-                &self.session.prompts(),
+                &self.terminal.session().prompts(),
                 previous,
             ),
         );
@@ -1264,7 +832,7 @@ impl TerminalPane {
         open: PickerOpen,
     ) {
         // Its action gets the shell's directory unless the request named one.
-        if let Some(pwd) = self.pwd() {
+        if let Some(pwd) = self.terminal.pwd() {
             options.params.entry("cwd".into()).or_insert(pwd);
         }
         let cursor_row = if options.position == crate::picker::config::Position::Cursor {
@@ -1291,7 +859,7 @@ impl TerminalPane {
         // It runs in the shell's directory unless the request or the
         // definition named one.
         if options.cwd.is_none() {
-            if let Some(pwd) = self.pwd() {
+            if let Some(pwd) = self.terminal.pwd() {
                 options.params.entry("cwd".into()).or_insert(pwd);
             }
         }
@@ -1303,7 +871,7 @@ impl TerminalPane {
         let mut output = match crate::picker::Output::start(ctx.clone(), options) {
             Ok(output) => output,
             Err(error) => {
-                self.show_error("Could not show output", error);
+                self.terminal.show_error("Could not show output", error);
                 return false;
             }
         };
@@ -1327,7 +895,7 @@ impl TerminalPane {
     }
     /// Whether copy mode is on: it has the held copy, or waits for it.
     pub(super) fn copying(&self) -> bool {
-        self.copy.is_some() || self.snapshot.copy_waits()
+        self.copy.is_some() || self.terminal.copy_waits()
     }
     /// Copy mode's held copy while copy mode is shown and has the keys: it
     /// has the copy, and no search bar is open over it.
@@ -1335,43 +903,18 @@ impl TerminalPane {
         self.copy.as_ref().filter(|copy| !copy.bar.active).map(|copy| copy.generation)
     }
     pub(super) fn show_toasts(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
-        let issues = std::mem::take(
-            &mut *self
-                .wake
-                .runtime_issues
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
-        );
-        for (operation, cause) in issues {
-            if matches!(cause.as_str(), "SnapshotExpired" | "SnapshotUnavailable") {
-                self.pages.apply(Outcome::Close);
-                self.cancel_quick_select();
-                self.close_copy_mode();
-            }
-            self.toasts.push_error(
-                "Terminal operation failed".into(),
-                format!("{operation}: {cause}"),
-                10000,
-            );
-        }
-        if self.toasts.is_empty() {
-            return;
+        if self.terminal.runtime_issues() {
+            self.pages.apply(Outcome::Close);
+            self.cancel_quick_select();
+            self.close_copy_mode();
         }
         let cursor_row = self.picker_cursor_row();
-        let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
-        let row_height = (size.cell_height_px as f32 / ctx.pixels_per_point()).max(1.0);
-        self.toasts.show(
-            ctx,
-            bounds,
-            egui::Id::new(("terminal-toasts", self.host as usize)),
-            cursor_row,
-            row_height,
-        );
+        self.terminal.show_toasts(ctx, bounds, cursor_row);
     }
 
     pub(super) fn picker_cursor_row(&self) -> Option<u32> {
         if let Some(copy) = &self.copy {
-            let view = ghostty_ffi::snapshot_view(self.host, copy.generation)?;
+            let view = ghostty_ffi::snapshot_view(self.terminal.host(), copy.generation)?;
             copy.mode
                 .cursor
                 .y
@@ -1379,29 +922,15 @@ impl TerminalPane {
                 .filter(|row| *row < u64::from(view.viewport_rows))
                 .and_then(|row| u32::try_from(row).ok())
         } else {
-            let mut cursor = ghostty_ffi::LiveCursor::default();
-            unsafe { ghostty_ffi::nterm_host_live_cursor(self.host, &mut cursor) };
-            cursor.in_viewport.then_some(cursor.row)
+            self.terminal.cursor_row()
         }
     }
 
     pub(super) fn selected_text(&self) -> String {
         if let Some(copy) = &self.copy {
-            return copy.selected_text(self.host);
+            return copy.selected_text(self.terminal.host());
         }
-        let mut result = ghostty_ffi::SnapshotSelectionText::default();
-        let copied = unsafe { ghostty_ffi::nterm_host_selection_text(self.host, &mut result) };
-        if !copied {
-            return String::new();
-        }
-        let text = if result.len == 0 {
-            String::new()
-        } else {
-            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(result.text, result.len) })
-                .into_owned()
-        };
-        unsafe { ghostty_ffi::nterm_host_selection_text_free(&mut result) };
-        text
+        self.terminal.selected_text()
     }
 
     /// Call the Lua functions whose answers have come, or have waited too
@@ -1421,7 +950,7 @@ impl TerminalPane {
         match result {
             Ok(commands) => {
                 for command in commands {
-                    let Some(command) = self.later.ask(command, Some(&self.session), ctx) else {
+                    let Some(command) = self.later.ask(command, Some(self.terminal.session()), ctx) else {
                         continue;
                     };
                     match command {
@@ -1431,20 +960,14 @@ impl TerminalPane {
                             title,
                             message,
                             duration_ms,
-                        } => self.toasts.push(title, message, duration_ms),
+                        } => self.terminal.toast(title, message, duration_ms),
                         crate::lua_callbacks::Command::Paste(text) => {
                             self.close_copy_mode();
-                            unsafe {
-                                ghostty_ffi::nterm_host_text(
-                                    self.host,
-                                    text.as_ptr().cast(),
-                                    text.len(),
-                                );
-                            }
+                            self.terminal.paste(&text);
                         }
                         crate::lua_callbacks::Command::SendText(text) => {
                             self.close_copy_mode();
-                            Self::send_picker_text(self.host, &text);
+                            self.terminal.type_text(&text);
                         }
                         crate::lua_callbacks::Command::ReplacePrompt {
                             text,
@@ -1452,17 +975,17 @@ impl TerminalPane {
                             after,
                         } => {
                             self.close_copy_mode();
-                            Self::replace_picker_prompt(self.host, &text, before, after);
+                            self.terminal.replace_prompt(&text, before, after);
                         }
                         crate::lua_callbacks::Command::Navigate(_) => {}
                         crate::lua_callbacks::Command::ReplacePicker { .. } => {
-                            self.show_error(
+                            self.terminal.show_error(
                                 "Picker replacement failed",
                                 "replace_picker requires a picker callback".into(),
                             );
                         }
                         crate::lua_callbacks::Command::PushPicker { .. } => {
-                            self.show_error(
+                            self.terminal.show_error(
                                 "Picker page failed",
                                 "push_picker requires a picker callback".into(),
                             );
@@ -1475,7 +998,7 @@ impl TerminalPane {
                     }
                 }
             }
-            Err(error) => self.show_error("Action failed", error),
+            Err(error) => self.terminal.show_error("Action failed", error),
         }
         ctx.request_repaint();
     }
@@ -1523,7 +1046,7 @@ impl TerminalPane {
     /// `handle_pipe_requests`.
     #[cfg(any(windows, unix))]
     fn next_request(&self) -> Option<crate::session::Event> {
-        self.session.request()
+        self.terminal.session().request()
     }
     /// Take what the session daemon has said to this pane: a picker to show,
     /// what is at the cursor, the pane's terminal, what it refused, or a
@@ -1561,10 +1084,10 @@ impl TerminalPane {
                 }
                 Event::Note { title, message, duration_ms, error } => {
                     if error {
-                        self.show_error(title.as_deref().unwrap_or("The session daemon says"), message);
+                        self.terminal.show_error(title.as_deref().unwrap_or("The session daemon says"), message);
                     } else {
                         let shown = duration_ms.unwrap_or(2000).clamp(1, 60_000);
-                        self.toasts.push(title.unwrap_or_default(), message, shown);
+                        self.terminal.toast(title.unwrap_or_default(), message, shown);
                     }
                     ctx.request_repaint();
                 }
@@ -1595,7 +1118,7 @@ impl TerminalPane {
                             line_before_cursor: at.before,
                             cursor_column: u32::from(at.column),
                             recent_lines: at.recent,
-                            cwd: self.pwd(),
+                            cwd: self.terminal.pwd(),
                             copy_line: asked.copy_line,
                             copy_line_before_cursor: asked.copy_line_before_cursor,
                         };
@@ -1606,7 +1129,7 @@ impl TerminalPane {
                 // The pane's whole terminal, for copy mode, a quick select or a
                 // picker that waits for it, or the daemon's refusal to send it.
                 Event::Snapshot { ask, bytes } => self.snapshot_came(ask, Ok(bytes)),
-                Event::Refused { ask, message } if self.snapshot.asked() == Some(ask) => self.snapshot_came(ask, Err(message)),
+                Event::Refused { ask, message } if self.terminal.asked() == Some(ask) => self.snapshot_came(ask, Err(message)),
                 Event::Refused { ask, message } => {
                     if let Some(pending) = self.pending.take_if(|pending| pending.ask == ask) {
                         let why = match pending.waits {
@@ -1615,7 +1138,7 @@ impl TerminalPane {
                             }
                             _ => message,
                         };
-                        self.show_error("Could not open picker", why);
+                        self.terminal.show_error("Could not open picker", why);
                     }
                 }
                 Event::Shown(shown) => {
@@ -1647,7 +1170,7 @@ impl TerminalPane {
         bounds: egui::Rect,
         bindings: &crate::picker::config::Bindings,
     ) -> Option<crate::actions::AppAction> {
-        let host = self.host;
+        let host = self.terminal.host();
         let typography = self.picker_font.typography(ui.ctx(), host);
         if let Some(page) = self.pages.top_mut() {
             page.set_typography(typography);
@@ -1715,7 +1238,7 @@ impl TerminalPane {
             }
             crate::picker::Action::SendInput(text) => {
                 self.close_copy_mode();
-                paste(self.host, &text);
+                self.terminal.paste(&text);
             }
             // The pages are gone already, so there is nothing for it to end.
             crate::picker::Action::Custom(action) => {
@@ -1748,7 +1271,7 @@ impl TerminalPane {
                 }
                 let mut sent = false;
                 for command in commands {
-                    let Some(command) = self.later.ask(command, Some(&self.session), ctx) else {
+                    let Some(command) = self.later.ask(command, Some(self.terminal.session()), ctx) else {
                         continue;
                     };
                     match command {
@@ -1764,7 +1287,7 @@ impl TerminalPane {
                                 );
                                 ending.replaced(opened);
                             } else {
-                                self.show_error(
+                                self.terminal.show_error(
                                     "Picker replacement failed",
                                     format!("Unknown picker {name}"),
                                 );
@@ -1772,14 +1295,14 @@ impl TerminalPane {
                         }
                         crate::lua_callbacks::Command::PushPicker { name, params } => {
                             let Some(entry) = bindings.named(&name) else {
-                                self.show_error(
+                                self.terminal.show_error(
                                     "Picker page failed",
                                     format!("Unknown picker {name}"),
                                 );
                                 continue;
                             };
                             if self.pages.is_empty() {
-                                self.show_error(
+                                self.terminal.show_error(
                                     "Picker page failed",
                                     "push_picker requires an open picker".into(),
                                 );
@@ -1806,14 +1329,14 @@ impl TerminalPane {
                             title,
                             message,
                             duration_ms,
-                        } => self.toasts.push(title, message, duration_ms),
+                        } => self.terminal.toast(title, message, duration_ms),
                         crate::lua_callbacks::Command::Navigate(target) => {
                             if let Some(generation) =
-                                generation.filter(|g| self.snapshot.generation() == Some(*g))
+                                generation.filter(|g| self.terminal.held() == Some(*g))
                             {
                                 self.accept_picker_cell(generation, target);
                             } else {
-                                self.show_error(
+                                self.terminal.show_error(
                                     "Picker navigation failed",
                                     "The saved terminal view has expired. Open the picker again."
                                         .into(),
@@ -1825,20 +1348,14 @@ impl TerminalPane {
                                 self.close_copy_mode();
                             }
                             sent = true;
-                            unsafe {
-                                ghostty_ffi::nterm_host_text(
-                                    self.host,
-                                    text.as_ptr().cast(),
-                                    text.len(),
-                                );
-                            }
+                            self.terminal.paste(&text);
                         }
                         crate::lua_callbacks::Command::SendText(text) => {
                             if self.pages.is_empty() {
                                 self.close_copy_mode();
                             }
                             sent = true;
-                            Self::send_picker_text(self.host, &text);
+                            self.terminal.type_text(&text);
                         }
                         crate::lua_callbacks::Command::ReplacePrompt {
                             text,
@@ -1849,7 +1366,7 @@ impl TerminalPane {
                                 self.close_copy_mode();
                             }
                             sent = true;
-                            Self::replace_picker_prompt(self.host, &text, before, after);
+                            self.terminal.replace_prompt(&text, before, after);
                         }
                     }
                 }
@@ -1858,7 +1375,7 @@ impl TerminalPane {
                 }
             }
             Err(error) => {
-                self.show_error("Picker action failed", error);
+                self.terminal.show_error("Picker action failed", error);
                 if ending.after() {
                     self.end_pages();
                 }
@@ -1876,7 +1393,7 @@ impl TerminalPane {
         }
         let started = self.copy_mode_at(generation);
         if let Err(why) = &started {
-            self.show_error("Copy mode failed", why.clone());
+            self.terminal.show_error("Copy mode failed", why.clone());
         }
         started.is_ok()
     }
@@ -1907,7 +1424,7 @@ impl TerminalPane {
         }
         match definition {
             Ok(definition) => self.open_quick_select(definition),
-            Err(error) => self.show_error("Quick select unavailable", error),
+            Err(error) => self.terminal.show_error("Quick select unavailable", error),
         }
     }
 
@@ -1936,26 +1453,26 @@ impl TerminalPane {
         generation: u64,
         purpose: QuickSelectPurpose,
     ) {
-        let Some(view) = ghostty_ffi::snapshot_view(self.host, generation) else {
-            self.show_error(
+        let Some(view) = ghostty_ffi::snapshot_view(self.terminal.host(), generation) else {
+            self.terminal.show_error(
                 "Quick select unavailable",
                 "Unable to read the terminal snapshot".into(),
             );
             return;
         };
         let from_copy = self.copying();
-        self.quick_select = Hints::over(self.host, definition, generation, from_copy, view, purpose);
+        self.quick_select = Hints::over(self.terminal.host(), definition, generation, from_copy, view, purpose);
         if self.quick_select.is_none() {
             return;
         }
         if !self.redraw() {
             self.cancel_quick_select();
-            self.show_error(
+            self.terminal.show_error(
                 "Quick select failed",
                 "Unable to display selection labels".into(),
             );
         }
-        self.wake.context.request_repaint();
+        self.terminal.context().request_repaint();
     }
 
     /// Leave quick select, or waiting for it: back to copy mode, with its
@@ -1966,7 +1483,7 @@ impl TerminalPane {
             return;
         }
         self.redraw();
-        self.wake.context.request_repaint();
+        self.terminal.context().request_repaint();
     }
 
     /// Land in copy mode at `target` over the held copy `generation`, or
@@ -2008,7 +1525,7 @@ impl TerminalPane {
                 self.enter_copy_mode(None);
             }
         }
-        self.wake.context.request_repaint();
+        self.terminal.context().request_repaint();
     }
 
     /// Close the search bar, back to copy mode as it was before the search:
@@ -2021,11 +1538,11 @@ impl TerminalPane {
             if let Some((pattern, regex, _)) = copy.query.clone()
                 && let Err(error) = self.restart_copy_search(pattern, regex)
             {
-                self.show_error("Search unavailable", error);
+                self.terminal.show_error("Search unavailable", error);
             }
             self.publish_search(top);
         }
-        self.wake.context.request_repaint();
+        self.terminal.context().request_repaint();
     }
 
     /// Search copy mode's held copy for the bar's query, from where its view
@@ -2033,7 +1550,7 @@ impl TerminalPane {
     fn search_at(&mut self) {
         if let Some(copy) = &mut self.copy {
             copy.bar.opened_top =
-                ghostty_ffi::snapshot_view(self.host, copy.generation).map(|view| view.viewport_top);
+                ghostty_ffi::snapshot_view(self.terminal.host(), copy.generation).map(|view| view.viewport_top);
         }
         self.queue_search();
     }
@@ -2069,17 +1586,17 @@ impl TerminalPane {
     fn take_copy(&mut self, copy: bool, then: Option<crate::actions::AppAction>) {
         self.pending = None;
         self.settle_snapshot();
-        if let Some(had) = self.snapshot.read(self.host, &self.session, copy, then) {
+        if let Some(had) = self.terminal.read_held(copy, then) {
             self.arrived(had);
         }
-        self.wake.context.request_repaint();
+        self.terminal.context().request_repaint();
     }
 
     /// Whether anything reads the held copy, or waits for it: copy mode, a
     /// quick select, a page, or a Lua action from one of them.
     fn snapshot_read(&self) -> bool {
         self.copy.is_some()
-            || self.snapshot.copy_waits()
+            || self.terminal.copy_waits()
             || self.quick_selecting()
             || self.pages.iter().any(crate::picker::Page::reads_copy)
             || self.pending_callback.as_ref().is_some_and(|callback| callback.generation.is_some())
@@ -2088,16 +1605,16 @@ impl TerminalPane {
     /// Let go of the held copy, or of asking for it, once nothing reads it.
     pub(super) fn settle_snapshot(&mut self) {
         if !self.snapshot_read() {
-            self.snapshot.release(self.host);
+            self.terminal.release_held();
         }
     }
 
     /// The held copy asked for with `ask` has come, `bytes`, or will not,
     /// and why. One no longer asked for is dropped unread.
     fn snapshot_came(&mut self, ask: u64, bytes: Result<Vec<u8>, String>) {
-        if let Some(had) = self.snapshot.came(self.host, ask, bytes) {
+        if let Some(had) = self.terminal.held_came(ask, bytes) {
             self.arrived(had);
-            self.wake.context.request_repaint();
+            self.terminal.context().request_repaint();
         }
     }
 
@@ -2121,7 +1638,7 @@ impl TerminalPane {
         match generation {
             Ok(generation) => {
                 if let Some(action) = then {
-                    self.execute_action(&action, &self.wake.context.clone());
+                    self.execute_action(&action, &self.terminal.context().clone());
                 }
                 if let Some(definition) = quick {
                     self.quick_select_at(definition, generation, QuickSelectPurpose::Navigate);
@@ -2137,7 +1654,7 @@ impl TerminalPane {
                     self.close_search();
                 }
                 if !self.give_pickers(Err(why.clone())) {
-                    self.show_error(title, why);
+                    self.terminal.show_error(title, why);
                 }
             }
         }
@@ -2147,7 +1664,7 @@ impl TerminalPane {
     /// did not come. Whether any waited.
     fn give_pickers(&mut self, generation: Result<u64, String>) -> bool {
         let copy = generation.and_then(|generation| {
-            ghostty_ffi::snapshot_view(self.host, generation)
+            ghostty_ffi::snapshot_view(self.terminal.host(), generation)
                 .map(|view| crate::picker::TerminalCopy { generation, rows: view.total_rows })
                 .ok_or_else(|| "Unable to read the scrollback snapshot".to_owned())
         });
@@ -2163,10 +1680,10 @@ impl TerminalPane {
     /// why it could not.
     fn copy_mode_at(&mut self, generation: u64) -> Result<(), String> {
         let bar = self.waiting_bar.take().unwrap_or_default();
-        let ctx = self.wake.context.clone();
-        let copy = Copy::at(self.host, &self.snapshot, generation, self.scroll_padding, bar, ctx)?;
+        let ctx = self.terminal.context().clone();
+        let copy = Copy::at(&self.terminal, generation, self.scroll_padding, bar, ctx)?;
         self.copy = Some(copy);
-        self.wake.context.request_repaint();
+        self.terminal.context().request_repaint();
         Ok(())
     }
 
@@ -2178,7 +1695,7 @@ impl TerminalPane {
         if let Some(bar) = self.bar_mut() {
             bar.focus_requested = true;
         }
-        self.wake.context.request_repaint();
+        self.terminal.context().request_repaint();
         let Some(copy) = self.copy.as_mut().filter(|copy| !copy.bar.waiting) else {
             return;
         };
@@ -2187,7 +1704,7 @@ impl TerminalPane {
         let bar = &copy.bar;
         copy.query = bar.error.is_none().then(|| (bar.query.clone(), bar.regex, !bar.backward));
         self.close_search();
-        self.wake.context.memory_mut(|memory| {
+        self.terminal.context().memory_mut(|memory| {
             if let Some(id) = memory.focused() {
                 memory.surrender_focus(id);
             }
@@ -2200,7 +1717,7 @@ impl TerminalPane {
                 self.draw_copy(true);
             }
         }
-        self.wake.context.request_repaint();
+        self.terminal.context().request_repaint();
     }
 
     /// Leave copy mode, and close the pickers shown over it.
@@ -2218,9 +1735,9 @@ impl TerminalPane {
         self.quick_wait = None;
         self.quick_select = None;
         if self.copy.take().is_some() {
-            self.wake.context.request_repaint();
+            self.terminal.context().request_repaint();
         }
-        self.snapshot.release(self.host);
+        self.terminal.release_held();
     }
 
     fn handle_copy_keys(
@@ -2277,11 +1794,11 @@ impl TerminalPane {
             nfm_egui::copy_controller::CopyController<'_, SnapshotNavigationDocument<'_>>,
         ) -> Result<nfm_egui::copy_controller::CopyUpdate, String>,
     ) -> bool {
-        let patterns = self.session.prompts();
+        let patterns = self.terminal.session().prompts();
         let Some(copy) = &mut self.copy else {
             return false;
         };
-        match copy.run(self.host, &patterns, expired, ask) {
+        match copy.run(self.terminal.host(), &patterns, expired, ask) {
             Ok(update) => self.apply_copy_update(update, ctx, bindings),
             Err(error) => {
                 self.copy_controller_error(error);
@@ -2292,7 +1809,7 @@ impl TerminalPane {
 
     fn copy_controller_error(&mut self, error: String) {
         self.close_copy_mode();
-        self.show_error("Copy navigation failed", error);
+        self.terminal.show_error("Copy navigation failed", error);
     }
 
     fn apply_copy_update(
@@ -2316,7 +1833,7 @@ impl TerminalPane {
                 padding_rows: copy.mode.scroll_padding(),
                 ..Default::default()
             };
-            if !copy.draw_in(self.host, &self.snapshot, &viewport) {
+            if !copy.draw_in(&self.terminal, &viewport) {
                 self.copy_controller_error("Unable to publish copy-mode viewport".into());
                 return false;
             }
@@ -2356,7 +1873,7 @@ impl TerminalPane {
                 }
                 CopyEffect::QuickSelect { origin } => {
                     let Some(bindings) = bindings else {
-                        self.show_error(
+                        self.terminal.show_error(
                             "Quick select unavailable",
                             "Picker bindings unavailable".into(),
                         );
@@ -2373,15 +1890,15 @@ impl TerminalPane {
                 CopyEffect::Open { .. } => {}
                 CopyEffect::OpenLineSplit { cursor } => {
                     let Some(bindings) = bindings else {
-                        self.show_error(
+                        self.terminal.show_error(
                             "Could not split this line",
                             "Picker bindings unavailable".into(),
                         );
                         return false;
                     };
-                    let picker = match ghostty_ffi::snapshot_view(self.host, generation) {
+                    let picker = match ghostty_ffi::snapshot_view(self.terminal.host(), generation) {
                         Some(view) => crate::picker::Picker::start_line_split(
-                            self.host,
+                            self.terminal.host(),
                             generation,
                             view,
                             cursor.y,
@@ -2392,7 +1909,7 @@ impl TerminalPane {
                     };
                     match picker {
                         Ok(picker) => self.place_page(true, picker),
-                        Err(error) => self.show_error("Could not split this line", error),
+                        Err(error) => self.terminal.show_error("Could not split this line", error),
                     }
                     ctx.request_repaint();
                     return false;
@@ -2406,18 +1923,18 @@ impl TerminalPane {
     /// a position no longer there closes copy mode.
     fn apply_copy_target(&mut self, motion: Motion, requested: SnapshotCell, snap_right: bool) -> bool {
         if let Some(copy) = &mut self.copy {
-            let (host, generation) = (self.host, copy.generation);
+            let (host, generation) = (self.terminal.host(), copy.generation);
             if let Some(actual) =
                 ghostty_ffi::resolve_snapshot_cell(host, generation, requested, snap_right)
             {
                 copy.mode.moved_with_rows(motion, actual, |row| read_row(host, generation, row));
-                if copy.draw(host, &self.snapshot, true) {
+                if copy.draw(&self.terminal, true) {
                     return true;
                 }
             }
         }
         self.close_copy_mode();
-        self.show_error(
+        self.terminal.show_error(
             "Copy navigation failed",
             "This position is no longer available. Exit copy mode and try again.".into(),
         );
@@ -2425,11 +1942,11 @@ impl TerminalPane {
     }
 
     fn navigate_copy_command(&mut self, forward: bool, count: u32) -> bool {
-        let patterns = self.session.prompts();
+        let patterns = self.terminal.session().prompts();
         let Some(copy) = &self.copy else {
             return false;
         };
-        let Some(target) = copy.prompt(self.host, &patterns, forward, count) else {
+        let Some(target) = copy.prompt(self.terminal.host(), &patterns, forward, count) else {
             return false;
         };
         // All configured prompt patterns are anchored at column zero. Reset
@@ -2454,7 +1971,7 @@ impl TerminalPane {
         };
         let (query, regex) = (copy.bar.query.clone(), copy.bar.regex);
         let submitted = copy
-            .search_cursor(self.host)
+            .search_cursor(self.terminal.host())
             .and_then(|cursor| copy.worker.submit(copy.generation, query, regex, cursor));
         match submitted {
             Ok(revision) => {
@@ -2463,7 +1980,7 @@ impl TerminalPane {
             }
             Err(error) => {
                 self.close_search();
-                self.show_error("Search unavailable", error);
+                self.terminal.show_error("Search unavailable", error);
             }
         }
     }
@@ -2481,7 +1998,7 @@ impl TerminalPane {
             Err(error) => {
                 copy.mode.cancel_pending_search();
                 self.close_search();
-                self.show_error("Search failed", error);
+                self.terminal.show_error("Search failed", error);
                 return;
             }
         };
@@ -2489,7 +2006,7 @@ impl TerminalPane {
         if shown && copy.refresh == Some(result.query_revision) {
             copy.refresh = None;
             if let Some(error) = result.error {
-                self.show_error("Copy search failed", error);
+                self.terminal.show_error("Copy search failed", error);
             } else if let Some(&(_, _, forward)) = copy.query.as_ref() {
                 // Found again where it now is, n still going its way; the
                 // cursor stays.
@@ -2516,10 +2033,10 @@ impl TerminalPane {
             if let Some(copy) = &mut self.copy {
                 copy.mode.cancel_pending_search();
             }
-            self.show_error("Copy search failed", error);
+            self.terminal.show_error("Copy search failed", error);
             return;
         }
-        let ctx = self.wake.context.clone();
+        let ctx = self.terminal.context().clone();
         let expired = "Copy-search snapshot expired";
         self.run_copy(expired, &ctx, None, |mut controller| {
             controller.finish_search(result.query_revision, result.matches, None)
@@ -2552,7 +2069,7 @@ impl TerminalPane {
             padding_rows: copy.mode.scroll_padding(),
             ..Default::default()
         };
-        copy.draw_in(self.host, &self.snapshot, &viewport);
+        copy.draw_in(&self.terminal, &viewport);
     }
 
     fn submit_copy_search(&mut self, pattern: String, forward: bool, count: u32, regex: bool) {
@@ -2562,13 +2079,13 @@ impl TerminalPane {
         copy.query = Some((pattern.clone(), regex, forward));
         copy.refresh = None;
         let submitted = copy
-            .search_cursor(self.host)
+            .search_cursor(self.terminal.host())
             .and_then(|cursor| copy.worker.submit(copy.generation, pattern, regex, cursor));
         let query_revision = match submitted {
             Ok(revision) => revision,
             Err(error) => {
                 copy.mode.cancel_pending_search();
-                self.show_error("Search unavailable", error);
+                self.terminal.show_error("Search unavailable", error);
                 return;
             }
         };
@@ -2582,7 +2099,7 @@ impl TerminalPane {
         let Some(copy) = &mut self.copy else {
             return Ok(());
         };
-        let cursor = copy.search_cursor(self.host)?;
+        let cursor = copy.search_cursor(self.terminal.host())?;
         copy.refresh = Some(copy.worker.submit(copy.generation, pattern, regex, cursor)?);
         Ok(())
     }
@@ -2590,7 +2107,7 @@ impl TerminalPane {
     /// Draw copy mode, if it is on, its cursor scrolled into view if
     /// `reveal`. Whether it could be drawn.
     fn draw_copy(&self, reveal: bool) -> bool {
-        self.copy.as_ref().is_some_and(|copy| copy.draw(self.host, &self.snapshot, reveal))
+        self.copy.as_ref().is_some_and(|copy| copy.draw(&self.terminal, reveal))
     }
 
     pub(super) fn search_active(&self) -> bool {
@@ -2603,7 +2120,7 @@ impl TerminalPane {
     /// Shows the query field in `rect`, the status bar's free space.
     pub(super) fn show_search_bar(&mut self, ctx: &egui::Context, rect: egui::Rect) {
         let matches = self.copy.as_ref().map_or(0, |copy| copy.mode.search_matches().len());
-        let pending = self.snapshot.asked().is_some();
+        let pending = self.terminal.asked().is_some();
         let Some(bar) = self.bar_mut() else {
             return;
         };
@@ -2763,19 +2280,6 @@ mod page_tests {
 
 #[cfg(test)]
 mod copy_shortcut_tests {
-    #[test]
-    fn osc7_drive_paths_drop_leading_slash_on_windows() {
-        use super::shell_path;
-        let expected = if cfg!(windows) {
-            "C:/src/ghostty"
-        } else {
-            "/C:/src/ghostty"
-        };
-        assert_eq!(shell_path("/C:/src/ghostty"), expected);
-        assert_eq!(shell_path("/home/user"), "/home/user");
-        assert_eq!(shell_path(""), "");
-    }
-
     #[test]
     fn scroll_shortcuts_accept_platform_command_alias_for_control() {
         use super::copy_scroll_direction;

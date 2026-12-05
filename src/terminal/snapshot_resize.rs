@@ -3,15 +3,14 @@ use super::*;
 
 impl TerminalPane {
     pub(super) fn resize_snapshot(&mut self) -> Result<(), String> {
-        let Some(generation) = self.snapshot.generation() else {
+        let Some(generation) = self.terminal.held() else {
             return Ok(());
         };
-        let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
-        let Some(before) = ghostty_ffi::snapshot_view(self.host, generation) else {
+        let (columns, rows) = self.terminal.grid_size();
+        let Some(before) = ghostty_ffi::snapshot_view(self.terminal.host(), generation) else {
             return Err("Snapshot unavailable during resize".into());
         };
-        if before.columns == u32::from(size.columns) && before.viewport_rows == u32::from(size.rows)
-        {
+        if before.columns == u32::from(columns) && before.viewport_rows == u32::from(rows) {
             return Ok(());
         }
         // Every page that reads the snapshot gets ready, not only the one
@@ -32,7 +31,7 @@ impl TerminalPane {
         }
         let mut cells = Vec::new();
         let anchors = match &mut self.copy {
-            Some(copy) => Some(copy.cells(self.host, before.total_rows, &mut cells)?),
+            Some(copy) => Some(copy.cells(self.terminal.host(), before.total_rows, &mut cells)?),
             None => None,
         };
         let purpose = self
@@ -49,18 +48,18 @@ impl TerminalPane {
             })
             .flatten();
         // Ghostty carries every retained position through the reflow in place.
-        if !self.snapshot.reflow(self.host, &mut cells) {
+        if !self.terminal.reflow_held(&mut cells) {
             return Err("Unable to reflow snapshot".into());
         }
-        let Some(view) = ghostty_ffi::snapshot_view(self.host, generation) else {
+        let Some(view) = ghostty_ffi::snapshot_view(self.terminal.host(), generation) else {
             return Err("Resized snapshot unavailable".into());
         };
         if let (Some(copy), Some(anchors)) = (&mut self.copy, anchors) {
-            copy.reflowed(self.host, anchors, &cells, view)?;
+            copy.reflowed(self.terminal.host(), anchors, &cells, view)?;
         }
         let origin = purpose.map(|index| cells[index]);
         self.quick_select = (self.quick_select.as_ref())
-            .and_then(|quick| quick.resized(self.host, view, origin));
+            .and_then(|quick| quick.resized(self.terminal.host(), view, origin));
         // The bar finds its query again from the first match; where its view
         // was when it opened is gone with the reflow.
         if let Some(copy) = &mut self.copy {

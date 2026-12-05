@@ -17,7 +17,7 @@
 //! frames are drawn like any other pane's.
 
 use super::{
-    TerminalPane, TerminalView,
+    Terminal, TerminalView,
     layout::Laid as _,
 };
 use crate::{actions::AppAction, graphics as glow};
@@ -76,7 +76,7 @@ impl Peek {
         })
     }
 
-    fn into_panes(self) -> impl Iterator<Item = TerminalPane> {
+    fn into_panes(self) -> impl Iterator<Item = Terminal> {
         self.panes.into_iter().map(|looking| looking.pane)
     }
 }
@@ -103,7 +103,7 @@ pub(super) struct Rest {
     /// is ready.
     left: Option<Peek>,
     /// Panes that are destroyed once the selection rests.
-    closing: Vec<TerminalPane>,
+    closing: Vec<Terminal>,
 }
 
 impl Default for Rest {
@@ -136,7 +136,7 @@ struct Looking {
     /// is known. It takes them some time after it is given them, and its
     /// frames before then are not shown.
     pixels: Option<[u32; 2]>,
-    pane: TerminalPane,
+    pane: Terminal,
 }
 
 /// The largest rectangle shaped like `content` that fits the middle of
@@ -243,7 +243,7 @@ impl TerminalView {
             // keep.
             AppAction::SelectWorkspaceId(id) => {
                 let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
-                let terminal = |pane| Some((workspace.terminals.get(&pane)?, None));
+                let terminal = |pane| Some((workspace.terminals.get(&pane)?.terminal(), None));
                 self.draw(&painter, content, frame, &workspace.layout, terminal);
             }
             // A waiting session, by those of the panes looking at it.
@@ -276,7 +276,7 @@ impl TerminalView {
         content: egui::Rect,
         frame: egui::Rect,
         layout: &Saved,
-        terminal: impl Fn(PaneId) -> Option<(&'a TerminalPane, Option<[u32; 2]>)>,
+        terminal: impl Fn(PaneId) -> Option<(&'a Terminal, Option<[u32; 2]>)>,
     ) {
         let palette = crate::colors::palette();
         let outline = |rect: egui::Rect, focused: bool| {
@@ -338,7 +338,7 @@ impl TerminalView {
             let number = shell.info().pane;
             let grid = [shell.info().size.cols, shell.info().size.rows];
             let look = crate::session::Start::Look(Box::new(shell));
-            let Ok(pane) = self.create_pane(gl, &look, &held.place) else { continue };
+            let Ok(pane) = self.create_terminal(gl, &look, &held.place) else { continue };
             panes.push(Looking { number, grid, pixels: None, pane });
         }
         Peek { layout, panes, asked: Instant::now() }

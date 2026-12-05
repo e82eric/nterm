@@ -3,7 +3,7 @@
 //! the copy and carried through a resize.
 #[path = "command_blocks.rs"]
 mod command_blocks;
-use super::snapshot::{Snapshot, read_row};
+use super::surface::{Terminal, read_row};
 use crate::ghostty_ffi::{
     self, Host, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
     SnapshotView, SnapshotViewportOptions,
@@ -36,14 +36,14 @@ impl Copy {
     /// around it; with `bar`, the search bar opened while it was waited
     /// for. Or why it could not start.
     pub(super) fn at(
-        host: *mut Host,
-        snapshot: &Snapshot,
+        terminal: &Terminal,
         generation: u64,
         padding: u32,
         bar: SearchUi,
         ctx: egui::Context,
     ) -> Result<Self, String> {
         const LOST: &str = "Could not locate the cursor in the saved terminal view. Try again.";
+        let host = terminal.host();
         let mut state = ghostty_ffi::snapshot_view(host, generation).ok_or(LOST)?;
         state.cursor =
             ghostty_ffi::resolve_snapshot_cell(host, generation, state.cursor, false).ok_or(LOST)?;
@@ -61,7 +61,7 @@ impl Copy {
             query: None,
             refresh: None,
         };
-        if !copy.draw(host, snapshot, true) {
+        if !copy.draw(terminal, true) {
             return Err(LOST.into());
         }
         Ok(copy)
@@ -197,23 +197,19 @@ impl Copy {
 
     /// Draw copy mode on the held copy, its cursor scrolled into view if
     /// `reveal`.
-    pub(super) fn draw(&self, host: *mut Host, snapshot: &Snapshot, reveal: bool) -> bool {
+    pub(super) fn draw(&self, terminal: &Terminal, reveal: bool) -> bool {
         let cursor = self.mode.cursor;
         let viewport = SnapshotViewportOptions {
             reveal: if reveal { &cursor } else { std::ptr::null() },
             padding_rows: self.mode.scroll_padding(),
             ..Default::default()
         };
-        self.draw_in(host, snapshot, &viewport)
+        self.draw_in(terminal, &viewport)
     }
 
     /// Draw copy mode on the held copy, scrolled as `viewport` asks.
-    pub(super) fn draw_in(
-        &self,
-        host: *mut Host,
-        snapshot: &Snapshot,
-        viewport: *const SnapshotViewportOptions,
-    ) -> bool {
+    pub(super) fn draw_in(&self, terminal: &Terminal, viewport: *const SnapshotViewportOptions) -> bool {
+        let host = terminal.host();
         let generation = self.generation;
         let cell = self.mode.cursor;
         let range = SnapshotCellRange {
@@ -301,7 +297,7 @@ impl Copy {
             let index = layers.len() - 1;
             layers.insert(index, active_search_layer(range));
         }
-        snapshot.apply(host, &layers, &[], viewport)
+        terminal.draw_held(&layers, &[], viewport)
     }
 }
 

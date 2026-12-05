@@ -1,5 +1,5 @@
 use super::{
-    TerminalView,
+    TerminalPane, TerminalView,
     move_keys::{self, KeyOverlay},
     workspace::{self, FloatAt, Layout, PaneAt, Request, Workspace},
 };
@@ -490,8 +490,8 @@ impl TerminalView {
         }
         for (entry, workspace) in entries.iter_mut().zip(&self.workspaces) {
             let panes = workspace.tiled().panes.iter().filter_map(|id| workspace.terminals.get(id));
-            let titles: Vec<String> = panes.clone().map(|pane| pane.title()).collect();
-            let places: Vec<String> = panes.filter_map(|pane| pane.pwd()).collect();
+            let titles: Vec<String> = panes.clone().map(|pane| pane.terminal().title()).collect();
+            let places: Vec<String> = panes.filter_map(|pane| pane.terminal().pwd()).collect();
             let (name, running) = super::restore::called(&titles, &places);
             entry.cells[0] = row_name(&name, Some(workspace.id) == self.workspaces.current_id(), &workspace.place);
             entry.cells.push(running);
@@ -767,7 +767,7 @@ impl TerminalView {
     /// `close_lost`.
     fn to_ask(&self, id: u64) -> Option<&Workspace> {
         let found = self.workspaces.iter().find(|w| w.id == id)?;
-        Some(found).filter(|w| !w.terminals.values().any(|pane| pane.lost()))
+        Some(found).filter(|w| !w.terminals.values().any(|pane| pane.terminal().lost()))
     }
     /// A float of this window.
     pub(super) fn float(&self, at: FloatAt) -> Option<&nterm_session::layout::Group> {
@@ -798,7 +798,7 @@ impl TerminalView {
             entries.extend(shown.layout.made_first().into_iter().filter_map(|float| {
                 let pane = shown.terminals.get(&float.arranged.focused?)?;
                 let at = FloatAt { workspace: shown.id, float: float.id };
-                Some(crate::actions::floating_pane_entry(at, &pane.title(), shown.layout.visible == Some(float.id)))
+                Some(crate::actions::floating_pane_entry(at, &pane.terminal().title(), shown.layout.visible == Some(float.id)))
             }));
         }
         entries.extend(self.workspaces.iter().map(|w| crate::actions::Entry {
@@ -869,7 +869,7 @@ impl TerminalView {
             let Some(space) = self.space_of(workspace.appearance().as_ref()) else { continue };
             let told = (space.cells.cell_width, space.cells.cell_height);
             let panes = workspace.tiled().panes.iter().filter_map(|id| workspace.terminals.get(id));
-            let own = panes.map(|pane| pane.cells()).find(|own| own.0 != 0 && *own != told);
+            let own = panes.map(|pane| pane.terminal().cells()).find(|own| own.0 != 0 && *own != told);
             if let Some(own) = own {
                 differs = Some([own.0, own.1, told.0, told.1]);
                 break;
@@ -1109,7 +1109,7 @@ impl TerminalView {
     /// more to show, and is known to no connection its place has next. No
     /// daemon is told.
     fn close_lost(&mut self) {
-        let lost = |w: &&Workspace| w.terminals.iter().any(|(_, pane)| pane.lost());
+        let lost = |w: &&Workspace| w.terminals.iter().any(|(_, pane)| pane.terminal().lost());
         let gone: Vec<u64> = self.workspaces.iter().filter(lost).map(|w| w.id).collect();
         if gone.is_empty() {
             return;
@@ -1183,7 +1183,7 @@ impl TerminalView {
             let leave = nterm_session::layout::Change::Leave;
             crate::session::change_layout(&workspace.place, self.asks_as, workspace.session.clone(), leave);
         }
-        self.closed_panes.extend(workspace.terminals.into_iter().map(|(_, pane)| pane));
+        self.closed_panes.extend(workspace.terminals.into_values().map(TerminalPane::close));
     }
     /// Workspaces whose daemon says they have no tiled pane go: one with
     /// no tiled pane has no float either, as its daemon makes a float's
@@ -1825,10 +1825,10 @@ impl TerminalView {
                 if p.resize(inner, scale) {
                     p.refresh_decorations();
                 }
-                p.set_corner_radius((style.corner_radius - padding).max(0.0) * scale);
+                p.terminal().set_corner_radius((style.corner_radius - padding).max(0.0) * scale);
                 ui.painter().add(egui::PaintCallback {
                     rect: inner,
-                    callback: p.paint_callback(),
+                    callback: p.terminal().paint_callback(),
                 });
             }
         }
@@ -1870,7 +1870,7 @@ impl TerminalView {
                     p.refresh_decorations();
                 }
                 let padding = (r.width() - inner.width()) / 2.0;
-                p.set_corner_radius((floating_style.corner_radius - padding).max(0.0) * scale);
+                p.terminal().set_corner_radius((floating_style.corner_radius - padding).max(0.0) * scale);
             }
         }
         if let Some(a) = shortcut {
@@ -1912,7 +1912,7 @@ impl TerminalView {
             let bindings = self.picker_bindings.clone();
             if let Some(p) = self.terminal_mut(origin) {
                 toasts_dismissed = !consumed
-                    && (p.has_toasts() || window_toasts)
+                    && (p.terminal().has_toasts() || window_toasts)
                     && p.escape_dismisses_toasts()
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                 if toasts_dismissed {
@@ -1968,7 +1968,7 @@ impl TerminalView {
             float_focus,
         );
         for p in self.workspaces.iter_mut().flat_map(|w| w.terminals.values_mut()) {
-            p.drain_clipboard(&ctx);
+            p.terminal().drain_clipboard(&ctx);
             p.answer_laters(&ctx);
             // Last, before anything is drawn: a held copy that nothing reads
             // any more, closed this frame on this pane or another, is let go.
