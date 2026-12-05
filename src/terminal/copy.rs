@@ -4,12 +4,9 @@
 //! ends; what it opens over itself, it opens through `Over`.
 #[path = "command_blocks.rs"]
 mod command_blocks;
-use super::pages::Pages;
-use super::pane::Ended;
-use super::quick_select::Hints;
+use super::pane::{Ended, Over};
 use super::surface::Terminal;
 use crate::actions::AppAction;
-use crate::config::quick_selects::Definition;
 use crate::ghostty_ffi::{
     self, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
     SnapshotView, SnapshotViewportOptions,
@@ -19,7 +16,6 @@ use crate::search::{SearchResult, SearchUi, SnapshotSearchAdapter};
 use nfm_egui::copy_controller::{CopyController, CopyEffect, CopyUpdate};
 use nfm_egui::copy_mode::{CopyMode, CopySelection, Motion, TextRow, VisualMode};
 use nfm_egui::quick_select::Purpose;
-use std::rc::Rc;
 
 const EXPIRED: &str = "The copy-mode snapshot is no longer available";
 
@@ -42,32 +38,6 @@ pub(super) struct Copy {
     refresh: Option<u64>,
     /// The wheel opened it: scrolling back down to the end leaves.
     wheel: bool,
-}
-
-/// What is shown over copy mode, lent to it so that its keys can open
-/// quick select or a page there.
-pub(super) struct Over<'a> {
-    pub(super) hints: &'a mut Option<Hints>,
-    pub(super) pages: &'a mut Pages,
-}
-
-impl Over<'_> {
-    /// Open quick select of `definition` over the held copy `generation`,
-    /// for `purpose`. False if its labels could not be shown.
-    fn hints(
-        &mut self,
-        terminal: &mut Terminal,
-        definition: Rc<Definition>,
-        generation: u64,
-        purpose: Purpose,
-    ) -> bool {
-        *self.hints = Hints::open(terminal, definition, generation, true, purpose);
-        self.hints.is_some()
-    }
-
-    fn page(&mut self, page: crate::picker::Page) {
-        self.pages.place(true, page);
-    }
 }
 
 impl Copy {

@@ -1,6 +1,6 @@
 #[path = "snapshot_resize.rs"]
 mod snapshot_resize;
-use super::copy::{Copy, Over};
+use super::copy::Copy;
 use super::quick_select::Hints;
 use super::surface::{Terminal, WAIT_SHOWN};
 
@@ -98,6 +98,33 @@ pub(super) struct FromPicker<'a> {
     pub(super) accepted: bool,
     /// The pickers it may show in its place or on top.
     pub(super) bindings: &'a crate::picker::config::Bindings,
+}
+
+/// What is shown over copy mode, lent to it so that its keys can open
+/// quick select or a page there, and do nothing else with them.
+pub(super) struct Over<'a> {
+    hints: &'a mut Option<Hints>,
+    pages: &'a mut Pages,
+}
+
+impl Over<'_> {
+    /// Open quick select of `definition` over the held copy `generation`,
+    /// for `purpose`. False if its labels could not be shown.
+    pub(super) fn hints(
+        &mut self,
+        terminal: &mut Terminal,
+        definition: std::rc::Rc<crate::config::quick_selects::Definition>,
+        generation: u64,
+        purpose: QuickSelectPurpose,
+    ) -> bool {
+        *self.hints = Hints::open(terminal, definition, generation, true, purpose);
+        self.hints.is_some()
+    }
+
+    /// Show `page` alone over copy mode.
+    pub(super) fn page(&mut self, page: crate::picker::Page) {
+        self.pages.place(true, page);
+    }
 }
 
 /// How a mode over the terminal ended, for the pane to finish: see `finish`.
