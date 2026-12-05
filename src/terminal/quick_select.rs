@@ -10,9 +10,17 @@ use crate::ghostty_ffi::{
 use nfm_egui::quick_select::{InputAction, Purpose, QuickSelect};
 use std::rc::Rc;
 
+/// Quick select, from when it is asked for: waiting for the held copy,
+/// which it asks the terminal for each frame (`frame`), or open over it.
+pub(super) enum Hints {
+    /// Of this definition.
+    Waiting(Rc<Definition>),
+    Open(Box<Open>),
+}
+
 /// An open quick select and the definition its hints came from. Paging and
 /// resizing make the hints again with its patterns; a label runs its action.
-pub(super) struct Hints {
+pub(super) struct Open {
     state: QuickSelect,
     definition: Rc<Definition>,
 }
@@ -35,7 +43,7 @@ impl Hints {
             );
             return None;
         };
-        let hints = Self::over(terminal, definition, generation, from_copy, view, purpose)?;
+        let hints = Open::over(terminal, definition, generation, from_copy, view, purpose)?;
         terminal.context().request_repaint();
         if !hints.draw(terminal) {
             terminal.show_error(
@@ -44,9 +52,141 @@ impl Hints {
             );
             return None;
         }
-        Some(hints)
+        Some(Self::Open(Box::new(hints)))
     }
 
+    /// Each frame: quick select waiting opens once the terminal has the
+    /// held copy, `from_copy` if copy mode is on over it; or it says why it
+    /// could not, and ends. Nothing while the copy is still asked for.
+    pub(super) fn frame(&mut self, terminal: &mut Terminal, from_copy: bool) -> Option<Ended> {
+        let Self::Waiting(definition) = self else {
+            return None;
+        };
+        let opened = match terminal.read_held()? {
+            Ok(generation) => Self::open(terminal, definition.clone(), generation, from_copy, Purpose::Navigate),
+            Err(why) => {
+                terminal.show_error("Quick select unavailable", why);
+                None
+            }
+        };
+        match opened {
+            Some(hints) => {
+                *self = hints;
+                None
+            }
+            None => Some(Ended::Nothing),
+        }
+    }
+
+    /// What the status bar says of it: its name, and its own status once
+    /// it is open.
+    pub(super) fn status(&self) -> (&'static str, Option<String>) {
+        let Self::Open(open) = self else {
+            return ("QUICK SELECT", None);
+        };
+        let label = match open.state.purpose() {
+            Purpose::YankLines { .. } => "YANK LINES",
+            Purpose::Navigate => "QUICK SELECT",
+        };
+        (label, Some(open.state.status_text()))
+    }
+
+    /// Where a linewise yank starts, if it is one: a resize carries it.
+    pub(super) fn origin(&self) -> Option<SnapshotCell> {
+        let Self::Open(open) = self else {
+            return None;
+        };
+        match open.state.purpose() {
+            Purpose::YankLines { origin } => Some(origin),
+            Purpose::Navigate => None,
+        }
+    }
+
+    /// The hints again over the reflowed copy, in `view`; a linewise yank
+    /// starts from `origin`, where the reflow moved its row.
+    pub(super) fn resized(
+        &self,
+        terminal: &Terminal,
+        view: SnapshotView,
+        origin: Option<SnapshotCell>,
+    ) -> Option<Self> {
+        let open = match self {
+            Self::Open(open) => open,
+            Self::Waiting(definition) => return Some(Self::Waiting(definition.clone())),
+        };
+        let purpose = origin.map_or(Purpose::Navigate, |origin| Purpose::YankLines { origin });
+        let state = &open.state;
+        Open::over(terminal, open.definition.clone(), state.generation, state.from_copy, view, purpose)
+            .map(|open| Self::Open(Box::new(open)))
+    }
+
+
+    /// Run `events`: typing narrows the labels, which are drawn again, and a
+    /// page makes the hints again over the next screen. A chosen label does
+    /// what it does: copies here, or ends with its match, for the pane to
+    /// paste, land on, or hand to a Lua action. None while it stays open.
+    pub(super) fn keys(
+        &mut self,
+        terminal: &mut Terminal,
+        ctx: &egui::Context,
+        events: &[egui::Event],
+    ) -> Option<Ended> {
+        let open = match self {
+            Self::Open(open) => open,
+            // Only Escape, which leaves.
+            Self::Waiting(_) => {
+                let escape = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                return escape.then_some(Ended::Nothing);
+            }
+        };
+        let mut changed = false;
+        for index in 0..events.len() {
+            match open.state.input(events, index) {
+                InputAction::Page(down) => {
+                    let generation = open.state.generation;
+                    let Some(view) = terminal.view(generation) else {
+                        terminal.show_error(
+                            "Quick select failed",
+                            "The saved terminal view has expired. Open quick select again.".into(),
+                        );
+                        return Some(Ended::Nothing);
+                    };
+                    let view = QuickSelect::paged_view(view, down);
+                    let read = |row| terminal.row(generation, row);
+                    let Some(state) = open.state.at(view, read, |_| true) else {
+                        return Some(Ended::Nothing);
+                    };
+                    open.state = state;
+                    changed = true;
+                }
+                InputAction::Changed => changed = true,
+                InputAction::None => {}
+                InputAction::Cancel => return Some(Ended::Nothing),
+                InputAction::Select { cell, shifted } => {
+                    return Some(open.choose(terminal, ctx, cell, shifted));
+                }
+            }
+        }
+        if changed {
+            if !open.draw(terminal) {
+                return Some(Ended::Nothing);
+            }
+            ctx.request_repaint();
+        }
+        None
+    }
+
+    /// Draw the labels on the held copy; None while it waits, with none to
+    /// draw. Whether they could be.
+    pub(super) fn draw(&self, terminal: &Terminal) -> Option<bool> {
+        match self {
+            Self::Open(open) => Some(open.draw(terminal)),
+            Self::Waiting(_) => None,
+        }
+    }
+}
+
+impl Open {
     /// The hints of `definition` over the held copy `generation`, in `view`,
     /// for `purpose`. None when its rows cannot be read.
     fn over(
@@ -70,89 +210,6 @@ impl Hints {
         Some(Self { state, definition })
     }
 
-    /// What the status bar says of it: its name, and its own status.
-    pub(super) fn status(&self) -> (&'static str, String) {
-        let label = match self.state.purpose() {
-            Purpose::YankLines { .. } => "YANK LINES",
-            Purpose::Navigate => "QUICK SELECT",
-        };
-        (label, self.state.status_text())
-    }
-
-    /// Where a linewise yank starts, if it is one: a resize carries it.
-    pub(super) fn origin(&self) -> Option<SnapshotCell> {
-        match self.state.purpose() {
-            Purpose::YankLines { origin } => Some(origin),
-            Purpose::Navigate => None,
-        }
-    }
-
-    /// The hints again over the reflowed copy, in `view`; a linewise yank
-    /// starts from `origin`, where the reflow moved its row.
-    pub(super) fn resized(
-        &self,
-        terminal: &Terminal,
-        view: SnapshotView,
-        origin: Option<SnapshotCell>,
-    ) -> Option<Self> {
-        let purpose = origin.map_or(Purpose::Navigate, |origin| Purpose::YankLines { origin });
-        let state = &self.state;
-        Self::over(
-            terminal,
-            self.definition.clone(),
-            state.generation,
-            state.from_copy,
-            view,
-            purpose,
-        )
-    }
-
-    /// Run `events`: typing narrows the labels, which are drawn again, and a
-    /// page makes the hints again over the next screen. A chosen label does
-    /// what it does: copies here, or ends with its match, for the pane to
-    /// paste, land on, or hand to a Lua action. None while it stays open.
-    pub(super) fn keys(
-        &mut self,
-        terminal: &mut Terminal,
-        ctx: &egui::Context,
-        events: &[egui::Event],
-    ) -> Option<Ended> {
-        let mut changed = false;
-        for index in 0..events.len() {
-            match self.state.input(events, index) {
-                InputAction::Page(down) => {
-                    let generation = self.state.generation;
-                    let Some(view) = terminal.view(generation) else {
-                        terminal.show_error(
-                            "Quick select failed",
-                            "The saved terminal view has expired. Open quick select again.".into(),
-                        );
-                        return Some(Ended::Nothing);
-                    };
-                    let view = QuickSelect::paged_view(view, down);
-                    let read = |row| terminal.row(generation, row);
-                    let Some(state) = self.state.at(view, read, |_| true) else {
-                        return Some(Ended::Nothing);
-                    };
-                    self.state = state;
-                    changed = true;
-                }
-                InputAction::Changed => changed = true,
-                InputAction::None => {}
-                InputAction::Cancel => return Some(Ended::Nothing),
-                InputAction::Select { cell, shifted } => {
-                    return Some(self.choose(terminal, ctx, cell, shifted));
-                }
-            }
-        }
-        if changed {
-            if !self.draw(terminal) {
-                return Some(Ended::Nothing);
-            }
-            ctx.request_repaint();
-        }
-        None
-    }
 
     /// Do what the label at `cell` does.
     fn choose(
@@ -233,7 +290,7 @@ impl Hints {
 
     /// Draw the labels, and the origin row of a linewise yank, on the held
     /// copy, scrolled to the screen the hints were made for.
-    pub(super) fn draw(&self, terminal: &Terminal) -> bool {
+    fn draw(&self, terminal: &Terminal) -> bool {
         let quick = &self.state;
         let palette = crate::colors::palette();
         let ranges: Vec<_> = quick.visible_hints().map(|hint| hint.range).collect();
@@ -317,7 +374,7 @@ mod tests {
         };
         let (patterns, alphabet) = (&definition.patterns, &definition.alphabet);
         let state = QuickSelect::new_matching(1, false, view, patterns, alphabet, read, |_| true);
-        let mut hints = Hints {
+        let mut hints = Open {
             state: state.unwrap(),
             definition,
         };

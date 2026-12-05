@@ -136,12 +136,11 @@ pub(super) enum Ended {
 }
 
 /// What waits for the held copy of the terminal while it is asked for, to
-/// open over it once it comes: see `arrived`. Pickers wait in their pages.
+/// open over it once it comes: see `arrived`. Pickers and quick select
+/// wait in their own.
 #[derive(Default)]
 struct Waiting {
     copy: Option<CopyWait>,
-    /// Quick select, of this definition.
-    hints: Option<std::rc::Rc<crate::config::quick_selects::Definition>>,
 }
 
 /// Copy mode, waiting to start.
@@ -259,12 +258,6 @@ impl TerminalPane {
         self.terminal.set_focus(active && window_focused);
     }
 
-    /// Whether quick select is open: with its hints, or waiting for the
-    /// terminal to show them over.
-    fn quick_selecting(&self) -> bool {
-        self.quick_select.is_some() || self.waits.hints.is_some()
-    }
-
     pub(super) fn resize(&mut self, rect: egui::Rect, scale: f32) -> bool {
         // Resize the live surface, then coordinate frozen-terminal reflow.
         // Readers are stopped before any frozen pages change.
@@ -295,6 +288,7 @@ impl TerminalPane {
             let ended = copy.frame(&mut self.terminal, covered);
             self.copy_ended(ended);
         }
+        self.hints_frame();
         // Native code invalidates decorations when their presentation changes,
         // including a reflow that leaves the viewport at the same row.
         self.refresh_decorations();
@@ -320,8 +314,8 @@ impl TerminalPane {
     /// now: quick select's labels, or else copy mode, or else nothing.
     /// Whether it could be drawn.
     fn redraw(&self) -> bool {
-        if let Some(quick) = &self.quick_select {
-            quick.draw(&self.terminal)
+        if let Some(drawn) = self.quick_select.as_ref().and_then(|quick| quick.draw(&self.terminal)) {
+            drawn
         } else if let Some(copy) = &self.copy {
             copy.draw(&self.terminal, false)
         } else {
@@ -372,7 +366,7 @@ enum Top {
     Picker,
     /// Quick select's hints.
     Hints,
-    /// The held copy, which copy mode or quick select waits for.
+    /// The held copy, which copy mode waits for.
     Waiting,
     Copy,
     /// The live terminal, which has the keys.
@@ -401,8 +395,6 @@ impl TerminalPane {
             label
         } else if let Some((label, _)) = &hints {
             label
-        } else if self.waits.hints.is_some() {
-            "QUICK SELECT"
         } else if let Some((label, _)) = &copy {
             label
         } else if self.search_active() {
@@ -412,7 +404,7 @@ impl TerminalPane {
         } else {
             command_label
         };
-        let accented = copying || self.search_active() || self.quick_selecting();
+        let accented = copying || self.search_active() || self.quick_select.is_some();
         let accent = if accented {
             crate::colors::palette().accent
         } else {
@@ -424,7 +416,7 @@ impl TerminalPane {
             crate::colors::palette().panel_background
         };
         let detail = hints
-            .map(|(_, status)| status)
+            .and_then(|(_, status)| status)
             .or_else(|| match self.terminal.waited() {
                 // Nothing at first: a copy that comes soon shows nothing of
                 // the wait. The search bar shows its own.
@@ -453,15 +445,11 @@ impl TerminalPane {
         let ended = self.pages.show(ui, &self.terminal, bounds, self.workspace_bounds, bindings, lua);
         let action = ended.and_then(|ended| self.finish(ended));
         match top {
-            // The keys go nowhere, and Escape leaves copy mode, or the quick
-            // select that waits; a search bar opened meanwhile has it first.
+            // The keys go nowhere, and Escape leaves copy mode that waits; a
+            // search bar opened meanwhile has it first.
             Top::Waiting => {
                 if self.waits.bar().is_none() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                    if self.waits.hints.is_some() {
-                        self.cancel_quick_select();
-                    } else {
-                        self.close_copy_mode();
-                    }
+                    self.close_copy_mode();
                 }
             }
             Top::Hints => self.handle_quick_select_keys(ui),
@@ -498,11 +486,26 @@ impl TerminalPane {
             return;
         };
         let events = ui.input(|input| input.events.clone());
-        let Some(ended) = quick.keys(&mut self.terminal, ui.ctx(), &events) else {
-            return;
-        };
-        self.cancel_quick_select();
-        self.finish(ended);
+        let ended = quick.keys(&mut self.terminal, ui.ctx(), &events);
+        self.hints_ended(ended);
+    }
+
+    /// Quick select has ended, if it has: it goes.
+    fn hints_ended(&mut self, ended: Option<Ended>) {
+        if let Some(ended) = ended {
+            self.cancel_quick_select();
+            self.finish(ended);
+        }
+    }
+
+    /// Quick select waiting opens once the terminal has the held copy: see
+    /// `Hints::frame`.
+    fn hints_frame(&mut self) {
+        let from_copy = self.copying();
+        if let Some(quick) = &mut self.quick_select {
+            let ended = quick.frame(&mut self.terminal, from_copy);
+            self.hints_ended(ended);
+        }
     }
 }
 
@@ -541,7 +544,7 @@ impl TerminalPane {
             cursor_row: self.picker_cursor_row(),
             copy_line: self.copy.as_ref().and_then(|copy| copy.cursor_line(&self.terminal)).unwrap_or_default(),
             search: self.search_active(),
-            quick_select: self.quick_selecting(),
+            quick_select: self.quick_select.is_some(),
         }
     }
 
@@ -563,7 +566,7 @@ impl TerminalPane {
             copying: self.copying(),
             picker: !self.pages.is_empty(),
             search: self.search_active(),
-            quick_select: self.quick_selecting(),
+            quick_select: self.quick_select.is_some(),
             // The window's, which holds the command palette.
             palette: false,
         }
@@ -851,7 +854,7 @@ impl TerminalPane {
         &mut self,
         definition: Result<std::rc::Rc<crate::config::quick_selects::Definition>, String>,
     ) {
-        if self.quick_selecting() {
+        if self.quick_select.is_some() {
             self.cancel_quick_select();
             return;
         }
@@ -868,40 +871,21 @@ impl TerminalPane {
         &mut self,
         definition: std::rc::Rc<crate::config::quick_selects::Definition>,
     ) {
-        if self.copy.is_some()
-            && let Some(generation) = self.terminal.held()
-        {
-            self.quick_select_at(definition, generation);
-            return;
+        // Over the live terminal, a picker still waited for is not wanted
+        // now, and a copy nothing reads any more is let go before it waits.
+        if self.copy.is_none() || self.terminal.held().is_none() {
+            self.pages.forget_wait();
+            self.settle_snapshot();
         }
-        // A picker still waited for is not wanted now, and a copy nothing
-        // reads any more is let go before it waits.
-        self.pages.forget_wait();
-        self.settle_snapshot();
-        self.waits.hints = Some(definition);
-        self.take_copy();
-    }
-
-    /// Open quick select over the held copy of the terminal, `generation`;
-    /// with none to show, what is beneath is drawn again.
-    fn quick_select_at(
-        &mut self,
-        definition: std::rc::Rc<crate::config::quick_selects::Definition>,
-        generation: u64,
-    ) {
-        let from_copy = self.copying();
-        let purpose = QuickSelectPurpose::Navigate;
-        self.quick_select = Hints::open(&mut self.terminal, definition, generation, from_copy, purpose);
-        if self.quick_select.is_none() {
-            self.redraw();
-        }
+        self.quick_select = Some(Hints::Waiting(definition));
+        // It opens at once if the terminal has the copy already.
+        self.hints_frame();
     }
 
     /// Leave quick select, or waiting for it: back to copy mode, with its
     /// cursor, if that is on.
     fn cancel_quick_select(&mut self) {
-        let quick = self.quick_select.take();
-        if self.waits.hints.take().is_none() && quick.is_none() {
+        if self.quick_select.take().is_none() {
             return;
         }
         self.redraw();
@@ -966,7 +950,7 @@ impl TerminalPane {
     fn snapshot_read(&self) -> bool {
         self.copy.is_some()
             || self.waits.copy.is_some()
-            || self.quick_selecting()
+            || self.quick_select.is_some()
             || self.pages.reads_copy()
             || self.pending_callback.as_ref().is_some_and(|callback| callback.generation.is_some())
     }
@@ -989,17 +973,11 @@ impl TerminalPane {
 
     /// The held copy is had, `generation`, or could not be, and why. What
     /// waited for it opens over it: copy mode, which then does what it was
-    /// to, with the search bar opened meanwhile; quick select; the pickers.
+    /// to, with the search bar opened meanwhile; the pickers.
     /// If it could not, they leave, and a picker says why, or else a toast.
     fn arrived(&mut self, generation: Result<u64, String>) {
-        let Waiting { copy, hints: quick } = std::mem::take(&mut self.waits);
-        let title = if quick.is_some() {
-            "Quick select unavailable"
-        } else if copy.as_ref().is_some_and(|wait| wait.bar.is_some()) {
-            "Search unavailable"
-        } else {
-            "Copy mode failed"
-        };
+        let Waiting { copy } = std::mem::take(&mut self.waits);
+        let title = copy.as_ref().map(|wait| if wait.bar.is_some() { "Search unavailable" } else { "Copy mode failed" });
         let mut then = None;
         let generation = match (copy, generation) {
             (Some(wait), Ok(generation)) => {
@@ -1013,14 +991,13 @@ impl TerminalPane {
                 if let Some(action) = then {
                     self.execute_action(&action, &self.terminal.context().clone());
                 }
-                if let Some(definition) = quick {
-                    self.quick_select_at(definition, generation);
-                }
                 self.pages.give(&self.terminal, Ok(generation));
             }
             Err(why) => {
                 // The copy goes once nothing else reads it: `settle_snapshot`.
-                if !self.pages.give(&self.terminal, Err(why.clone())) {
+                if !self.pages.give(&self.terminal, Err(why.clone()))
+                    && let Some(title) = title
+                {
                     self.terminal.show_error(title, why);
                 }
             }
