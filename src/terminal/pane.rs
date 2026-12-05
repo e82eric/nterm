@@ -202,12 +202,11 @@ impl PaneController {
         // Native code invalidates decorations when their presentation changes,
         // including a reflow that leaves the viewport at the same row.
         self.refresh_decorations();
-        // What nothing reads any more is let go: a quick select left while
-        // it waited, or why the copy could not be had once all have been told.
-        self.settle_snapshot();
         // The held copy waited for is said to be once it has been for long
         // enough: see `status`.
-        if let Some(left) = self.terminal.waited().and_then(|waited| WAIT_SHOWN.checked_sub(waited)) {
+        if self.snapshot_read()
+            && let Some(left) = self.terminal.waited().and_then(|waited| WAIT_SHOWN.checked_sub(waited))
+        {
             ctx.request_repaint_after(left);
         }
     }
