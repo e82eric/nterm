@@ -1,7 +1,6 @@
 //! The terminal's held copy of itself: taken, waited for, drawn on and let
 //! go here, and nowhere else.
 use super::Terminal;
-use crate::actions::AppAction;
 use crate::ghostty_ffi::{
     self, Host, SnapshotCell, SnapshotCellText, SnapshotDecorationLayer, SnapshotViewportOptions,
 };
@@ -24,10 +23,6 @@ unsafe extern "C" {
 /// comes sooner shows nothing of it.
 pub(in crate::terminal) const WAIT_SHOWN: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// What the held copy is, or why it could not be had; whether copy mode
-/// wanted it; and what copy mode was to do once it was had.
-pub(in crate::terminal) type Had = (Result<u64, String>, bool, Option<AppAction>);
-
 /// The terminal's held copy of itself, which copy mode, and the search
 /// bar, quick select and history pickers, show or read.
 #[derive(Default)]
@@ -36,13 +31,7 @@ pub(super) enum Snapshot {
     #[default]
     Live,
     /// Asked of the session daemon at `since`; it comes to `held_came`.
-    Asked {
-        ask: u64,
-        since: Instant,
-        /// Copy mode waits for it, and does `then` once it comes.
-        copy: bool,
-        then: Option<AppAction>,
-    },
+    Asked { ask: u64, since: Instant },
     /// Held, as this generation, and the view, its top and rows, that its
     /// decorations were last drawn for: they cover only that view.
     At(u64, Cell<Option<(u64, u32)>>),
@@ -65,11 +54,6 @@ impl Terminal {
         }
     }
 
-    /// Whether copy mode waits for the held copy.
-    pub(in crate::terminal) fn copy_waits(&self) -> bool {
-        matches!(self.snapshot, Snapshot::Asked { copy: true, .. })
-    }
-
     /// How long the held copy has been asked for, while it is.
     pub(in crate::terminal) fn waited(&self) -> Option<std::time::Duration> {
         match &self.snapshot {
@@ -78,27 +62,21 @@ impl Terminal {
         }
     }
 
-    /// Read the held copy: for copy mode if `copy`, which does `then` once
-    /// it is had, or else for what is shown over the terminal. One held is
-    /// shared, and one asked for is waited for: None meanwhile. Otherwise
+    /// Read the held copy: its generation, or why it could not be had. One
+    /// held is shared, and one asked for is waited for: None meanwhile. Otherwise
     /// it is taken. A terminal whose shell runs in the session daemon keeps
     /// only its screen, so the daemon's terminal, which holds the history,
     /// is asked for, and comes to `held_came`. Before the shell has started
     /// there is no history, and the surface's own terminal is held at once.
-    pub(in crate::terminal) fn read_held(&mut self, copy: bool, then: Option<AppAction>) -> Option<Had> {
-        match &mut self.snapshot {
-            Snapshot::At(generation, _) => return Some((Ok(*generation), copy, then)),
-            Snapshot::Asked { copy: waits, then: wanted, .. } => {
-                if copy {
-                    (*waits, *wanted) = (true, then);
-                }
-                return None;
-            }
+    pub(in crate::terminal) fn read_held(&mut self) -> Option<Result<u64, String>> {
+        match self.snapshot {
+            Snapshot::At(generation, _) => return Some(Ok(generation)),
+            Snapshot::Asked { .. } => return None,
             Snapshot::Live => {}
         }
         let generation = match self.session.ask_snapshot() {
             Some(Ok(ask)) => {
-                self.snapshot = Snapshot::Asked { ask, since: Instant::now(), copy, then };
+                self.snapshot = Snapshot::Asked { ask, since: Instant::now() };
                 return None;
             }
             Some(Err(why)) => Err(why.to_owned()),
@@ -110,16 +88,15 @@ impl Terminal {
             }
         };
         self.snapshot = generation.as_ref().map_or(Snapshot::Live, |generation| Snapshot::At(*generation, Cell::default()));
-        Some((generation, copy, then))
+        Some(generation)
     }
 
     /// The held copy asked for with `ask` has come, `bytes`, or will not,
     /// and why. None if it is no longer asked for: it is dropped unread.
-    pub(in crate::terminal) fn held_came(&mut self, ask: u64, bytes: Result<Vec<u8>, String>) -> Option<Had> {
-        let (copy, then) = match &mut self.snapshot {
-            Snapshot::Asked { ask: asked, copy, then, .. } if *asked == ask => (*copy, then.take()),
-            _ => return None,
-        };
+    pub(in crate::terminal) fn held_came(&mut self, ask: u64, bytes: Result<Vec<u8>, String>) -> Option<Result<u64, String>> {
+        if self.asked() != Some(ask) {
+            return None;
+        }
         let generation = bytes.and_then(|bytes| {
             let mut generation = 0;
             unsafe { nterm_host_snapshot_begin_from(self.host, bytes.as_ptr(), bytes.len(), &mut generation) }
@@ -127,7 +104,7 @@ impl Terminal {
                 .ok_or_else(|| "Unable to read the session daemon's terminal".to_owned())
         });
         self.snapshot = generation.as_ref().map_or(Snapshot::Live, |generation| Snapshot::At(*generation, Cell::default()));
-        Some((generation, copy, then))
+        Some(generation)
     }
 
     /// Let go of the held copy, or of asking for it: one that comes then is

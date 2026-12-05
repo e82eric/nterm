@@ -2,7 +2,7 @@
 mod snapshot_resize;
 use super::copy::{Copy, Over};
 use super::quick_select::Hints;
-use super::surface::{Had, Terminal, WAIT_SHOWN};
+use super::surface::{Terminal, WAIT_SHOWN};
 
 use crate::ghostty_ffi::{self, SnapshotCell};
 use crate::search::SearchUi;
@@ -181,25 +181,45 @@ pub(super) enum Ended {
     Cell(QuickSelectPurpose, SnapshotCell),
 }
 
+/// What waits for the held copy of the terminal while it is asked for, to
+/// open over it once it comes: see `arrived`. Pickers wait in their pages.
+#[derive(Default)]
+struct Waiting {
+    copy: Option<CopyWait>,
+    /// Quick select, of this definition.
+    hints: Option<std::rc::Rc<crate::config::quick_selects::Definition>>,
+}
+
+/// Copy mode, waiting to start.
+#[derive(Default)]
+struct CopyWait {
+    /// What it does once it has started.
+    then: Option<crate::actions::AppAction>,
+    /// The wheel opened it: see `Copy::wheeled`.
+    wheel: bool,
+    /// The search bar, opened meanwhile, which copy mode takes.
+    bar: Option<SearchUi>,
+}
+
+impl Waiting {
+    /// The search bar opened while copy mode waits.
+    fn bar(&mut self) -> Option<&mut SearchUi> {
+        self.copy.as_mut()?.bar.as_mut()
+    }
+}
+
 pub(super) struct TerminalPane {
     pub(super) workspace_bounds: Option<egui::Rect>,
     /// The terminal the pane shows, under whatever is shown over it.
     terminal: Terminal,
-    /// Copy mode was opened by the wheel, and scrolling back down to the end
-    /// leaves it.
-    wheel_copy: bool,
     active: bool,
     /// Copy mode, while it is on and has the held copy.
     copy: Option<Copy>,
-    /// The search bar, opened while copy mode waits for the held copy; it
-    /// goes into copy mode when that comes: see `arrived`.
-    waiting_bar: Option<SearchUi>,
     /// How many rows copy mode keeps between its cursor and the edge.
     scroll_padding: u32,
     quick_select: Option<Hints>,
-    /// Quick select opened, waiting for the held copy of the terminal, which
-    /// it is made over when that comes: see `arrived`.
-    quick_wait: Option<std::rc::Rc<crate::config::quick_selects::Definition>>,
+    /// What waits for the held copy of the terminal while it is asked for.
+    waits: Waiting,
 
     /// The open picker and the pages beneath it: pickers whose action showed
     /// another on top with `app:push_picker`. The top one shows; Escape comes
@@ -225,13 +245,11 @@ impl TerminalPane {
         Self {
             workspace_bounds: None,
             terminal,
-            wheel_copy: false,
             active: false,
             copy: None,
-            waiting_bar: None,
             scroll_padding: 0,
             quick_select: None,
-            quick_wait: None,
+            waits: Waiting::default(),
             pages: PageStack::new(),
             picker_font,
             pending_callback: None,
@@ -285,7 +303,7 @@ impl TerminalPane {
                 });
             }
             if active {
-                match (&mut self.copy, &mut self.waiting_bar) {
+                match (&mut self.copy, self.waits.bar()) {
                     (Some(copy), _) => copy.focus(),
                     (None, Some(bar)) => bar.focus_requested = true,
                     (None, None) => {}
@@ -311,7 +329,7 @@ impl TerminalPane {
     /// Whether quick select is open: with its hints, or waiting for the
     /// terminal to show them over.
     fn quick_selecting(&self) -> bool {
-        self.quick_select.is_some() || self.quick_wait.is_some()
+        self.quick_select.is_some() || self.waits.hints.is_some()
     }
 
     /// What the pane waited for with `ask`, now answered: taken, and given
@@ -387,12 +405,6 @@ impl TerminalPane {
         }
     }
 
-    /// Whether the frozen view is scrolled all the way down.
-    fn snapshot_at_end(&self, generation: u64) -> bool {
-        ghostty_ffi::snapshot_view(self.terminal.host(), generation)
-            .is_some_and(|view| view.viewport_top + u64::from(view.viewport_rows) >= view.total_rows)
-    }
-
     pub(super) fn forward_input(
         &mut self,
         ui: &egui::Ui,
@@ -402,9 +414,6 @@ impl TerminalPane {
     ) {
         if suppress_scroll {
             return;
-        }
-        if !self.copying() {
-            self.wheel_copy = false;
         }
         // A daemon pane's surface keeps no history, so the wheel has none to
         // scroll. Wheel-up enters copy mode on the daemon's instead, and the
@@ -416,24 +425,17 @@ impl TerminalPane {
             && !self.copying()
             && self.terminal.wheel_wants_history()
         {
-            self.wheel_copy = true;
-            self.enter_copy_mode(None);
-            if self.terminal.copy_waits() {
+            self.enter_copy_mode(CopyWait { wheel: true, ..CopyWait::default() });
+            if self.waits.copy.is_some() {
                 return;
             }
         }
         let scrolled = self.terminal.forward(ui, rect, keyboard_blocked);
         if scrolled {
             self.refresh_decorations();
-            // Scrolled back down to the end: leave, as the wheel alone
-            // would have.
-            if self.wheel_copy
-                && wheel < 0.0
-                && self.copy.as_ref().is_some_and(|copy| !copy.searching())
-                && let Some(generation) = self.terminal.held()
-                && self.snapshot_at_end(generation)
-            {
-                self.close_copy_mode();
+            if let Some(copy) = &self.copy {
+                let ended = copy.wheeled(&self.terminal, wheel);
+                self.copy_ended(ended);
             }
         }
     }
@@ -478,11 +480,11 @@ impl TerminalPane {
             } else {
                 "QUICK SELECT"
             }
-        } else if self.quick_wait.is_some() {
+        } else if self.waits.hints.is_some() {
             "QUICK SELECT"
         } else if let Some((label, _)) = &copy {
             label
-        } else if self.waiting_bar.is_some() {
+        } else if self.search_active() {
             "SEARCH"
         } else if copying {
             "COPY"
@@ -533,8 +535,8 @@ impl TerminalPane {
             // The keys go nowhere, and Escape leaves copy mode, or the quick
             // select that waits; a search bar opened meanwhile has it first.
             Top::Waiting => {
-                if self.waiting_bar.is_none() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                    if self.quick_wait.is_some() {
+                if self.waits.bar().is_none() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    if self.waits.hints.is_some() {
                         self.cancel_quick_select();
                     } else {
                         self.close_copy_mode();
@@ -793,7 +795,7 @@ impl TerminalPane {
                 Some(generation) => {
                     self.give_pickers(Ok(generation));
                 }
-                None => self.take_copy(false, None),
+                None => self.take_copy(),
             }
         }
     }
@@ -868,7 +870,7 @@ impl TerminalPane {
     }
     /// Whether copy mode is on: it has the held copy, or waits for it.
     pub(super) fn copying(&self) -> bool {
-        self.copy.is_some() || self.terminal.copy_waits()
+        self.copy.is_some() || self.waits.copy.is_some()
     }
     pub(super) fn show_toasts(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
         if self.terminal.runtime_issues() {
@@ -978,7 +980,7 @@ impl TerminalPane {
             self.copy_ended(ended);
         } else {
             match action {
-                AppAction::OpenSearch => match &mut self.waiting_bar {
+                AppAction::OpenSearch => match self.waits.bar() {
                     Some(bar) => bar.focus_requested = true,
                     None => self.open_search(true),
                 },
@@ -991,7 +993,7 @@ impl TerminalPane {
                 | AppAction::ScrollLineDown => {
                     let then = (!matches!(action, AppAction::EnterCopyMode)).then(|| action.clone());
                     if !self.copying() {
-                        self.enter_copy_mode(then);
+                        self.enter_copy_mode(CopyWait { then, ..CopyWait::default() });
                     }
                 }
                 _ => {}
@@ -1348,7 +1350,7 @@ impl TerminalPane {
         if self.copy.is_some() && self.terminal.held() == Some(generation) {
             return true;
         }
-        let started = self.copy_mode_at(generation);
+        let started = self.copy_mode_at(generation, SearchUi::default(), false);
         if let Err(why) = &started {
             self.terminal.show_error("Copy mode failed", why.clone());
         }
@@ -1397,8 +1399,8 @@ impl TerminalPane {
         }
         // A copy nothing reads any more is let go before it waits.
         self.settle_snapshot();
-        self.quick_wait = Some(definition);
-        self.take_copy(false, None);
+        self.waits.hints = Some(definition);
+        self.take_copy();
     }
 
     /// Open quick select over the held copy of the terminal, `generation`;
@@ -1420,7 +1422,7 @@ impl TerminalPane {
     /// cursor, if that is on.
     fn cancel_quick_select(&mut self) {
         let quick = self.quick_select.take();
-        if self.quick_wait.take().is_none() && quick.is_none() {
+        if self.waits.hints.take().is_none() && quick.is_none() {
             return;
         }
         self.redraw();
@@ -1445,34 +1447,37 @@ impl TerminalPane {
     /// older output from copy mode's cursor. Copy mode takes it once it has
     /// the held copy: see `copy_mode_at`.
     fn open_search(&mut self, backward: bool) {
-        self.waiting_bar = Some(SearchUi {
+        let bar = Some(SearchUi {
             active: true,
             focus_requested: true,
             backward,
             ..SearchUi::default()
         });
-        if !self.copying() {
-            self.enter_copy_mode(None);
+        match &mut self.waits.copy {
+            Some(wait) => wait.bar = bar,
+            None => self.enter_copy_mode(CopyWait { bar, ..CopyWait::default() }),
         }
         self.terminal.context().request_repaint();
     }
 
-    /// Enter copy mode, and then do `then` in it, once it has the held copy
-    /// of the terminal: at once, or when it comes (`snapshot_came`).
-    fn enter_copy_mode(&mut self, then: Option<crate::actions::AppAction>) {
-        self.take_copy(true, then);
+    /// Enter copy mode, as `wait` says, once it has the held copy of the
+    /// terminal: at once, or when it comes (`snapshot_came`). A copy nothing
+    /// reads any more is let go before it waits.
+    fn enter_copy_mode(&mut self, wait: CopyWait) {
+        self.settle_snapshot();
+        self.waits.copy = Some(wait);
+        self.take_copy();
     }
 
-    /// Read the held copy of the terminal: for copy mode if `copy`, which
-    /// then does `then`, or else for a quick select or picker over the
-    /// terminal. Each has it at once, or when it comes (`snapshot_came`).
-    /// One that nothing reads any more is let go first, and a fresh one
-    /// taken. A picker still waited for is not wanted now.
-    fn take_copy(&mut self, copy: bool, then: Option<crate::actions::AppAction>) {
+    /// Read the held copy of the terminal for what waits for it: copy mode,
+    /// quick select or the pickers. They have it at once, or when it comes
+    /// (`snapshot_came`). One that nothing reads any more is let go first,
+    /// and a fresh one taken. A picker still waited for is not wanted now.
+    fn take_copy(&mut self) {
         self.pending = None;
         self.settle_snapshot();
-        if let Some(had) = self.terminal.read_held(copy, then) {
-            self.arrived(had);
+        if let Some(generation) = self.terminal.read_held() {
+            self.arrived(generation);
         }
         self.terminal.context().request_repaint();
     }
@@ -1481,7 +1486,7 @@ impl TerminalPane {
     /// quick select, a page, or a Lua action from one of them.
     fn snapshot_read(&self) -> bool {
         self.copy.is_some()
-            || self.terminal.copy_waits()
+            || self.waits.copy.is_some()
             || self.quick_selecting()
             || self.pages.iter().any(crate::picker::Page::reads_copy)
             || self.pending_callback.as_ref().is_some_and(|callback| callback.generation.is_some())
@@ -1497,28 +1502,32 @@ impl TerminalPane {
     /// The held copy asked for with `ask` has come, `bytes`, or will not,
     /// and why. One no longer asked for is dropped unread.
     fn snapshot_came(&mut self, ask: u64, bytes: Result<Vec<u8>, String>) {
-        if let Some(had) = self.terminal.held_came(ask, bytes) {
-            self.arrived(had);
+        if let Some(generation) = self.terminal.held_came(ask, bytes) {
+            self.arrived(generation);
             self.terminal.context().request_repaint();
         }
     }
 
-    /// The held copy is had, or could not be, and why. Copy mode, if it
-    /// wanted it, starts over it and does `then`, and what waited for it
-    /// opens over it: a quick select, the pickers, or the search bar. If it
-    /// could not, they leave, and a picker says why, or else a toast.
-    fn arrived(&mut self, (generation, copy, then): Had) {
-        let quick = self.quick_wait.take();
+    /// The held copy is had, `generation`, or could not be, and why. What
+    /// waited for it opens over it: copy mode, which then does what it was
+    /// to, with the search bar opened meanwhile; quick select; the pickers.
+    /// If it could not, they leave, and a picker says why, or else a toast.
+    fn arrived(&mut self, generation: Result<u64, String>) {
+        let Waiting { copy, hints: quick } = std::mem::take(&mut self.waits);
         let title = if quick.is_some() {
             "Quick select unavailable"
-        } else if self.waiting_bar.is_some() {
+        } else if copy.as_ref().is_some_and(|wait| wait.bar.is_some()) {
             "Search unavailable"
         } else {
             "Copy mode failed"
         };
-        let generation = match generation {
-            Ok(generation) if copy => self.copy_mode_at(generation).map(|()| generation),
-            generation => generation,
+        let mut then = None;
+        let generation = match (copy, generation) {
+            (Some(wait), Ok(generation)) => {
+                then = wait.then;
+                self.copy_mode_at(generation, wait.bar.unwrap_or_default(), wait.wheel).map(|()| generation)
+            }
+            (_, generation) => generation,
         };
         match generation {
             Ok(generation) => {
@@ -1532,9 +1541,6 @@ impl TerminalPane {
             }
             Err(why) => {
                 // The copy goes once nothing else reads it: `settle_snapshot`.
-                if copy {
-                    self.waiting_bar = None;
-                }
                 if !self.give_pickers(Err(why.clone())) {
                     self.terminal.show_error(title, why);
                 }
@@ -1558,11 +1564,11 @@ impl TerminalPane {
     }
 
     /// Start copy mode over the held copy of the terminal, `generation`, its
-    /// cursor showing, with the search bar opened while it waited, or say
-    /// why it could not.
-    fn copy_mode_at(&mut self, generation: u64) -> Result<(), String> {
-        let bar = self.waiting_bar.take().unwrap_or_default();
-        self.copy = Some(Copy::at(&mut self.terminal, generation, self.scroll_padding, bar)?);
+    /// cursor showing, with `bar`, the search bar opened while it waited, and
+    /// `wheel` if the wheel opened it; or say why it could not.
+    fn copy_mode_at(&mut self, generation: u64, bar: SearchUi, wheel: bool) -> Result<(), String> {
+        let padding = self.scroll_padding;
+        self.copy = Some(Copy::at(&mut self.terminal, generation, padding, bar, wheel)?);
         Ok(())
     }
 
@@ -1577,8 +1583,7 @@ impl TerminalPane {
     /// then is dropped. The pickers that read it are closed first
     /// (`close_copy_mode`).
     fn end_copy_view(&mut self) {
-        self.waiting_bar = None;
-        self.quick_wait = None;
+        self.waits = Waiting::default();
         self.quick_select = None;
         if self.copy.take().is_some() {
             self.terminal.context().request_repaint();
@@ -1623,7 +1628,7 @@ impl TerminalPane {
     }
 
     pub(super) fn search_active(&self) -> bool {
-        self.copy.as_ref().map_or(self.waiting_bar.is_some(), Copy::searching)
+        self.copy.as_ref().map_or(self.waits.copy.as_ref().is_some_and(|wait| wait.bar.is_some()), Copy::searching)
     }
 
     /// Shows the search bar in `rect`, the status bar's free space: copy
@@ -1634,12 +1639,15 @@ impl TerminalPane {
             return self.copy_ended(ended);
         }
         let pending = self.terminal.asked().is_some();
-        let Some(bar) = &mut self.waiting_bar else {
+        let Some(wait) = &mut self.waits.copy else {
+            return;
+        };
+        let Some(bar) = &mut wait.bar else {
             return;
         };
         let action = bar.show_bar(ctx, rect, pending, 0);
         if action.close {
-            self.waiting_bar = None;
+            wait.bar = None;
         } else if action.accept {
             // A single-line TextEdit can surrender focus on Enter.
             bar.focus_requested = true;

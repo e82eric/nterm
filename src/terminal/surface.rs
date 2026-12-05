@@ -3,7 +3,7 @@
 //! it. Nothing here knows what is shown over the terminal.
 #[path = "snapshot.rs"]
 mod held;
-pub(super) use held::{Had, WAIT_SHOWN, read_row};
+pub(super) use held::{WAIT_SHOWN, read_row};
 use held::Snapshot;
 
 use crate::app::UserEvent;

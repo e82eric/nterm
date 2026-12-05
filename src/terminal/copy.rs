@@ -40,6 +40,8 @@ pub(super) struct Copy {
     /// is a regex, and whether n goes forward.
     query: Option<(String, bool, bool)>,
     refresh: Option<u64>,
+    /// The wheel opened it: scrolling back down to the end leaves.
+    wheel: bool,
 }
 
 /// What is shown over copy mode, lent to it so that its keys can open
@@ -72,12 +74,14 @@ impl Copy {
     /// Copy mode over the held copy `generation`, its cursor where the
     /// terminal's is, drawn, and scrolled into view with `padding` rows
     /// around it; with `bar`, the search bar opened while it was waited
-    /// for, which searches at once. Or why it could not start.
+    /// for, which searches at once; `wheel` if the wheel opened it. Or why
+    /// it could not start.
     pub(super) fn at(
         terminal: &mut Terminal,
         generation: u64,
         padding: u32,
         bar: SearchUi,
+        wheel: bool,
     ) -> Result<Self, String> {
         const LOST: &str = "Could not locate the cursor in the saved terminal view. Try again.";
         let host = terminal.host();
@@ -97,6 +101,7 @@ impl Copy {
             cursor: 0,
             query: None,
             refresh: None,
+            wheel,
         };
         if !copy.draw(terminal, true) {
             return Err(LOST.into());
@@ -261,6 +266,14 @@ impl Copy {
             return self.accept_search(terminal).err();
         }
         None
+    }
+
+    /// The view was scrolled, by `wheel`: copy mode the wheel opened leaves
+    /// once scrolled back down to the end, as the wheel alone would have.
+    pub(super) fn wheeled(&self, terminal: &Terminal, wheel: f32) -> Option<Ended> {
+        let at_end = ghostty_ffi::snapshot_view(terminal.host(), self.generation)
+            .is_some_and(|view| view.viewport_top + u64::from(view.viewport_rows) >= view.total_rows);
+        (self.wheel && wheel < 0.0 && !self.bar.active && at_end).then_some(Ended::Nothing)
     }
 
     /// The pane has the keys again: the bar, if open, takes them.
