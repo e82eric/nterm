@@ -3,7 +3,7 @@ use crate::app::UserEvent;
 mod command_blocks;
 #[path = "snapshot_resize.rs"]
 mod snapshot_resize;
-use super::quick_select::Hints;
+use super::quick_select::{Hints, Leave};
 use super::snapshot::{Had, Snapshot, WAIT_SHOWN, read_row};
 
 use crate::ghostty_ffi::{
@@ -21,7 +21,7 @@ use nfm_egui::copy_mode::{
     copy_viewport_position_key, is_copy_modifier_key,
 };
 use nfm_egui::copy_mode::{CopyMode, CopySelection, Motion, TextRow, VisualMode};
-use nfm_egui::quick_select::{InputAction, Purpose as QuickSelectPurpose};
+use nfm_egui::quick_select::Purpose as QuickSelectPurpose;
 use nfm_egui::{Outcome, PageStack};
 use std::ffi::{c_char, c_void};
 use std::sync::{
@@ -359,6 +359,27 @@ pub(super) struct PendingCallback {
     pub(super) generation: Option<u64>,
 }
 
+/// The terminal a mode shown over it acts on: its surface, the held copy it
+/// draws on, the toasts it says what went wrong in, and the slot a Lua
+/// action waits in for the window to run it.
+pub(super) struct Terminal<'a> {
+    pub(super) host: *mut Host,
+    pub(super) snapshot: &'a Snapshot,
+    pub(super) toasts: &'a mut crate::toast::Toasts,
+    pub(super) lua: &'a mut Option<PendingCallback>,
+}
+
+/// Say what went wrong, `title`, and why, and log it.
+pub(super) fn show_error(toasts: &mut crate::toast::Toasts, title: &str, error: String) {
+    crate::error_log::error("terminal", title, &error);
+    toasts.push_error(title.into(), error, 10000);
+}
+
+/// Write `text` to the shell, as a paste.
+pub(super) fn paste(host: *mut Host, text: &str) {
+    unsafe { ghostty_ffi::nterm_host_text(host, text.as_ptr().cast(), text.len()) };
+}
+
 pub(super) struct TerminalPane {
     pub(super) workspace_bounds: Option<egui::Rect>,
     host: *mut Host,
@@ -452,8 +473,7 @@ extern "C" fn nterm_runtime_issue(
 
 impl TerminalPane {
     pub(super) fn show_error(&mut self, title: &str, error: String) {
-        crate::error_log::error("terminal", title, &error);
-        self.toasts.push_error(title.into(), error, 10000);
+        show_error(&mut self.toasts, title, error);
     }
 
     pub(super) fn has_toasts(&self) -> bool {
@@ -1024,32 +1044,25 @@ impl TerminalPane {
             return false;
         };
         let events = ui.input(|input| input.events.clone());
-        match quick.keys(self.host, &events) {
-            Err(error) => {
-                self.cancel_quick_select();
-                self.show_error("Quick select failed", error);
+        let mut terminal = Terminal {
+            host: self.host,
+            snapshot: &self.snapshot,
+            toasts: &mut self.toasts,
+            lua: &mut self.pending_callback,
+        };
+        let Some(leave) = quick.keys(&mut terminal, ui.ctx(), &events) else {
+            return true;
+        };
+        let generation = quick.state.generation;
+        self.quick_select = None;
+        match leave {
+            Leave::Done => {
+                self.redraw();
             }
-            Ok(InputAction::Cancel) => self.cancel_quick_select(),
-            Ok(InputAction::Page(_) | InputAction::Changed) => {
-                if !self.redraw() {
-                    self.cancel_quick_select();
-                }
-                ui.ctx().request_repaint();
-            }
-            Ok(InputAction::Select { cell, shifted }) => {
-                use crate::config::quick_selects::Accept;
-                match quick.accept(shifted) {
-                    Accept::Navigate => self.complete_quick_select(ui.ctx(), cell),
-                    Accept::Copy => self.copy_quick_select(ui.ctx(), cell),
-                    Accept::Paste => self.paste_quick_select(cell),
-                    Accept::Lua(callback) => {
-                        self.call_quick_select(callback, cell);
-                        ui.ctx().request_repaint();
-                    }
-                }
-            }
-            Ok(InputAction::None) => {}
+            Leave::ToShell => self.close_copy_mode(),
+            Leave::Pick(purpose, cell) => self.pick(ui.ctx(), generation, purpose, cell),
         }
+        ui.ctx().request_repaint();
         true
     }
 }
@@ -1788,9 +1801,7 @@ impl TerminalPane {
             }
             crate::picker::Action::SendInput(text) => {
                 self.close_copy_mode();
-                unsafe {
-                    ghostty_ffi::nterm_host_text(self.host, text.as_ptr().cast(), text.len())
-                };
+                paste(self.host, &text);
             }
             // The pages are gone already, so there is nothing for it to end.
             crate::picker::Action::Custom(action) => {
@@ -2042,85 +2053,22 @@ impl TerminalPane {
         self.wake.context.request_repaint();
     }
 
-    /// Land in copy mode at `target`, or yank the lines to it: from the live
-    /// terminal, copy mode starts over the held copy.
-    fn complete_quick_select(&mut self, ctx: &egui::Context, target: SnapshotCell) {
-        let Some(quick) = self.quick_select.take().map(|quick| quick.state) else {
-            return;
-        };
-        if !self.land_in_copy(quick.generation) {
+    /// Land in copy mode at `target` over the held copy `generation`, or
+    /// yank the lines to it, as `purpose` says: from the live terminal, copy
+    /// mode starts over the held copy.
+    fn pick(
+        &mut self,
+        ctx: &egui::Context,
+        generation: u64,
+        purpose: QuickSelectPurpose,
+        target: SnapshotCell,
+    ) {
+        if !self.land_in_copy(generation) {
             return;
         }
         let expired = "Quick-select snapshot expired";
-        self.run_copy(quick.generation, expired, ctx, None, |mut controller| {
-            controller.select_quick(quick.purpose(), target)
-        });
-    }
-
-    /// The hint starting at `target` and its text. On failure the quick
-    /// select is canceled and an error titled `failure` is shown.
-    fn quick_select_text(
-        &mut self,
-        target: SnapshotCell,
-        failure: &str,
-    ) -> Option<(SnapshotCellRange, Vec<u8>)> {
-        let text = self.quick_select.as_ref()?.text(self.host, target);
-        if text.is_none() {
-            self.cancel_quick_select();
-            self.show_error(failure, "Unable to read the selected text".into());
-        }
-        text
-    }
-
-    fn paste_quick_select(&mut self, target: SnapshotCell) {
-        let Some((_, text)) = self.quick_select_text(target, "Quick select paste failed") else {
-            return;
-        };
-        self.quick_select = None;
-        self.close_copy_mode();
-        unsafe { ghostty_ffi::nterm_host_text(self.host, text.as_ptr().cast(), text.len()) };
-        self.wake.context.request_repaint();
-    }
-
-    /// Copy the match and leave quick select; a quick select opened from copy
-    /// mode returns to it.
-    fn copy_quick_select(&mut self, ctx: &egui::Context, target: SnapshotCell) {
-        let Some((_, text)) = self.quick_select_text(target, "Quick select copy failed") else {
-            return;
-        };
-        ctx.copy_text(String::from_utf8_lossy(&text).into_owned());
-        self.cancel_quick_select();
-    }
-
-    /// Hand the match to a Lua action, which runs like a picker callback:
-    /// `item.text` is the match and `app:navigate(item)` enters copy mode
-    /// there. The snapshot stays open until the callback finishes.
-    fn call_quick_select(
-        &mut self,
-        callback: std::rc::Rc<crate::lua_callbacks::Callback>,
-        target: SnapshotCell,
-    ) {
-        let Some((range, text)) = self.quick_select_text(target, "Quick select action failed")
-        else {
-            return;
-        };
-        let Some(quick) = self.quick_select.take().map(|quick| quick.state) else {
-            return;
-        };
-        // Remove the labels; a picker the callback opens shows the snapshot.
-        self.redraw();
-        let text = String::from_utf8_lossy(&text).into_owned();
-        self.pending_callback = Some(PendingCallback {
-            action: crate::picker::CustomAction {
-                callback,
-                text: text.clone(),
-                filesystem: false,
-                range: Some(range),
-                value: text,
-                params: Default::default(),
-                accepted: false,
-            },
-            generation: Some(quick.generation),
+        self.run_copy(generation, expired, ctx, None, |mut controller| {
+            controller.select_quick(purpose, target)
         });
     }
 

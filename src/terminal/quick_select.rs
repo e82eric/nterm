@@ -1,5 +1,6 @@
 //! Quick select over the pane's held copy of the terminal: its hints, made,
 //! paged and made again over the copy, and drawn on it as labels.
+use super::pane::{paste, show_error, PendingCallback, Terminal};
 use super::snapshot::{read_row, Snapshot};
 use crate::config::quick_selects::{Accept, Definition};
 use crate::ghostty_ffi::{
@@ -14,6 +15,16 @@ use std::rc::Rc;
 pub(super) struct Hints {
     pub(super) state: QuickSelect,
     definition: Rc<Definition>,
+}
+
+/// Where quick select leaves to, once it does.
+pub(super) enum Leave {
+    /// Back to what was under it.
+    Done,
+    /// Its match went to the shell: back to live output.
+    ToShell,
+    /// Copy mode lands at the cell, or yanks the lines to it.
+    Pick(Purpose, SnapshotCell),
 }
 
 impl Hints {
@@ -60,43 +71,108 @@ impl Hints {
         )
     }
 
-    /// Run `events`: typing narrows the labels, and a page makes the hints
-    /// again over the next screen; then `Changed`, for the labels to be drawn
-    /// again. Stops at a cancel or a chosen label. An error when the held
-    /// copy has expired.
+    /// Run `events`: typing narrows the labels, which are drawn again, and a
+    /// page makes the hints again over the next screen. A chosen label does
+    /// what it does here: copies, pastes, or hands its match to a Lua action.
+    /// None while quick select stays open; otherwise where it leaves to.
     pub(super) fn keys(
         &mut self,
-        host: *mut Host,
+        terminal: &mut Terminal,
+        ctx: &egui::Context,
         events: &[egui::Event],
-    ) -> Result<InputAction, String> {
+    ) -> Option<Leave> {
+        let host = terminal.host;
         let mut changed = false;
         for index in 0..events.len() {
             match self.state.input(events, index) {
                 InputAction::Page(down) => {
                     let generation = self.state.generation;
                     let Some(view) = ghostty_ffi::snapshot_view(host, generation) else {
-                        return Err(
+                        show_error(
+                            terminal.toasts,
+                            "Quick select failed",
                             "The saved terminal view has expired. Open quick select again.".into(),
                         );
+                        return Some(Leave::Done);
                     };
                     let view = QuickSelect::paged_view(view, down);
                     let read = |row| read_row(host, generation, row);
-                    let Some(state) = self.state.at(view, read, |_| true) else {
-                        return Ok(InputAction::Cancel);
-                    };
-                    self.state = state;
+                    self.state = self.state.at(view, read, |_| true)?;
                     changed = true;
                 }
                 InputAction::Changed => changed = true,
                 InputAction::None => {}
-                done @ (InputAction::Cancel | InputAction::Select { .. }) => return Ok(done),
+                InputAction::Cancel => return Some(Leave::Done),
+                InputAction::Select { cell, shifted } => {
+                    return Some(self.choose(terminal, ctx, cell, shifted));
+                }
             }
         }
-        Ok(if changed {
-            InputAction::Changed
-        } else {
-            InputAction::None
-        })
+        if changed {
+            if !self.draw(host, terminal.snapshot) {
+                return Some(Leave::Done);
+            }
+            ctx.request_repaint();
+        }
+        None
+    }
+
+    /// Do what the label at `cell` does.
+    fn choose(
+        &self,
+        terminal: &mut Terminal,
+        ctx: &egui::Context,
+        cell: SnapshotCell,
+        shifted: bool,
+    ) -> Leave {
+        match self.accept(shifted) {
+            Accept::Navigate => return Leave::Pick(self.state.purpose(), cell),
+            Accept::Copy => {
+                if let Some((_, text)) = self.read(terminal, cell, "Quick select copy failed") {
+                    ctx.copy_text(text);
+                }
+            }
+            Accept::Paste => {
+                if let Some((_, text)) = self.read(terminal, cell, "Quick select paste failed") {
+                    paste(terminal.host, &text);
+                    return Leave::ToShell;
+                }
+            }
+            // Run like a picker callback: `item.text` is the match, and
+            // `app:navigate(item)` enters copy mode there. The held copy
+            // stays while it runs.
+            Accept::Lua(callback) => {
+                if let Some((range, text)) = self.read(terminal, cell, "Quick select action failed") {
+                    *terminal.lua = Some(PendingCallback {
+                        action: crate::picker::CustomAction {
+                            callback,
+                            text: text.clone(),
+                            filesystem: false,
+                            range: Some(range),
+                            value: text,
+                            params: Default::default(),
+                            accepted: false,
+                        },
+                        generation: Some(self.state.generation),
+                    });
+                }
+            }
+        }
+        Leave::Done
+    }
+
+    /// The hint at `cell` and its text, or else the error, titled `failure`.
+    fn read(
+        &self,
+        terminal: &mut Terminal,
+        cell: SnapshotCell,
+        failure: &str,
+    ) -> Option<(SnapshotCellRange, String)> {
+        let read = self.text(terminal.host, cell);
+        if read.is_none() {
+            show_error(terminal.toasts, failure, "Unable to read the selected text".into());
+        }
+        read.map(|(range, text)| (range, String::from_utf8_lossy(&text).into_owned()))
     }
 
     /// What a chosen label does: a linewise yank lands in copy mode, Shift
@@ -111,7 +187,7 @@ impl Hints {
 
     /// The hint starting at `target` and its text, as Ghostty formats a
     /// selection: Unicode, and soft-wrapped rows joined.
-    pub(super) fn text(
+    fn text(
         &self,
         host: *mut Host,
         target: SnapshotCell,
