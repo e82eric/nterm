@@ -212,8 +212,9 @@ impl TerminalView {
             }
         }
         for place in places {
+            // A note for no pane, shown as a pane shows one for it.
             for note in crate::session::notes(&place) {
-                self.show_daemon_note(note);
+                self.toasts.daemon_note(note);
             }
             // What its daemon would not do, of what this window asked:
             // the daemon says which window asked.

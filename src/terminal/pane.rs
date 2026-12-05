@@ -594,9 +594,7 @@ impl PaneController {
         self.pages.end_closed(&mut self.terminal, ctx);
         while let Some(event) = self.terminal.session().request() {
             match event {
-                Event::Note { title, message, duration_ms, error } => {
-                    self.terminal.daemon_note(title, message, duration_ms, error);
-                }
+                Event::Note(note) => self.terminal.daemon_note(note),
                 // The pane's whole terminal, or the daemon's refusal to send it:
                 // the terminal holds it, and what waits for it reads it there.
                 Event::Snapshot { ask, bytes } => self.terminal.held_came(ask, Ok(bytes)),

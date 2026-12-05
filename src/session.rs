@@ -446,7 +446,7 @@ pub(crate) fn notes(place: &Place) -> Vec<Note> {
     daemon(place).map(|daemon| std::mem::take(&mut *daemon.notes.lock().unwrap())).unwrap_or_default()
 }
 
-/// A note of a daemon's for no pane: see `Control::Note`.
+/// A note of a daemon's, for a pane or for none: see `Control::Note`.
 pub(crate) struct Note {
     pub(crate) title: Option<String>,
     pub(crate) message: String,
@@ -1303,7 +1303,7 @@ pub(crate) enum Event {
     /// The session daemon has a note to show over the pane: what a
     /// function of its file asked to be said, or, with `error`, what it
     /// could not do for one.
-    Note { title: Option<String>, message: String, duration_ms: Option<u64>, error: bool },
+    Note(Note),
 }
 
 /// A picker the daemon runs for a program in a pane, shown here: the way
@@ -1804,7 +1804,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             Frame::Control(Control::Note { pane, title, message, duration_ms, error }) => {
                 match pane.and_then(|pane| daemon.pane(pane)) {
                     Some(link) => {
-                        let _ = link.requests.0.send(Event::Note { title, message, duration_ms, error });
+                        let _ = link.requests.0.send(Event::Note(Note { title, message, duration_ms, error }));
                         link.wake_pane();
                     }
                     None => {

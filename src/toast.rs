@@ -30,6 +30,24 @@ impl Toasts {
         self.push_kind(title, message, duration_ms, true);
     }
 
+    /// Say what went wrong, `title`, and why, for a while, and log it.
+    pub(crate) fn error(&mut self, title: &str, error: String) {
+        crate::error_log::error("terminal", title, &error);
+        self.push_error(title.into(), error, 10000);
+    }
+
+    /// A note a session daemon sent: an error, as `error` says it; any other
+    /// for as long as it asks, between a millisecond and a minute, or two
+    /// seconds. Either is titled as it says or as the daemon's.
+    pub(crate) fn daemon_note(&mut self, note: crate::session::Note) {
+        let title = note.title.unwrap_or_else(|| "The session daemon says".into());
+        if note.error {
+            self.error(&title, note.message);
+        } else {
+            self.push(title, note.message, note.duration_ms.unwrap_or(2000).clamp(1, 60_000));
+        }
+    }
+
     fn push_kind(&mut self, title: String, message: String, duration_ms: u64, error: bool) {
         // Repeated failures refresh the existing notification instead of
         // covering the pane with copies of the same message.

@@ -324,8 +324,7 @@ impl Terminal {
 
     /// Say what went wrong, `title`, and why, and log it.
     pub(super) fn show_error(&mut self, title: &str, error: String) {
-        crate::error_log::error("terminal", title, &error);
-        self.toasts.push_error(title.into(), error, 10000);
+        self.toasts.error(title, error);
     }
 
     /// Say `message`, titled, for `duration_ms`.
@@ -333,23 +332,9 @@ impl Terminal {
         self.toasts.push(title, message, duration_ms);
     }
 
-    /// A note the session daemon sent for this pane: an error, titled as it
-    /// says or as the daemon's, for a while and logged (see `show_error`);
-    /// any other for as long as it asks, between a millisecond and a minute,
-    /// or two seconds.
-    pub(super) fn daemon_note(
-        &mut self,
-        title: Option<String>,
-        message: String,
-        duration_ms: Option<u64>,
-        error: bool,
-    ) {
-        if error {
-            self.show_error(title.as_deref().unwrap_or("The session daemon says"), message);
-        } else {
-            let shown = duration_ms.unwrap_or(2000).clamp(1, 60_000);
-            self.toast(title.unwrap_or_default(), message, shown);
-        }
+    /// A note the session daemon sent for this pane: see `Toasts::daemon_note`.
+    pub(super) fn daemon_note(&mut self, note: crate::session::Note) {
+        self.toasts.daemon_note(note);
         self.context().request_repaint();
     }
 
