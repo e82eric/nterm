@@ -10,8 +10,8 @@ impl CreateOptions {
     pub fn validate(&self) -> Result<(), String> {
         self.spawn().validate()
     }
-    pub fn spawn(&self) -> super::pane::SpawnOptions {
-        super::pane::SpawnOptions {
+    pub fn spawn(&self) -> super::spawn::SpawnOptions {
+        super::spawn::SpawnOptions {
             command: self.command.clone(),
             cwd: self.cwd.clone(),
             ..Default::default()

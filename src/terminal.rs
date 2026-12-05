@@ -13,6 +13,7 @@ mod copy;
 mod pages;
 mod pane;
 mod quick_select;
+mod spawn;
 mod surface;
 pub(crate) use surface::wake_from_session as wake_pane_from_session;
 mod move_keys;
@@ -256,10 +257,11 @@ impl TerminalView {
     }
 
     /// `spawn` for a new shell, which starts where the active pane's shell
-    /// is unless it names a directory: see `pane::beside`.
-    fn beside_active(&self, spawn: pane::SpawnOptions) -> pane::SpawnOptions {
+    /// is unless it names a directory: see `spawn::beside`.
+    fn beside_active(&self, spawn: spawn::SpawnOptions) -> spawn::SpawnOptions {
         let place = spawn.place.clone().unwrap_or_else(|| self.current_place());
-        pane::beside(self.active_pane().and_then(|at| self.terminal(at)), spawn, &place)
+        let terminal = self.active_pane().and_then(|at| self.terminal(at)).map(pane::TerminalPane::terminal);
+        spawn::beside(terminal, spawn, &place)
     }
 
     /// How many windows were asked for since the last call, for the app to

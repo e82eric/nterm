@@ -700,7 +700,7 @@ impl TerminalView {
     pub(super) fn create_workspace_in(&mut self, place: crate::session::Place, cwd: String) -> Result<(), String> {
         let name = workspace::named_after(&cwd, &self.workspaces);
         let options = workspace::CreateOptions::in_folder(place.clone(), cwd);
-        let spawn = super::pane::SpawnOptions {
+        let spawn = super::spawn::SpawnOptions {
             cwd: options.cwd,
             there: options.there,
             place: Some(place.clone()),
@@ -992,7 +992,7 @@ impl TerminalView {
     /// see `ask_for_workspace`.
     pub(super) fn place_pane(
         &mut self,
-        spawn: super::pane::SpawnOptions,
+        spawn: super::spawn::SpawnOptions,
         workspace: u64,
         float: Option<GroupId>,
         focus: bool,
@@ -1012,7 +1012,7 @@ impl TerminalView {
     pub(super) fn ask_for_workspace(
         &mut self,
         place: &crate::session::Place,
-        spawn: &super::pane::SpawnOptions,
+        spawn: &super::spawn::SpawnOptions,
         mode: workspace::Layout,
         name: Option<String>,
         asked: super::restore::Asked,
@@ -1045,7 +1045,7 @@ impl TerminalView {
     /// new pane, made with `spawn`. The float is here once the daemon
     /// says. False when there is no workspace, or its daemon is not
     /// reached.
-    pub(super) fn ask_for_new_float(&mut self, spawn: &super::pane::SpawnOptions) -> bool {
+    pub(super) fn ask_for_new_float(&mut self, spawn: &super::spawn::SpawnOptions) -> bool {
         let Some(owner) = self.current() else { return false };
         let session = owner.session.clone();
         let place = owner.place.clone();
@@ -1063,7 +1063,7 @@ impl TerminalView {
     }
     fn ask_for_pane(
         &mut self,
-        spawn: &super::pane::SpawnOptions,
+        spawn: &super::spawn::SpawnOptions,
         workspace: u64,
         float: Option<GroupId>,
         focus: bool,
@@ -1266,7 +1266,7 @@ impl TerminalView {
                 // Spawn before publishing the workspace so failures leave the
                 // workspace collection and focus untouched.
                 let place = o.place.clone().unwrap_or_else(|| self.current_place());
-                let spawn = super::pane::SpawnOptions {
+                let spawn = super::spawn::SpawnOptions {
                     cwd: o.cwd.clone(),
                     there: o.there.clone(),
                     place: Some(place.clone()),
