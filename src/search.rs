@@ -1,10 +1,12 @@
-use crate::ghostty_ffi::{self, SnapshotCell, SnapshotCellRange, SnapshotTextChunk};
+use crate::ghostty_ffi::{self, SnapshotCell, SnapshotTextChunk};
 pub(crate) use nfm_egui::search_service::SearchResult;
 use nfm_egui::search_service::{SearchDocument, SearchService, SearchTicket};
 #[cfg(test)]
 use regex::Regex;
 use std::sync::{Arc, Mutex};
 
+/// The search bar over copy mode. Its matches are copy mode's search; the
+/// bar picks one of them, and copy mode's cursor moves there only on Enter.
 #[derive(Default)]
 pub(crate) struct SearchUi {
     pub(crate) backward: bool,
@@ -12,61 +14,37 @@ pub(crate) struct SearchUi {
     pub(crate) query: String,
     pub(crate) regex: bool,
     pub(crate) error: Option<String>,
-    pub(crate) cursor: usize,
-    pub(crate) matches: Vec<SnapshotCellRange>,
+    /// Which of copy mode's matches is picked.
     pub(crate) selected: Option<usize>,
+    /// Where copy mode's view was scrolled when the bar opened: shown again
+    /// while nothing is picked, and on Escape. None once a resize moved it.
+    pub(crate) opened_top: Option<u64>,
     pub(crate) focus_requested: bool,
     pub(crate) query_revision: u64,
     pub(crate) waiting: bool,
-    pub(crate) accept_requested: bool,
 }
 
 impl SearchUi {
-    /// The search's results: the match selected first is the next one from
-    /// copy mode's cursor, `origin`, in the bar's direction.
-    pub(crate) fn apply_result(&mut self, matches: Vec<SnapshotCellRange>, error: Option<String>, origin: SnapshotCell) {
-        self.matches = matches;
-        self.selected = nfm_egui::document_search::initial_match_index(
-            &self.matches,
-            Some(origin),
-            !self.backward,
-        );
-        self.error = error;
+    /// The bar's search has `result`: it becomes copy mode's search, in the
+    /// bar's direction for n and N, and the match picked is the next one
+    /// from copy mode's cursor. A query in error finds nothing.
+    pub(crate) fn found(&mut self, mode: &mut nfm_egui::copy_mode::CopyMode, result: SearchResult) {
+        let matches = if result.error.is_some() { Vec::new() } else { result.matches };
+        mode.begin_search(result.query_revision, !self.backward, 1);
+        let next = mode.finish_search(result.query_revision, matches);
+        self.selected = next.and_then(|next| mode.search_matches().iter().position(|range| range.start == next));
+        self.error = result.error;
         self.waiting = false;
     }
 
-    pub(crate) fn navigate(&mut self, previous: bool) {
-        self.selected = nfm_egui::document_search::navigate_match_index(
-            self.selected,
-            self.matches.len(),
-            previous,
-        );
-    }
-
-    pub(crate) fn selected_range(&self) -> Option<&SnapshotCellRange> {
-        self.selected.and_then(|index| self.matches.get(index))
-    }
-
-    pub(crate) fn copy_target(&self) -> Option<SnapshotCell> {
-        if !self.active || self.waiting || self.error.is_some() {
-            return None;
-        }
-        self.selected_range().map(|range| range.start)
-    }
-
-    pub(crate) fn match_label(&self) -> String {
-        match self.selected {
-            Some(selected) => format!("{}/{}", selected + 1, self.matches.len()),
-            None => format!("0/{}", self.matches.len()),
-        }
-    }
     /// The query field, drawn in the status bar's free space so it never
-    /// covers terminal rows.
+    /// covers terminal rows. `matches` is how many copy mode has.
     pub(crate) fn show_bar(
         &mut self,
         ctx: &egui::Context,
         rect: egui::Rect,
         pending: bool,
+        matches: usize,
     ) -> SearchUiAction {
         if !self.active {
             return SearchUiAction::default();
@@ -106,7 +84,8 @@ impl SearchUi {
                     } else if self.error.is_some() {
                         ("SEARCH ERROR".to_owned(), palette.accent)
                     } else {
-                        (self.match_label(), palette.muted_text)
+                        let picked = self.selected.map_or(0, |selected| selected + 1);
+                        (format!("{picked}/{matches}"), palette.muted_text)
                     };
                     let mode = if self.regex { "REGEX" } else { "LITERAL" };
                     // The query keeps priority in narrow bars: the mode drops
@@ -378,53 +357,36 @@ mod tests {
     use regex::{Regex, RegexBuilder};
 
     #[test]
-    fn copy_search_selects_relative_to_cursor_in_both_directions() {
-        let matches: Vec<_> = [2, 8, 14]
+    fn the_bar_picks_the_next_match_from_copy_modes_cursor_and_n_keeps_its_direction() {
+        // Newest first, as the search gives them.
+        let matches: Vec<_> = [14, 8, 2]
             .into_iter()
             .map(|x| SnapshotCellRange {
                 start: SnapshotCell { x, y: 10 },
                 end: SnapshotCell { x: x + 1, y: 10 },
             })
             .collect();
-        let origin = SnapshotCell { x: 8, y: 10 };
-        let mut search = SearchUi {
-            active: true,
-            ..Default::default()
+        let result = |error: Option<&str>| super::SearchResult {
+            document_revision: 1,
+            query_revision: 3,
+            matches: matches.clone(),
+            error: error.map(Into::into),
         };
-        search.apply_result(matches.clone(), None, origin);
-        assert_eq!(search.copy_target(), Some(SnapshotCell { x: 14, y: 10 }));
-        search.backward = true;
-        search.apply_result(matches, None, origin);
-        assert_eq!(search.copy_target(), Some(SnapshotCell { x: 2, y: 10 }));
-    }
-
-    #[test]
-    fn copy_target_uses_selected_start_and_rejects_pending_or_invalid_results() {
-        let origin = SnapshotCell { x: 0, y: 15 };
-        let mut search = SearchUi {
-            active: true,
-            ..Default::default()
-        };
-        let matches = vec![
-            SnapshotCellRange {
-                start: SnapshotCell { x: 4, y: 20 },
-                end: SnapshotCell { x: 7, y: 20 },
-            },
-            SnapshotCellRange {
-                start: SnapshotCell { x: 2, y: 10 },
-                end: SnapshotCell { x: 1, y: 11 },
-            },
-        ];
-        search.apply_result(matches, None, origin);
-        search.navigate(false);
-        assert_eq!(search.copy_target(), Some(SnapshotCell { x: 2, y: 10 }));
-        search.waiting = true;
-        assert_eq!(search.copy_target(), None);
-        search.waiting = false;
-        search.error = Some("invalid regex".into());
-        assert_eq!(search.copy_target(), None);
-        search.apply_result(Vec::new(), None, origin);
-        assert_eq!(search.copy_target(), None);
+        for (backward, picked, next) in [(false, 0, 2), (true, 2, 14)] {
+            let mut mode = nfm_egui::copy_mode::CopyMode::default();
+            mode.cursor = SnapshotCell { x: 8, y: 10 };
+            let mut search = SearchUi { backward, ..Default::default() };
+            search.found(&mut mode, result(None));
+            assert_eq!(search.selected, Some(picked));
+            // Enter lands on it; n goes on in the bar's direction.
+            mode.cursor = matches[picked].start;
+            assert_eq!(mode.navigate_search(false, 1), Some(SnapshotCell { x: next, y: 10 }));
+        }
+        let mut mode = nfm_egui::copy_mode::CopyMode::default();
+        let mut search = SearchUi::default();
+        search.found(&mut mode, result(Some("invalid regex")));
+        assert_eq!((search.selected, mode.search_matches().len()), (None, 0));
+        assert!(search.error.is_some());
     }
 
     fn feed(scan: &mut LineScan, text: &str, row_base: u64) {

@@ -139,11 +139,9 @@ impl TerminalPane {
             }
         }
         self.search_worker.cancel_and_wait();
-        for cursor in [&mut self.search.cursor, &mut self.copy_search_cursor] {
-            if *cursor != 0 {
-                unsafe { ghostty_ffi::nterm_host_snapshot_cursor_free(*cursor as *mut _) };
-                *cursor = 0;
-            }
+        if self.copy_search_cursor != 0 {
+            unsafe { ghostty_ffi::nterm_host_snapshot_cursor_free(self.copy_search_cursor as *mut _) };
+            self.copy_search_cursor = 0;
         }
         let document = SnapshotNavigationDocument::new(self.host, generation, before.total_rows);
         let mut cells = Vec::new();
@@ -189,18 +187,13 @@ impl TerminalPane {
         let origin = purpose.map(|index| cells[index]);
         self.quick_select = (self.quick_select.as_ref())
             .and_then(|quick| quick.resized(self.host, view, origin));
-        self.search.matches.clear();
+        // The bar finds its query again from the first match; where its view
+        // was when it opened is gone with the reflow.
         self.search.selected = None;
-        self.search.accept_requested = false;
+        self.search.opened_top = None;
         if self.search.active {
-            self.search.cursor =
-                unsafe { ghostty_ffi::nterm_host_snapshot_cursor_new(self.host, generation) }
-                    as usize;
-            if self.search.cursor == 0 {
-                return Err("Unable to restart snapshot search".into());
-            }
             self.queue_search();
-        } else if let Some((pattern, regex)) = self.copy_search_query.clone() {
+        } else if let Some((pattern, regex, _)) = self.copy_search_query.clone() {
             self.restart_copy_search(pattern, regex, generation)?;
         }
         if self.shown_copy().is_some() && self.quick_select.is_none() {
@@ -213,25 +206,6 @@ impl TerminalPane {
         } else {
             self.refresh_decorations();
         }
-        Ok(())
-    }
-
-    fn restart_copy_search(
-        &mut self,
-        pattern: String,
-        regex: bool,
-        generation: u64,
-    ) -> Result<(), String> {
-        self.copy_search_cursor =
-            unsafe { ghostty_ffi::nterm_host_snapshot_cursor_new(self.host, generation) } as usize;
-        if self.copy_search_cursor == 0 {
-            return Err("Unable to restart copy search".into());
-        }
-        let revision =
-            self.search_worker
-                .submit(generation, pattern, regex, self.copy_search_cursor)?;
-        // Refresh matches without replaying a pending movement after resize.
-        self.copy_search_refresh = Some(revision);
         Ok(())
     }
 }
