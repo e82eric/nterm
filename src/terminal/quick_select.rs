@@ -1,6 +1,6 @@
 //! Quick select over the pane's held copy of the terminal: its hints, made,
 //! paged and made again over the copy, and drawn on it as labels.
-use super::pane::PendingCallback;
+use super::pane::Ended;
 use super::surface::{Terminal, read_row};
 use crate::config::quick_selects::{Accept, Definition};
 use crate::ghostty_ffi::{
@@ -17,22 +17,39 @@ pub(super) struct Hints {
     definition: Rc<Definition>,
 }
 
-/// Where quick select leaves to, once it does.
-pub(super) enum Leave {
-    /// Back to what was under it.
-    Done,
-    /// Its match went to the shell: back to live output.
-    ToShell,
-    /// Copy mode lands at the cell, or yanks the lines to it.
-    Pick(Purpose, SnapshotCell),
-    /// Its Lua action, for the window to run: it is handed the match.
-    Lua(PendingCallback),
-}
-
 impl Hints {
+    /// Quick select of `definition` over the held copy `generation`, for
+    /// `purpose`, its labels drawn. None when there is none to show: a
+    /// toast says why if the copy could not be read or the labels drawn.
+    pub(super) fn open(
+        terminal: &mut Terminal,
+        definition: Rc<Definition>,
+        generation: u64,
+        from_copy: bool,
+        purpose: Purpose,
+    ) -> Option<Self> {
+        let Some(view) = ghostty_ffi::snapshot_view(terminal.host(), generation) else {
+            terminal.show_error(
+                "Quick select unavailable",
+                "Unable to read the terminal snapshot".into(),
+            );
+            return None;
+        };
+        let hints = Self::over(terminal.host(), definition, generation, from_copy, view, purpose)?;
+        terminal.context().request_repaint();
+        if !hints.draw(terminal) {
+            terminal.show_error(
+                "Quick select failed",
+                "Unable to display selection labels".into(),
+            );
+            return None;
+        }
+        Some(hints)
+    }
+
     /// The hints of `definition` over the held copy `generation`, in `view`,
     /// for `purpose`. None when its rows cannot be read.
-    pub(super) fn over(
+    fn over(
         host: *mut Host,
         definition: Rc<Definition>,
         generation: u64,
@@ -75,14 +92,14 @@ impl Hints {
 
     /// Run `events`: typing narrows the labels, which are drawn again, and a
     /// page makes the hints again over the next screen. A chosen label does
-    /// what it does here: copies, pastes, or hands its match to a Lua action.
-    /// None while quick select stays open; otherwise where it leaves to.
+    /// what it does: copies here, or ends with its match, for the pane to
+    /// paste, land on, or hand to a Lua action. None while it stays open.
     pub(super) fn keys(
         &mut self,
         terminal: &mut Terminal,
         ctx: &egui::Context,
         events: &[egui::Event],
-    ) -> Option<Leave> {
+    ) -> Option<Ended> {
         let host = terminal.host();
         let mut changed = false;
         for index in 0..events.len() {
@@ -94,19 +111,19 @@ impl Hints {
                             "Quick select failed",
                             "The saved terminal view has expired. Open quick select again.".into(),
                         );
-                        return Some(Leave::Done);
+                        return Some(Ended::Nothing);
                     };
                     let view = QuickSelect::paged_view(view, down);
                     let read = |row| read_row(host, generation, row);
                     let Some(state) = self.state.at(view, read, |_| true) else {
-                        return Some(Leave::Done);
+                        return Some(Ended::Nothing);
                     };
                     self.state = state;
                     changed = true;
                 }
                 InputAction::Changed => changed = true,
                 InputAction::None => {}
-                InputAction::Cancel => return Some(Leave::Done),
+                InputAction::Cancel => return Some(Ended::Nothing),
                 InputAction::Select { cell, shifted } => {
                     return Some(self.choose(terminal, ctx, cell, shifted));
                 }
@@ -114,7 +131,7 @@ impl Hints {
         }
         if changed {
             if !self.draw(terminal) {
-                return Some(Leave::Done);
+                return Some(Ended::Nothing);
             }
             ctx.request_repaint();
         }
@@ -128,9 +145,9 @@ impl Hints {
         ctx: &egui::Context,
         cell: SnapshotCell,
         shifted: bool,
-    ) -> Leave {
+    ) -> Ended {
         match self.accept(shifted) {
-            Accept::Navigate => return Leave::Pick(self.state.purpose(), cell),
+            Accept::Navigate => return Ended::Cell(self.state.purpose(), cell),
             Accept::Copy => {
                 if let Some((_, text)) = self.read(terminal, cell, "Quick select copy failed") {
                     ctx.copy_text(text);
@@ -138,8 +155,7 @@ impl Hints {
             }
             Accept::Paste => {
                 if let Some((_, text)) = self.read(terminal, cell, "Quick select paste failed") {
-                    terminal.paste(&text);
-                    return Leave::ToShell;
+                    return Ended::Text(text);
                 }
             }
             // Run like a picker callback: `item.text` is the match, and
@@ -147,22 +163,19 @@ impl Hints {
             // stays while it runs.
             Accept::Lua(callback) => {
                 if let Some((range, text)) = self.read(terminal, cell, "Quick select action failed") {
-                    return Leave::Lua(PendingCallback {
-                        action: crate::picker::CustomAction {
-                            callback,
-                            text: text.clone(),
-                            filesystem: false,
-                            range: Some(range),
-                            value: text,
-                            params: Default::default(),
-                            accepted: false,
-                        },
-                        generation: Some(self.state.generation),
-                    });
+                    return Ended::Action(Box::new(crate::picker::CustomAction {
+                        callback,
+                        text: text.clone(),
+                        filesystem: false,
+                        range: Some(range),
+                        value: text,
+                        params: Default::default(),
+                        accepted: false,
+                    }));
                 }
             }
         }
-        Leave::Done
+        Ended::Nothing
     }
 
     /// The hint at `cell` and its text, or else the error, titled `failure`.

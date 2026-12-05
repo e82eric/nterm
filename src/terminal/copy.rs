@@ -1,46 +1,83 @@
 //! Copy mode over the pane's held copy of the terminal: its cursor, its
 //! selection and searches, the search bar over it, and how it is drawn on
-//! the copy and carried through a resize.
+//! the copy and carried through a resize. It answers the pane only when it
+//! ends; what it opens over itself, it opens through `Over`.
 #[path = "command_blocks.rs"]
 mod command_blocks;
+use super::pane::Ended;
+use super::quick_select::Hints;
 use super::surface::{Terminal, read_row};
+use crate::actions::AppAction;
+use crate::config::quick_selects::Definition;
 use crate::ghostty_ffi::{
     self, Host, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
     SnapshotView, SnapshotViewportOptions,
 };
-use crate::search::{SearchUi, SnapshotSearchAdapter};
-use nfm_egui::copy_mode::{CopyMode, CopySelection, TextRow, VisualMode};
+use crate::picker::config::Bindings;
+use crate::search::{SearchResult, SearchUi, SnapshotSearchAdapter};
+use nfm_egui::PageStack;
+use nfm_egui::copy_controller::{CopyController, CopyEffect, CopyUpdate};
+use nfm_egui::copy_mode::{CopyMode, CopySelection, Motion, TextRow, VisualMode};
+use nfm_egui::quick_select::Purpose;
+use std::rc::Rc;
+
+const EXPIRED: &str = "The copy-mode snapshot is no longer available";
 
 /// Copy mode, on over the held copy `generation`. Dropping it leaves.
 pub(super) struct Copy {
-    pub(super) generation: u64,
-    pub(super) mode: CopyMode,
+    generation: u64,
+    mode: CopyMode,
     /// The step of the current yank pulse; the mode holds its range and expiry.
-    pub(super) pulse: Option<usize>,
+    pulse: Option<usize>,
     boundaries: command_blocks::Boundaries,
     /// The search bar over copy mode; closed while not `active`.
-    pub(super) bar: SearchUi,
-    pub(super) worker: SnapshotSearchAdapter,
+    bar: SearchUi,
+    worker: SnapshotSearchAdapter,
     /// Ghostty's cursor over the held copy that copy mode's searches, the
     /// bar's included, read with; 0 until one is made.
     cursor: usize,
     /// Copy mode's search, which a resize runs again: the query, whether it
     /// is a regex, and whether n goes forward.
-    pub(super) query: Option<(String, bool, bool)>,
-    pub(super) refresh: Option<u64>,
+    query: Option<(String, bool, bool)>,
+    refresh: Option<u64>,
+}
+
+/// What is shown over copy mode, lent to it so that its keys can open
+/// quick select or a page there.
+pub(super) struct Over<'a> {
+    pub(super) hints: &'a mut Option<Hints>,
+    pub(super) pages: &'a mut PageStack<crate::picker::Page>,
+}
+
+impl Over<'_> {
+    /// Open quick select of `definition` over the held copy `generation`,
+    /// for `purpose`. False if its labels could not be shown.
+    fn hints(
+        &mut self,
+        terminal: &mut Terminal,
+        definition: Rc<Definition>,
+        generation: u64,
+        purpose: Purpose,
+    ) -> bool {
+        *self.hints = Hints::open(terminal, definition, generation, true, purpose);
+        self.hints.is_some()
+    }
+
+    fn page(&mut self, page: crate::picker::Page) {
+        self.pages.open(page);
+    }
 }
 
 impl Copy {
     /// Copy mode over the held copy `generation`, its cursor where the
     /// terminal's is, drawn, and scrolled into view with `padding` rows
     /// around it; with `bar`, the search bar opened while it was waited
-    /// for. Or why it could not start.
+    /// for, which searches at once. Or why it could not start.
     pub(super) fn at(
-        terminal: &Terminal,
+        terminal: &mut Terminal,
         generation: u64,
         padding: u32,
         bar: SearchUi,
-        ctx: egui::Context,
     ) -> Result<Self, String> {
         const LOST: &str = "Could not locate the cursor in the saved terminal view. Try again.";
         let host = terminal.host();
@@ -50,13 +87,13 @@ impl Copy {
         let mut mode = command_blocks::copy_mode();
         mode.set_scroll_padding(padding);
         mode.start(generation, state);
-        let copy = Self {
+        let mut copy = Self {
             generation,
             mode,
             pulse: None,
             boundaries: Default::default(),
             bar,
-            worker: SnapshotSearchAdapter::new(ctx),
+            worker: SnapshotSearchAdapter::new(terminal.context().clone()),
             cursor: 0,
             query: None,
             refresh: None,
@@ -64,12 +101,462 @@ impl Copy {
         if !copy.draw(terminal, true) {
             return Err(LOST.into());
         }
+        if copy.bar.active {
+            copy.search_at(terminal);
+        }
+        terminal.context().request_repaint();
         Ok(copy)
+    }
+
+    /// Copy mode's keys, `events`; while its bar is open the bar has them.
+    pub(super) fn keys(
+        &mut self,
+        terminal: &mut Terminal,
+        mut over: Over<'_>,
+        ctx: &egui::Context,
+        events: &[egui::Event],
+        bindings: &Bindings,
+    ) -> Option<Ended> {
+        if self.bar.active {
+            return None;
+        }
+        self.mode.set_scroll_padding(bindings.cursor_scroll_padding);
+        self.mode.begin_input_batch();
+        for (event_index, event) in events.iter().enumerate() {
+            let action = self.mode.input(event);
+            let mut begins_search = false;
+            let step = self.run(terminal, Some((bindings, &mut over)), EXPIRED, |mut controller| {
+                let update = controller.execute(action)?;
+                begins_search = update
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect, CopyEffect::BeginSearch { .. }));
+                Ok(update)
+            });
+            if begins_search {
+                // Egui may emit a key and its text together. Neither trigger
+                // belongs in the newly opened search prompt.
+                let mut consumed = event_index + 1;
+                if matches!(event, egui::Event::Key { .. })
+                    && matches!(events.get(consumed), Some(egui::Event::Text(text)) if text == "/" || text == "?")
+                {
+                    consumed += 1;
+                }
+                ctx.input_mut(|input| {
+                    input.events.drain(..consumed);
+                });
+            }
+            match step {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(ended) => return Some(ended),
+            }
+        }
+        None
+    }
+
+    /// Each frame: the searches' results, and the yank pulse. Neither while
+    /// `covered` by a picker or hints, nor the pulse while the bar is open.
+    pub(super) fn frame(&mut self, terminal: &mut Terminal, covered: bool) -> Option<Ended> {
+        if covered {
+            return None;
+        }
+        if let Err(ended) = self.search_result(terminal) {
+            return Some(ended);
+        }
+        if self.bar.active {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        if self.mode.clear_expired_yank_highlight(now) {
+            self.pulse = None;
+            self.draw(terminal, false);
+        } else if let Some(remaining) = self.mode.yank_highlight_remaining(now) {
+            let (step, next) = nfm_egui::copy_mode::yank_pulse_timing(remaining);
+            if let Some(current) = &mut self.pulse
+                && *current != step
+            {
+                *current = step;
+                self.draw(terminal, false);
+            }
+            terminal.context().request_repaint_after(next);
+        }
+        None
+    }
+
+    /// An action of the window's bindings or palette, done in copy mode.
+    pub(super) fn action(&mut self, terminal: &mut Terminal, action: &AppAction) -> Option<Ended> {
+        match action {
+            AppAction::OpenSearch if self.bar.active => {
+                self.bar.focus_requested = true;
+                None
+            }
+            AppAction::OpenSearch => {
+                self.open_search(terminal, true);
+                None
+            }
+            AppAction::PreviousCommand | AppAction::NextCommand => {
+                let count = self.mode.command_navigation_count();
+                self.next_command(terminal, matches!(action, AppAction::NextCommand), count).err()
+            }
+            // Scroll by rows, moving the cursor only to keep it in view, as
+            // Ctrl+Y and Ctrl+E do.
+            AppAction::ScrollLineUp | AppAction::ScrollLineDown => {
+                let down = matches!(action, AppAction::ScrollLineDown);
+                let count = self.mode.command_navigation_count();
+                self.run(terminal, None, EXPIRED, |mut controller| {
+                    controller.execute(nfm_egui::copy_mode::CopyAction::Scroll { down, count })
+                })
+                .err()
+            }
+            _ => None,
+        }
+    }
+
+    /// Land at `target`, which a picker chose. A search still pending does
+    /// not move the cursor after; copy mode's own search stays for n and N.
+    pub(super) fn land(&mut self, terminal: &mut Terminal, target: SnapshotCell) -> Option<Ended> {
+        self.worker.cancel();
+        self.mode.cancel_pending_search();
+        self.mode.clear_pending_for_navigation();
+        self.move_to(terminal, Motion::CharacterJump, target, false).err()
+    }
+
+    /// Land at `target`, which quick select chose, or yank the lines to it,
+    /// as `purpose` says.
+    pub(super) fn pick(
+        &mut self,
+        terminal: &mut Terminal,
+        purpose: Purpose,
+        target: SnapshotCell,
+    ) -> Option<Ended> {
+        self.run(terminal, None, "Quick-select snapshot expired", |mut controller| {
+            controller.select_quick(purpose, target)
+        })
+        .err()
+    }
+
+    /// The search bar in `rect`, the status bar's free space, while it is
+    /// open.
+    pub(super) fn show_bar(
+        &mut self,
+        terminal: &mut Terminal,
+        ctx: &egui::Context,
+        rect: egui::Rect,
+    ) -> Option<Ended> {
+        if !self.bar.active {
+            return None;
+        }
+        let matches = self.mode.search_matches().len();
+        let action = self.bar.show_bar(ctx, rect, false, matches);
+        if action.changed {
+            self.queue_search(terminal);
+        }
+        if let Some(previous) = action.navigate {
+            self.navigate_search(terminal, previous);
+        }
+        if action.close {
+            self.cancel_search(terminal);
+        } else if action.accept {
+            return self.accept_search(terminal).err();
+        }
+        None
+    }
+
+    /// The pane has the keys again: the bar, if open, takes them.
+    pub(super) fn focus(&mut self) {
+        if self.bar.active {
+            self.bar.focus_requested = true;
+        }
+    }
+
+    /// Whether the search bar is open.
+    pub(super) fn searching(&self) -> bool {
+        self.bar.active
+    }
+
+    /// What the status bar says of copy mode, and where its cursor is.
+    pub(super) fn status(&self) -> (&'static str, String) {
+        let label = if self.bar.active {
+            "SEARCH"
+        } else if self.mode.visual_anchor.is_some() {
+            match self.mode.visual_mode {
+                VisualMode::Characterwise => "VISUAL",
+                VisualMode::Linewise => "V-LINE",
+                VisualMode::Blockwise => "V-BLOCK",
+            }
+        } else {
+            "COPY"
+        };
+        let cursor = self.mode.cursor;
+        (label, format!("{}:{}", cursor.y.saturating_add(1), cursor.x.saturating_add(1)))
+    }
+
+    /// The cursor's row in the view, if it is in it.
+    pub(super) fn cursor_row(&self, terminal: &Terminal) -> Option<u32> {
+        let view = ghostty_ffi::snapshot_view(terminal.host(), self.generation)?;
+        self.mode
+            .cursor
+            .y
+            .checked_sub(view.viewport_top)
+            .filter(|row| *row < u64::from(view.viewport_rows))
+            .and_then(|row| u32::try_from(row).ok())
+    }
+
+    /// The text copy mode has selected, if any.
+    pub(super) fn selected_text(&self, terminal: &Terminal) -> String {
+        if let Some(text) = self.mode.reflow_selection_text() {
+            return text.to_owned();
+        }
+        let host = terminal.host();
+        let document = SnapshotNavigationDocument::new(host, self.generation, self.mode.total_rows());
+        let selection =
+            self.mode.visual_selection_to(self.mode.cursor, |row| read_row(host, self.generation, row));
+        use nfm_egui::copy_controller::CopyNavigationDocument;
+        selection
+            .and_then(|selection| document.selection_text(&selection).ok())
+            .unwrap_or_default()
+    }
+
+    /// The line the cursor is on, and the part of it before the cursor. A
+    /// line that wraps is given whole.
+    pub(super) fn cursor_line(&self, terminal: &Terminal) -> Option<(String, String)> {
+        let host = terminal.host();
+        let (mut line, byte) =
+            self.mode.line_under_cursor(|row| read_row(host, self.generation, row))?;
+        // A terminal row is blank cells out to the window's width.
+        line.truncate(line.trim_end().len());
+        let before = line[..byte.min(line.len())].to_owned();
+        Some((line, before))
+    }
+
+    /// Before a reflow: stop searching, and add to `cells` the positions
+    /// copy mode keeps, for the reflow to carry; see `reflowed`.
+    pub(super) fn cells(
+        &mut self,
+        terminal: &Terminal,
+        rows: u64,
+        cells: &mut Vec<SnapshotCell>,
+    ) -> Result<Anchors, String> {
+        self.forget_search_cursor();
+        let document = SnapshotNavigationDocument::new(terminal.host(), self.generation, rows);
+        capture(&self.mode, &document, cells)
+    }
+
+    /// After a reflow to `view`: put back what `cells` carried, forget the
+    /// prompts found before, and search again: the bar from its first
+    /// match, as where its view was is gone. Unless `hints` are over it or
+    /// its bar is open, the cursor is scrolled into view, which a shorter
+    /// view can leave off screen.
+    pub(super) fn reflowed(
+        &mut self,
+        terminal: &mut Terminal,
+        anchors: Anchors,
+        cells: &[SnapshotCell],
+        view: SnapshotView,
+        hints: bool,
+    ) -> Result<(), String> {
+        let document = SnapshotNavigationDocument::new(terminal.host(), self.generation, view.total_rows);
+        restore(&mut self.mode, anchors, cells, view, &document)?;
+        self.boundaries.clear();
+        self.bar.selected = None;
+        self.bar.opened_top = None;
+        if self.bar.active {
+            self.queue_search(terminal);
+        } else if let Some((pattern, regex, _)) = self.query.clone() {
+            self.restart_search(terminal, pattern, regex)?;
+        }
+        if !self.bar.active && !hints && !self.draw(terminal, true) {
+            return Err("Unable to reveal copy-mode cursor after resize".into());
+        }
+        Ok(())
+    }
+
+    /// Draw copy mode on the held copy, its cursor scrolled into view if
+    /// `reveal`.
+    pub(super) fn draw(&self, terminal: &Terminal, reveal: bool) -> bool {
+        let cursor = self.mode.cursor;
+        let viewport = SnapshotViewportOptions {
+            reveal: if reveal { &cursor } else { std::ptr::null() },
+            padding_rows: self.mode.scroll_padding(),
+            ..Default::default()
+        };
+        self.draw_in(terminal, &viewport)
+    }
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        self.forget_search_cursor();
+    }
+}
+
+// What copy mode does behind its doors. An Err is how it ended.
+impl Copy {
+    /// Ask copy mode's controller for an update with `ask`, over the held
+    /// copy and the prompts found in it, and do what it says: a yank
+    /// pulses. The copy gone (`expired`) or the controller failing leaves.
+    /// Ok(false) when copy mode takes no more of this frame's keys.
+    fn run(
+        &mut self,
+        terminal: &mut Terminal,
+        open: Option<(&Bindings, &mut Over<'_>)>,
+        expired: &str,
+        ask: impl FnOnce(CopyController<'_, SnapshotNavigationDocument<'_>>) -> Result<CopyUpdate, String>,
+    ) -> Result<bool, Ended> {
+        let host = terminal.host();
+        let patterns = terminal.session().prompts();
+        let update = ghostty_ffi::snapshot_view(host, self.generation)
+            .ok_or_else(|| expired.to_owned())
+            .and_then(|view| {
+                let document = SnapshotNavigationDocument {
+                    commands: Some(command_blocks::Commands {
+                        boundaries: &self.boundaries,
+                        patterns: &patterns,
+                        columns: view.columns,
+                    }),
+                    ..SnapshotNavigationDocument::new(host, self.generation, view.total_rows)
+                };
+                ask(CopyController::new(&mut self.mode, &document, view))
+            });
+        let update = update.map_err(|error| failed(terminal, error))?;
+        if update.effects.iter().any(|effect| matches!(effect, CopyEffect::CopyText { .. })) {
+            self.pulse = Some(0);
+        }
+        self.apply(terminal, update, open)
+    }
+
+    fn apply(
+        &mut self,
+        terminal: &mut Terminal,
+        update: CopyUpdate,
+        mut open: Option<(&Bindings, &mut Over<'_>)>,
+    ) -> Result<bool, Ended> {
+        let ctx = terminal.context().clone();
+        if update.changed {
+            let viewport = SnapshotViewportOptions {
+                reveal: update.reveal.as_ref().map_or(std::ptr::null(), |cell| cell),
+                top_row: update
+                    .viewport_top
+                    .as_ref()
+                    .filter(|_| update.reveal.is_none())
+                    .map_or(std::ptr::null(), |top| top),
+                padding_rows: self.mode.scroll_padding(),
+                ..Default::default()
+            };
+            if !self.draw_in(terminal, &viewport) {
+                return Err(failed(terminal, "Unable to publish copy-mode viewport".into()));
+            }
+            ctx.request_repaint();
+        }
+        if let Some(delay) = update.repaint_after {
+            ctx.request_repaint_after(delay);
+        }
+        for effect in update.effects {
+            match effect {
+                CopyEffect::BeginSearch { forward } => {
+                    self.open_search(terminal, !forward);
+                    return Ok(false);
+                }
+                CopyEffect::Exit => return Err(Ended::Nothing),
+                CopyEffect::CopyText { text, .. } => ctx.copy_text(text),
+                CopyEffect::Search {
+                    pattern,
+                    forward,
+                    count,
+                    regex,
+                } => self.submit_search(terminal, pattern, forward, count, regex),
+                CopyEffect::ClearSearch { cancel_pending } => {
+                    self.query = None;
+                    self.refresh = None;
+                    if cancel_pending {
+                        self.worker.cancel();
+                    }
+                }
+                // Only copy mode's own keys, which lend what is over it, yank
+                // lines or split one.
+                CopyEffect::QuickSelect { origin } => {
+                    if let Some((bindings, over)) = &mut open {
+                        // Linewise yanks hint words: every row with text gets a label.
+                        let words = bindings.quick_selects.words.clone();
+                        let purpose = Purpose::YankLines { origin };
+                        if !over.hints(terminal, words, self.generation, purpose) {
+                            self.draw(terminal, false);
+                        }
+                    }
+                }
+                // Enter: nothing is opened from copy mode here.
+                CopyEffect::Open { .. } => {}
+                CopyEffect::OpenLineSplit { cursor } => {
+                    let Some((bindings, over)) = &mut open else {
+                        continue;
+                    };
+                    let host = terminal.host();
+                    let picker = match ghostty_ffi::snapshot_view(host, self.generation) {
+                        Some(view) => crate::picker::Picker::start_line_split(
+                            host,
+                            self.generation,
+                            view,
+                            cursor.y,
+                            ctx.clone(),
+                            bindings.builtin_pickers,
+                        ),
+                        None => Err("Unable to read the copy-mode snapshot".into()),
+                    };
+                    ctx.request_repaint();
+                    match picker {
+                        Ok(picker) => over.page(picker.into()),
+                        Err(error) => terminal.show_error("Could not split this line", error),
+                    }
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Move the cursor to `requested`, as `motion` does, and show it; a
+    /// position no longer there leaves.
+    fn move_to(
+        &mut self,
+        terminal: &mut Terminal,
+        motion: Motion,
+        requested: SnapshotCell,
+        snap_right: bool,
+    ) -> Result<(), Ended> {
+        let (host, generation) = (terminal.host(), self.generation);
+        if let Some(actual) = ghostty_ffi::resolve_snapshot_cell(host, generation, requested, snap_right) {
+            self.mode.moved_with_rows(motion, actual, |row| read_row(host, generation, row));
+            if self.draw(terminal, true) {
+                return Ok(());
+            }
+        }
+        terminal.show_error(
+            "Copy navigation failed",
+            "This position is no longer available. Exit copy mode and try again.".into(),
+        );
+        Err(Ended::Nothing)
+    }
+
+    /// Move to the prompt `count` commands after the cursor, or before it.
+    fn next_command(&mut self, terminal: &mut Terminal, forward: bool, count: u32) -> Result<(), Ended> {
+        let patterns = terminal.session().prompts();
+        let total = self.mode.total_rows();
+        let Some(boundaries) = self.boundaries.get(terminal.host(), self.generation, total, &patterns)
+        else {
+            return Ok(());
+        };
+        match command_blocks::jump_target(&boundaries, self.mode.cursor.y, forward, count) {
+            // All configured prompt patterns are anchored at column zero. Reset
+            // the preferred column just as a row-start motion does.
+            Some(cell) => self.move_to(terminal, Motion::RowStart, cell, false),
+            None => Ok(()),
+        }
     }
 
     /// Ghostty's cursor that copy mode's searches read the held copy with,
     /// made the first time.
-    pub(super) fn search_cursor(&mut self, host: *mut Host) -> Result<usize, String> {
+    fn search_cursor(&mut self, host: *mut Host) -> Result<usize, String> {
         if self.cursor == 0 {
             self.cursor =
                 unsafe { ghostty_ffi::nterm_host_snapshot_cursor_new(host, self.generation) } as usize;
@@ -90,125 +577,206 @@ impl Copy {
         }
     }
 
-    /// Before a reflow: stop searching, and add to `cells` the positions
-    /// copy mode keeps, for the reflow to carry; see `reflowed`.
-    pub(super) fn cells(
-        &mut self,
-        host: *mut Host,
-        rows: u64,
-        cells: &mut Vec<SnapshotCell>,
-    ) -> Result<Anchors, String> {
-        self.forget_search_cursor();
-        let document = SnapshotNavigationDocument::new(host, self.generation, rows);
-        capture(&self.mode, &document, cells)
+    /// Open the search bar; `backward` searches toward older output from
+    /// the cursor.
+    fn open_search(&mut self, terminal: &mut Terminal, backward: bool) {
+        self.mode.cancel_pending_search();
+        self.bar = SearchUi {
+            active: true,
+            focus_requested: true,
+            backward,
+            ..SearchUi::default()
+        };
+        self.search_at(terminal);
+        terminal.context().request_repaint();
     }
 
-    /// After a reflow to `view`: put back what `cells` carried, and forget
-    /// the prompts found before.
-    pub(super) fn reflowed(
-        &mut self,
-        host: *mut Host,
-        anchors: Anchors,
-        cells: &[SnapshotCell],
-        view: SnapshotView,
-    ) -> Result<(), String> {
-        let document = SnapshotNavigationDocument::new(host, self.generation, view.total_rows);
-        restore(&mut self.mode, anchors, cells, view, &document)?;
-        self.boundaries.clear();
+    /// Search for the bar's query from where the view is now.
+    fn search_at(&mut self, terminal: &mut Terminal) {
+        self.bar.opened_top =
+            ghostty_ffi::snapshot_view(terminal.host(), self.generation).map(|view| view.viewport_top);
+        self.queue_search(terminal);
+    }
+
+    fn close_search(&mut self) {
+        self.worker.cancel();
+        self.bar = SearchUi::default();
+    }
+
+    /// Close the bar, back to copy mode as it was before the search: its
+    /// own search found again, and its view where it was.
+    fn cancel_search(&mut self, terminal: &mut Terminal) {
+        let top = self.bar.opened_top;
+        self.close_search();
+        self.mode.adopt_search(0, Vec::new());
+        if let Some((pattern, regex, _)) = self.query.clone()
+            && let Err(error) = self.restart_search(terminal, pattern, regex)
+        {
+            terminal.show_error("Search unavailable", error);
+        }
+        self.publish_search(terminal, top);
+        terminal.context().request_repaint();
+    }
+
+    /// Enter: close the bar, the cursor on the match picked, if any. Its
+    /// search stays copy mode's for n and N; one in error does not. Before
+    /// the results have come, Enter does nothing.
+    fn accept_search(&mut self, terminal: &mut Terminal) -> Result<(), Ended> {
+        let ctx = terminal.context().clone();
+        // A single-line TextEdit can surrender focus on Enter.
+        self.bar.focus_requested = true;
+        ctx.request_repaint();
+        if self.bar.waiting {
+            return Ok(());
+        }
+        let picked = self.bar.selected.and_then(|index| self.mode.search_matches().get(index));
+        let target = picked.map(|range| range.start);
+        let bar = &self.bar;
+        self.query = bar.error.is_none().then(|| (bar.query.clone(), bar.regex, !bar.backward));
+        self.close_search();
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        let moved = match target {
+            Some(target) => self.move_to(terminal, Motion::CharacterJump, target, false),
+            None => {
+                self.draw(terminal, true);
+                Ok(())
+            }
+        };
+        ctx.request_repaint();
+        moved
+    }
+
+    /// Search for the bar's query, or close the bar and say why it cannot.
+    fn queue_search(&mut self, terminal: &mut Terminal) {
+        let (query, regex) = (self.bar.query.clone(), self.bar.regex);
+        let submitted = self
+            .search_cursor(terminal.host())
+            .and_then(|cursor| self.worker.submit(self.generation, query, regex, cursor));
+        match submitted {
+            Ok(revision) => {
+                self.bar.query_revision = revision;
+                self.bar.waiting = true;
+            }
+            Err(error) => {
+                self.close_search();
+                terminal.show_error("Search unavailable", error);
+            }
+        }
+    }
+
+    /// A search's result, if one has come: the bar's, copy mode's, or copy
+    /// mode's found again after a resize or the bar.
+    fn search_result(&mut self, terminal: &mut Terminal) -> Result<(), Ended> {
+        let result = match self.worker.take_latest_result() {
+            Ok(Some(result)) => result,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                self.mode.cancel_pending_search();
+                self.close_search();
+                terminal.show_error("Search failed", error);
+                return Ok(());
+            }
+        };
+        let shown = !self.bar.active;
+        if shown && self.refresh == Some(result.query_revision) {
+            self.refresh = None;
+            if let Some(error) = result.error {
+                terminal.show_error("Copy search failed", error);
+            } else if let Some(&(_, _, forward)) = self.query.as_ref() {
+                // Found again where it now is, n still going its way; the
+                // cursor stays.
+                self.mode.begin_search(result.query_revision, forward, 1);
+                self.mode.finish_search(result.query_revision, result.matches);
+                self.draw(terminal, false);
+            }
+            return Ok(());
+        }
+        if shown && self.mode.search_accepts_result(result.query_revision) {
+            return self.finish_search(terminal, result);
+        }
+        if !self.bar.active || self.bar.query_revision != result.query_revision {
+            return Ok(());
+        }
+        self.bar.found(&mut self.mode, result);
+        let top = self.bar.opened_top;
+        self.publish_search(terminal, top);
         Ok(())
     }
-}
 
-impl Drop for Copy {
-    fn drop(&mut self) {
-        self.forget_search_cursor();
-    }
-}
-
-impl Copy {
-    /// Ask copy mode's controller over the held copy for an update, with
-    /// `ask`, the prompts found with `patterns`: a yank pulses. The held
-    /// copy gone (`expired`) or the controller failing is an error.
-    pub(super) fn run(
-        &mut self,
-        host: *mut Host,
-        patterns: &std::sync::Arc<crate::config::prompts::Patterns>,
-        expired: &str,
-        ask: impl FnOnce(
-            nfm_egui::copy_controller::CopyController<'_, SnapshotNavigationDocument<'_>>,
-        ) -> Result<nfm_egui::copy_controller::CopyUpdate, String>,
-    ) -> Result<nfm_egui::copy_controller::CopyUpdate, String> {
-        use nfm_egui::copy_controller::{CopyController, CopyEffect};
-        let view = ghostty_ffi::snapshot_view(host, self.generation).ok_or(expired)?;
-        let document = SnapshotNavigationDocument {
-            commands: Some(command_blocks::Commands {
-                boundaries: &self.boundaries,
-                patterns,
-                columns: view.columns,
-            }),
-            ..SnapshotNavigationDocument::new(host, self.generation, view.total_rows)
-        };
-        let update = ask(CopyController::new(&mut self.mode, &document, view))?;
-        if update.effects.iter().any(|effect| matches!(effect, CopyEffect::CopyText { .. })) {
-            self.pulse = Some(0);
+    fn finish_search(&mut self, terminal: &mut Terminal, result: SearchResult) -> Result<(), Ended> {
+        if let Some(error) = result.error {
+            self.mode.cancel_pending_search();
+            terminal.show_error("Copy search failed", error);
+            return Ok(());
         }
-        Ok(update)
+        self.run(terminal, None, "Copy-search snapshot expired", |mut controller| {
+            controller.finish_search(result.query_revision, result.matches, None)
+        })
+        .map(|_| ())
     }
 
-    /// Where the prompt `count` commands after the cursor, or before it,
-    /// starts: None if the prompts could not be found, and Some(None) if
-    /// there is none there.
-    pub(super) fn prompt(
-        &self,
-        host: *mut Host,
-        patterns: &std::sync::Arc<crate::config::prompts::Patterns>,
-        forward: bool,
-        count: u32,
-    ) -> Option<Option<SnapshotCell>> {
-        let boundaries =
-            self.boundaries.get(host, self.generation, self.mode.total_rows(), patterns)?;
-        Some(command_blocks::jump_target(&boundaries, self.mode.cursor.y, forward, count))
+    /// Ctrl+N / Ctrl+P in the bar: pick the next or previous match.
+    fn navigate_search(&mut self, terminal: &Terminal, previous: bool) {
+        let count = self.mode.search_matches().len();
+        self.bar.selected =
+            nfm_egui::document_search::navigate_match_index(self.bar.selected, count, previous);
+        let top = self.bar.opened_top;
+        self.publish_search(terminal, top);
     }
 
-    /// The text copy mode has selected, if any.
-    pub(super) fn selected_text(&self, host: *mut Host) -> String {
-        if let Some(text) = self.mode.reflow_selection_text() {
-            return text.to_owned();
-        }
-        let document = SnapshotNavigationDocument::new(host, self.generation, self.mode.total_rows());
-        let selection =
-            self.mode.visual_selection_to(self.mode.cursor, |row| read_row(host, self.generation, row));
-        use nfm_egui::copy_controller::CopyNavigationDocument;
-        selection
-            .and_then(|selection| document.selection_text(&selection).ok())
-            .unwrap_or_default()
-    }
-
-    /// The line the cursor is on, and the part of it before the cursor. A
-    /// line that wraps is given whole.
-    pub(super) fn cursor_line(&self, host: *mut Host) -> Option<(String, String)> {
-        let (mut line, byte) =
-            self.mode.line_under_cursor(|row| read_row(host, self.generation, row))?;
-        // A terminal row is blank cells out to the window's width.
-        line.truncate(line.trim_end().len());
-        let before = line[..byte.min(line.len())].to_owned();
-        Some((line, before))
-    }
-
-    /// Draw copy mode on the held copy, its cursor scrolled into view if
-    /// `reveal`.
-    pub(super) fn draw(&self, terminal: &Terminal, reveal: bool) -> bool {
-        let cursor = self.mode.cursor;
+    /// Draw copy mode with the bar's picked match in view; with none, its
+    /// view at `top`, or else its cursor in view.
+    fn publish_search(&self, terminal: &Terminal, top: Option<u64>) {
+        let picked = self.bar.selected.and_then(|index| self.mode.search_matches().get(index));
+        let reveal = picked.map(|range| range.start).or(top.is_none().then_some(self.mode.cursor));
         let viewport = SnapshotViewportOptions {
-            reveal: if reveal { &cursor } else { std::ptr::null() },
+            reveal: reveal.as_ref().map_or(std::ptr::null(), |cell| cell),
+            top_row: top.as_ref().filter(|_| reveal.is_none()).map_or(std::ptr::null(), |top| top),
             padding_rows: self.mode.scroll_padding(),
             ..Default::default()
         };
-        self.draw_in(terminal, &viewport)
+        self.draw_in(terminal, &viewport);
+    }
+
+    fn submit_search(
+        &mut self,
+        terminal: &mut Terminal,
+        pattern: String,
+        forward: bool,
+        count: u32,
+        regex: bool,
+    ) {
+        self.query = Some((pattern.clone(), regex, forward));
+        self.refresh = None;
+        let submitted = self
+            .search_cursor(terminal.host())
+            .and_then(|cursor| self.worker.submit(self.generation, pattern, regex, cursor));
+        let query_revision = match submitted {
+            Ok(revision) => revision,
+            Err(error) => {
+                self.mode.cancel_pending_search();
+                terminal.show_error("Search unavailable", error);
+                return;
+            }
+        };
+        self.mode.begin_search(query_revision, forward, count);
+        self.draw(terminal, false);
+    }
+
+    /// Find copy mode's search again, after a resize or the bar, without
+    /// moving its cursor: see `search_result`.
+    fn restart_search(&mut self, terminal: &Terminal, pattern: String, regex: bool) -> Result<(), String> {
+        let cursor = self.search_cursor(terminal.host())?;
+        self.refresh = Some(self.worker.submit(self.generation, pattern, regex, cursor)?);
+        Ok(())
     }
 
     /// Draw copy mode on the held copy, scrolled as `viewport` asks.
-    pub(super) fn draw_in(&self, terminal: &Terminal, viewport: *const SnapshotViewportOptions) -> bool {
+    fn draw_in(&self, terminal: &Terminal, viewport: *const SnapshotViewportOptions) -> bool {
         let host = terminal.host();
         let generation = self.generation;
         let cell = self.mode.cursor;
@@ -299,6 +867,12 @@ impl Copy {
         }
         terminal.draw_held(&layers, &[], viewport)
     }
+}
+
+/// Say why copy mode's controller failed: copy mode leaves.
+fn failed(terminal: &mut Terminal, error: String) -> Ended {
+    terminal.show_error("Copy navigation failed", error);
+    Ended::Nothing
 }
 
 fn decoration_ranges(
@@ -404,7 +978,7 @@ fn copy_decoration_layers(
 
 /// Synchronous copy-controller access; the pane keeps the snapshot alive for
 /// this input call. Native pointers are never sent to an asynchronous worker.
-pub(super) struct SnapshotNavigationDocument<'a> {
+struct SnapshotNavigationDocument<'a> {
     host: *mut Host,
     generation: u64,
     rows: u64,
