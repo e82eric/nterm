@@ -83,6 +83,10 @@ struct Session {
     /// The conversations under way between programs in shells and UIs.
     channels: Mutex<HashMap<u32, Channel>>,
     next_channel: AtomicU32,
+    /// The floats programs in shells asked for, by their panes: who is
+    /// told when what one runs has ended, and the name it gave its
+    /// request. See `float_for`.
+    floats: Mutex<HashMap<PaneId, (Outbox, serde_json::Value)>>,
     /// The pickers the daemon is running for programs in shells.
     pickers: Pickers,
     /// What the UIs were last told of the machine's prompts: see
@@ -655,7 +659,7 @@ impl Session {
                     tell(Control::Note { pane, title, message, duration_ms, error: false });
                 }
                 PaneStep::FloatingPane { command, cwd } => {
-                    if let Err(error) = self.add_float_beside(client, over, command, cwd) {
+                    if let Err(error) = self.add_float_beside(Some(client), over, command, cwd) {
                         failed("Could not open floating pane", error);
                     }
                 }
@@ -708,18 +712,20 @@ impl Session {
         bytes.is_empty() || pane.input.send(bytes).is_ok()
     }
 
-    /// Add a float to the workspace pane `beside` is in, for a picker over
-    /// that pane which client `client` shows, and tell the client how the
-    /// workspace is laid out then. Or why not: no workspace has the pane,
-    /// no window shows its workspace, a window of another client shows
-    /// it, or the float could not be added.
+    /// Add a float to the workspace pane `beside` is in, and tell the
+    /// client that shows the workspace how it is laid out then: for a
+    /// picker over that pane which client `client` shows, or, with none,
+    /// for a program in the pane's shell. Its pane, or why not: no
+    /// workspace has the pane, no window shows its workspace, a window of
+    /// another client than `client` shows it, or the float could not be
+    /// added.
     fn add_float_beside(
         self: &Arc<Self>,
-        client: u64,
+        client: Option<u64>,
         beside: PaneId,
         command: Option<String>,
         cwd: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<PaneId, String> {
         let _in_order = self.news.lock().unwrap();
         // For the window that shows the pane's workspace, which the
         // picker is in: one of this client's.
@@ -727,13 +733,14 @@ impl Session {
             let sessions = self.sessions.lock().unwrap();
             let name = holding(&sessions, beside).cloned().ok_or("the pane is in no workspace")?;
             let who = sessions[&name].shows().ok_or("no window shows the pane's workspace")?;
-            if who.client != client {
+            if client.is_some_and(|client| who.client != client) {
                 return Err("the pane's workspace is shown over another connection".into());
             }
             (who, name)
         };
         let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
-        log(format_args!("workspace {name}: a picker over pane {beside} asks for {change:?}"));
+        let asks = if client.is_some() { "a picker over" } else { "a program in" };
+        log(format_args!("workspace {name}: {asks} pane {beside} asks for {change:?}"));
         let (changes, layout, panes) = self.change_layout(who, &name, change.clone()).inspect_err(|error| {
             log(format_args!("workspace {name}: the float was not added: {error}"));
         })?;
@@ -746,8 +753,60 @@ impl Session {
             change: Some(change),
             panes,
         };
+        let added = told_pane(&told).ok_or("the float has no pane")?;
         self.tell_layout(Some(who), &name, told);
-        Ok(())
+        Ok(added)
+    }
+
+    /// Add a float beside pane `beside` for a program in that pane's
+    /// shell, which called its request `request_id`: see
+    /// `add_float_beside`. The program is told the float's pane, and, when
+    /// what the float runs has ended, how: see `float_ended`.
+    fn float_for(
+        self: &Arc<Self>,
+        beside: PaneId,
+        command: Option<String>,
+        cwd: Option<String>,
+        program: &Outbox,
+        request_id: &serde_json::Value,
+    ) -> Result<PaneId, String> {
+        let added = self.add_float_beside(None, beside, command, cwd)?;
+        crate::picker::reply(program, serde_json::json!({"type": "floated", "request_id": request_id, "pane": added}));
+        // Under the lock the thread that waits for the float's shell takes
+        // once it has said how the shell ended: so it is said once, here
+        // or there.
+        let mut floats = self.floats.lock().unwrap();
+        let ended = match self.pane(added) {
+            Some(pane) => pane.state.lock().unwrap().exited.map(Some),
+            None => Some(None),
+        };
+        match ended {
+            None => {
+                floats.insert(added, (program.clone(), request_id.clone()));
+            }
+            Some(code) => exited(program, request_id, code),
+        }
+        Ok(added)
+    }
+
+    /// What the float of pane `pane` ran has ended with `code`: the
+    /// program that asked for the float is told.
+    fn float_ended(&self, pane: PaneId, code: u32) {
+        if let Some((program, request_id)) = self.floats.lock().unwrap().remove(&pane) {
+            exited(&program, &request_id, Some(code));
+        }
+    }
+
+    /// The program that asked for the float of pane `pane` is done with
+    /// it, or has gone: what the float still runs is ended, and nobody is
+    /// told how.
+    fn float_left(&self, pane: PaneId) {
+        if self.floats.lock().unwrap().remove(&pane).is_some()
+            && let Some(pane) = self.pane(pane)
+        {
+            log(format_args!("pane {}: the program that asked for its float has gone", pane.id));
+            pane.process.terminate();
+        }
     }
 
     /// Pane `pane` has no shell any more, and nobody asked for it to be
@@ -1002,6 +1061,7 @@ impl Session {
                 drop(console);
                 let _ = reader.join();
                 pane.state.lock().unwrap().exited = Some(code);
+                session.float_ended(pane.id, code);
                 log(format_args!(
                     "pane {}: exited with {code}{}",
                     pane.id,
@@ -1030,6 +1090,20 @@ impl Session {
 }
 
 /// Why a workspace is not shown in `space`: see `Space::sound`.
+/// The pane a change to a layout added, as its client is told of it.
+fn told_pane(told: &Control) -> Option<PaneId> {
+    match told {
+        Control::LayoutChanged { panes, .. } => panes.first().map(|info| info.pane),
+        _ => None,
+    }
+}
+
+/// Tell `program` that the float it called `request_id` ran what ended
+/// with `code`: none when that was not learnt.
+fn exited(program: &Outbox, request_id: &serde_json::Value, code: Option<u32>) {
+    crate::picker::result(program, request_id, "exited", serde_json::json!({"code": code}));
+}
+
 fn unsound(name: &str, space: &nterm_session::layout::Space) -> String {
     format!("workspace {name:?} cannot be shown in {space:?}: no terminal has such a size")
 }
@@ -1094,6 +1168,7 @@ pub fn run(options: Options) -> io::Result<()> {
         clients: Mutex::default(),
         channels: Mutex::default(),
         next_channel: AtomicU32::new(1),
+        floats: Mutex::default(),
         pickers: Pickers::new(options.pickers.clone()),
         prompts: Mutex::default(),
     });
@@ -1666,6 +1741,26 @@ fn pick(
             }
             Opening::NotYet => {}
             Opening::Over => return Ok(()),
+            // A float in place of a picker: the program is with it until
+            // what it runs has ended, or the program has had enough.
+            Opening::Float { request_id, command, cwd } => {
+                match session.float_for(pane_id, command, cwd, outbox, &request_id) {
+                    Ok(float) => {
+                        while let Some(bytes) = next() {
+                            if Pickers::cancels(&bytes) {
+                                break;
+                            }
+                        }
+                        session.float_left(float);
+                    }
+                    Err(message) => {
+                        log(format_args!("program {} is refused a float beside pane {pane_id}: {message}", connection.peer_pid()));
+                        let extra = serde_json::json!({"code": "refused", "message": message});
+                        crate::picker::result(outbox, &request_id, "error", extra);
+                    }
+                }
+                return Ok(());
+            }
         }
     };
     // And while it has.

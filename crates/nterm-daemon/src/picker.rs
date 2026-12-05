@@ -23,9 +23,15 @@
 //!   a picker `prompt` has no rows and takes none: it asks for a line of
 //!   text, and what is typed is what is chosen;
 //! - `{"type":"cancel"}`, or leaving, ends it;
+//! - `{"type":"float","request_id":ID,"command":LINE,"cwd":FOLDER}`, in
+//!   place of `open`, asks for no picker: a float beside the program's
+//!   pane, running `command`. It is answered
+//!   `{"type":"floated","request_id":ID,"pane":N}` once it runs, and a
+//!   result `exited` with its `code` when what it ran has ended. `cancel`,
+//!   or leaving, ends what it runs;
 //! - `{"type":"result","request_id":ID,"status":...}` is how it ended:
-//!   `accepted` with `selected` and `query`, `cancelled`, or `error` with
-//!   `code` and `message`.
+//!   `accepted` with `selected` and `query`, `cancelled`, `exited` with
+//!   `code` (a float's), or `error` with `code` and `message`.
 
 use crate::configured::{Configured, Defined};
 use crate::previewing::{Previewer, Shows};
@@ -120,6 +126,15 @@ enum Said {
     EndItems {
         #[serde(default)]
         request_id: Value,
+    },
+    /// A float beside the program's pane, running `command`: no picker.
+    Float {
+        #[serde(default)]
+        request_id: Value,
+        #[serde(default)]
+        command: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
     },
     Cancel,
     #[serde(other)]
@@ -800,6 +815,9 @@ pub(crate) enum Opening {
     Opened(Mine),
     /// It has not asked for one.
     NotYet,
+    /// It asked for a float instead, which the session has to add: see
+    /// `Said::Float`.
+    Float { request_id: Value, command: Option<String>, cwd: Option<String> },
     /// The conversation is over: it was refused one, or is done.
     Over,
 }
@@ -1009,10 +1027,10 @@ pub(crate) struct Showing {
     pub program: Outbox,
 }
 
-fn reply(to: &Outbox, value: Value) {
+pub(crate) fn reply(to: &Outbox, value: Value) {
     let _ = to.send(Frame::Shell { channel: 0, bytes: value.to_string().into_bytes() }.encode());
 }
-fn result(to: &Outbox, request_id: &Value, status: &str, extra: Value) {
+pub(crate) fn result(to: &Outbox, request_id: &Value, status: &str, extra: Value) {
     let mut value = json!({"type": "result", "request_id": request_id, "status": status});
     if let (Some(to), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
         to.extend(extra.clone());
@@ -1100,12 +1118,18 @@ impl Pickers {
                 reply(program, json!({"type": "opened", "request_id": id, "rows": feed.is_some()}));
                 Opening::Opened(Mine { number, feed })
             }
+            Some(Said::Float { request_id, command, cwd }) => Opening::Float { request_id, command, cwd },
             // It is done before it has asked for one.
             Some(Said::Cancel) => Opening::Over,
             // Anything else is left unanswered: what is not understood, and
             // rows, which it has no picker to give to yet.
             _ => Opening::NotYet,
         }
+    }
+
+    /// Whether a program's message says it is done.
+    pub(crate) fn cancels(bytes: &[u8]) -> bool {
+        matches!(Said::read(bytes), Some(Said::Cancel))
     }
 
     /// The message of a program that has the picker `mine` open. Returns

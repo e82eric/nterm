@@ -222,6 +222,16 @@ Each takes `{ fallback = fn }`, run instead when Neovim is not in a pane or
 the window will not show the picker, and `{ position = "cursor" }`. The
 defaults have the daemon's half: `Places`, `Project files` and `Folders`.
 
+`nterm.pipe` also opens a float beside Neovim's pane, which is no picker:
+`pipe.float({ command, cwd }, function(code, why) end)` runs `command` there,
+and the function is called when what it ran has ended, the float gone with
+it. `nterm.yazi` is yazi in such a float: `require("nterm.yazi").open()`
+starts it at the buffer's file, and what is chosen in it is opened in Neovim
+once it has gone (yazi writes it to a file with `--chooser-file`). Floats
+are asked for on Windows only so far, where the pipe is spoken by Neovim:
+`npick` asks for pickers only, and `open` takes a `fallback` as the others
+do.
+
 ```lua
 -- nterm-daemon.lua
 local find = require("nterm.find")
@@ -684,6 +694,31 @@ not enabled, another overlay is open, or the pane is not the one in use),
 `source_failed` when what the picker lists could not be read or run, and
 `no_such_row` when the row the window chose is no longer one of those sent. A client that leaves ends its
 picker.
+
+In place of `open`, a client may ask for a float beside its pane, which runs
+a command line (the machine's shell when there is none) in a folder (a whole
+path; where the pane's shell is when there is none):
+
+```json
+{"type":"float","request_id":"r1","command":"yazi","cwd":"G:\src"}
+```
+
+```json
+{"type":"floated","request_id":"r1","pane":7}
+```
+
+The float is added to the pane's workspace as a picker's
+`app:create_floating_pane` adds one, in the window that shows it. When what
+it runs has ended the float goes, and the client is told with what:
+
+```json
+{"type":"result","request_id":"r1","status":"exited","code":0}
+```
+
+`cancel`, or leaving, ends what the float runs. A float that could not be
+added is an error `refused`: no window shows the pane's workspace, or the
+command could not be started. A window is not asked whether it will show a
+float, so `picker_pipe.enabled` does not govern them.
 
 ### Security
 

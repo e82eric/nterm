@@ -3951,3 +3951,65 @@ fn a_ui_is_given_a_search_of_folders_over_no_pane() {
     }
     ui.shutdown();
 }
+
+/// A program in a shell asks for a float beside its pane in place of a
+/// picker: the daemon adds it, as it does for a picker's function, and
+/// tells the program its pane and then how what it ran ended. What it runs
+/// is ended when the program is done with it, or goes.
+#[test]
+fn a_program_is_given_a_float_and_told_how_what_it_ran_ended() {
+    use nterm_session::layout::Change;
+    let session = session("pick-float");
+    let mut ui = Ui::connect(&session);
+    let (pane, _) = ui.workspace("w", size(60, 20));
+    let ask = |pane: PaneId, command: &str| {
+        let mut asker = Asker(nterm_session::shell::Program::pick(&session, pane).expect("connect"));
+        let float = serde_json::json!({"type": "float", "request_id": "r1", "command": command});
+        asker.0.send(float.to_string().as_bytes()).expect("send");
+        asker
+    };
+    // The float as the UI that shows the workspace is told of it.
+    let added = |ui: &mut Ui| {
+        let told = ui.control(|c| matches!(c, Control::LayoutChanged { change: Some(Change::AddFloat { .. }), .. }));
+        let Control::LayoutChanged { request: None, panes, layout, .. } = told else { panic!("{told:?}") };
+        let float = one(&panes).expect("the float's pane as it runs").pane;
+        assert_eq!(layout.floats[0].arranged.panes, vec![float]);
+        float
+    };
+    let gone = |ui: &mut Ui, float: PaneId| {
+        ui.control(|c| matches!(c, Control::LayoutChanged { change: Some(Change::Close { pane }), .. } if *pane == float));
+    };
+    let floated = |asker: &Asker, float: PaneId| {
+        assert_eq!(asker.told(), serde_json::json!({"type": "floated", "request_id": "r1", "pane": float}));
+    };
+
+    // What it runs ends, and the program is told with what.
+    let asker = ask(pane, os!("cmd.exe /d /q /c exit 7", "exit 7"));
+    let float = added(&mut ui);
+    floated(&asker, float);
+    let (status, result) = asker.result();
+    assert_eq!((status.as_str(), &result["code"]), ("exited", &serde_json::json!(7)));
+    gone(&mut ui, float);
+
+    // The program is done with it before then: it is ended, and nothing
+    // more is said of it.
+    let mut asker = ask(pane, SHELL);
+    let float = added(&mut ui);
+    floated(&asker, float);
+    asker.0.send(b"{\"type\":\"cancel\"}").unwrap();
+    gone(&mut ui, float);
+    assert_ne!(asker.told()["type"], "result");
+
+    // The program goes.
+    let asker = ask(pane, SHELL);
+    let float = added(&mut ui);
+    floated(&asker, float);
+    drop(asker);
+    gone(&mut ui, float);
+
+    // No window shows the pane's workspace: there is nowhere to show one.
+    ui.leave(pane);
+    let (status, result) = ask(pane, SHELL).result();
+    assert_eq!((status.as_str(), &result["code"]), ("error", &serde_json::json!("refused")));
+    ui.shutdown();
+}

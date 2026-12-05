@@ -11,6 +11,9 @@
 --   request.rows({ { text = "shown", value = "returned", description = "for the preview" } })
 --   request.close() -- leave: the picker ends, and the function is not called
 --
+--   -- A float beside the pane, which goes when what it runs has ended.
+--   pipe.float({ command = "lazygit", cwd = vim.fn.getcwd() }, function(code, why) end)
+--
 -- On Windows the pipe is opened as npick opens it: the daemon may learn who
 -- is asking and nothing more (SECURITY_IDENTIFICATION), and the process
 -- serving the pipe must be of this account, at this integrity and
@@ -293,6 +296,62 @@ M._connect = function(name)
   return win.connect(name)
 end
 
+-- The daemon's pipe, open for a program of this pane that wants a picker or
+-- a float; or nil and why not. What the daemon says is given to `said`,
+-- each message as it comes, on Neovim's loop, until `over()`; `finish(nil,
+-- why)` is called when it refuses, says what cannot be read, or goes.
+local function converse(said, finish, over)
+  local pipe, reason = win.connect(vim.env.NTERM_DAEMON_PIPE)
+  if not pipe then
+    return nil, reason
+  end
+  local buffer = ""
+  local function received(data)
+    buffer = buffer .. data
+    while #buffer >= 4 do
+      local length = read_u32(buffer, 1)
+      if #buffer < 4 + length then
+        return
+      end
+      local body = buffer:sub(5, 4 + length)
+      buffer = buffer:sub(5 + length)
+      local kind = body:byte(1)
+      local decoded, message
+      if kind == KIND_CONTROL then
+        decoded, message = pcall(vim.json.decode, body:sub(2))
+        if decoded and message.type == "error" then
+          finish(nil, message.message or "refused by the session daemon")
+          return
+        end
+      elseif kind == KIND_SHELL then
+        decoded, message = pcall(vim.json.decode, body:sub(6))
+        if not decoded then
+          finish(nil, "invalid message from the session daemon")
+          return
+        end
+        said(message)
+        if over() then
+          return
+        end
+      end
+    end
+  end
+  pipe:read_start(function(failed, data)
+    vim.schedule(function()
+      if over() then
+        return
+      end
+      if failed or not data then
+        finish(nil, "the session daemon closed the connection")
+      else
+        received(data)
+      end
+    end)
+  end)
+  pipe:write(frame(KIND_CONTROL, nil, vim.json.encode({ type = "pick", pane = tonumber(vim.env.NTERM_PANE) })))
+  return pipe
+end
+
 -- Open a picker by speaking to the pipe. See M.open.
 local function open_direct(picker, params, options, on_end)
   local request = {}
@@ -357,40 +416,10 @@ local function open_direct(picker, params, options, on_end)
     end
   end
 
-  local buffer = ""
-  local function received(data)
-    buffer = buffer .. data
-    while #buffer >= 4 do
-      local length = read_u32(buffer, 1)
-      if #buffer < 4 + length then
-        return
-      end
-      local body = buffer:sub(5, 4 + length)
-      buffer = buffer:sub(5 + length)
-      local kind = body:byte(1)
-      local decoded, message
-      if kind == KIND_CONTROL then
-        decoded, message = pcall(vim.json.decode, body:sub(2))
-        if decoded and message.type == "error" then
-          finish(nil, message.message or "refused by the session daemon")
-          return
-        end
-      elseif kind == KIND_SHELL then
-        decoded, message = pcall(vim.json.decode, body:sub(6))
-        if not decoded then
-          finish(nil, "invalid message from the session daemon")
-          return
-        end
-        said(message)
-        if over then
-          return
-        end
-      end
-    end
-  end
-
   local reason
-  pipe, reason = win.connect(vim.env.NTERM_DAEMON_PIPE)
+  pipe, reason = converse(said, finish, function()
+    return over
+  end)
   if not pipe then
     vim.schedule(function()
       finish(nil, reason)
@@ -401,19 +430,6 @@ local function open_direct(picker, params, options, on_end)
     end
     return request
   end
-  pipe:read_start(function(failed, data)
-    vim.schedule(function()
-      if over then
-        return
-      end
-      if failed or not data then
-        finish(nil, "the session daemon closed the connection")
-      else
-        received(data)
-      end
-    end)
-  end)
-  pipe:write(frame(KIND_CONTROL, nil, vim.json.encode({ type = "pick", pane = tonumber(vim.env.NTERM_PANE) })))
   send({ type = "open", request_id = REQUEST_ID, picker = picker, params = params })
 
   function request.rows(rows)
@@ -507,7 +523,8 @@ end
 -- failed.
 function M.open(picker, params, options, on_end)
   options = options or {}
-  local strings = {}
+  -- An object for the daemon even with nothing in it: `{}` would be a list.
+  local strings = vim.empty_dict()
   for key, value in pairs(params or {}) do
     strings[key] = tostring(value)
   end
@@ -515,6 +532,75 @@ function M.open(picker, params, options, on_end)
     return open_direct(picker, strings, options, on_end)
   end
   return open_npick(picker, strings, options, on_end)
+end
+
+-- Whether a float can be asked for: in an nterm pane, and where the pipe is
+-- spoken here. npick asks for pickers only.
+function M.floats()
+  return windows and M.available()
+end
+
+-- Open a float beside this pane that runs `options.command` (a command
+-- line; the daemon's shell when there is none) in `options.cwd` (a whole
+-- path; where this pane's shell is when there is none). The float goes when
+-- what it runs has ended, and on_end is called on Neovim's loop, once,
+-- unless request.close() comes first: with the code it ended with (nil if
+-- the daemon did not learn it), or nil, why, and the daemon's code when the
+-- float could not be opened or the daemon went. request.close() ends what
+-- the float runs.
+function M.float(options, on_end)
+  options = options or {}
+  local request = {}
+  local over = false
+  local pipe
+  local function finish(...)
+    if over then
+      return
+    end
+    over = true
+    if pipe and not pipe:is_closing() then
+      pipe:close()
+    end
+    on_end(...)
+  end
+  function request.close()
+    if over then
+      return
+    end
+    over = true
+    -- Leaving ends what the float runs.
+    if pipe and not pipe:is_closing() then
+      pipe:close()
+    end
+  end
+  local reason
+  if not M.floats() then
+    reason = "a float cannot be asked for here"
+  else
+    pipe, reason = converse(function(message)
+      if message.type ~= "result" then
+        return
+      end
+      if message.status == "exited" then
+        local code = message.code
+        finish(type(code) == "number" and code or nil)
+      else
+        finish(nil, message.message or "the session daemon reported an error", message.code)
+      end
+    end, finish, function()
+      return over
+    end)
+  end
+  if not pipe then
+    vim.schedule(function()
+      finish(nil, reason)
+    end)
+    return request
+  end
+  pipe:write(frame(KIND_SHELL, 0, vim.json.encode({
+    type = "float", request_id = REQUEST_ID, command = options.command, cwd = options.cwd,
+  })))
+  return request
 end
 
 return M
