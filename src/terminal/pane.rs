@@ -465,21 +465,16 @@ impl TerminalPane {
     }
 
     pub(super) fn open_picker(&mut self, entry: crate::picker::config::PickerEntry) {
-        self.open_picker_as(entry, None, PickerOpen::Direct);
+        let here = self.opening_picker();
+        self.pages.open(&mut self.terminal, entry, None, PickerOpen::Direct, &here);
     }
 
-    /// Open the picker of `entry`, as `open` says, over the held copy of the
+    /// A picker is about to open over the pane, over the held copy of the
     /// terminal if it reads it: a copy nothing reads any more is let go
-    /// first. False if it could not.
-    fn open_picker_as(
-        &mut self,
-        entry: crate::picker::config::PickerEntry,
-        params: Option<std::collections::BTreeMap<String, String>>,
-        open: PickerOpen,
-    ) -> bool {
+    /// first. What the pane says of itself to it.
+    fn opening_picker(&mut self) -> Here {
         self.settle_snapshot();
-        let here = self.here();
-        self.pages.open(&mut self.terminal, entry, params, open, &here)
+        self.here()
     }
 
     /// What the pane says of itself to a picker opening over it.
@@ -542,130 +537,86 @@ impl TerminalPane {
 
     /// A Lua function has run for this pane, with `result`: do its commands.
     /// `picker`, the pickers it may show, is given when the picker's action
-    /// pending here ran it; what only a picker may do refuses without one. A send leaves copy mode once no
-    /// picker page is open.
+    /// pending here ran it; what only a picker may do refuses without one.
+    /// When the pickers end is theirs to say: see `Pages::action_starts`. A
+    /// send leaves copy mode once no picker page is open.
     pub(super) fn finish_lua(
         &mut self,
         result: Result<Vec<crate::lua_callbacks::Command>, String>,
         picker: Option<&crate::picker::config::Bindings>,
         ctx: &egui::Context,
     ) {
+        use crate::lua_callbacks::Command;
+        // An action that failed runs nothing.
+        let commands = result.unwrap_or_else(|error| {
+            let title = if picker.is_some() { "Picker action failed" } else { "Action failed" };
+            self.terminal.show_error(title, error);
+            Vec::new()
+        });
         let accepted = self.pending_callback.as_ref().is_some_and(|callback| callback.action.accepted);
-        let mut ending = Ending::new(picker.is_some() && accepted);
-        match result {
-            Ok(commands) => {
-                if ending.before(&commands) {
-                    self.pages.end();
+        let mut ending = self.pages.action_starts(picker.is_some() && accepted, &commands);
+        let mut sent = false;
+        for command in commands {
+            let Some(command) = self.later.ask(command, Some(self.terminal.session()), ctx) else {
+                continue;
+            };
+            match command {
+                Command::Clipboard { .. } | Command::SendFile { .. } => {}
+                // A picker in place of this one, or a page on top of it.
+                command @ (Command::ReplacePicker { .. } | Command::PushPicker { .. }) => {
+                    let here = self.opening_picker();
+                    self.pages.open_from_action(&mut ending, &mut self.terminal, picker, command, &here);
                 }
-                let mut sent = false;
-                for command in commands {
-                    let Some(command) = self.later.ask(command, Some(self.terminal.session()), ctx) else {
-                        continue;
-                    };
-                    match command {
-                        crate::lua_callbacks::Command::Clipboard { .. }
-                        | crate::lua_callbacks::Command::SendFile { .. } => {}
-                        crate::lua_callbacks::Command::ReplacePicker { name, params } => {
-                            let Some(bindings) = picker else {
-                                self.terminal.show_error(
-                                    "Picker replacement failed",
-                                    "replace_picker requires a picker callback".into(),
-                                );
-                                continue;
-                            };
-                            if let Some(entry) = bindings.named(&name) {
-                                let opened = self.open_picker_as(entry, Some(params), PickerOpen::FromCallback);
-                                ending.replaced(opened);
-                            } else {
-                                self.terminal.show_error(
-                                    "Picker replacement failed",
-                                    format!("Unknown picker {name}"),
-                                );
-                            }
-                        }
-                        crate::lua_callbacks::Command::PushPicker { name, params } => {
-                            let Some(bindings) = picker else {
-                                self.terminal.show_error(
-                                    "Picker page failed",
-                                    "push_picker requires a picker callback".into(),
-                                );
-                                continue;
-                            };
-                            let Some(entry) = bindings.named(&name) else {
-                                self.terminal.show_error(
-                                    "Picker page failed",
-                                    format!("Unknown picker {name}"),
-                                );
-                                continue;
-                            };
-                            if self.pages.is_empty() {
-                                self.terminal.show_error(
-                                    "Picker page failed",
-                                    "push_picker requires an open picker".into(),
-                                );
-                                continue;
-                            }
-                            ending.pushed();
-                            self.open_picker_as(entry, Some(params), PickerOpen::Page);
-                        }
-                        crate::lua_callbacks::Command::ClosePicker => {
-                            self.pages.end();
-                            if sent {
-                                self.close_copy_mode();
-                            }
-                        }
-                        crate::lua_callbacks::Command::ShowToast {
-                            title,
-                            message,
-                            duration_ms,
-                        } => self.terminal.toast(title, message, duration_ms),
-                        crate::lua_callbacks::Command::Navigate(target) => {
-                            if picker.is_none() {
-                                continue;
-                            }
-                            let generation = self.pending_callback.as_ref().and_then(|callback| callback.generation);
-                            if let Some(generation) =
-                                generation.filter(|g| self.terminal.held() == Some(*g))
-                            {
-                                self.accept_picker_cell(generation, target);
-                            } else {
-                                self.terminal.show_error(
-                                    "Picker navigation failed",
-                                    "The saved terminal view has expired. Open the picker again."
-                                        .into(),
-                                );
-                            }
-                        }
-                        crate::lua_callbacks::Command::Paste(text) => {
-                            self.leave_for_send();
-                            sent = true;
-                            self.terminal.paste(&text);
-                        }
-                        crate::lua_callbacks::Command::SendText(text) => {
-                            self.leave_for_send();
-                            sent = true;
-                            self.terminal.type_text(&text);
-                        }
-                        crate::lua_callbacks::Command::ReplacePrompt {
-                            text,
-                            before,
-                            after,
-                        } => {
-                            self.leave_for_send();
-                            sent = true;
-                            self.terminal.replace_prompt(&text, before, after);
-                        }
+                Command::ClosePicker => {
+                    self.pages.end();
+                    if sent {
+                        self.close_copy_mode();
                     }
                 }
-            }
-            Err(error) => {
-                let title = if picker.is_some() { "Picker action failed" } else { "Action failed" };
-                self.terminal.show_error(title, error);
+                Command::ShowToast {
+                    title,
+                    message,
+                    duration_ms,
+                } => self.terminal.toast(title, message, duration_ms),
+                Command::Navigate(target) => {
+                    if picker.is_none() {
+                        continue;
+                    }
+                    let generation = self.pending_callback.as_ref().and_then(|callback| callback.generation);
+                    if let Some(generation) =
+                        generation.filter(|g| self.terminal.held() == Some(*g))
+                    {
+                        self.accept_picker_cell(generation, target);
+                    } else {
+                        self.terminal.show_error(
+                            "Picker navigation failed",
+                            "The saved terminal view has expired. Open the picker again."
+                                .into(),
+                        );
+                    }
+                }
+                Command::Paste(text) => {
+                    self.leave_for_send();
+                    sent = true;
+                    self.terminal.paste(&text);
+                }
+                Command::SendText(text) => {
+                    self.leave_for_send();
+                    sent = true;
+                    self.terminal.type_text(&text);
+                }
+                Command::ReplacePrompt {
+                    text,
+                    before,
+                    after,
+                } => {
+                    self.leave_for_send();
+                    sent = true;
+                    self.terminal.replace_prompt(&text, before, after);
+                }
             }
         }
-        if ending.after() {
-            self.pages.end();
-        }
+        self.pages.action_ends(ending);
         // The picker's action is done, and is let go.
         if picker.is_some() {
             self.pending_callback = None;
@@ -742,8 +693,7 @@ impl TerminalPane {
                 // A picker the daemon runs, or what one waits for: it may open
                 // over the held copy, as one the user opens does.
                 event => {
-                    self.settle_snapshot();
-                    let here = self.here();
+                    let here = self.opening_picker();
                     self.pages.request(&mut self.terminal, ctx, event, &here, bindings, interactive);
                 }
             }
@@ -942,116 +892,6 @@ impl TerminalPane {
             let ended = copy.show_bar(&mut self.terminal, ctx, rect);
             self.copy_ended(ended);
         }
-    }
-}
-
-/// When the picker an action ran in ends. An accepted result ends it, and
-/// the pages beneath it, unless the action shows something in its place; a
-/// key's action or an argument's text ends nothing.
-struct Ending {
-    /// The picker is still to end.
-    owed: bool,
-}
-impl Ending {
-    fn new(took_result: bool) -> Self {
-        Self { owed: took_result }
-    }
-    /// Whether the picker ends now, before the commands run. It waits when
-    /// one of them needs it there: to replace, or to go on top of.
-    fn before(&mut self, commands: &[crate::lua_callbacks::Command]) -> bool {
-        let needed = commands.iter().any(|command| {
-            matches!(
-                command,
-                crate::lua_callbacks::Command::ReplacePicker { .. }
-                    | crate::lua_callbacks::Command::PushPicker { .. }
-            )
-        });
-        if needed {
-            return false;
-        }
-        std::mem::take(&mut self.owed)
-    }
-    /// A command replaced the picker. The one it opened is the one showing
-    /// now; had none opened, the accepted one still ends.
-    fn replaced(&mut self, opened: bool) {
-        if opened {
-            self.owed = false;
-        }
-    }
-    /// A command went to push a page. The picker stays as it was: beneath
-    /// the new page, or showing still when no page opened.
-    fn pushed(&mut self) {
-        self.owed = false;
-    }
-    /// Whether the picker ends now, after the commands or the action's error.
-    fn after(&mut self) -> bool {
-        std::mem::take(&mut self.owed)
-    }
-}
-
-#[cfg(test)]
-mod page_tests {
-    use super::*;
-    use crate::lua_callbacks::Command;
-
-    fn replace() -> Command {
-        Command::ReplacePicker {
-            name: "Files".into(),
-            params: Default::default(),
-        }
-    }
-    fn push() -> Command {
-        Command::PushPicker {
-            name: "Ripgrep".into(),
-            params: Default::default(),
-        }
-    }
-
-    #[test]
-    fn an_accepted_result_ends_the_picker_unless_its_action_shows_another() {
-        // Sending text: the picker is gone before the text is sent.
-        let mut ending = Ending::new(true);
-        assert!(ending.before(&[Command::SendText("nvim".into())]));
-        assert!(!ending.after(), "it ends once");
-        // No commands at all ends it too.
-        assert!(Ending::new(true).before(&[]));
-
-        // A page on top: the picker stays beneath it, and stays showing when
-        // the page could not open.
-        let mut ending = Ending::new(true);
-        assert!(!ending.before(&[Command::ClosePicker, push()]));
-        ending.pushed();
-        assert!(!ending.after());
-
-        // A replacement: the picker ends only when none opened.
-        let mut ending = Ending::new(true);
-        assert!(!ending.before(&[replace()]));
-        ending.replaced(true);
-        assert!(!ending.after());
-        let mut ending = Ending::new(true);
-        assert!(!ending.before(&[replace()]));
-        ending.replaced(false);
-        assert!(ending.after());
-
-        // A picker that was never found, to replace or to push, shows nothing.
-        let mut ending = Ending::new(true);
-        assert!(!ending.before(&[push()]));
-        assert!(ending.after());
-
-        // The action failed.
-        assert!(Ending::new(true).after());
-    }
-
-    #[test]
-    fn a_keys_action_or_an_arguments_text_ends_nothing() {
-        let mut ending = Ending::new(false);
-        assert!(!ending.before(&[Command::SendText("ls".into())]));
-        assert!(!ending.after());
-        let mut ending = Ending::new(false);
-        assert!(!ending.before(&[replace()]));
-        ending.replaced(false);
-        assert!(!ending.after());
-        assert!(!Ending::new(false).after());
     }
 }
 

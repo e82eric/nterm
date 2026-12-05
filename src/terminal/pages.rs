@@ -4,6 +4,7 @@
 //! pane when the pickers end: see `Ended`.
 use super::pane::{Ended, PendingCallback};
 use super::surface::Terminal;
+use crate::lua_callbacks::Command;
 use crate::picker::{Action, Page};
 use nfm_egui::{Outcome, PageStack};
 
@@ -145,6 +146,66 @@ impl Pages {
         }
     }
 
+    /// A Lua action's `commands` are to run: `took_result` if it ran for a
+    /// result the picker accepted. The pickers end now unless a command
+    /// needs them there; when they end after goes with the run.
+    pub(super) fn action_starts(&mut self, took_result: bool, commands: &[Command]) -> Ending {
+        let mut ending = Ending::new(took_result);
+        if ending.before(commands) {
+            self.end();
+        }
+        ending
+    }
+
+    /// The action's `app:replace_picker` or `app:push_picker`: the picker
+    /// of that name in `bindings`, the action's pickers, opens in place of
+    /// the one that ran it, or as a page on top of it. Neither without a
+    /// picker's action, nor a page without an open picker. Any other
+    /// command is not the pickers'.
+    pub(super) fn open_from_action(
+        &mut self,
+        ending: &mut Ending,
+        terminal: &mut Terminal,
+        bindings: Option<&crate::picker::config::Bindings>,
+        command: Command,
+        here: &Here,
+    ) {
+        let (name, params, push) = match command {
+            Command::ReplacePicker { name, params } => (name, params, false),
+            Command::PushPicker { name, params } => (name, params, true),
+            _ => return,
+        };
+        let (title, call) = if push {
+            ("Picker page failed", "push_picker")
+        } else {
+            ("Picker replacement failed", "replace_picker")
+        };
+        let Some(bindings) = bindings else {
+            terminal.show_error(title, format!("{call} requires a picker callback"));
+            return;
+        };
+        let Some(entry) = bindings.named(&name) else {
+            terminal.show_error(title, format!("Unknown picker {name}"));
+            return;
+        };
+        if !push {
+            let opened = self.open(terminal, entry, Some(params), PickerOpen::FromCallback, here);
+            ending.replaced(opened);
+        } else if self.is_empty() {
+            terminal.show_error(title, "push_picker requires an open picker".into());
+        } else {
+            ending.pushed();
+            self.open(terminal, entry, Some(params), PickerOpen::Page, here);
+        }
+    }
+
+    /// The action's commands have run, or it failed: the pickers end now if
+    /// they are still to.
+    pub(super) fn action_ends(&mut self, mut ending: Ending) {
+        if ending.after() {
+            self.end();
+        }
+    }
     /// A picker still waited for is not wanted now.
     pub(super) fn forget_wait(&mut self) {
         self.pending = None;
@@ -636,3 +697,113 @@ mod tests {
         assert!(refuses(false, bare, bare).is_some());
     }
 }
+
+/// When the picker an action ran in ends. An accepted result ends it, and
+/// the pages beneath it, unless the action shows something in its place; a
+/// key's action or an argument's text ends nothing.
+pub(super) struct Ending {
+    /// The picker is still to end.
+    owed: bool,
+}
+impl Ending {
+    fn new(took_result: bool) -> Self {
+        Self { owed: took_result }
+    }
+    /// Whether the picker ends now, before the commands run. It waits when
+    /// one of them needs it there: to replace, or to go on top of.
+    fn before(&mut self, commands: &[crate::lua_callbacks::Command]) -> bool {
+        let needed = commands.iter().any(|command| {
+            matches!(
+                command,
+                crate::lua_callbacks::Command::ReplacePicker { .. }
+                    | crate::lua_callbacks::Command::PushPicker { .. }
+            )
+        });
+        if needed {
+            return false;
+        }
+        std::mem::take(&mut self.owed)
+    }
+    /// A command replaced the picker. The one it opened is the one showing
+    /// now; had none opened, the accepted one still ends.
+    fn replaced(&mut self, opened: bool) {
+        if opened {
+            self.owed = false;
+        }
+    }
+    /// A command went to push a page. The picker stays as it was: beneath
+    /// the new page, or showing still when no page opened.
+    fn pushed(&mut self) {
+        self.owed = false;
+    }
+    /// Whether the picker ends now, after the commands or the action's error.
+    fn after(&mut self) -> bool {
+        std::mem::take(&mut self.owed)
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    fn replace() -> Command {
+        Command::ReplacePicker {
+            name: "Files".into(),
+            params: Default::default(),
+        }
+    }
+    fn push() -> Command {
+        Command::PushPicker {
+            name: "Ripgrep".into(),
+            params: Default::default(),
+        }
+    }
+
+    #[test]
+    fn an_accepted_result_ends_the_picker_unless_its_action_shows_another() {
+        // Sending text: the picker is gone before the text is sent.
+        let mut ending = Ending::new(true);
+        assert!(ending.before(&[Command::SendText("nvim".into())]));
+        assert!(!ending.after(), "it ends once");
+        // No commands at all ends it too.
+        assert!(Ending::new(true).before(&[]));
+
+        // A page on top: the picker stays beneath it, and stays showing when
+        // the page could not open.
+        let mut ending = Ending::new(true);
+        assert!(!ending.before(&[Command::ClosePicker, push()]));
+        ending.pushed();
+        assert!(!ending.after());
+
+        // A replacement: the picker ends only when none opened.
+        let mut ending = Ending::new(true);
+        assert!(!ending.before(&[replace()]));
+        ending.replaced(true);
+        assert!(!ending.after());
+        let mut ending = Ending::new(true);
+        assert!(!ending.before(&[replace()]));
+        ending.replaced(false);
+        assert!(ending.after());
+
+        // A picker that was never found, to replace or to push, shows nothing.
+        let mut ending = Ending::new(true);
+        assert!(!ending.before(&[push()]));
+        assert!(ending.after());
+
+        // The action failed.
+        assert!(Ending::new(true).after());
+    }
+
+    #[test]
+    fn a_keys_action_or_an_arguments_text_ends_nothing() {
+        let mut ending = Ending::new(false);
+        assert!(!ending.before(&[Command::SendText("ls".into())]));
+        assert!(!ending.after());
+        let mut ending = Ending::new(false);
+        assert!(!ending.before(&[replace()]));
+        ending.replaced(false);
+        assert!(!ending.after());
+        assert!(!Ending::new(false).after());
+    }
+}
+
