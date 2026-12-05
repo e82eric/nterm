@@ -255,22 +255,18 @@ impl Copy {
         on.move_to(terminal, Motion::CharacterJump, target, false).err()
     }
 
-    /// Land at `target`, which quick select chose, or yank the lines to it,
-    /// as `purpose` says. Copy mode still waiting starts first, as for `land`.
-    pub(super) fn pick(
+    /// Yank the lines from `origin` to `target`, which quick select chose.
+    pub(super) fn yank_lines(
         &mut self,
         terminal: &mut Terminal,
-        purpose: Purpose,
+        origin: SnapshotCell,
         target: SnapshotCell,
     ) -> Option<Ended> {
-        if let Some(ended) = self.start(terminal) {
-            return Some(ended);
-        }
         let Self::On(on) = self else {
             return None;
         };
         on.run(terminal, None, "Quick-select snapshot expired", |mut controller| {
-            controller.select_quick(purpose, target)
+            controller.select_quick(Purpose::YankLines { origin }, target)
         })
         .err()
     }

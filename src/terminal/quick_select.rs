@@ -218,7 +218,12 @@ impl Open {
         shifted: bool,
     ) -> Ended {
         match self.accept(shifted) {
-            Accept::Navigate => return Ended::Cell(self.state.purpose(), cell),
+            Accept::Navigate => {
+                return match self.state.purpose() {
+                    Purpose::Navigate => Ended::Land(self.state.generation, cell),
+                    Purpose::YankLines { origin } => Ended::YankLines(origin, cell),
+                };
+            }
             Accept::Copy => {
                 if let Some((_, text)) = self.read(terminal, cell, "Quick select copy failed") {
                     ctx.copy_text(text);

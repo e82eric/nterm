@@ -51,11 +51,11 @@ pub(super) enum Ended {
     Text(String),
     /// A Lua action for the window to run, with the item chosen.
     Action(Box<crate::picker::CustomAction>),
-    /// Land in copy mode at the cell, or yank the lines to it, as quick
-    /// select does.
-    Cell(QuickSelectPurpose, SnapshotCell),
-    /// Land in copy mode at the cell of the held copy, which a picker over
-    /// it chose: copy mode's own search stays.
+    /// Yank the lines from the first cell to the second, which quick
+    /// select chose in copy mode.
+    YankLines(SnapshotCell, SnapshotCell),
+    /// Land in copy mode at the cell of the held copy, which a picker or
+    /// quick select over it chose: copy mode's own search stays.
     Land(u64, SnapshotCell),
     /// An action of the window's, which a picker row runs.
     App(crate::actions::AppAction),
@@ -505,7 +505,7 @@ impl PaneController {
                     if let Some(generation) =
                         generation.filter(|g| self.terminal.held() == Some(*g))
                     {
-                        self.accept_picker_cell(generation, target);
+                        self.land_in_copy(generation, target);
                     } else {
                         self.terminal.show_error(
                             "Picker navigation failed",
@@ -611,34 +611,18 @@ impl PaneController {
         }
     }
 
-    /// Copy mode over the held copy `generation`, for an accepted result to
-    /// land in: started if it is not on. False, with a toast, if it could
-    /// not be.
-    fn land_in_copy(&mut self, generation: u64) -> bool {
-        if self.copy.is_some() && self.terminal.held() == Some(generation) {
-            return true;
-        }
-        match Copy::at(&mut self.terminal, generation, self.scroll_padding) {
-            Ok(copy) => {
-                self.copy = Some(copy);
-                true
-            }
-            Err(why) => {
-                self.terminal.show_error("Copy mode failed", why);
-                false
+    /// Land in copy mode at `target`, which a picker or quick select chose,
+    /// over the held copy `generation`: copy mode starts over it if it is
+    /// not on, or says why it could not.
+    fn land_in_copy(&mut self, generation: u64, target: SnapshotCell) {
+        if self.copy.is_none() || self.terminal.held() != Some(generation) {
+            match Copy::at(&mut self.terminal, generation, self.scroll_padding) {
+                Ok(copy) => self.copy = Some(copy),
+                Err(why) => return self.terminal.show_error("Copy mode failed", why),
             }
         }
-    }
-
-    /// Land in copy mode at `target`, which a picker chose, over the held
-    /// copy `generation`.
-    fn accept_picker_cell(&mut self, generation: u64, target: SnapshotCell) {
-        if self.land_in_copy(generation)
-            && let Some(copy) = &mut self.copy
-        {
-            let ended = copy.land(&mut self.terminal, target);
-            self.copy_ended(ended);
-        }
+        let ended = self.copy.as_mut().and_then(|copy| copy.land(&mut self.terminal, target));
+        self.copy_ended(ended);
     }
 
     /// The same shortcut opens a quick select and closes it again. The window
@@ -685,17 +669,11 @@ impl PaneController {
         self.terminal.context().request_repaint();
     }
 
-    /// Land in copy mode at `target`, which quick select chose, or yank the
-    /// lines to it, as `purpose` says: from the live terminal, copy mode
-    /// starts over the held copy.
-    fn pick(&mut self, purpose: QuickSelectPurpose, target: SnapshotCell) {
-        if let Some(generation) = self.terminal.held()
-            && self.land_in_copy(generation)
-            && let Some(copy) = &mut self.copy
-        {
-            let ended = copy.pick(&mut self.terminal, purpose, target);
-            self.copy_ended(ended);
-        }
+    /// Yank the lines from `origin` to `target`, which quick select chose
+    /// over copy mode, whose Shift+Y opened it.
+    fn yank_lines(&mut self, origin: SnapshotCell, target: SnapshotCell) {
+        let ended = self.copy.as_mut().and_then(|copy| copy.yank_lines(&mut self.terminal, origin, target));
+        self.copy_ended(ended);
     }
 
     /// Enter copy mode, to do `then` once it has the held copy of the
@@ -786,8 +764,8 @@ impl PaneController {
                 let generation = self.terminal.held();
                 self.pending_callback = Some(PendingCallback { action: *action, generation });
             }
-            Ended::Cell(purpose, target) => self.pick(purpose, target),
-            Ended::Land(generation, target) => self.accept_picker_cell(generation, target),
+            Ended::YankLines(origin, target) => self.yank_lines(origin, target),
+            Ended::Land(generation, target) => self.land_in_copy(generation, target),
         }
         None
     }
