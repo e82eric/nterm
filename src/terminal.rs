@@ -9,6 +9,7 @@ pub(crate) mod ghostty_app;
 mod layout;
 mod miniature;
 mod later;
+mod copy;
 mod pane;
 mod quick_select;
 mod snapshot;
