@@ -164,7 +164,7 @@ impl Pages {
     /// did not come. Whether any waited.
     pub(super) fn give(&mut self, terminal: &Terminal, generation: Result<u64, String>) -> bool {
         let copy = generation.and_then(|generation| {
-            crate::ghostty_ffi::snapshot_view(terminal.host(), generation)
+            terminal.view(generation)
                 .map(|view| crate::picker::TerminalCopy { generation, rows: view.total_rows })
                 .ok_or_else(|| "Unable to read the scrollback snapshot".to_owned())
         });
@@ -426,6 +426,7 @@ impl Pages {
         } else {
             None
         };
+        // The picker holds the surface, to read the held copy as it goes.
         let picker = crate::picker::Picker::start_replacing(
             terminal.host(),
             terminal.held(),

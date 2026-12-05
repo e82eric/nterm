@@ -3,11 +3,12 @@
 //! it. Nothing here knows what is shown over the terminal.
 #[path = "snapshot.rs"]
 mod held;
-pub(super) use held::{WAIT_SHOWN, read_row};
+pub(super) use held::WAIT_SHOWN;
 use held::Snapshot;
 
 use crate::app::UserEvent;
-use crate::ghostty_ffi::{self, GpuFrame, Host};
+use crate::ghostty_ffi::{self, GpuFrame, Host, SnapshotCell, SnapshotCellRange, SnapshotView};
+use nfm_egui::copy_mode::TextRow;
 use crate::graphics as glow;
 use crate::painter::TerminalPainter;
 use std::ffi::{c_char, c_void};
@@ -253,10 +254,53 @@ impl Terminal {
         })
     }
 
-    /// The surface, for reading and drawing on the held copy, which is read
-    /// with it, and for what a picker reads of it.
+    /// The surface, for a picker, which holds it to read the held copy with
+    /// as it goes, and for the picker font. Everything else reads the held
+    /// copy through the methods below.
     pub(super) fn host(&self) -> *mut Host {
         self.host
+    }
+
+    /// The held copy `generation`: its size and where it is scrolled to. None
+    /// once it has gone.
+    pub(super) fn view(&self, generation: u64) -> Option<SnapshotView> {
+        ghostty_ffi::snapshot_view(self.host, generation)
+    }
+
+    /// Row `row` of the held copy `generation`.
+    pub(super) fn row(&self, generation: u64, row: u64) -> Option<TextRow> {
+        self.prompt_row(generation, row).map(|(row, _)| row)
+    }
+
+    /// Row `row` of the held copy `generation`, and what it says of a prompt.
+    pub(super) fn prompt_row(&self, generation: u64, row: u64) -> Option<(TextRow, ghostty_ffi::RowPrompt)> {
+        let data = ghostty_ffi::read_snapshot_row(self.host, generation, row, false)?;
+        let text = String::from_utf8(data.text).ok()?;
+        Some((TextRow { text, columns: data.columns, wraps_to_next: data.wraps_to_next }, data.prompt))
+    }
+
+    /// `cell` of the held copy `generation`, moved off the second half of a
+    /// wide character: to its first cell, or to the one after it if
+    /// `snap_right`.
+    pub(super) fn resolve(&self, generation: u64, cell: SnapshotCell, snap_right: bool) -> Option<SnapshotCell> {
+        ghostty_ffi::resolve_snapshot_cell(self.host, generation, cell, snap_right)
+    }
+
+    /// The text of `range` in the held copy `generation`, as Ghostty formats
+    /// a selection: trimmed and as a rectangle if asked.
+    pub(super) fn copied_text(
+        &self,
+        generation: u64,
+        range: SnapshotCellRange,
+        trim: bool,
+        rectangle: bool,
+    ) -> Result<Vec<u8>, &'static str> {
+        ghostty_ffi::snapshot_selection_text(self.host, generation, range, trim, rectangle)
+    }
+
+    /// A cursor over the held copy `generation` for a search to read it with.
+    pub(super) fn search_cursor(&self, generation: u64) -> Option<ghostty_ffi::SnapshotCursor> {
+        ghostty_ffi::SnapshotCursor::new(self.host, generation)
     }
 
     /// The window's context, which a frame is asked of.
@@ -537,19 +581,9 @@ impl Terminal {
 
     /// The text selected on the live terminal.
     pub(super) fn selected_text(&self) -> String {
-        let mut result = ghostty_ffi::SnapshotSelectionText::default();
-        let copied = unsafe { ghostty_ffi::nterm_host_selection_text(self.host, &mut result) };
-        if !copied {
-            return String::new();
-        }
-        let text = if result.len == 0 {
-            String::new()
-        } else {
-            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(result.text, result.len) })
-                .into_owned()
-        };
-        unsafe { ghostty_ffi::nterm_host_selection_text_free(&mut result) };
-        text
+        ghostty_ffi::selection_text(self.host)
+            .map(|text| String::from_utf8_lossy(&text).into_owned())
+            .unwrap_or_default()
     }
 }
 

@@ -179,18 +179,3 @@ impl Terminal {
 fn view(host: *mut Host, generation: u64) -> Option<(u64, u32)> {
     ghostty_ffi::snapshot_view(host, generation).map(|view| (view.viewport_top, view.viewport_rows))
 }
-
-/// Row `row` of the held copy `generation`, as copy mode and quick select
-/// read text.
-pub(in crate::terminal) fn read_row(
-    host: *mut Host,
-    generation: u64,
-    row: u64,
-) -> Option<nfm_egui::copy_mode::TextRow> {
-    let data = crate::ghostty_ffi::read_snapshot_row(host, generation, row, false)?;
-    Some(nfm_egui::copy_mode::TextRow {
-        text: String::from_utf8(data.text).ok()?,
-        columns: data.columns,
-        wraps_to_next: data.wraps_to_next,
-    })
-}

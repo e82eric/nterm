@@ -7,7 +7,7 @@ impl TerminalPane {
             return Ok(());
         };
         let (columns, rows) = self.terminal.grid_size();
-        let Some(before) = ghostty_ffi::snapshot_view(self.terminal.host(), generation) else {
+        let Some(before) = self.terminal.view(generation) else {
             return Err("Snapshot unavailable during resize".into());
         };
         if before.columns == u32::from(columns) && before.viewport_rows == u32::from(rows) {
@@ -35,12 +35,12 @@ impl TerminalPane {
         if !self.terminal.reflow_held(&mut cells) {
             return Err("Unable to reflow snapshot".into());
         }
-        let Some(view) = ghostty_ffi::snapshot_view(self.terminal.host(), generation) else {
+        let Some(view) = self.terminal.view(generation) else {
             return Err("Resized snapshot unavailable".into());
         };
         let origin = purpose.map(|index| cells[index]);
         self.quick_select = (self.quick_select.as_ref())
-            .and_then(|quick| quick.resized(self.terminal.host(), view, origin));
+            .and_then(|quick| quick.resized(&self.terminal, view, origin));
         if let (Some(copy), Some(anchors)) = (&mut self.copy, anchors) {
             let hints = self.quick_select.is_some();
             copy.reflowed(&mut self.terminal, anchors, &cells, view, hints)?;

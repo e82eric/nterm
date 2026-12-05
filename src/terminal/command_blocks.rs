@@ -2,8 +2,9 @@
 //! of each command, as `prompts::boundaries` finds them in a snapshot.
 
 use crate::config::prompts::Patterns;
-use crate::ghostty_ffi::{self, Host, SnapshotCell, SnapshotCellRange};
-use nfm_egui::copy_mode::{CopyMode, CopySelection, TextRow, WordObject};
+use crate::terminal::surface::Terminal;
+use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
+use nfm_egui::copy_mode::{CopyMode, CopySelection, WordObject};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,7 +29,7 @@ pub(super) struct Boundaries(RefCell<Option<(u64, Arc<Patterns>, Rc<[u64]>)>>);
 impl Boundaries {
     pub(super) fn get(
         &self,
-        host: *mut Host,
+        terminal: &Terminal,
         generation: u64,
         rows: u64,
         patterns: &Arc<Patterns>,
@@ -39,18 +40,8 @@ impl Boundaries {
         {
             return Some(boundaries.clone());
         }
-        let boundaries: Rc<[u64]> = crate::config::prompts::boundaries(patterns, rows, |row| {
-            let data = ghostty_ffi::read_snapshot_row(host, generation, row, false)?;
-            let prompt = data.prompt;
-            Some((
-                TextRow {
-                    text: String::from_utf8(data.text).ok()?,
-                    columns: data.columns,
-                    wraps_to_next: data.wraps_to_next,
-                },
-                prompt,
-            ))
-        })?
+        let boundaries: Rc<[u64]> =
+            crate::config::prompts::boundaries(patterns, rows, |row| terminal.prompt_row(generation, row))?
         .into();
         *self.0.borrow_mut() = Some((generation, patterns.clone(), boundaries.clone()));
         Some(boundaries)
@@ -72,7 +63,7 @@ impl Commands<'_> {
     /// The linewise selection for `ic`/`ac` at `cursor_row`, if it is in a command.
     pub(super) fn selection(
         &self,
-        host: *mut Host,
+        terminal: &Terminal,
         generation: u64,
         rows: u64,
         object: WordObject,
@@ -81,7 +72,7 @@ impl Commands<'_> {
     ) -> Result<Option<CopySelection>, String> {
         let boundaries = self
             .boundaries
-            .get(host, generation, rows, self.patterns)
+            .get(terminal, generation, rows, self.patterns)
             .ok_or("Unable to read command boundaries")?;
         Ok(
             object_range(&boundaries, cursor_row, rows, self.columns, object, count).map(|range| {

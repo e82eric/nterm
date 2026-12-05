@@ -399,6 +399,72 @@ pub(crate) fn snapshot_view(host: *mut Host, generation: u64) -> Option<Snapshot
     unsafe { nterm_host_snapshot_view(host, generation, &mut view) }.then_some(view)
 }
 
+/// The text selected on the live terminal, as Ghostty formats a selection.
+/// None when nothing is selected.
+pub(crate) fn selection_text(host: *mut Host) -> Option<Vec<u8>> {
+    let mut result = SnapshotSelectionText::default();
+    let copied = unsafe { nterm_host_selection_text(host, &mut result) };
+    take_text(copied, result, nterm_host_selection_text_free).ok()
+}
+
+/// The text of `range` in the held copy `generation`, as Ghostty formats a
+/// selection: trimmed and as a rectangle if asked.
+pub(crate) fn snapshot_selection_text(
+    host: *mut Host,
+    generation: u64,
+    range: SnapshotCellRange,
+    trim: bool,
+    rectangle: bool,
+) -> Result<Vec<u8>, &'static str> {
+    let mut result = SnapshotSelectionText::default();
+    let copied = unsafe {
+        nterm_host_snapshot_selection_text(host, generation, range, trim, rectangle, &mut result)
+    };
+    take_text(copied, result, nterm_host_snapshot_selection_text_free)
+}
+
+/// The text Ghostty copied into `result`, if it did, owned here; the
+/// native buffer is freed with `free`.
+fn take_text(
+    copied: bool,
+    mut result: SnapshotSelectionText,
+    free: unsafe extern "C" fn(*mut SnapshotSelectionText),
+) -> Result<Vec<u8>, &'static str> {
+    if !copied {
+        return Err("The selected text is no longer available");
+    }
+    let text = if result.len == 0 {
+        Ok(Vec::new())
+    } else if result.text.is_null() {
+        Err("Unable to read selected text")
+    } else {
+        Ok(unsafe { std::slice::from_raw_parts(result.text, result.len) }.to_vec())
+    };
+    unsafe { free(&mut result) };
+    text
+}
+
+/// Ghostty's cursor over the held copy, which a search reads it with;
+/// freed when dropped. Its worker must have stopped by then.
+pub(crate) struct SnapshotCursor(std::ptr::NonNull<c_void>);
+
+impl SnapshotCursor {
+    pub(crate) fn new(host: *mut Host, generation: u64) -> Option<Self> {
+        std::ptr::NonNull::new(unsafe { nterm_host_snapshot_cursor_new(host, generation) }).map(Self)
+    }
+
+    /// What a search worker reads with.
+    pub(crate) fn raw(&self) -> usize {
+        self.0.as_ptr() as usize
+    }
+}
+
+impl Drop for SnapshotCursor {
+    fn drop(&mut self) {
+        unsafe { nterm_host_snapshot_cursor_free(self.0.as_ptr()) };
+    }
+}
+
 /// Move a cell that lands on the second half of a wide character to the
 /// character's first cell, or to the cell after it when moving right.
 pub(crate) fn resolve_snapshot_cell(
@@ -470,11 +536,11 @@ unsafe extern "C" {
         text: *const c_char,
     ) -> bool;
     pub(crate) fn nterm_host_wheel_wants_history(host: *mut Host) -> bool;
-    pub(crate) fn nterm_host_selection_text(
+    fn nterm_host_selection_text(
         host: *mut Host,
         result: *mut SnapshotSelectionText,
     ) -> bool;
-    pub(crate) fn nterm_host_selection_text_free(result: *mut SnapshotSelectionText);
+    fn nterm_host_selection_text_free(result: *mut SnapshotSelectionText);
     pub(crate) fn nterm_host_snapshot_view(
         host: *mut Host,
         generation: u64,
@@ -486,7 +552,7 @@ unsafe extern "C" {
         cells: *mut SnapshotCell,
         count: usize,
     ) -> bool;
-    pub(crate) fn nterm_host_snapshot_selection_text(
+    fn nterm_host_snapshot_selection_text(
         host: *mut Host,
         generation: u64,
         range: SnapshotCellRange,
@@ -494,9 +560,9 @@ unsafe extern "C" {
         rectangle: bool,
         result: *mut SnapshotSelectionText,
     ) -> bool;
-    pub(crate) fn nterm_host_snapshot_selection_text_free(result: *mut SnapshotSelectionText);
-    pub(crate) fn nterm_host_snapshot_cursor_new(host: *mut Host, generation: u64) -> *mut c_void;
-    pub(crate) fn nterm_host_snapshot_cursor_free(cursor: *mut c_void);
+    fn nterm_host_snapshot_selection_text_free(result: *mut SnapshotSelectionText);
+    fn nterm_host_snapshot_cursor_new(host: *mut Host, generation: u64) -> *mut c_void;
+    fn nterm_host_snapshot_cursor_free(cursor: *mut c_void);
     pub(crate) fn nterm_host_snapshot_cursor_reset(cursor: *mut c_void) -> bool;
     pub(crate) fn nterm_host_snapshot_cursor_next(
         cursor: *mut c_void,

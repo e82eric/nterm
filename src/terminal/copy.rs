@@ -7,11 +7,11 @@ mod command_blocks;
 use super::pages::Pages;
 use super::pane::Ended;
 use super::quick_select::Hints;
-use super::surface::{Terminal, read_row};
+use super::surface::Terminal;
 use crate::actions::AppAction;
 use crate::config::quick_selects::Definition;
 use crate::ghostty_ffi::{
-    self, Host, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
+    self, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
     SnapshotView, SnapshotViewportOptions,
 };
 use crate::picker::config::Bindings;
@@ -34,8 +34,8 @@ pub(super) struct Copy {
     bar: SearchUi,
     worker: SnapshotSearchAdapter,
     /// Ghostty's cursor over the held copy that copy mode's searches, the
-    /// bar's included, read with; 0 until one is made.
-    cursor: usize,
+    /// bar's included, read with; made the first time one runs.
+    cursor: Option<ghostty_ffi::SnapshotCursor>,
     /// Copy mode's search, which a resize runs again: the query, whether it
     /// is a regex, and whether n goes forward.
     query: Option<(String, bool, bool)>,
@@ -84,10 +84,8 @@ impl Copy {
         wheel: bool,
     ) -> Result<Self, String> {
         const LOST: &str = "Could not locate the cursor in the saved terminal view. Try again.";
-        let host = terminal.host();
-        let mut state = ghostty_ffi::snapshot_view(host, generation).ok_or(LOST)?;
-        state.cursor =
-            ghostty_ffi::resolve_snapshot_cell(host, generation, state.cursor, false).ok_or(LOST)?;
+        let mut state = terminal.view(generation).ok_or(LOST)?;
+        state.cursor = terminal.resolve(generation, state.cursor, false).ok_or(LOST)?;
         let mut mode = command_blocks::copy_mode();
         mode.set_scroll_padding(padding);
         mode.start(generation, state);
@@ -98,7 +96,7 @@ impl Copy {
             boundaries: Default::default(),
             bar,
             worker: SnapshotSearchAdapter::new(terminal.context().clone()),
-            cursor: 0,
+            cursor: None,
             query: None,
             refresh: None,
             wheel,
@@ -271,7 +269,7 @@ impl Copy {
     /// The view was scrolled, by `wheel`: copy mode the wheel opened leaves
     /// once scrolled back down to the end, as the wheel alone would have.
     pub(super) fn wheeled(&self, terminal: &Terminal, wheel: f32) -> Option<Ended> {
-        let at_end = ghostty_ffi::snapshot_view(terminal.host(), self.generation)
+        let at_end = terminal.view(self.generation)
             .is_some_and(|view| view.viewport_top + u64::from(view.viewport_rows) >= view.total_rows);
         (self.wheel && wheel < 0.0 && !self.bar.active && at_end).then_some(Ended::Nothing)
     }
@@ -307,7 +305,7 @@ impl Copy {
 
     /// The cursor's row in the view, if it is in it.
     pub(super) fn cursor_row(&self, terminal: &Terminal) -> Option<u32> {
-        let view = ghostty_ffi::snapshot_view(terminal.host(), self.generation)?;
+        let view = terminal.view(self.generation)?;
         self.mode
             .cursor
             .y
@@ -321,10 +319,9 @@ impl Copy {
         if let Some(text) = self.mode.reflow_selection_text() {
             return text.to_owned();
         }
-        let host = terminal.host();
-        let document = SnapshotNavigationDocument::new(host, self.generation, self.mode.total_rows());
+        let document = SnapshotNavigationDocument::new(terminal, self.generation, self.mode.total_rows());
         let selection =
-            self.mode.visual_selection_to(self.mode.cursor, |row| read_row(host, self.generation, row));
+            self.mode.visual_selection_to(self.mode.cursor, |row| terminal.row(self.generation, row));
         use nfm_egui::copy_controller::CopyNavigationDocument;
         selection
             .and_then(|selection| document.selection_text(&selection).ok())
@@ -334,9 +331,8 @@ impl Copy {
     /// The line the cursor is on, and the part of it before the cursor. A
     /// line that wraps is given whole.
     pub(super) fn cursor_line(&self, terminal: &Terminal) -> Option<(String, String)> {
-        let host = terminal.host();
         let (mut line, byte) =
-            self.mode.line_under_cursor(|row| read_row(host, self.generation, row))?;
+            self.mode.line_under_cursor(|row| terminal.row(self.generation, row))?;
         // A terminal row is blank cells out to the window's width.
         line.truncate(line.trim_end().len());
         let before = line[..byte.min(line.len())].to_owned();
@@ -352,7 +348,7 @@ impl Copy {
         cells: &mut Vec<SnapshotCell>,
     ) -> Result<Anchors, String> {
         self.forget_search_cursor();
-        let document = SnapshotNavigationDocument::new(terminal.host(), self.generation, rows);
+        let document = SnapshotNavigationDocument::new(terminal, self.generation, rows);
         capture(&self.mode, &document, cells)
     }
 
@@ -369,7 +365,7 @@ impl Copy {
         view: SnapshotView,
         hints: bool,
     ) -> Result<(), String> {
-        let document = SnapshotNavigationDocument::new(terminal.host(), self.generation, view.total_rows);
+        let document = SnapshotNavigationDocument::new(terminal, self.generation, view.total_rows);
         restore(&mut self.mode, anchors, cells, view, &document)?;
         self.boundaries.clear();
         self.bar.selected = None;
@@ -417,9 +413,9 @@ impl Copy {
         expired: &str,
         ask: impl FnOnce(CopyController<'_, SnapshotNavigationDocument<'_>>) -> Result<CopyUpdate, String>,
     ) -> Result<bool, Ended> {
-        let host = terminal.host();
         let patterns = terminal.session().prompts();
-        let update = ghostty_ffi::snapshot_view(host, self.generation)
+        let update = terminal
+            .view(self.generation)
             .ok_or_else(|| expired.to_owned())
             .and_then(|view| {
                 let document = SnapshotNavigationDocument {
@@ -428,7 +424,7 @@ impl Copy {
                         patterns: &patterns,
                         columns: view.columns,
                     }),
-                    ..SnapshotNavigationDocument::new(host, self.generation, view.total_rows)
+                    ..SnapshotNavigationDocument::new(terminal, self.generation, view.total_rows)
                 };
                 ask(CopyController::new(&mut self.mode, &document, view))
             });
@@ -504,10 +500,10 @@ impl Copy {
                     let Some((bindings, over)) = &mut open else {
                         continue;
                     };
-                    let host = terminal.host();
-                    let picker = match ghostty_ffi::snapshot_view(host, self.generation) {
+                    let picker = match terminal.view(self.generation) {
+                        // The picker holds the surface, to read the held copy as it goes.
                         Some(view) => crate::picker::Picker::start_line_split(
-                            host,
+                            terminal.host(),
                             self.generation,
                             view,
                             cursor.y,
@@ -537,9 +533,9 @@ impl Copy {
         requested: SnapshotCell,
         snap_right: bool,
     ) -> Result<(), Ended> {
-        let (host, generation) = (terminal.host(), self.generation);
-        if let Some(actual) = ghostty_ffi::resolve_snapshot_cell(host, generation, requested, snap_right) {
-            self.mode.moved_with_rows(motion, actual, |row| read_row(host, generation, row));
+        let generation = self.generation;
+        if let Some(actual) = terminal.resolve(generation, requested, snap_right) {
+            self.mode.moved_with_rows(motion, actual, |row| terminal.row(generation, row));
             if self.draw(terminal, true) {
                 return Ok(());
             }
@@ -555,7 +551,7 @@ impl Copy {
     fn next_command(&mut self, terminal: &mut Terminal, forward: bool, count: u32) -> Result<(), Ended> {
         let patterns = terminal.session().prompts();
         let total = self.mode.total_rows();
-        let Some(boundaries) = self.boundaries.get(terminal.host(), self.generation, total, &patterns)
+        let Some(boundaries) = self.boundaries.get(terminal, self.generation, total, &patterns)
         else {
             return Ok(());
         };
@@ -569,25 +565,18 @@ impl Copy {
 
     /// Ghostty's cursor that copy mode's searches read the held copy with,
     /// made the first time.
-    fn search_cursor(&mut self, host: *mut Host) -> Result<usize, String> {
-        if self.cursor == 0 {
-            self.cursor =
-                unsafe { ghostty_ffi::nterm_host_snapshot_cursor_new(host, self.generation) } as usize;
+    fn search_cursor(&mut self, terminal: &Terminal) -> Result<usize, String> {
+        if self.cursor.is_none() {
+            self.cursor = terminal.search_cursor(self.generation);
         }
-        match self.cursor {
-            0 => Err("Unable to create snapshot cursor".into()),
-            cursor => Ok(cursor),
-        }
+        self.cursor.as_ref().map(ghostty_ffi::SnapshotCursor::raw).ok_or_else(|| "Unable to create snapshot cursor".into())
     }
 
     /// Stop searching and let go of the search cursor, which a reflow
     /// would leave pointing at the old rows.
     fn forget_search_cursor(&mut self) {
         self.worker.cancel_and_wait();
-        if self.cursor != 0 {
-            unsafe { ghostty_ffi::nterm_host_snapshot_cursor_free(self.cursor as *mut _) };
-            self.cursor = 0;
-        }
+        self.cursor = None;
     }
 
     /// Open the search bar; `backward` searches toward older output from
@@ -607,7 +596,7 @@ impl Copy {
     /// Search for the bar's query from where the view is now.
     fn search_at(&mut self, terminal: &mut Terminal) {
         self.bar.opened_top =
-            ghostty_ffi::snapshot_view(terminal.host(), self.generation).map(|view| view.viewport_top);
+            terminal.view(self.generation).map(|view| view.viewport_top);
         self.queue_search(terminal);
     }
 
@@ -667,7 +656,7 @@ impl Copy {
     fn queue_search(&mut self, terminal: &mut Terminal) {
         let (query, regex) = (self.bar.query.clone(), self.bar.regex);
         let submitted = self
-            .search_cursor(terminal.host())
+            .search_cursor(terminal)
             .and_then(|cursor| self.worker.submit(self.generation, query, regex, cursor));
         match submitted {
             Ok(revision) => {
@@ -766,7 +755,7 @@ impl Copy {
         self.query = Some((pattern.clone(), regex, forward));
         self.refresh = None;
         let submitted = self
-            .search_cursor(terminal.host())
+            .search_cursor(terminal)
             .and_then(|cursor| self.worker.submit(self.generation, pattern, regex, cursor));
         let query_revision = match submitted {
             Ok(revision) => revision,
@@ -783,14 +772,13 @@ impl Copy {
     /// Find copy mode's search again, after a resize or the bar, without
     /// moving its cursor: see `search_result`.
     fn restart_search(&mut self, terminal: &Terminal, pattern: String, regex: bool) -> Result<(), String> {
-        let cursor = self.search_cursor(terminal.host())?;
+        let cursor = self.search_cursor(terminal)?;
         self.refresh = Some(self.worker.submit(self.generation, pattern, regex, cursor)?);
         Ok(())
     }
 
     /// Draw copy mode on the held copy, scrolled as `viewport` asks.
     fn draw_in(&self, terminal: &Terminal, viewport: *const SnapshotViewportOptions) -> bool {
-        let host = terminal.host();
         let generation = self.generation;
         let cell = self.mode.cursor;
         let range = SnapshotCellRange {
@@ -813,14 +801,14 @@ impl Copy {
         };
         let selection = self
             .mode
-            .visual_selection_to(cell, |row| read_row(host, generation, row));
+            .visual_selection_to(cell, |row| terminal.row(generation, row));
         let selection_ranges = self
             .mode
             .reflow_selection_ranges()
             .map(<[_]>::to_vec)
             .unwrap_or_else(|| {
                 decoration_ranges(
-                    host,
+                    terminal,
                     generation,
                     selection.as_ref().map(|selection| selection.range),
                     selection
@@ -847,7 +835,7 @@ impl Copy {
         };
         let yank = self.mode.yank_highlight_range();
         let yank_ranges = decoration_ranges(
-                    host,
+                    terminal,
             generation,
             yank,
             self.mode.yank_highlight_is_rectangle(),
@@ -889,7 +877,7 @@ fn failed(terminal: &mut Terminal, error: String) -> Ended {
 }
 
 fn decoration_ranges(
-    host: *mut Host,
+    terminal: &Terminal,
     generation: u64,
     range: Option<SnapshotCellRange>,
     rectangle: bool,
@@ -901,7 +889,8 @@ fn decoration_ranges(
     if !rectangle {
         return vec![range];
     }
-    let Some(view) = ghostty_ffi::snapshot_view(host, generation)
+    let Some(view) = terminal
+        .view(generation)
         .filter(|view| view.viewport_rows != 0)
     else {
         return Vec::new();
@@ -992,16 +981,16 @@ fn copy_decoration_layers(
 /// Synchronous copy-controller access; the pane keeps the snapshot alive for
 /// this input call. Native pointers are never sent to an asynchronous worker.
 struct SnapshotNavigationDocument<'a> {
-    host: *mut Host,
+    terminal: &'a Terminal,
     generation: u64,
     rows: u64,
     /// Present when copy mode's controller runs, where `ic`/`ac` select
     /// commands.
     commands: Option<command_blocks::Commands<'a>>,
 }
-impl SnapshotNavigationDocument<'_> {
-    fn new(host: *mut Host, generation: u64, rows: u64) -> Self {
-        Self { host, generation, rows, commands: None }
+impl<'a> SnapshotNavigationDocument<'a> {
+    fn new(terminal: &'a Terminal, generation: u64, rows: u64) -> Self {
+        Self { terminal, generation, rows, commands: None }
     }
 }
 impl nfm_egui::copy_controller::CopyNavigationDocument for SnapshotNavigationDocument<'_> {
@@ -1014,7 +1003,7 @@ impl nfm_egui::copy_controller::CopyNavigationDocument for SnapshotNavigationDoc
     ) -> Result<Option<CopySelection>, String> {
         match (&self.commands, key) {
             (Some(commands), command_blocks::OBJECT_KEY) => commands.selection(
-                self.host,
+                self.terminal,
                 self.generation,
                 self.rows,
                 object,
@@ -1028,40 +1017,19 @@ impl nfm_egui::copy_controller::CopyNavigationDocument for SnapshotNavigationDoc
         if row >= self.rows {
             return Ok(None);
         }
-        read_row(self.host, self.generation, row)
+        self.terminal
+            .row(self.generation, row)
             .map(Some)
             .ok_or_else(|| "Unable to read copy-mode snapshot row".into())
     }
     fn resolve_cell(&self, cell: SnapshotCell, right: bool) -> Result<SnapshotCell, String> {
-        ghostty_ffi::resolve_snapshot_cell(self.host, self.generation, cell, right)
+        self.terminal
+            .resolve(self.generation, cell, right)
             .ok_or_else(|| "Unable to resolve copy-mode snapshot cell".into())
     }
     fn selection_text(&self, selection: &CopySelection) -> Result<String, String> {
-        let mut result = ghostty_ffi::SnapshotSelectionText::default();
-        if !unsafe {
-            ghostty_ffi::nterm_host_snapshot_selection_text(
-                self.host,
-                self.generation,
-                selection.range,
-                selection.trim,
-                selection.rectangle,
-                &mut result,
-            )
-        } {
-            return Err("The selected text is no longer available".into());
-        }
-        let text = if result.len == 0 {
-            Ok(String::new())
-        } else if result.text.is_null() {
-            Err("Unable to read selected text".into())
-        } else {
-            let bytes = unsafe { std::slice::from_raw_parts(result.text, result.len) };
-            std::str::from_utf8(bytes)
-                .map(str::to_owned)
-                .map_err(|error| error.to_string())
-        };
-        unsafe { ghostty_ffi::nterm_host_snapshot_selection_text_free(&mut result) };
-        let mut text = text?;
+        let bytes = self.terminal.copied_text(self.generation, selection.range, selection.trim, selection.rectangle)?;
+        let mut text = String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())?;
         if selection.linewise {
             text.push('\n');
         }

@@ -1,10 +1,10 @@
 //! Quick select over the pane's held copy of the terminal: its hints, made,
 //! paged and made again over the copy, and drawn on it as labels.
 use super::pane::Ended;
-use super::surface::{Terminal, read_row};
+use super::surface::Terminal;
 use crate::config::quick_selects::{Accept, Definition};
 use crate::ghostty_ffi::{
-    self, Host, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
+    self, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
     SnapshotView, SnapshotViewportOptions,
 };
 use nfm_egui::quick_select::{InputAction, Purpose, QuickSelect};
@@ -28,14 +28,14 @@ impl Hints {
         from_copy: bool,
         purpose: Purpose,
     ) -> Option<Self> {
-        let Some(view) = ghostty_ffi::snapshot_view(terminal.host(), generation) else {
+        let Some(view) = terminal.view(generation) else {
             terminal.show_error(
                 "Quick select unavailable",
                 "Unable to read the terminal snapshot".into(),
             );
             return None;
         };
-        let hints = Self::over(terminal.host(), definition, generation, from_copy, view, purpose)?;
+        let hints = Self::over(terminal, definition, generation, from_copy, view, purpose)?;
         terminal.context().request_repaint();
         if !hints.draw(terminal) {
             terminal.show_error(
@@ -50,7 +50,7 @@ impl Hints {
     /// The hints of `definition` over the held copy `generation`, in `view`,
     /// for `purpose`. None when its rows cannot be read.
     fn over(
-        host: *mut Host,
+        terminal: &Terminal,
         definition: Rc<Definition>,
         generation: u64,
         from_copy: bool,
@@ -63,7 +63,7 @@ impl Hints {
             view,
             &definition.patterns,
             &definition.alphabet,
-            |row| read_row(host, generation, row),
+            |row| terminal.row(generation, row),
             |_| true,
         )?;
         state.set_purpose(purpose);
@@ -91,14 +91,14 @@ impl Hints {
     /// starts from `origin`, where the reflow moved its row.
     pub(super) fn resized(
         &self,
-        host: *mut Host,
+        terminal: &Terminal,
         view: SnapshotView,
         origin: Option<SnapshotCell>,
     ) -> Option<Self> {
         let purpose = origin.map_or(Purpose::Navigate, |origin| Purpose::YankLines { origin });
         let state = &self.state;
         Self::over(
-            host,
+            terminal,
             self.definition.clone(),
             state.generation,
             state.from_copy,
@@ -117,13 +117,12 @@ impl Hints {
         ctx: &egui::Context,
         events: &[egui::Event],
     ) -> Option<Ended> {
-        let host = terminal.host();
         let mut changed = false;
         for index in 0..events.len() {
             match self.state.input(events, index) {
                 InputAction::Page(down) => {
                     let generation = self.state.generation;
-                    let Some(view) = ghostty_ffi::snapshot_view(host, generation) else {
+                    let Some(view) = terminal.view(generation) else {
                         terminal.show_error(
                             "Quick select failed",
                             "The saved terminal view has expired. Open quick select again.".into(),
@@ -131,7 +130,7 @@ impl Hints {
                         return Some(Ended::Nothing);
                     };
                     let view = QuickSelect::paged_view(view, down);
-                    let read = |row| read_row(host, generation, row);
+                    let read = |row| terminal.row(generation, row);
                     let Some(state) = self.state.at(view, read, |_| true) else {
                         return Some(Ended::Nothing);
                     };
@@ -202,7 +201,7 @@ impl Hints {
         cell: SnapshotCell,
         failure: &str,
     ) -> Option<(SnapshotCellRange, String)> {
-        let read = self.text(terminal.host(), cell);
+        let read = self.text(terminal, cell);
         if read.is_none() {
             terminal.show_error(failure, "Unable to read the selected text".into());
         }
@@ -221,37 +220,14 @@ impl Hints {
 
     /// The hint starting at `target` and its text, as Ghostty formats a
     /// selection: Unicode, and soft-wrapped rows joined.
-    fn text(
-        &self,
-        host: *mut Host,
-        target: SnapshotCell,
-    ) -> Option<(SnapshotCellRange, Vec<u8>)> {
+    fn text(&self, terminal: &Terminal, target: SnapshotCell) -> Option<(SnapshotCellRange, Vec<u8>)> {
         let range = self
             .state
             .hints
             .iter()
             .find(|hint| hint.range.start == target)?
             .range;
-        let mut result = ghostty_ffi::SnapshotSelectionText::default();
-        if !unsafe {
-            ghostty_ffi::nterm_host_snapshot_selection_text(
-                host,
-                self.state.generation,
-                range,
-                false,
-                false,
-                &mut result,
-            )
-        } {
-            return None;
-        }
-        // Owned before the native result is freed.
-        let text = if result.len == 0 {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(result.text, result.len) }.to_vec()
-        };
-        unsafe { ghostty_ffi::nterm_host_snapshot_selection_text_free(&mut result) };
+        let text = terminal.copied_text(self.state.generation, range, false, false).ok()?;
         Some((range, text))
     }
 

@@ -4,7 +4,7 @@ use super::copy::{Copy, Over};
 use super::quick_select::Hints;
 use super::surface::{Terminal, WAIT_SHOWN};
 
-use crate::ghostty_ffi::{self, SnapshotCell};
+use crate::ghostty_ffi::SnapshotCell;
 use crate::search::SearchUi;
 #[cfg(test)]
 use nfm_egui::copy_mode::{
