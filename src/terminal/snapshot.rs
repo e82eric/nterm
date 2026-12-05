@@ -1,7 +1,10 @@
 //! The pane's held copy of the terminal: taken, waited for, and let go here,
 //! and nowhere else.
 use crate::actions::AppAction;
-use crate::ghostty_ffi::Host;
+use crate::ghostty_ffi::{
+    self, Host, SnapshotCell, SnapshotCellText, SnapshotDecorationLayer, SnapshotViewportOptions,
+};
+use std::cell::Cell;
 use std::time::Instant;
 
 // Only `Snapshot` begins and ends a held copy.
@@ -39,14 +42,15 @@ pub(super) enum Snapshot {
         copy: bool,
         then: Option<AppAction>,
     },
-    /// Held, as this generation.
-    At(u64),
+    /// Held, as this generation, and the view, its top and rows, that its
+    /// decorations were last drawn for: they cover only that view.
+    At(u64, Cell<Option<(u64, u32)>>),
 }
 
 impl Snapshot {
     pub(super) fn generation(&self) -> Option<u64> {
         match self {
-            Self::At(generation) => Some(*generation),
+            Self::At(generation, _) => Some(*generation),
             _ => None,
         }
     }
@@ -88,7 +92,7 @@ impl Snapshot {
         then: Option<AppAction>,
     ) -> Option<Had> {
         match self {
-            Self::At(generation) => return Some((Ok(*generation), copy, then)),
+            Self::At(generation, _) => return Some((Ok(*generation), copy, then)),
             Self::Asked { copy: waits, then: wanted, .. } => {
                 if copy {
                     (*waits, *wanted) = (true, then);
@@ -110,7 +114,7 @@ impl Snapshot {
                     .ok_or_else(|| "Unable to freeze the terminal".to_owned())
             }
         };
-        *self = generation.as_ref().map_or(Self::Live, |generation| Self::At(*generation));
+        *self = generation.as_ref().map_or(Self::Live, |generation| Self::At(*generation, Cell::default()));
         Some((generation, copy, then))
     }
 
@@ -127,17 +131,82 @@ impl Snapshot {
                 .then_some(generation)
                 .ok_or_else(|| "Unable to read the session daemon's terminal".to_owned())
         });
-        *self = generation.as_ref().map_or(Self::Live, |generation| Self::At(*generation));
+        *self = generation.as_ref().map_or(Self::Live, |generation| Self::At(*generation, Cell::default()));
         Some((generation, copy, then))
     }
 
     /// Let go of the held copy of `host`'s terminal, or of asking for it:
     /// one that comes then is dropped.
     pub(super) fn release(&mut self, host: *mut Host) {
-        if let Self::At(generation) = std::mem::take(self) {
+        if let Self::At(generation, _) = std::mem::take(self) {
             unsafe { nterm_host_snapshot_end(host, generation) };
         }
     }
+
+    /// Draw on the held copy its one set of decorations: `layers`, the
+    /// earlier over the later, and `text` written over cells, with the view
+    /// scrolled as `viewport` asks, or left where it is if null. Whether it
+    /// could be drawn.
+    pub(super) fn apply(
+        &self,
+        host: *mut Host,
+        layers: &[SnapshotDecorationLayer],
+        text: &[SnapshotCellText],
+        viewport: *const SnapshotViewportOptions,
+    ) -> bool {
+        let Self::At(generation, drawn) = self else {
+            return false;
+        };
+        // The natives are handed nothing, not an empty list.
+        let layer_list = if layers.is_empty() { std::ptr::null() } else { layers.as_ptr() };
+        let text_list = if text.is_empty() { std::ptr::null() } else { text.as_ptr() };
+        let applied = unsafe {
+            ghostty_ffi::nterm_host_snapshot_apply_cell_text(
+                host,
+                *generation,
+                layer_list,
+                layers.len(),
+                text_list,
+                text.len(),
+                viewport,
+            )
+        };
+        if applied {
+            drawn.set(view(host, *generation));
+        }
+        applied
+    }
+
+    /// Take every decoration off the held copy.
+    pub(super) fn clear(&self, host: *mut Host) {
+        self.apply(host, &[], &[], std::ptr::null());
+    }
+
+    /// Whether the held copy's view has moved since it was last drawn on,
+    /// which its decorations then no longer cover.
+    pub(super) fn stale(&self, host: *mut Host) -> bool {
+        match self {
+            Self::At(generation, drawn) => view(host, *generation) != drawn.get(),
+            _ => false,
+        }
+    }
+
+    /// Lay the held copy out again at the terminal's new size, carrying
+    /// `cells` along to where their text went. Its decorations are gone.
+    pub(super) fn reflow(&self, host: *mut Host, cells: &mut [SnapshotCell]) -> bool {
+        let Self::At(generation, drawn) = self else {
+            return false;
+        };
+        drawn.set(None);
+        unsafe {
+            ghostty_ffi::nterm_host_snapshot_resize(host, *generation, cells.as_mut_ptr(), cells.len())
+        }
+    }
+}
+
+/// The held copy `generation`'s view: its top and rows.
+fn view(host: *mut Host, generation: u64) -> Option<(u64, u32)> {
+    ghostty_ffi::snapshot_view(host, generation).map(|view| (view.viewport_top, view.viewport_rows))
 }
 
 /// Row `row` of the held copy `generation`, as copy mode and quick select

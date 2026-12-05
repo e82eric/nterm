@@ -523,13 +523,6 @@ unsafe extern "C" {
         result: *mut SnapshotCellRange,
     ) -> bool;
     pub(crate) fn nterm_host_live_cursor(host: *mut Host, result: *mut LiveCursor);
-    pub(crate) fn nterm_host_snapshot_apply_decorations(
-        host: *mut Host,
-        generation: u64,
-        layers: *const SnapshotDecorationLayer,
-        count: usize,
-        viewport: *const SnapshotViewportOptions,
-    ) -> bool;
     pub(crate) fn nterm_host_snapshot_apply_cell_text(
         host: *mut Host,
         generation: u64,

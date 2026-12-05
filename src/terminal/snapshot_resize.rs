@@ -133,7 +133,6 @@ impl TerminalPane {
         }
         if capturing {
             drop(self.take_pages());
-            self.restore_copy();
             if !self.snapshot_read() {
                 return Ok(());
             }
@@ -164,18 +163,9 @@ impl TerminalPane {
             })
             .flatten();
         // Ghostty carries every retained position through the reflow in place.
-        if !unsafe {
-            ghostty_ffi::nterm_host_snapshot_resize(
-                self.host,
-                generation,
-                cells.as_mut_ptr(),
-                cells.len(),
-            )
-        } {
+        if !self.snapshot.reflow(self.host, &mut cells) {
             return Err("Unable to reflow snapshot".into());
         }
-        // Resizing clears every decoration.
-        self.decorated_viewport.set(None);
         let Some(view) = ghostty_ffi::snapshot_view(self.host, generation) else {
             return Err("Resized snapshot unavailable".into());
         };

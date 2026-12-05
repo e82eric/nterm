@@ -404,10 +404,6 @@ pub(super) struct TerminalPane {
     /// The step of the current yank pulse; the copy mode holds its range and expiry.
     yank_pulse_step: Option<usize>,
     prompt_boundaries: command_blocks::Boundaries,
-    /// Snapshot generation, viewport top and viewport rows when decorations
-    /// were last applied. Decorations only cover that viewport, so they must
-    /// be reapplied once it scrolls.
-    decorated_viewport: std::cell::Cell<Option<(u64, u64, u32)>>,
     /// A picker or quick select action for the window to run, which the pane
     /// cannot: the action may ask for things only the window has. With it go
     /// the snapshot generation, which is held until it is done, and
@@ -516,7 +512,6 @@ impl TerminalPane {
             copy_search_refresh: None,
             yank_pulse_step: None,
             prompt_boundaries: Default::default(),
-            decorated_viewport: std::cell::Cell::new(None),
             pending_callback: None,
             later: Default::default(),
             pending: None,
@@ -743,47 +738,32 @@ impl TerminalPane {
         }
     }
 
+    /// Draw on the held copy again once its view has moved: what was drawn
+    /// covers only the view it was drawn for.
     pub(super) fn refresh_decorations(&mut self) {
-        let refresh = snapshot_decoration_refresh(
-            self.snapshot.generation(),
-            self.quick_select.is_some(),
-            self.copy_mode.generation.is_some(),
-            |generation| {
-                self.snapshot_viewport(generation)
-                    .is_some_and(|viewport| self.decorated_viewport.get() != Some(viewport))
-            },
-        );
-        match refresh {
-            Some(SnapshotDecorationOwner::QuickSelect) => {
-                self.publish_quick_select();
-            }
-            Some(SnapshotDecorationOwner::Copy) => {
-                if let Some(generation) = self.copy_mode.generation {
-                    self.publish_copy_decoration(generation, self.copy_mode.cursor, false);
-                }
-            }
-            None => {}
+        if self.snapshot.stale(self.host) {
+            self.redraw();
         }
     }
 
-    fn snapshot_viewport(&self, generation: u64) -> Option<(u64, u64, u32)> {
-        ghostty_ffi::snapshot_view(self.host, generation)
-            .map(|view| (generation, view.viewport_top, view.viewport_rows))
+    /// Draw on the held copy what is shown over it, as its view is scrolled
+    /// now: quick select's labels, or else copy mode, or else nothing.
+    /// Whether it could be drawn.
+    fn redraw(&self) -> bool {
+        if let Some(quick) = &self.quick_select {
+            quick.draw(self.host, &self.snapshot)
+        } else if let Some(generation) = self.copy_mode.generation {
+            self.publish_copy_decoration(generation, self.copy_mode.cursor, false)
+        } else {
+            self.snapshot.clear(self.host);
+            true
+        }
     }
 
     /// Whether the frozen view is scrolled all the way down.
     fn snapshot_at_end(&self, generation: u64) -> bool {
         ghostty_ffi::snapshot_view(self.host, generation)
             .is_some_and(|view| view.viewport_top + u64::from(view.viewport_rows) >= view.total_rows)
-    }
-
-    /// Record the viewport that successfully applied decorations cover.
-    fn decorations_applied(&self, generation: u64, applied: bool) -> bool {
-        if applied {
-            self.decorated_viewport
-                .set(self.snapshot_viewport(generation));
-        }
-        applied
     }
 
     pub(super) fn forward_input(
@@ -1051,7 +1031,7 @@ impl TerminalPane {
             }
             Ok(InputAction::Cancel) => self.cancel_quick_select(),
             Ok(InputAction::Page(_) | InputAction::Changed) => {
-                if !self.publish_quick_select() {
+                if !self.redraw() {
                     self.cancel_quick_select();
                 }
                 ui.ctx().request_repaint();
@@ -1557,8 +1537,6 @@ impl TerminalPane {
                         crate::lua_callbacks::Command::ClosePicker => {
                             if let Some(picker) = self.take_pages() {
                                 picker.surrender_focus();
-                                drop(picker);
-                                self.restore_copy();
                             }
                         }
                     }
@@ -1778,11 +1756,6 @@ impl TerminalPane {
                 Outcome::Close
             }));
             if !self.pages.is_empty() {
-                // Copy mode beneath shows its cursor again once no page here
-                // reads its copy.
-                if !self.pages.iter().any(crate::picker::Page::reads_copy) {
-                    self.restore_copy();
-                }
                 ui.ctx().request_repaint();
                 return (true, None);
             }
@@ -1807,7 +1780,7 @@ impl TerminalPane {
             crate::picker::Action::Execute(action) | crate::picker::Action::Stay { action, .. } => {
                 return Some(action);
             }
-            crate::picker::Action::Cancel | crate::picker::Action::Close => self.restore_copy(),
+            crate::picker::Action::Cancel | crate::picker::Action::Close => {}
             crate::picker::Action::Navigate(target) => {
                 if let Some(generation) = generation {
                     self.accept_picker_cell(generation, target);
@@ -1848,7 +1821,6 @@ impl TerminalPane {
                 if ending.before(&commands) {
                     self.end_pages();
                 }
-                let mut navigated = false;
                 let mut sent = false;
                 for command in commands {
                     let Some(command) = self.later.ask(command, Some(&self.session), ctx) else {
@@ -1903,8 +1875,6 @@ impl TerminalPane {
                             self.pages.apply(Outcome::Close);
                             if sent {
                                 self.close_copy_mode();
-                            } else if !navigated {
-                                self.restore_copy();
                             }
                         }
                         crate::lua_callbacks::Command::ShowToast {
@@ -1917,7 +1887,6 @@ impl TerminalPane {
                                 generation.filter(|g| self.snapshot.generation() == Some(*g))
                             {
                                 self.accept_picker_cell(generation, target);
-                                navigated = true;
                             } else {
                                 self.show_error(
                                     "Picker navigation failed",
@@ -1962,17 +1931,11 @@ impl TerminalPane {
                 if ending.after() {
                     self.end_pages();
                 }
-                if !sent && !navigated && self.pages.is_empty() {
-                    self.restore_copy();
-                }
             }
             Err(error) => {
                 self.show_error("Picker action failed", error);
                 if ending.after() {
                     self.end_pages();
-                }
-                if self.pages.is_empty() {
-                    self.restore_copy();
                 }
             }
         }
@@ -2058,7 +2021,7 @@ impl TerminalPane {
         if self.quick_select.is_none() {
             return;
         }
-        if !self.publish_quick_select() {
+        if !self.redraw() {
             self.cancel_quick_select();
             self.show_error(
                 "Quick select failed",
@@ -2068,12 +2031,6 @@ impl TerminalPane {
         self.wake.context.request_repaint();
     }
 
-    fn publish_quick_select(&self) -> bool {
-        self.quick_select.as_ref().is_some_and(|quick| {
-            self.decorations_applied(quick.state.generation, quick.draw(self.host))
-        })
-    }
-
     /// Leave quick select, or waiting for it: back to copy mode, with its
     /// cursor, if that is on.
     fn cancel_quick_select(&mut self) {
@@ -2081,7 +2038,7 @@ impl TerminalPane {
         if self.quick_wait.take().is_none() && quick.is_none() {
             return;
         }
-        self.restore_copy();
+        self.redraw();
         self.wake.context.request_repaint();
     }
 
@@ -2151,19 +2108,7 @@ impl TerminalPane {
             return;
         };
         // Remove the labels; a picker the callback opens shows the snapshot.
-        if self.copying() {
-            self.publish_copy_decoration(quick.generation, self.copy_mode.cursor, false);
-        } else {
-            unsafe {
-                ghostty_ffi::nterm_host_snapshot_apply_decorations(
-                    self.host,
-                    quick.generation,
-                    std::ptr::null(),
-                    0,
-                    std::ptr::null(),
-                )
-            };
-        }
+        self.redraw();
         let text = String::from_utf8_lossy(&text).into_owned();
         self.pending_callback = Some(PendingCallback {
             action: crate::picker::CustomAction {
@@ -2396,16 +2341,6 @@ impl TerminalPane {
     fn close_copy_mode(&mut self) {
         self.pages.apply(Outcome::Close);
         self.end_copy_view();
-    }
-
-    /// What was over copy mode is gone: copy mode, if it is on, shows its
-    /// cursor again once it has the terminal, which may have come since.
-    /// Over the live terminal there is nothing to do: the held copy goes
-    /// once nothing reads it (`settle_snapshot`).
-    fn restore_copy(&mut self) {
-        if let Some(generation) = self.copy_mode.generation {
-            self.publish_copy_decoration(generation, self.copy_mode.cursor, false);
-        }
     }
 
     /// Leave copy mode, the search bar and quick select, back to live
@@ -2944,16 +2879,7 @@ impl TerminalPane {
             let index = layers.len() - 1;
             layers.insert(index, active_search_layer(range));
         }
-        let applied = unsafe {
-            ghostty_ffi::nterm_host_snapshot_apply_decorations(
-                self.host,
-                generation,
-                layers.as_ptr(),
-                layers.len(),
-                viewport,
-            )
-        };
-        self.decorations_applied(generation, applied)
+        self.snapshot.apply(self.host, &layers, &[], viewport)
     }
 
     fn copy_decoration_ranges(
@@ -3077,32 +3003,6 @@ fn copy_decoration_layers(
     }
     layers.push(matches);
     layers
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SnapshotDecorationOwner {
-    QuickSelect,
-    Copy,
-}
-
-/// Which of the modes shown over the held copy, `generation`, draws on it
-/// again: quick select over copy mode, the search bar's matches included.
-/// None when what was drawn still covers the view, or nothing is shown or
-/// held.
-fn snapshot_decoration_refresh(
-    generation: Option<u64>,
-    quick: bool,
-    copy: bool,
-    needs_refresh: impl FnOnce(u64) -> bool,
-) -> Option<SnapshotDecorationOwner> {
-    let owner = if quick {
-        SnapshotDecorationOwner::QuickSelect
-    } else if copy {
-        SnapshotDecorationOwner::Copy
-    } else {
-        return None;
-    };
-    needs_refresh(generation?).then_some(owner)
 }
 
 /// When the picker an action ran in ends. An accepted result ends it, and
@@ -3259,37 +3159,6 @@ mod copy_shortcut_tests {
         assert_eq!(shell_path(""), "");
     }
 
-    #[test]
-    fn quick_select_labels_refresh_after_live_snapshot_handoff_without_navigation() {
-        use super::*;
-        // Quick select also holds copy-mode state for the same snapshot. Once
-        // native code invalidates that snapshot's decorations, only hints own
-        // the refresh; a copy repaint would erase them.
-        assert_eq!(snapshot_decoration_refresh(Some(7), true, true, |_| false), None);
-        assert_eq!(
-            snapshot_decoration_refresh(Some(7), true, true, |generation| generation == 7),
-            Some(SnapshotDecorationOwner::QuickSelect)
-        );
-        assert_eq!(
-            snapshot_decoration_refresh(Some(7), false, true, |_| true),
-            Some(SnapshotDecorationOwner::Copy)
-        );
-    }
-
-    #[test]
-    fn unchanged_snapshot_does_not_republish_or_fall_through_to_other_modes() {
-        use super::*;
-        assert_eq!(snapshot_decoration_refresh(Some(7), true, true, |_| false), None);
-        // Nothing drawn, or nothing held yet to draw on: nothing is asked.
-        assert_eq!(
-            snapshot_decoration_refresh(Some(7), false, false, |_| panic!("nothing draws")),
-            None
-        );
-        assert_eq!(
-            snapshot_decoration_refresh(None, false, true, |_| panic!("nothing held")),
-            None
-        );
-    }
     #[test]
     fn active_search_layer_uses_full_match_and_distinct_configured_color() {
         use super::*;

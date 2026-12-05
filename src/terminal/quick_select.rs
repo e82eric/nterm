@@ -1,6 +1,6 @@
 //! Quick select over the pane's held copy of the terminal: its hints, made,
 //! paged and made again over the copy, and drawn on it as labels.
-use super::snapshot::read_row;
+use super::snapshot::{read_row, Snapshot};
 use crate::config::quick_selects::{Accept, Definition};
 use crate::ghostty_ffi::{
     self, Host, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
@@ -145,9 +145,9 @@ impl Hints {
         Some((range, text))
     }
 
-    /// Draw the labels, and the origin row of a linewise yank, with the copy
-    /// scrolled to the screen the hints were made for.
-    pub(super) fn draw(&self, host: *mut Host) -> bool {
+    /// Draw the labels, and the origin row of a linewise yank, on the held
+    /// copy, scrolled to the screen the hints were made for.
+    pub(super) fn draw(&self, host: *mut Host, snapshot: &Snapshot) -> bool {
         let quick = &self.state;
         let palette = crate::colors::palette();
         let ranges: Vec<_> = quick.visible_hints().map(|hint| hint.range).collect();
@@ -199,17 +199,7 @@ impl Hints {
             top_row: &quick.view.viewport_top,
             ..Default::default()
         };
-        unsafe {
-            ghostty_ffi::nterm_host_snapshot_apply_cell_text(
-                host,
-                quick.generation,
-                layers.as_ptr(),
-                layers.len(),
-                text.as_ptr(),
-                text.len(),
-                &viewport,
-            )
-        }
+        snapshot.apply(host, &layers, &text, &viewport)
     }
 }
 
