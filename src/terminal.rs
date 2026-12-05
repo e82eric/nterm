@@ -339,7 +339,8 @@ impl TerminalView {
                 });
         let bindings = self.picker_bindings.clone();
         if let Some(pane) = self.terminal_mut(origin) {
-            pane.finish_picker_callback(result, action.accepted, ctx, &bindings);
+            let picker = pane::FromPicker { accepted: action.accepted, bindings: &bindings };
+            pane.finish_lua(result, Some(picker), ctx);
         }
     }
     fn floating_request(
@@ -595,7 +596,7 @@ impl TerminalView {
                             callback.call_action(selection)
                         });
                     if let Some(pane) = origin.and_then(|o| self.terminal_mut(o)) {
-                        pane.finish_lua_action(result, ctx);
+                        pane.finish_lua(result, None, ctx);
                     }
                 } else if let Some(pane) = origin.and_then(|o| self.terminal_mut(o)) {
                     if let Some(entry) = entry {
