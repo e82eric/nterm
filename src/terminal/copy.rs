@@ -241,7 +241,11 @@ impl Copy {
 
     /// Land at `target`, which a picker chose. A search still pending does
     /// not move the cursor after; copy mode's own search stays for n and N.
+    /// Copy mode still waiting starts first, over the copy the terminal has.
     pub(super) fn land(&mut self, terminal: &mut Terminal, target: SnapshotCell) -> Option<Ended> {
+        if let Some(ended) = self.start(terminal) {
+            return Some(ended);
+        }
         let Self::On(on) = self else {
             return None;
         };
@@ -252,13 +256,16 @@ impl Copy {
     }
 
     /// Land at `target`, which quick select chose, or yank the lines to it,
-    /// as `purpose` says.
+    /// as `purpose` says. Copy mode still waiting starts first, as for `land`.
     pub(super) fn pick(
         &mut self,
         terminal: &mut Terminal,
         purpose: Purpose,
         target: SnapshotCell,
     ) -> Option<Ended> {
+        if let Some(ended) = self.start(terminal) {
+            return Some(ended);
+        }
         let Self::On(on) = self else {
             return None;
         };
