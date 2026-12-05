@@ -714,7 +714,7 @@ impl TerminalView {
     }
     /// Ask what to call a workspace, starting from what it is called now.
     /// Nothing typed takes its name away.
-    pub(super) fn rename_workspace_prompt(&mut self, id: u64, ctx: &egui::Context) {
+    pub(super) fn rename_workspace_prompt(&mut self, id: u64) {
         use crate::picker::config::{PickerEntry, PromptAction, PromptOptions, Scope};
         let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else {
             return;
@@ -734,7 +734,7 @@ impl TerminalView {
             placeholder: Some("nothing, for no name".into()),
         };
         if let Some(pane) = self.active_pane().and_then(|p| self.terminal_mut(p)) {
-            pane.open_picker(ctx, PickerEntry::Prompt(options));
+            pane.open_picker(PickerEntry::Prompt(options));
         }
     }
     /// Call workspace `id` `name`, or nothing. Its daemon is asked to, and
@@ -1383,7 +1383,7 @@ impl TerminalView {
                     self.select_workspace(id)?;
                 }
                 WorkspacePicker => self.open_workspace_picker(ctx, None),
-                RenameWorkspace => self.rename_workspace_prompt(current, ctx),
+                RenameWorkspace => self.rename_workspace_prompt(current),
                 DetachWorkspace => self.detach_workspace(current)?,
                 EndWorkspace => self.end_workspace(current)?,
                 NextWorkspace | PreviousWorkspace => {

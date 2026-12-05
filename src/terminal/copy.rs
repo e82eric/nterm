@@ -4,6 +4,7 @@
 //! ends; what it opens over itself, it opens through `Over`.
 #[path = "command_blocks.rs"]
 mod command_blocks;
+use super::pages::Pages;
 use super::pane::Ended;
 use super::quick_select::Hints;
 use super::surface::{Terminal, read_row};
@@ -15,7 +16,6 @@ use crate::ghostty_ffi::{
 };
 use crate::picker::config::Bindings;
 use crate::search::{SearchResult, SearchUi, SnapshotSearchAdapter};
-use nfm_egui::PageStack;
 use nfm_egui::copy_controller::{CopyController, CopyEffect, CopyUpdate};
 use nfm_egui::copy_mode::{CopyMode, CopySelection, Motion, TextRow, VisualMode};
 use nfm_egui::quick_select::Purpose;
@@ -48,7 +48,7 @@ pub(super) struct Copy {
 /// quick select or a page there.
 pub(super) struct Over<'a> {
     pub(super) hints: &'a mut Option<Hints>,
-    pub(super) pages: &'a mut PageStack<crate::picker::Page>,
+    pub(super) pages: &'a mut Pages,
 }
 
 impl Over<'_> {
@@ -66,7 +66,7 @@ impl Over<'_> {
     }
 
     fn page(&mut self, page: crate::picker::Page) {
-        self.pages.open(page);
+        self.pages.place(true, page);
     }
 }
 

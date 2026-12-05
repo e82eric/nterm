@@ -1,0 +1,633 @@
+//! The pickers over a pane: the one open and the pages beneath it, how
+//! they open, what the pane waits on its session daemon for before one
+//! does, how their text is sized, and what a result does. Each answers the
+//! pane when the pickers end: see `Ended`.
+use super::pane::{Ended, PendingCallback};
+use super::surface::Terminal;
+use crate::picker::{Action, Page};
+use nfm_egui::{Outcome, PageStack};
+
+/// The open picker and the pages beneath it: pickers whose action showed
+/// another on top with `app:push_picker`. The top one shows; Escape comes
+/// back to the one beneath, and closing any other way drops them all.
+pub(super) struct Pages {
+    stack: PageStack<Page>,
+    font: crate::picker::font::PickerFont,
+    /// What the pane waits on the session daemon for before a picker opens.
+    pending: Option<Pending>,
+}
+
+/// What the pane says of itself when a picker opens over it.
+pub(super) struct Here {
+    /// The row a picker shown at the cursor goes by: copy mode's cursor's,
+    /// or the terminal's.
+    pub(super) cursor_row: Option<u32>,
+    /// The line at copy mode's cursor, and the part of it before the cursor.
+    pub(super) copy_line: (String, String),
+    pub(super) search: bool,
+    pub(super) quick_select: bool,
+}
+
+/// What a pane waits on its session daemon for before a picker opens: one
+/// at a time. Any picker opened after replaces it, and the answer to it is
+/// then dropped; the pane going drops it too.
+struct Pending {
+    /// The pane's number for the ask, which the answer comes with.
+    ask: u64,
+    /// What was over the pane when it was asked for. The picker opens only
+    /// if that is unchanged when the answer comes: see `refuses`.
+    overlays: Overlays,
+    waits: Waits,
+}
+
+enum Waits {
+    /// The daemon runs the picker and says when it is open.
+    Picker(Asked),
+    /// The picker's definition is a function of what is at the cursor, which
+    /// the daemon says: see `Link::ask_at_cursor`.
+    AtCursor(AskedAtCursor),
+}
+
+/// What is over a pane that a picker opens over, or in relation to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Overlays {
+    /// How many pickers and pages are stacked over it.
+    pages: usize,
+    search: bool,
+    quick_select: bool,
+}
+
+/// Why a picker may not open over a pane now: the pane is not the one in
+/// use, or what is over it (`now`) is not what the picker opens with
+/// (`expected`). None when it may.
+fn refuses(interactive: bool, now: Overlays, expected: Overlays) -> Option<&'static str> {
+    if !interactive {
+        Some("the pane is not the one in use: a picker is shown over the pane that is")
+    } else if now != expected {
+        Some("another overlay is active")
+    } else {
+        None
+    }
+}
+
+/// A picker the session daemon runs for the pane, and where it goes once
+/// the daemon says it is open.
+struct Asked {
+    accept: crate::picker::Accept,
+    /// Shown alone, and not on the page that asked for it.
+    direct: bool,
+    /// In place of the page that asked for it.
+    replace: bool,
+    /// Whether the directory to run it in was known.
+    cwd: bool,
+}
+
+/// A picker that opens once the session daemon has said what is at the
+/// cursor.
+struct AskedAtCursor {
+    entry: crate::picker::config::PickerEntry,
+    params: Option<std::collections::BTreeMap<String, String>>,
+    open: PickerOpen,
+    /// What is at copy mode's cursor, the window's own, read when it was
+    /// asked for: copy mode may have ended by the time the answer comes.
+    copy_line: String,
+    copy_line_before_cursor: String,
+}
+
+/// Who opens a picker, which decides where it goes. Closing it returns to
+/// copy mode if that is on, and to the live terminal if not.
+pub(super) enum PickerOpen {
+    /// The user, alone.
+    Direct,
+    /// A callback, in place of the picker or quick select that ran it.
+    FromCallback,
+    /// A callback, as a page on top of the picker that ran it, which stays
+    /// beneath.
+    Page,
+}
+
+impl Pages {
+    pub(super) fn new(terminal: &Terminal) -> Self {
+        Self {
+            stack: PageStack::new(),
+            font: crate::picker::font::PickerFont::new(terminal.context(), terminal.host()),
+            pending: None,
+        }
+    }
+
+    pub(super) fn refresh_font(&mut self, ctx: &egui::Context, terminal: &Terminal) {
+        self.font = crate::picker::font::PickerFont::new(ctx, terminal.host());
+    }
+
+    /// How a picker's text is sized to match the terminal's cells.
+    pub(super) fn typography(&mut self, ctx: &egui::Context, terminal: &Terminal) -> crate::picker::font::Typography {
+        self.font.typography(ctx, terminal.host())
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.stack.is_empty()
+    }
+
+    /// What the status bar calls the picker showing, if one is.
+    pub(super) fn label(&self) -> Option<&str> {
+        self.stack.top().map(Page::label)
+    }
+
+    /// Close the picker and the pages beneath it.
+    pub(super) fn close(&mut self) {
+        self.stack.apply(Outcome::Close);
+    }
+
+    /// Close them, and give up the keys the one showing had.
+    pub(super) fn end(&mut self) {
+        if let Some(page) = self.stack.apply(Outcome::Close).into_iter().next() {
+            page.surrender_focus();
+        }
+    }
+
+    /// A picker still waited for is not wanted now.
+    pub(super) fn forget_wait(&mut self) {
+        self.pending = None;
+    }
+
+    /// Whether a page reads the held copy of the terminal, or waits for it.
+    pub(super) fn reads_copy(&self) -> bool {
+        self.stack.iter().any(Page::reads_copy)
+    }
+
+    /// Whether a page waits for the held copy.
+    pub(super) fn waits_for_copy(&self) -> bool {
+        self.stack.iter().any(|page| page.reads_copy() && page.generation().is_none())
+    }
+
+    /// Give the pickers that wait for the held copy `generation`, or why it
+    /// did not come. Whether any waited.
+    pub(super) fn give(&mut self, terminal: &Terminal, generation: Result<u64, String>) -> bool {
+        let copy = generation.and_then(|generation| {
+            crate::ghostty_ffi::snapshot_view(terminal.host(), generation)
+                .map(|view| crate::picker::TerminalCopy { generation, rows: view.total_rows })
+                .ok_or_else(|| "Unable to read the scrollback snapshot".to_owned())
+        });
+        let mut given = false;
+        for picker in self.stack.iter_mut().filter_map(Page::picker_mut) {
+            given |= picker.give(copy.clone());
+        }
+        given
+    }
+
+    /// Before the held copy is laid out again: every page that reads it
+    /// gets ready, not only the one showing. Whether one is still capturing
+    /// it, which they cannot be ready for.
+    pub(super) fn prepare_resize(&mut self) -> bool {
+        let mut capturing = false;
+        for picker in self.stack.iter_mut().filter_map(Page::picker_mut) {
+            capturing |= picker.prepare_snapshot_resize();
+        }
+        capturing
+    }
+
+    /// Show `page`: alone when the user opened it, and otherwise on top of
+    /// the pages there are.
+    pub(super) fn place(&mut self, alone: bool, page: impl Into<Page>) {
+        // Whatever the pane still waited for is not wanted now.
+        self.pending = None;
+        if alone {
+            self.stack.open(page.into());
+        } else {
+            self.stack.apply(Outcome::Push(page.into()));
+        }
+    }
+
+    /// The picker showing, over the pane in `bounds`, takes its keys and
+    /// draws. A Lua action it runs goes to `lua`, the pane's, while the
+    /// pickers stay. What they end with once a result or Escape has closed
+    /// them all.
+    pub(super) fn show(
+        &mut self,
+        ui: &egui::Ui,
+        terminal: &Terminal,
+        bounds: egui::Rect,
+        workspace_bounds: Option<egui::Rect>,
+        bindings: &crate::picker::config::Bindings,
+        lua: &mut Option<PendingCallback>,
+    ) -> Option<Ended> {
+        let typography = self.typography(ui.ctx(), terminal);
+        let page = self.stack.top_mut()?;
+        page.set_typography(typography);
+        if let Some(picker) = page.picker_mut() {
+            picker.builtin_pickers = bindings.builtin_pickers;
+            picker.set_cursor_scroll_padding(bindings.cursor_scroll_padding);
+        }
+        let action = page.show_scoped(ui.ctx(), bounds, workspace_bounds, true)?;
+        let generation = page.generation();
+        ui.ctx().request_repaint();
+        let action = match action {
+            Action::Custom(action) => {
+                *lua = Some(PendingCallback { action, generation });
+                return None;
+            }
+            other => other,
+        };
+        // Escape goes back a page; anything else ends them all.
+        let escaped = matches!(action, Action::Cancel);
+        drop(self.stack.apply(if escaped { Outcome::Back } else { Outcome::Close }));
+        if !self.stack.is_empty() {
+            return None;
+        }
+        // Surrender query focus before returning terminal/copy input.
+        ui.ctx().memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        Some(match action {
+            Action::Execute(action) | Action::Stay { action, .. } => Ended::App(action),
+            Action::Navigate(target) => match generation {
+                Some(generation) => Ended::Land(generation, target),
+                None => Ended::Nothing,
+            },
+            Action::SendInput(text) => Ended::Text(text),
+            // Escape, a result that does nothing more, and a Lua action,
+            // which runs above.
+            _ => Ended::Nothing,
+        })
+    }
+
+    /// The picker showing, drawn behind the window's own overlays.
+    pub(super) fn show_background(
+        &mut self,
+        ctx: &egui::Context,
+        terminal: &Terminal,
+        bounds: egui::Rect,
+        workspace_bounds: Option<egui::Rect>,
+    ) {
+        let typography = self.typography(ctx, terminal);
+        if let Some(page) = self.stack.top_mut() {
+            page.set_typography(typography);
+            page.show_scoped(ctx, bounds, workspace_bounds, false);
+        }
+    }
+
+    /// A picker the daemon runs, which the daemon ended, goes from here:
+    /// its file did what is done with a row, its program went, or the
+    /// daemon did.
+    pub(super) fn end_closed(&mut self, terminal: &mut Terminal, ctx: &egui::Context) {
+        if let Some(ended) = self.stack.top().and_then(Page::fed).and_then(|fed| fed.closed()) {
+            self.end();
+            if let Some(message) = ended {
+                terminal.show_error("The picker ended", message);
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Open the picker of `entry`, as `open` says, over the pane, `here`.
+    /// One whose definition is a function of what is at the cursor opens
+    /// once the session daemon has said what is. False if it could not.
+    pub(super) fn open(
+        &mut self,
+        terminal: &mut Terminal,
+        entry: crate::picker::config::PickerEntry,
+        request_params: Option<std::collections::BTreeMap<String, String>>,
+        open: PickerOpen,
+        here: &Here,
+    ) -> bool {
+        // This picker is the one wanted now, not any still waited for.
+        self.pending = None;
+        if !entry.needs_context() {
+            let context = crate::config::PickerContext::default();
+            return self.open_with_context(terminal, entry, request_params, open, &context, here);
+        }
+        // A definition that is a function of what is at the cursor: the
+        // session daemon says what is, and the picker opens when it has.
+        // The window goes on meanwhile, and keys typed go to the shell.
+        let (copy_line, copy_line_before_cursor) = here.copy_line.clone();
+        match terminal.session().ask_at_cursor() {
+            Ok(ask) => {
+                let params = request_params;
+                let waits = Waits::AtCursor(AskedAtCursor { entry, params, open, copy_line, copy_line_before_cursor });
+                self.pending = Some(Pending { ask, overlays: self.overlays(here), waits });
+                true
+            }
+            Err(why) => {
+                terminal.show_error("Could not open picker", why.into());
+                false
+            }
+        }
+    }
+
+    /// What is over the pane now.
+    fn overlays(&self, here: &Here) -> Overlays {
+        Overlays { pages: self.stack.len(), search: here.search, quick_select: here.quick_select }
+    }
+
+    /// What the pane waited for with `ask`, now answered: taken, and given
+    /// back if what waited may open, which it may when the pane is the one
+    /// in use and what is over it is as it was when it was asked for.
+    /// Anything else is dropped.
+    fn take_pending(&mut self, ask: u64, interactive: bool, here: &Here) -> Option<Waits> {
+        let pending = self.pending.take_if(|pending| pending.ask == ask)?;
+        refuses(interactive, self.overlays(here), pending.overlays).is_none().then_some(pending.waits)
+    }
+
+    /// Open the picker of `entry`, whose function, if it is one, is given
+    /// `context`.
+    fn open_with_context(
+        &mut self,
+        terminal: &mut Terminal,
+        entry: crate::picker::config::PickerEntry,
+        request_params: Option<std::collections::BTreeMap<String, String>>,
+        open: PickerOpen,
+        context: &crate::config::PickerContext,
+        here: &Here,
+    ) -> bool {
+        let mut options = match entry
+            .open(context)
+            .and_then(|options| match request_params {
+                Some(params) => options.with_request(params),
+                None => Ok(options),
+            }) {
+            Ok(crate::picker::config::PageOptions::Picker(options)) => options,
+            Ok(crate::picker::config::PageOptions::Prompt(options)) => {
+                self.open_prompt(terminal, options, open, here);
+                return true;
+            }
+            Ok(crate::picker::config::PageOptions::Output(options)) => {
+                return self.open_output(terminal, options, open, here);
+            }
+            Err(error) => {
+                terminal.show_error("Could not open picker", error);
+                return false;
+            }
+        };
+        options.default_cwd(terminal.pwd());
+        if let crate::picker::config::Source::Daemon(name) = &options.source {
+            // The session daemon runs it, where the pane's shell is, and
+            // the page is placed when the daemon says it is open: see
+            // `request`.
+            let name = name.clone();
+            let mut params = options.params.clone();
+            if options.position == crate::picker::config::Position::Cursor {
+                params.entry("position".into()).or_insert_with(|| "cursor".into());
+            }
+            // Whether it opens with its preview showing, as `preview_visible`
+            // says of any picker.
+            params.entry("preview".into()).or_insert_with(|| options.preview_visible.to_string());
+            // What is at this window's own cursor over what it copies from,
+            // which the daemon cannot see. The shell's cursor and what it
+            // printed are the daemon's to read.
+            if !context.copy_line.is_empty() {
+                params.entry("copy_line".into()).or_insert_with(|| context.copy_line.clone());
+                params
+                    .entry("copy_line_before_cursor".into())
+                    .or_insert_with(|| context.copy_line_before_cursor.clone());
+            }
+            let cwd = params.contains_key("cwd");
+            let ask = match terminal.session().ask_picker(name, params) {
+                Ok(ask) => ask,
+                Err(why) => {
+                    terminal.show_error("Could not open picker", why.into());
+                    return false;
+                }
+            };
+            let waits = Waits::Picker(Asked {
+                accept: crate::picker::Accept { callback: options.callback.clone(), params: options.params },
+                direct: matches!(open, PickerOpen::Direct),
+                replace: matches!(open, PickerOpen::FromCallback),
+                cwd,
+            });
+            self.pending = Some(Pending { ask, overlays: self.overlays(here), waits });
+            return true;
+        }
+        if options.source.opens_on_window() {
+            terminal.show_error(
+                "Could not open picker",
+                "The command palette, the theme picker and the messages picker open over the window, not in a pane".into(),
+            );
+            return false;
+        }
+        self.place_picker(terminal, options, open, here);
+        true
+    }
+
+    /// Place the picker of `options` over the held copy of the terminal,
+    /// if one is held. A scrollback picker reads it, and is given it by the
+    /// pane, now or once it comes.
+    fn place_picker(
+        &mut self,
+        terminal: &Terminal,
+        options: crate::picker::config::Options,
+        open: PickerOpen,
+        here: &Here,
+    ) {
+        let cursor_row = here.cursor_row.filter(|_| options.position == crate::picker::config::Position::Cursor);
+        let previous = if matches!(open, PickerOpen::FromCallback) {
+            self.stack.apply(Outcome::Back).pop().and_then(Page::into_picker)
+        } else {
+            None
+        };
+        let picker = crate::picker::Picker::start_replacing(
+            terminal.host(),
+            terminal.held(),
+            terminal.context().clone(),
+            options,
+            &terminal.session().prompts(),
+            previous,
+        );
+        self.place(matches!(open, PickerOpen::Direct), picker);
+        if let Some(page) = self.stack.top_mut() {
+            page.set_cursor_row(cursor_row);
+        }
+    }
+
+    /// Show a prompt for text, which an `Argument` definition opens.
+    fn open_prompt(
+        &mut self,
+        terminal: &Terminal,
+        mut options: crate::picker::config::PromptOptions,
+        open: PickerOpen,
+        here: &Here,
+    ) {
+        // Its action gets the shell's directory unless the request named one.
+        if let Some(pwd) = terminal.pwd() {
+            options.params.entry("cwd".into()).or_insert(pwd);
+        }
+        let cursor_row = here.cursor_row.filter(|_| options.position == crate::picker::config::Position::Cursor);
+        // A prompt has nothing to carry over from a page it replaces.
+        if matches!(open, PickerOpen::FromCallback) {
+            drop(self.stack.apply(Outcome::Back));
+        }
+        let mut prompt = crate::picker::Prompt::start(terminal.context().clone(), options);
+        prompt.cursor_row = cursor_row;
+        self.place(matches!(open, PickerOpen::Direct), prompt);
+    }
+
+    /// Run a program and show what it prints, which an `Output` definition
+    /// opens. False if the program could not be started.
+    fn open_output(
+        &mut self,
+        terminal: &mut Terminal,
+        mut options: crate::picker::config::OutputOptions,
+        open: PickerOpen,
+        here: &Here,
+    ) -> bool {
+        // It runs in the shell's directory unless the request or the
+        // definition named one.
+        if options.cwd.is_none()
+            && let Some(pwd) = terminal.pwd()
+        {
+            options.params.entry("cwd".into()).or_insert(pwd);
+        }
+        let cursor_row = here.cursor_row.filter(|_| options.position == crate::picker::config::Position::Cursor);
+        let mut output = match crate::picker::Output::start(terminal.context().clone(), options) {
+            Ok(output) => output,
+            Err(error) => {
+                terminal.show_error("Could not show output", error);
+                return false;
+            }
+        };
+        // It has nothing to carry over from a page it replaces.
+        if matches!(open, PickerOpen::FromCallback) {
+            drop(self.stack.apply(Outcome::Back));
+        }
+        output.cursor_row = cursor_row;
+        self.place(matches!(open, PickerOpen::Direct), output);
+        true
+    }
+
+    /// Take what the session daemon said of a picker: one it shows, what is
+    /// at the cursor for one that waits for that, or its refusal of one
+    /// asked for.
+    #[cfg(any(windows, unix))]
+    pub(super) fn request(
+        &mut self,
+        terminal: &mut Terminal,
+        ctx: &egui::Context,
+        event: crate::session::Event,
+        here: &Here,
+        bindings: &crate::picker::config::Bindings,
+        interactive: bool,
+    ) {
+        use crate::session::Event;
+        match event {
+            // One the daemon opened of itself, where another of its
+            // pickers was. That one has ended, and has gone from here
+            // by now or goes first.
+            Event::Shown(shown) if shown.follows => {
+                self.end_closed(terminal, ctx);
+                match refuses(interactive, self.overlays(here), Overlays::default()) {
+                    None => self.show_fed(ctx, shown, None, true, here),
+                    refused => shown.close(refused.map(Into::into)),
+                }
+            }
+            // The picker this pane asked the daemon for is open. It goes
+            // where it was asked from, if that is still as it was.
+            Event::Shown(shown) if shown.asked.is_some() => {
+                let ask = shown.asked.unwrap_or_default();
+                match self.take_pending(ask, interactive, here) {
+                    Some(Waits::Picker(asked)) => {
+                        if asked.replace {
+                            drop(self.stack.apply(Outcome::Back));
+                        }
+                        self.show_fed(ctx, shown, Some(asked.accept), asked.direct, here);
+                    }
+                    _ => shown.close(None),
+                }
+            }
+            Event::Shown(shown) => {
+                let refused = if !bindings.pipe_policy.enabled {
+                    Some("picker pipe is disabled in Lua configuration")
+                } else {
+                    refuses(interactive, self.overlays(here), Overlays::default())
+                };
+                match refused {
+                    Some(why) => shown.close(Some(why.into())),
+                    None => self.show_fed(ctx, shown, None, true, here),
+                }
+            }
+            // What is at the cursor, for the picker that asked: it opens
+            // if the pane is still as it was when it was asked for.
+            Event::AtCursor { ask, at } => {
+                if let Some(Waits::AtCursor(asked)) = self.take_pending(ask, interactive, here) {
+                    let context = crate::config::PickerContext {
+                        line: at.line,
+                        line_before_cursor: at.before,
+                        cursor_column: u32::from(at.column),
+                        recent_lines: at.recent,
+                        cwd: terminal.pwd(),
+                        copy_line: asked.copy_line,
+                        copy_line_before_cursor: asked.copy_line_before_cursor,
+                    };
+                    self.open_with_context(terminal, asked.entry, asked.params, asked.open, &context, here);
+                    ctx.request_repaint();
+                }
+            }
+            Event::Refused { ask, message } => {
+                if let Some(pending) = self.pending.take_if(|pending| pending.ask == ask) {
+                    let why = match pending.waits {
+                        Waits::Picker(Asked { cwd: false, .. }) => {
+                            format!("{message}\nThe shell has not said which directory it is in.")
+                        }
+                        _ => message,
+                    };
+                    terminal.show_error("Could not open picker", why);
+                }
+            }
+            // The pane's own.
+            Event::Note { .. } | Event::Snapshot { .. } => {}
+        }
+    }
+
+    /// Show the picker the daemon runs and has `shown`, at the cursor if it
+    /// asks; with `accept`, what is done with its row, if this pane asked
+    /// for it.
+    #[cfg(any(windows, unix))]
+    fn show_fed(
+        &mut self,
+        ctx: &egui::Context,
+        shown: std::sync::Arc<crate::session::Shown>,
+        accept: Option<crate::picker::Accept>,
+        alone: bool,
+        here: &Here,
+    ) {
+        let at_cursor = shown.at_cursor;
+        let mut page = match accept {
+            Some(accept) => crate::picker::Fed::start_asked(ctx.clone(), shown, accept),
+            None => crate::picker::Fed::start(ctx.clone(), shown),
+        };
+        if at_cursor {
+            page.cursor_row = here.cursor_row;
+        }
+        self.place(alone, page);
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picker the pane waits on its daemon for opens when the answer
+    /// comes if the pane is as it was when it was asked for, whatever was
+    /// over it then; and not if that changed meanwhile.
+    #[test]
+    fn a_picker_waited_for_opens_if_the_pane_is_as_it_was_when_asked() {
+        let bare = Overlays::default();
+        let over_files = Overlays { pages: 1, ..bare };
+        // The palette, over an open Files picker, chose a function picker
+        // or a daemon picker: it opens in Files' place.
+        assert_eq!(refuses(true, over_files, over_files), None);
+        // A quick select's action asked for one in its place: the quick
+        // select had already gone, and nothing else was over the pane.
+        assert_eq!(refuses(true, bare, bare), None);
+        // Asked for from the terminal, as always.
+        assert_eq!(refuses(true, bare, bare), None);
+        // Changed since: a picker opened or closed, a search began, a quick
+        // select is showing, or another pane is the one in use.
+        assert!(refuses(true, over_files, bare).is_some());
+        assert!(refuses(true, bare, over_files).is_some());
+        assert!(refuses(true, Overlays { search: true, ..bare }, bare).is_some());
+        assert!(refuses(true, Overlays { quick_select: true, ..bare }, bare).is_some());
+        assert!(refuses(false, bare, bare).is_some());
+    }
+}

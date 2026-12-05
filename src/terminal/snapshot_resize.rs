@@ -15,16 +15,8 @@ impl TerminalPane {
         }
         // Every page that reads the snapshot gets ready, not only the one
         // showing; one still capturing it closes them all.
-        let mut capturing = false;
-        for picker in self
-            .pages
-            .iter_mut()
-            .filter_map(crate::picker::Page::picker_mut)
-        {
-            capturing |= picker.prepare_snapshot_resize();
-        }
-        if capturing {
-            drop(self.take_pages());
+        if self.pages.prepare_resize() {
+            self.pages.close();
             if !self.snapshot_read() {
                 return Ok(());
             }

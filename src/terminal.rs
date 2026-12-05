@@ -10,6 +10,7 @@ mod layout;
 mod miniature;
 mod later;
 mod copy;
+mod pages;
 mod pane;
 mod quick_select;
 mod surface;
@@ -480,7 +481,7 @@ impl TerminalView {
                     self.show_error("Workspace action failed", error);
                 }
             }
-            AppAction::RenameWorkspacePrompt(id) => self.rename_workspace_prompt(id, ctx),
+            AppAction::RenameWorkspacePrompt(id) => self.rename_workspace_prompt(id),
             AppAction::DetachWorkspaceId(id) => {
                 if let Err(error) = self.detach_workspace(id) {
                     self.show_error("Workspace action failed", error);
@@ -598,7 +599,7 @@ impl TerminalView {
                     }
                 } else if let Some(pane) = origin.and_then(|o| self.terminal_mut(o)) {
                     if let Some(entry) = entry {
-                        pane.open_picker(ctx, entry);
+                        pane.open_picker(entry);
                     } else if let Some(definition) = quick_select {
                         pane.toggle_quick_select(definition);
                     } else {
