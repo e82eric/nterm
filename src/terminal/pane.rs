@@ -1,5 +1,3 @@
-#[path = "snapshot_resize.rs"]
-mod snapshot_resize;
 use super::copy::Copy;
 use super::quick_select::Hints;
 use super::surface::{Terminal, WAIT_SHOWN};
@@ -86,6 +84,30 @@ pub(super) struct PaneController {
     later: super::later::Laters,
 }
 
+/// What is on top of the pane: see `top`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Top {
+    Picker,
+    /// Quick select's hints.
+    Hints,
+    Copy,
+    /// The live terminal, which has the keys.
+    Shell,
+}
+
+pub(super) struct PaneInput {
+    pub(super) keyboard_blocked: bool,
+    pub(super) suppress_forward: bool,
+    pub(super) action: Option<crate::actions::AppAction>,
+}
+
+pub(super) struct PaneStatus<'a> {
+    pub(super) label: &'a str,
+    pub(super) accent: egui::Color32,
+    pub(super) separator: egui::Color32,
+    pub(super) detail: Option<String>,
+}
+
 impl PaneController {
     pub(super) fn new(terminal: Terminal) -> Self {
         Self {
@@ -132,9 +154,6 @@ impl PaneController {
         self.close_copy_mode();
         self.terminal
     }
-}
-
-impl PaneController {
 
     pub(super) fn set_active(&mut self, ctx: &egui::Context, active: bool, window_focused: bool) {
         if self.active != active {
@@ -249,33 +268,7 @@ impl PaneController {
             }
         }
     }
-}
 
-/// What is on top of the pane: see `top`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Top {
-    Picker,
-    /// Quick select's hints.
-    Hints,
-    Copy,
-    /// The live terminal, which has the keys.
-    Shell,
-}
-
-pub(super) struct PaneInput {
-    pub(super) keyboard_blocked: bool,
-    pub(super) suppress_forward: bool,
-    pub(super) action: Option<crate::actions::AppAction>,
-}
-
-pub(super) struct PaneStatus<'a> {
-    pub(super) label: &'a str,
-    pub(super) accent: egui::Color32,
-    pub(super) separator: egui::Color32,
-    pub(super) detail: Option<String>,
-}
-
-impl PaneController {
     pub(super) fn status<'a>(&'a self, command_label: &'a str) -> PaneStatus<'a> {
         let copy = self.copy.as_ref().map(Copy::status);
         let hints = self.quick_select.as_ref().map(Hints::status);
@@ -382,9 +375,7 @@ impl PaneController {
             self.hints_ended(ended);
         }
     }
-}
 
-impl PaneController {
     /// How a picker's text is sized to match this terminal's cells.
     pub(super) fn picker_typography(&mut self, ctx: &egui::Context) -> crate::picker::font::Typography {
         self.pages.typography(ctx, &self.terminal)
@@ -815,6 +806,55 @@ impl PaneController {
             let ended = copy.show_bar(&mut self.terminal, ctx, rect);
             self.copy_ended(ended);
         }
+    }
+
+    /// Coordinate an in-place frozen-terminal resize without retaining its old pages.
+    pub(super) fn resize_snapshot(&mut self) -> Result<(), String> {
+        let Some(generation) = self.terminal.held() else {
+            return Ok(());
+        };
+        let (columns, rows) = self.terminal.grid_size();
+        let Some(before) = self.terminal.view(generation) else {
+            return Err("Snapshot unavailable during resize".into());
+        };
+        if before.columns == u32::from(columns) && before.viewport_rows == u32::from(rows) {
+            return Ok(());
+        }
+        // Every page that reads the snapshot gets ready, not only the one
+        // showing; one still capturing it closes them all.
+        if self.pages.prepare_resize() {
+            self.pages.close();
+            if !self.snapshot_read() {
+                return Ok(());
+            }
+        }
+        let mut cells = Vec::new();
+        let anchors = match &mut self.copy {
+            Some(copy) => copy.cells(&self.terminal, before.total_rows, &mut cells)?,
+            None => None,
+        };
+        let purpose = self.quick_select.as_ref().and_then(Hints::origin).map(|origin| {
+            let index = cells.len();
+            cells.push(origin);
+            index
+        });
+        // Ghostty carries every retained position through the reflow in place.
+        if !self.terminal.reflow_held(&mut cells) {
+            return Err("Unable to reflow snapshot".into());
+        }
+        let Some(view) = self.terminal.view(generation) else {
+            return Err("Resized snapshot unavailable".into());
+        };
+        let origin = purpose.map(|index| cells[index]);
+        self.quick_select = (self.quick_select.as_ref())
+            .and_then(|quick| quick.resized(&self.terminal, view, origin));
+        if let (Some(copy), Some(anchors)) = (&mut self.copy, anchors) {
+            let hints = self.quick_select.is_some();
+            copy.reflowed(&mut self.terminal, anchors, &cells, view, hints)?;
+        }
+        // What copy mode did not draw: the hints, or nothing.
+        self.refresh_decorations();
+        Ok(())
     }
 }
 
