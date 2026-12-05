@@ -914,7 +914,8 @@ impl On {
             start: cell,
             end: cell,
         };
-        let caret_layer = SnapshotDecorationLayer {
+        // No caret while the search bar is open: what it picks is shown.
+        let caret_layer = (!self.bar.active).then_some(SnapshotDecorationLayer {
             ranges: &range,
             range_count: 1,
             style: SnapshotDecorationStyle {
@@ -927,7 +928,7 @@ impl On {
                 // Bit 3 marks the caret so cursor shaders can track it.
                 flags: 3 | 8,
             },
-        };
+        });
         let selection = self
             .mode
             .visual_selection_to(cell, |row| terminal.row(generation, row));
@@ -1096,7 +1097,7 @@ fn active_search_layer(range: &SnapshotCellRange) -> SnapshotDecorationLayer {
 }
 
 fn copy_decoration_layers(
-    caret: SnapshotDecorationLayer,
+    caret: Option<SnapshotDecorationLayer>,
     selection: Option<SnapshotDecorationLayer>,
     yank: Option<SnapshotDecorationLayer>,
     matches: SnapshotDecorationLayer,
@@ -1105,10 +1106,8 @@ fn copy_decoration_layers(
     if let Some(layer) = yank {
         layers.push(layer);
     }
-    layers.push(caret);
-    if let Some(layer) = selection {
-        layers.push(layer);
-    }
+    layers.extend(caret);
+    layers.extend(selection);
     layers.push(matches);
     layers
 }
@@ -1347,12 +1346,12 @@ mod tests {
                 flags: 3,
             },
         };
-        let active = copy_decoration_layers(layer(1), Some(layer(2)), Some(layer(3)), layer(4));
+        let active = copy_decoration_layers(Some(layer(1)), Some(layer(2)), Some(layer(3)), layer(4));
         assert_eq!(active[0].style.background_rgb, 3);
         assert_eq!(active[1].style.background_rgb, 1);
         assert_eq!(active[0].ranges, &range as *const _);
         assert_eq!(active[0].range_count, 1);
-        let expired = copy_decoration_layers(layer(1), Some(layer(2)), None, layer(4));
+        let expired = copy_decoration_layers(Some(layer(1)), Some(layer(2)), None, layer(4));
         assert_eq!(expired[0].style.background_rgb, 1);
         assert_eq!(expired.len(), 3);
     }
