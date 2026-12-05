@@ -1804,14 +1804,15 @@ impl TerminalView {
             KeyOverlay::None
         };
         // The move overlay replaces the focus highlight, which is the same colour
-        // in some themes and would compete with them.
-        let overlaid = !overlay.is_none();
+        // in some themes and would compete with them. A window without focus
+        // highlights no pane.
+        let marked = focused_window && overlay.is_none();
         for (id, r) in &rects {
             if r.width() < 1.0 || r.height() < 1.0 {
                 continue;
             }
             if framed {
-                let highlight = focus == Some(*id) && !floating_active && !overlaid;
+                let highlight = focus == Some(*id) && !floating_active && marked;
                 style.paint_frame(ui.painter(), *r, highlight);
             }
             let padding = style
@@ -1966,6 +1967,7 @@ impl TerminalView {
             &float_overlay,
             &float_rects,
             float_focus,
+            marked,
         );
         for p in self.workspaces.iter_mut().flat_map(|w| w.terminals.values_mut()) {
             p.terminal().drain_clipboard(&ctx);

@@ -692,7 +692,8 @@ impl TerminalView {
 
     /// Draws the shown float over the tiled panes: its frame at `rect`, and
     /// each of its panes at its place in `panes`. `focus` is the pane with
-    /// focus, which is framed when there are several.
+    /// focus, which is framed when there are several; the float or that pane
+    /// is highlighted only when `marked`.
     #[allow(clippy::too_many_arguments)]
     fn show_floating(
         &self,
@@ -703,6 +704,7 @@ impl TerminalView {
         overlay: &move_keys::KeyOverlay,
         panes: &[(nterm_session::protocol::PaneId, egui::Rect)],
         focus: Option<nterm_session::protocol::PaneId>,
+        marked: bool,
     ) {
         let Some(floating) = self.visible_float() else {
             return;
@@ -736,14 +738,14 @@ impl TerminalView {
                 painter.rect_filled(content, 0.0, palette.background.gamma_multiply(dim));
                 // The overlay replaces the focus highlight while shown. With
                 // several panes the highlight is on the one with focus.
-                style.paint_frame(painter, rect, overlay.is_none() && !several);
+                style.paint_frame(painter, rect, marked && !several);
                 painter.rect_filled(rect, style.corner_radius, palette.background);
                 for (id, pane_rect) in panes {
                     if pane_rect.width() < 1.0 || pane_rect.height() < 1.0 {
                         continue;
                     }
                     if several {
-                        let highlight = focus == Some(*id) && overlay.is_none();
+                        let highlight = focus == Some(*id) && marked;
                         inside.paint_frame(painter, *pane_rect, highlight);
                     }
                     if let Some(terminal) = self.terminal(workspace::PaneAt { workspace, pane: *id }) {
