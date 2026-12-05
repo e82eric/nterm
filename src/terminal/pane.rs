@@ -397,7 +397,7 @@ impl TerminalPane {
         self.scroll_padding = bindings.cursor_scroll_padding;
         let top = self.top();
         let lua = &mut self.pending_callback;
-        let ended = self.pages.show(ui, &self.terminal, bounds, self.workspace_bounds, bindings, lua);
+        let ended = self.pages.show(ui, &mut self.terminal, bounds, self.workspace_bounds, bindings, lua);
         let action = ended.and_then(|ended| self.finish(ended));
         match top {
             Top::Hints => self.handle_quick_select_keys(ui),
@@ -461,7 +461,7 @@ impl TerminalPane {
         self.pages.typography(ctx, &self.terminal)
     }
     pub(super) fn show_background_overlays(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
-        self.pages.show_background(ctx, &self.terminal, bounds, self.workspace_bounds);
+        self.pages.show_background(ctx, &mut self.terminal, bounds, self.workspace_bounds);
     }
 
     pub(super) fn open_picker(&mut self, entry: crate::picker::config::PickerEntry) {
@@ -479,9 +479,7 @@ impl TerminalPane {
     ) -> bool {
         self.settle_snapshot();
         let here = self.here();
-        let opened = self.pages.open(&mut self.terminal, entry, params, open, &here);
-        self.give_copy();
-        opened
+        self.pages.open(&mut self.terminal, entry, params, open, &here)
     }
 
     /// What the pane says of itself to a picker opening over it.
@@ -494,19 +492,6 @@ impl TerminalPane {
         }
     }
 
-    /// The pickers that wait for the held copy of the terminal are given it,
-    /// or it is asked for.
-    fn give_copy(&mut self) {
-        if !self.pages.waits_for_copy() {
-            return;
-        }
-        match self.terminal.held() {
-            Some(generation) => {
-                self.pages.give(&self.terminal, Ok(generation));
-            }
-            None => self.take_copy(),
-        }
-    }
     pub(super) fn action_context(&self) -> crate::actions::ActionContext {
         crate::actions::ActionContext {
             copying: self.copying(),
@@ -748,17 +733,18 @@ impl TerminalPane {
                     }
                     ctx.request_repaint();
                 }
-                // The pane's whole terminal, for copy mode, a quick select or a
-                // picker that waits for it, or the daemon's refusal to send it.
-                Event::Snapshot { ask, bytes } => self.snapshot_came(ask, Ok(bytes)),
-                Event::Refused { ask, message } if self.terminal.asked() == Some(ask) => self.snapshot_came(ask, Err(message)),
+                // The pane's whole terminal, or the daemon's refusal to send it:
+                // the terminal holds it, and what waits for it reads it there.
+                Event::Snapshot { ask, bytes } => self.terminal.held_came(ask, Ok(bytes)),
+                Event::Refused { ask, message } if self.terminal.asked() == Some(ask) => {
+                    self.terminal.held_came(ask, Err(message));
+                }
                 // A picker the daemon runs, or what one waits for: it may open
                 // over the held copy, as one the user opens does.
                 event => {
                     self.settle_snapshot();
                     let here = self.here();
                     self.pages.request(&mut self.terminal, ctx, event, &here, bindings, interactive);
-                    self.give_copy();
                 }
             }
         }
@@ -862,16 +848,6 @@ impl TerminalPane {
         self.copy_frame();
     }
 
-    /// Read the held copy of the terminal for the pickers that wait for it.
-    /// They have it at once, or when it comes (`snapshot_came`). A copy
-    /// nothing reads any more is let go before they wait: see the callers.
-    fn take_copy(&mut self) {
-        if let Some(generation) = self.terminal.read_held() {
-            self.pages.give(&self.terminal, generation);
-        }
-        self.terminal.context().request_repaint();
-    }
-
     /// Whether anything reads the held copy, or waits for it: copy mode, a
     /// quick select, a page, or a Lua action from one of them.
     fn snapshot_read(&self) -> bool {
@@ -885,15 +861,6 @@ impl TerminalPane {
     pub(super) fn settle_snapshot(&mut self) {
         if !self.snapshot_read() {
             self.terminal.release_held();
-        }
-    }
-
-    /// The held copy asked for with `ask` has come, `bytes`, or will not,
-    /// and why. One no longer asked for is dropped unread.
-    fn snapshot_came(&mut self, ask: u64, bytes: Result<Vec<u8>, String>) {
-        if self.terminal.asked() == Some(ask) {
-            self.terminal.held_came(ask, bytes);
-            self.take_copy();
         }
     }
 

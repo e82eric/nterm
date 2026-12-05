@@ -155,24 +155,24 @@ impl Pages {
         self.stack.iter().any(Page::reads_copy)
     }
 
-    /// Whether a page waits for the held copy.
-    pub(super) fn waits_for_copy(&self) -> bool {
-        self.stack.iter().any(|page| page.reads_copy() && page.generation().is_none())
-    }
-
-    /// Give the pickers that wait for the held copy `generation`, or why it
-    /// did not come. Whether any waited.
-    pub(super) fn give(&mut self, terminal: &Terminal, generation: Result<u64, String>) -> bool {
+    /// The pickers that wait for the held copy ask the terminal for it, and
+    /// are given it once it has it, or why it could not be had. Nothing
+    /// while it is still asked for.
+    fn ask_copy(&mut self, terminal: &mut Terminal) {
+        if !self.stack.iter().any(|page| page.reads_copy() && page.generation().is_none()) {
+            return;
+        }
+        let Some(generation) = terminal.read_held() else {
+            return;
+        };
         let copy = generation.and_then(|generation| {
             terminal.view(generation)
                 .map(|view| crate::picker::TerminalCopy { generation, rows: view.total_rows })
                 .ok_or_else(|| "Unable to read the scrollback snapshot".to_owned())
         });
-        let mut given = false;
         for picker in self.stack.iter_mut().filter_map(Page::picker_mut) {
-            given |= picker.give(copy.clone());
+            picker.give(copy.clone());
         }
-        given
     }
 
     /// Before the held copy is laid out again: every page that reads it
@@ -201,16 +201,18 @@ impl Pages {
     /// The picker showing, over the pane in `bounds`, takes its keys and
     /// draws. A Lua action it runs goes to `lua`, the pane's, while the
     /// pickers stay. What they end with once a result or Escape has closed
-    /// them all.
+    /// them all. Those that wait for the held copy ask for it first, as
+    /// they do when shown behind: see `ask_copy`.
     pub(super) fn show(
         &mut self,
         ui: &egui::Ui,
-        terminal: &Terminal,
+        terminal: &mut Terminal,
         bounds: egui::Rect,
         workspace_bounds: Option<egui::Rect>,
         bindings: &crate::picker::config::Bindings,
         lua: &mut Option<PendingCallback>,
     ) -> Option<Ended> {
+        self.ask_copy(terminal);
         let typography = self.typography(ui.ctx(), terminal);
         let page = self.stack.top_mut()?;
         page.set_typography(typography);
@@ -257,10 +259,11 @@ impl Pages {
     pub(super) fn show_background(
         &mut self,
         ctx: &egui::Context,
-        terminal: &Terminal,
+        terminal: &mut Terminal,
         bounds: egui::Rect,
         workspace_bounds: Option<egui::Rect>,
     ) {
+        self.ask_copy(terminal);
         let typography = self.typography(ctx, terminal);
         if let Some(page) = self.stack.top_mut() {
             page.set_typography(typography);
@@ -411,11 +414,11 @@ impl Pages {
     }
 
     /// Place the picker of `options` over the held copy of the terminal,
-    /// if one is held. A scrollback picker reads it, and is given it by the
-    /// pane, now or once it comes.
+    /// if one is held. A scrollback picker reads it, and asks for it now,
+    /// and as it shows, until it has it: see `ask_copy`.
     fn place_picker(
         &mut self,
-        terminal: &Terminal,
+        terminal: &mut Terminal,
         options: crate::picker::config::Options,
         open: PickerOpen,
         here: &Here,
@@ -439,6 +442,7 @@ impl Pages {
         if let Some(page) = self.stack.top_mut() {
             page.set_cursor_row(cursor_row);
         }
+        self.ask_copy(terminal);
     }
 
     /// Show a prompt for text, which an `Argument` definition opens.
