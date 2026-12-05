@@ -127,16 +127,15 @@ pub(crate) struct CustomAction {
 impl Picker {
     /// Give a scrollback picker the pane's terminal, `copy`, or why it did
     /// not come: it lists nothing until then, and then lists its rows, or
-    /// says why. Once only; whether it waited for it.
-    pub(crate) fn give(&mut self, copy: Result<TerminalCopy, String>) -> bool {
+    /// says why. Once only.
+    pub(crate) fn give(&mut self, copy: Result<TerminalCopy, String>) {
         let Some(terminal) = self.terminal.take() else {
-            return false;
+            return;
         };
         if let Ok(copy) = &copy {
             self.generation = Some(copy.generation);
         }
         let _ = terminal.send(copy);
-        true
     }
     pub(crate) fn surrender_focus(&self) {
         self.context.memory_mut(|memory| {

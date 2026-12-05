@@ -468,15 +468,11 @@ impl Copy {
     }
 
     /// Draw copy mode on the held copy, its cursor scrolled into view if
-    /// `reveal`: nothing of it before it has started.
-    pub(super) fn draw(&self, terminal: &Terminal, reveal: bool) -> bool {
-        match self {
-            Self::On(on) => on.draw(terminal, reveal),
-            Self::Waiting(_) => {
-                terminal.clear_held();
-                true
-            }
-        }
+    /// `reveal`; None while it waits, with nothing to draw. Whether it could
+    /// be.
+    pub(super) fn draw(&self, terminal: &Terminal, reveal: bool) -> Option<bool> {
+        let Self::On(on) = self else { return None };
+        Some(on.draw(terminal, reveal))
     }
 }
 

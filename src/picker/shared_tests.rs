@@ -2201,8 +2201,8 @@ fn a_scrollback_picker_is_given_the_terminal_once_or_why_not() {
     let mut page = Page::Picker(start());
     assert!(page.reads_copy());
     let picker = page.picker_mut().unwrap();
-    assert!(picker.give(Err("refused".into())));
-    assert!(!picker.give(Err("again".into())));
+    picker.give(Err("refused".into()));
+    picker.give(Err("again".into()));
     assert_eq!(said(picker), "refused");
     assert!(!page.reads_copy());
     // Closed while it waits, it does not wait to close.
@@ -2212,5 +2212,5 @@ fn a_scrollback_picker_is_given_the_terminal_once_or_why_not() {
     assert!(closed.elapsed() < Duration::from_secs(1));
     // Other pickers wait for nothing.
     let options = config::Options { source: config::Source::CommandPalette(Vec::new()), ..Default::default() };
-    assert!(!Picker::start(std::ptr::null_mut(), None, ctx.clone(), options).give(Err("no".into())));
+    assert!(!Page::Picker(Picker::start(std::ptr::null_mut(), None, ctx.clone(), options)).reads_copy());
 }

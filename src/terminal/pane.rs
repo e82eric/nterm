@@ -66,7 +66,7 @@ pub(super) struct PaneController {
     /// The terminal the pane shows, under whatever is shown over it.
     terminal: Terminal,
     active: bool,
-    /// Copy mode, while it is on and has the held copy.
+    /// Copy mode, while it is on or waits for the held copy.
     copy: Option<Copy>,
     /// How many rows copy mode keeps between its cursor and the edge.
     scroll_padding: u32,
@@ -225,8 +225,8 @@ impl PaneController {
     fn redraw(&self) -> bool {
         if let Some(drawn) = self.quick_select.as_ref().and_then(|quick| quick.draw(&self.terminal)) {
             drawn
-        } else if let Some(copy) = &self.copy {
-            copy.draw(&self.terminal, false)
+        } else if let Some(drawn) = self.copy.as_ref().and_then(|copy| copy.draw(&self.terminal, false)) {
+            drawn
         } else {
             self.terminal.clear_held();
             true
