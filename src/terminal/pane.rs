@@ -730,10 +730,7 @@ impl TerminalPane {
         // Native code invalidates decorations when their presentation changes,
         // including a reflow that leaves the viewport at the same row.
         self.refresh_decorations();
-        if self.quick_select.is_none()
-            && self.pages.is_empty()
-            && let Some(generation) = self.shown_copy()
-        {
+        if let Some(generation) = self.copy_mode.generation.filter(|_| self.top() == Top::Copy) {
             let now = Instant::now();
             if self.copy_mode.clear_expired_yank_highlight(now) {
                 self.yank_pulse_step = None;
@@ -835,6 +832,21 @@ impl TerminalPane {
             ctx.copy_text(text);
         }
     }
+}
+
+/// What is on top of the pane: see `top`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Top {
+    Picker,
+    /// Quick select's hints.
+    Hints,
+    /// The search bar, over copy mode or the held copy it waits for.
+    Search,
+    /// The held copy, which copy mode or quick select waits for.
+    Waiting,
+    Copy,
+    /// The live terminal, which has the keys.
+    Shell,
 }
 
 pub(super) struct PaneInput {
@@ -1012,36 +1024,55 @@ impl TerminalPane {
     ) -> PaneInput {
         self.copy_mode
             .set_scroll_padding(bindings.cursor_scroll_padding);
-        let (picker_consumed, action) = self.handle_picker(ui, bounds, bindings);
-        // While the held copy is waited for, the keys go nowhere, and Escape
-        // leaves copy mode, or the quick select that waits. A search bar open
-        // over it has Escape first: see `show_search_bar`.
-        let waits = !picker_consumed && self.snapshot.asked().is_some();
-        if waits && !self.search.active && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            if self.quick_wait.is_some() {
-                self.cancel_quick_select();
-            } else {
-                self.close_copy_mode();
+        let top = self.top();
+        let action = self.handle_picker(ui, bounds, bindings);
+        match top {
+            // The keys go nowhere, and Escape leaves copy mode, or the quick
+            // select that waits.
+            Top::Waiting => {
+                if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    if self.quick_wait.is_some() {
+                        self.cancel_quick_select();
+                    } else {
+                        self.close_copy_mode();
+                    }
+                }
             }
+            Top::Hints => self.handle_quick_select_keys(ui),
+            Top::Copy => self.handle_copy_keys(ui, bindings),
+            // The bar has its keys in `show_search_bar`.
+            Top::Picker | Top::Search | Top::Shell => {}
         }
-        let quick_consumed = !picker_consumed && !waits && self.handle_quick_select_keys(ui);
-        let copy_consumed =
-            !picker_consumed && !waits && !quick_consumed && self.handle_copy_keys(ui, bindings);
         PaneInput {
-            keyboard_blocked: picker_consumed
-                || waits
-                || quick_consumed
-                || copy_consumed
-                || self.search.active,
-            // Nor clicks or turns of the wheel.
-            suppress_forward: picker_consumed || quick_consumed || self.snapshot.asked().is_some(),
+            keyboard_blocked: top != Top::Shell,
+            // Nor clicks or turns of the wheel, which a picker or the hints
+            // take, and which, while the held copy is waited for, have
+            // nothing to go to.
+            suppress_forward: matches!(top, Top::Picker | Top::Hints) || self.snapshot.asked().is_some(),
             action,
         }
     }
 
-    fn handle_quick_select_keys(&mut self, ui: &egui::Ui) -> bool {
+    /// What is on top of the pane now, which its keys go to.
+    fn top(&self) -> Top {
+        if !self.pages.is_empty() {
+            Top::Picker
+        } else if self.quick_select.is_some() {
+            Top::Hints
+        } else if self.search.active {
+            Top::Search
+        } else if self.snapshot.asked().is_some() {
+            Top::Waiting
+        } else if self.copy_mode.generation.is_some() {
+            Top::Copy
+        } else {
+            Top::Shell
+        }
+    }
+
+    fn handle_quick_select_keys(&mut self, ui: &egui::Ui) {
         let Some(quick) = &mut self.quick_select else {
-            return false;
+            return;
         };
         let events = ui.input(|input| input.events.clone());
         let mut terminal = Terminal {
@@ -1051,7 +1082,7 @@ impl TerminalPane {
             lua: &mut self.pending_callback,
         };
         let Some(leave) = quick.keys(&mut terminal, ui.ctx(), &events) else {
-            return true;
+            return;
         };
         let generation = quick.state.generation;
         self.quick_select = None;
@@ -1063,7 +1094,6 @@ impl TerminalPane {
             Leave::Pick(purpose, cell) => self.pick(ui.ctx(), generation, purpose, cell),
         }
         ui.ctx().request_repaint();
-        true
     }
 }
 
@@ -1729,10 +1759,7 @@ impl TerminalPane {
         ui: &egui::Ui,
         bounds: egui::Rect,
         bindings: &crate::picker::config::Bindings,
-    ) -> (bool, Option<crate::actions::AppAction>) {
-        let was_active = !self.pages.is_empty();
-        let consumed = false;
-        let active = !self.pages.is_empty();
+    ) -> Option<crate::actions::AppAction> {
         let host = self.host;
         let typography = self.picker_font.typography(ui.ctx(), host);
         if let Some(page) = self.pages.top_mut() {
@@ -1757,7 +1784,7 @@ impl TerminalPane {
                 crate::picker::Action::Custom(action) => {
                     self.pending_callback = Some(PendingCallback { action, generation });
                     ui.ctx().request_repaint();
-                    return (true, None);
+                    return None;
                 }
                 other => other,
             };
@@ -1770,7 +1797,7 @@ impl TerminalPane {
             }));
             if !self.pages.is_empty() {
                 ui.ctx().request_repaint();
-                return (true, None);
+                return None;
             }
             // Surrender query focus before returning terminal/copy input.
             ui.ctx().memory_mut(|m| {
@@ -1781,7 +1808,7 @@ impl TerminalPane {
             application_action = self.handle_picker_action(action, generation);
             ui.ctx().request_repaint();
         }
-        (was_active || active || consumed, application_action)
+        application_action
     }
 
     fn handle_picker_action(
@@ -2322,10 +2349,7 @@ impl TerminalPane {
         &mut self,
         ui: &egui::Ui,
         bindings: &crate::picker::config::Bindings,
-    ) -> bool {
-        if self.shown_copy().is_none() {
-            return false;
-        }
+    ) {
         let events = ui.input(|input| input.events.clone());
         self.copy_mode.begin_input_batch();
         for (event_index, event) in events.iter().enumerate() {
@@ -2361,7 +2385,6 @@ impl TerminalPane {
                 break;
             }
         }
-        true
     }
 
     /// Ask copy mode's controller over the held copy `generation` for an
@@ -2612,7 +2635,7 @@ impl TerminalPane {
     }
 
     fn apply_search_result(&mut self) {
-        if self.quick_select.is_some() || !self.pages.is_empty() {
+        if matches!(self.top(), Top::Picker | Top::Hints) {
             return;
         }
         let result = match self.search_worker.take_latest_result() {
