@@ -34,6 +34,8 @@ pub(crate) struct Fed {
     accept: Option<Accept>,
     label: String,
     anchor_bounds: Option<egui::Rect>,
+    /// The one of `picker_layouts` it is laid out by, if any: see `lay_out`.
+    layout: Option<config::Layout>,
     pub(crate) cursor_row: Option<u32>,
     pub(crate) typography: font::Typography,
 }
@@ -67,6 +69,7 @@ impl Fed {
                 accept: None,
                 label,
                 anchor_bounds: None,
+                layout: None,
                 cursor_row: None,
                 typography: font::Typography::default(),
             };
@@ -124,12 +127,34 @@ impl Fed {
             accept: None,
             label,
             anchor_bounds: None,
+            layout: None,
             cursor_row: None,
             typography: font::Typography::default(),
         }
     }
     pub(crate) fn label(&self) -> &str {
         &self.label
+    }
+
+    /// Where it goes: where its layout says, or at the cursor if the
+    /// daemon asks, or where any picker does.
+    pub(crate) fn position(&self) -> config::Position {
+        let asked = if self.shown.at_cursor { config::Position::Cursor } else { config::Position::default() };
+        self.layout.and_then(|layout| layout.position).unwrap_or(asked)
+    }
+
+    /// Lay it out as `layout` says: one of the window's `picker_layouts`,
+    /// which its definition in the window's file named, or the daemon did.
+    pub(crate) fn lay_out(&mut self, layout: config::Layout) {
+        self.layout = Some(layout);
+        if let View::Rows(picker) = &mut self.shared {
+            let defaults = nfm_egui::PickerConfig::default();
+            picker.set_presentation(
+                layout.result_rows.unwrap_or(defaults.result_rows),
+                layout.preview_rows().unwrap_or(defaults.preview_rows),
+                picker.preview_visible(),
+            );
+        }
     }
 
     /// Whether the daemon ended it, and with what message if it gave one.
@@ -180,10 +205,11 @@ impl Fed {
         }
         let appearance = super::appearance(&self.typography, ctx);
         let placement = super::placement(
-            if self.shown.at_cursor { config::Position::Cursor } else { config::Position::default() },
+            self.position(),
+            self.layout.as_ref(),
             self.cursor_row,
             self.anchor_bounds,
-            self.typography.row_height,
+            super::cell(&self.typography, ctx),
             pane,
         );
         let picker = match &mut self.shared {

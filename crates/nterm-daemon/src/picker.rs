@@ -161,6 +161,9 @@ struct Definition {
     /// the one of the selected row.
     preview: Option<bool>,
     /// Whether it is shown at the pane's cursor.
+    /// The layout of the window's it asks to be laid out by: see
+    /// `Control::PickerOpen`.
+    layout: Option<String>,
     at_cursor: bool,
     /// What says what shows for a row, for a picker of the machine's file.
     resolves: Option<Resolves>,
@@ -286,6 +289,21 @@ pub(crate) fn in_home(path: PathBuf) -> Result<PathBuf, String> {
     Ok(if rest.is_empty() { home } else { home.join(rest) })
 }
 
+/// Whether a picker opened with `params` is shown at the pane's cursor:
+/// its `position` is `cursor`.
+fn at_cursor(params: &BTreeMap<String, String>) -> bool {
+    params.get("position").is_some_and(|position| position == "cursor")
+}
+
+/// The layout a picker opened with `params` asks to be laid out by: its
+/// `position`, where that is no position a picker has of itself. The
+/// window showing it has the layouts, and looks the name up.
+fn layout(params: &BTreeMap<String, String>) -> Option<String> {
+    let name = params.get("position").map(|name| name.trim()).filter(|name| !name.is_empty())?;
+    let position = ["top", "center", "bottom", "cursor", "fullpane"].iter().any(|position| name.eq_ignore_ascii_case(position));
+    (!position).then(|| name.chars().take(MOST_LABEL).collect())
+}
+
 /// The pickers the daemon has of its own. `items` is what the program that
 /// asked gives after it, called `label`. `prompt` has no rows: it asks for a
 /// line of text, with `prompt` before it and `placeholder` while there is
@@ -316,7 +334,8 @@ fn define(name: &str, params: &BTreeMap<String, String>) -> Result<Definition, S
         query,
         sort: SearchSortMode::Score,
         preview: None,
-        at_cursor: params.get("position").is_some_and(|position| position == "cursor"),
+        at_cursor: at_cursor(params),
+        layout: layout(params),
         resolves: None,
     })
 }
@@ -350,6 +369,7 @@ fn search_of_folders(roots: &[String], depth: i32) -> Result<Definition, String>
         sort: SearchSortMode::Score,
         preview: Some(false),
         at_cursor: false,
+        layout: None,
         resolves: None,
     })
 }
@@ -501,8 +521,9 @@ fn configured(
             Sort::SourceOrder => SearchSortMode::SourceOrder,
         },
         preview,
-        at_cursor: presentation.position == Position::Cursor
-            || params.get("position").is_some_and(|position| position == "cursor"),
+        at_cursor: presentation.position == Position::Cursor || at_cursor(params),
+        // What it is opened with says more of this one time than the file.
+        layout: layout(params).or(presentation.layout.map(|name| name.chars().take(MOST_LABEL).collect())),
         resolves,
     })
 }
@@ -1305,6 +1326,7 @@ impl Pickers {
             query: definition.query,
             preview: definition.preview,
             at_cursor: definition.at_cursor,
+            layout: definition.layout,
             keys,
             ask,
             follows,
@@ -2035,6 +2057,14 @@ mod tests {
         let items = define("items", &params(&[("query", "git"), ("position", "cursor")])).unwrap();
         assert!(matches!(items.lists, Lists::Given) && matches!(items.sort, SearchSortMode::Score));
         assert_eq!((items.label.as_str(), items.query.as_str(), items.preview, items.at_cursor), ("Items", "git", None, true));
+        // A position that is none a picker has of itself names a layout,
+        // which the window has.
+        assert_eq!(items.layout, None);
+        let laid = define("items", &params(&[("position", "lsp_full")])).unwrap();
+        assert_eq!((laid.at_cursor, laid.layout.as_deref()), (false, Some("lsp_full")));
+        for position in ["Center", "FullPane", "top", " "] {
+            assert_eq!(define("items", &params(&[("position", position)])).unwrap().layout, None, "{position:?}");
+        }
         let long = "x".repeat(MOST_LABEL + 10);
         assert_eq!(define("items", &params(&[("label", " Completions ")])).unwrap().label, "Completions");
         assert_eq!(define("items", &params(&[("label", &long)])).unwrap().label.len(), MOST_LABEL);

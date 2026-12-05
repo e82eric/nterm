@@ -79,6 +79,9 @@ struct Asked {
     direct: bool,
     /// In place of the page that asked for it.
     replace: bool,
+    /// The layout its definition here named, which lays it out whatever
+    /// the daemon names.
+    layout: Option<crate::picker::config::Layout>,
     /// Whether the directory to run it in was known.
     cwd: bool,
 }
@@ -458,6 +461,7 @@ impl Pages {
                 accept: crate::picker::Accept { callback: options.callback.clone(), params: options.params },
                 direct: matches!(open, PickerOpen::Direct),
                 replace: matches!(open, PickerOpen::FromCallback),
+                layout: options.layout,
                 cwd,
             });
             self.pending = Some(Pending { ask, overlays: self.overlays(here), waits });
@@ -582,7 +586,7 @@ impl Pages {
             Event::Shown(shown) if shown.follows => {
                 self.end_closed(terminal, ctx);
                 match refuses(interactive, self.overlays(here), Overlays::default()) {
-                    None => self.show_fed(ctx, shown, None, true, here),
+                    None => self.show_fed(ctx, shown, None, None, true, here, bindings),
                     refused => shown.close(refused.map(Into::into)),
                 }
             }
@@ -595,7 +599,7 @@ impl Pages {
                         if asked.replace {
                             drop(self.stack.apply(Outcome::Back));
                         }
-                        self.show_fed(ctx, shown, Some(asked.accept), asked.direct, here);
+                        self.show_fed(ctx, shown, Some(asked.accept), asked.layout, asked.direct, here, bindings);
                     }
                     _ => shown.close(None),
                 }
@@ -608,7 +612,7 @@ impl Pages {
                 };
                 match refused {
                     Some(why) => shown.close(Some(why.into())),
-                    None => self.show_fed(ctx, shown, None, true, here),
+                    None => self.show_fed(ctx, shown, None, None, true, here, bindings),
                 }
             }
             // What is at the cursor, for the picker that asked: it opens
@@ -646,22 +650,31 @@ impl Pages {
 
     /// Show the picker the daemon runs and has `shown`, at the cursor if it
     /// asks; with `accept`, what is done with its row, if this pane asked
-    /// for it.
+    /// for it. It is laid out by `layout`, which its definition here named,
+    /// or else by the one of `bindings` the daemon names. A name this
+    /// window has no layout for lays out nothing: the file that gave it is
+    /// another machine's.
     #[cfg(any(windows, unix))]
+    #[allow(clippy::too_many_arguments)]
     fn show_fed(
         &mut self,
         ctx: &egui::Context,
         shown: std::sync::Arc<crate::session::Shown>,
         accept: Option<crate::picker::Accept>,
+        layout: Option<crate::picker::config::Layout>,
         alone: bool,
         here: &Here,
+        bindings: &crate::picker::config::Bindings,
     ) {
-        let at_cursor = shown.at_cursor;
+        let layout = layout.or_else(|| shown.layout.as_deref().and_then(|name| bindings.layouts.named(name)));
         let mut page = match accept {
             Some(accept) => crate::picker::Fed::start_asked(ctx.clone(), shown, accept),
             None => crate::picker::Fed::start(ctx.clone(), shown),
         };
-        if at_cursor {
+        if let Some(layout) = layout {
+            page.lay_out(layout);
+        }
+        if page.position() == crate::picker::config::Position::Cursor {
             page.cursor_row = here.cursor_row;
         }
         self.place(alone, page);

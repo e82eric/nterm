@@ -50,6 +50,141 @@ pub(crate) enum Position {
     FullPane,
 }
 
+impl Position {
+    /// The position `name` is, of the five there are.
+    fn named(name: &str) -> Option<Self> {
+        serde_json::from_value(name.into()).ok()
+    }
+}
+
+/// The cells a layout leaves free at each edge of the pane, or of the
+/// workspace for a picker over that: rows above and below, columns at the
+/// sides. Written as one number for all four, or a table of those it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "PaddingSaid")]
+pub(crate) struct Padding {
+    pub(crate) top: u16,
+    pub(crate) bottom: u16,
+    pub(crate) left: u16,
+    pub(crate) right: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, expecting = "a number of cells, or a table of top, bottom, left and right")]
+enum PaddingSaid {
+    All(u16),
+    Sides(Sides),
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Sides {
+    top: u16,
+    bottom: u16,
+    left: u16,
+    right: u16,
+}
+
+impl From<PaddingSaid> for Padding {
+    fn from(said: PaddingSaid) -> Self {
+        match said {
+            PaddingSaid::All(cells) => Self { top: cells, bottom: cells, left: cells, right: cells },
+            PaddingSaid::Sides(Sides { top, bottom, left, right }) => Self { top, bottom, left, right },
+        }
+    }
+}
+
+impl Padding {
+    /// The columns and rows a page is left at the least, however much
+    /// padding is asked for in however small a pane.
+    const LEAST: egui::Vec2 = egui::vec2(20.0, 6.0);
+
+    /// What is left of `bounds` inside it, each cell being `cell` in size.
+    /// Padding that would leave too little is made smaller, each side by
+    /// the same part.
+    pub(crate) fn within(self, bounds: egui::Rect, cell: egui::Vec2) -> egui::Rect {
+        let fit = |before: u16, after: u16, cell: f32, whole: f32, least: f32| {
+            let (before, after) = (f32::from(before) * cell, f32::from(after) * cell);
+            let room = (whole - least * cell).max(0.0);
+            let part = if before + after > room { room / (before + after) } else { 1.0 };
+            (before * part, after * part)
+        };
+        let (left, right) = fit(self.left, self.right, cell.x, bounds.width(), Self::LEAST.x);
+        let (top, bottom) = fit(self.top, self.bottom, cell.y, bounds.height(), Self::LEAST.y);
+        egui::Rect::from_min_max(
+            bounds.min + egui::vec2(left, top),
+            bounds.max - egui::vec2(right, bottom),
+        )
+    }
+}
+
+/// How many rows a layout gives the preview: a number, or `"Fill"` for all
+/// the height the results leave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(untagged, expecting = "a number of rows, or \"Fill\"")]
+pub(crate) enum PreviewRows {
+    Rows(usize),
+    Fill(Fill),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) enum Fill {
+    #[serde(alias = "fill")]
+    Fill,
+}
+
+/// One of `picker_layouts`: where a picker goes and how big it is, under a
+/// name a picker gives as its `position`. What it leaves unsaid is as the
+/// picker itself has it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Layout {
+    pub(crate) position: Option<Position>,
+    pub(crate) padding: Option<Padding>,
+    pub(crate) result_rows: Option<usize>,
+    pub(crate) preview_rows: Option<PreviewRows>,
+}
+
+impl Layout {
+    /// Whether the preview takes all the height the results leave.
+    pub(crate) fn fills(&self) -> bool {
+        matches!(self.preview_rows, Some(PreviewRows::Fill(_)))
+    }
+
+    /// The rows it gives the preview, if it says a number of them.
+    pub(crate) fn preview_rows(&self) -> Option<usize> {
+        match self.preview_rows {
+            Some(PreviewRows::Rows(rows)) => Some(rows),
+            _ => None,
+        }
+    }
+}
+
+/// `picker_layouts`: the layouts there are, by name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Layouts(std::rc::Rc<BTreeMap<String, Layout>>);
+
+impl Layouts {
+    /// Those of a configuration, each one checked.
+    pub(crate) fn new(layouts: BTreeMap<String, Layout>) -> Result<Self, String> {
+        for (name, layout) in &layouts {
+            if name.trim().is_empty() || Position::named(name).is_some() || name.eq_ignore_ascii_case("cursor") {
+                return Err(format!("picker_layouts: {name:?} cannot name a layout"));
+            }
+            for (field, rows) in [("result_rows", layout.result_rows), ("preview_rows", layout.preview_rows())] {
+                if rows.is_some_and(|rows| !(1..=256).contains(&rows)) {
+                    return Err(format!("picker_layouts.{name}.{field} must be between 1 and 256"));
+                }
+            }
+        }
+        Ok(Self(std::rc::Rc::new(layouts)))
+    }
+
+    pub(crate) fn named(&self, name: &str) -> Option<Layout> {
+        self.0.get(name).copied()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub(crate) enum Scope {
     #[default]
@@ -323,6 +458,23 @@ pub(crate) struct PickerPresentation {
     pub(crate) keys: Vec<PickerKey>,
     pub(crate) preview: Option<Preview>,
     pub(crate) preview_visible: bool,
+    /// The name its `position` gave, where that is none of the five: one
+    /// of `picker_layouts`.
+    #[serde(skip)]
+    pub(crate) layout_name: Option<String>,
+    /// The layout of that name, once it is looked up: see `lay_out`.
+    #[serde(skip)]
+    pub(crate) layout: Option<Layout>,
+}
+
+impl PickerPresentation {
+    /// Take `layout`, the one its `position` named: where it goes and how
+    /// many rows of results it has are the layout's where it says them.
+    pub(crate) fn lay_out(&mut self, layout: Layout) {
+        self.position = layout.position.unwrap_or(self.position);
+        self.result_rows = layout.result_rows.unwrap_or(self.result_rows);
+        self.layout = Some(layout);
+    }
 }
 
 impl Default for PickerPresentation {
@@ -336,6 +488,8 @@ impl Default for PickerPresentation {
             keys: Vec::new(),
             preview: None,
             preview_visible: true,
+            layout_name: None,
+            layout: None,
         }
     }
 }
@@ -386,7 +540,18 @@ impl<'de> Deserialize<'de> for Definition {
         {
             common.insert("scope".into(), "Workspace".into());
         }
-        let presentation = serde_json::from_value(common.into()).map_err(D::Error::custom)?;
+        // A position that is none of the five names a layout.
+        let layout_name = match common.get("position") {
+            Some(serde_json::Value::String(name)) if Position::named(name).is_none() => {
+                let name = name.clone();
+                common.remove("position");
+                Some(name)
+            }
+            _ => None,
+        };
+        let mut presentation: PickerPresentation =
+            serde_json::from_value(common.into()).map_err(D::Error::custom)?;
+        presentation.layout_name = layout_name;
         let source = serde_json::from_value(source.into()).map_err(D::Error::custom)?;
         Ok(Self {
             presentation,
@@ -554,6 +719,14 @@ impl Definition {
             ));
         }
         let mut definition = self;
+        if let Some(layout) = &definition.presentation.layout_name
+            && definition.presentation.layout.is_none()
+        {
+            return Err(format!(
+                "pickers.{name}.position: {layout:?} is not Top, Center, Bottom, Cursor or FullPane, and picker_layouts has none of that name"
+            ));
+        }
+        let layout = definition.presentation.layout;
         let result_rows = definition.presentation.result_rows;
         if !(1..=256).contains(&result_rows) {
             return Err(format!(
@@ -909,6 +1082,7 @@ impl Definition {
             accept: None,
             scope,
             position,
+            layout,
             result_rows,
             sort,
             callback,
@@ -1212,6 +1386,10 @@ pub(crate) struct Options {
     pub(crate) scope: Scope,
     pub(crate) result_rows: usize,
     pub(crate) position: Position,
+    /// The layout its `position` named. `position` and `result_rows` have
+    /// what it says of them already; its padding and the preview's rows
+    /// are read from it.
+    pub(crate) layout: Option<Layout>,
     pub(crate) sort: Sort,
     pub(crate) callback: Option<std::rc::Rc<crate::lua_callbacks::Callback>>,
     pub(crate) keys: Vec<PickerKey>,
@@ -1459,6 +1637,7 @@ impl Default for Options {
             scope: Scope::Pane,
             result_rows: default_result_rows(),
             position: Position::Bottom,
+            layout: None,
             sort: Sort::default(),
             callback: None,
             keys: Vec::new(),
@@ -1533,6 +1712,8 @@ pub(crate) struct Bindings {
     pub(crate) new_workspace_depth: i32,
     pub(crate) pipe_policy: PipePolicy,
     pub(crate) builtin_pickers: BuiltinPickers,
+    /// `picker_layouts`, for a picker of a session daemon that names one.
+    pub(crate) layouts: Layouts,
     pub(crate) cursor_scroll_padding: u32,
     /// `status_bar.font_size`: the size of the status bar's text, in points.
     /// The bar and what is in it grow with it.
@@ -1779,6 +1960,7 @@ impl Bindings {
             pipe_policy: PipePolicy::default(),
             model,
             builtin_pickers: BuiltinPickers::default(),
+            layouts: Layouts::default(),
             cursor_scroll_padding: nfm_egui::copy_mode::SCROLL_PADDING_ROWS,
             status_font_size: STATUS_FONT_SIZE,
             quick_selects: Default::default(),
@@ -1802,6 +1984,11 @@ impl Bindings {
 
     pub(crate) fn with_builtin_pickers(mut self, builtins: BuiltinPickers) -> Self {
         self.builtin_pickers = builtins;
+        self
+    }
+
+    pub(crate) fn with_layouts(mut self, layouts: Layouts) -> Self {
+        self.layouts = layouts;
         self
     }
 
@@ -2775,9 +2962,13 @@ mod tests {
                 assert_eq!(options.position, expected);
             }
         }
+        // Any other is the name of a layout, and there is none of it.
+        let left = serde_json::from_str::<Definition>(r#"{"type":"Scrollback","position":"Left"}"#)
+            .unwrap();
+        assert_eq!(left.presentation.layout_name.as_deref(), Some("Left"));
+        assert!(left.resolve("picker", PickerDefaults::default()).is_err());
         assert!(
-            serde_json::from_str::<Definition>(r#"{"type":"Scrollback","position":"Left"}"#)
-                .is_err()
+            serde_json::from_str::<Definition>(r#"{"type":"Scrollback","position":5}"#).is_err()
         );
     }
 

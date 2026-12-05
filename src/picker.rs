@@ -78,6 +78,8 @@ pub(crate) struct Picker {
     pub(crate) builtin_pickers: config::BuiltinPickers,
     result_rows: usize,
     preview_rows: usize,
+    /// See `config::Options::layout`.
+    layout: Option<config::Layout>,
     /// See `config::Options::height`.
     height: Option<f32>,
     line_split: bool,
@@ -257,11 +259,14 @@ impl Picker {
             prompt_patterns,
         );
         let preview_rows = options
-            .preview
+            .layout
             .as_ref()
-            .map_or(12, |preview| match preview {
-                config::Preview::Scrollback { rows, .. } => *rows,
-                _ => 12,
+            .and_then(config::Layout::preview_rows)
+            .unwrap_or_else(|| {
+                options.preview.as_ref().map_or(12, |preview| match preview {
+                    config::Preview::Scrollback { rows, .. } => *rows,
+                    _ => 12,
+                })
             });
         let sort = options.sort.mode();
         let line_numbers = options
@@ -278,10 +283,7 @@ impl Picker {
             initial_query: initial_query.clone(),
             result_rows,
             accept_on_click,
-            preview_rows: options.preview.as_ref().map_or(12, |p| match p {
-                config::Preview::Scrollback { rows, .. } => *rows,
-                _ => 12,
-            }),
+            preview_rows,
             preview_visible: options.preview_visible,
             preview_line_numbers: line_numbers,
             sort: options.sort.mode(),
@@ -401,6 +403,7 @@ impl Picker {
             shared,
             cursor_row: None,
             position: options.position,
+            layout: options.layout,
             scope: options.scope,
             anchor_bounds: None,
             generation,
@@ -459,12 +462,14 @@ impl Picker {
     fn appearance(&self, ctx: &egui::Context) -> nfm_egui::Appearance {
         appearance(&self.typography, ctx)
     }
-    fn placement(&self, bounds: egui::Rect) -> nfm_egui::Placement {
+    fn placement(&self, ctx: &egui::Context, bounds: egui::Rect) -> nfm_egui::Placement {
         placement(
             self.position,
+            // The page that breaks a line is laid out as `line_break` says.
+            self.layout.as_ref().filter(|_| !self.line_split),
             self.cursor_row,
             self.anchor_bounds,
-            self.typography.row_height,
+            cell(&self.typography, ctx),
             bounds,
         )
     }
@@ -631,7 +636,7 @@ impl Picker {
         }
         let output = self
             .shared
-            .show(ctx, self.placement(bounds), &appearance, !interactive);
+            .show(ctx, self.placement(ctx, bounds), &appearance, !interactive);
         let selection = output.selection();
         self.previewed = match (output.preview_rect, &selection) {
             (Some(rect), Some(selection)) if !self.shared.is_closed() => self
@@ -916,24 +921,40 @@ fn appearance(typography: &font::Typography, ctx: &egui::Context) -> nfm_egui::A
             normal: typography.font.clone(),
             bold: typography.matched_font.clone(),
             row_height: typography.row_height,
-            cell_width: ctx
-                .fonts_mut(|fonts| fonts.glyph_width(&typography.font, 'M'))
-                .max(1.0),
+            cell_width: cell(typography, ctx).x,
         },
     }
 }
+/// The size of one cell of a page's text.
+fn cell(typography: &font::Typography, ctx: &egui::Context) -> egui::Vec2 {
+    egui::vec2(
+        ctx.fonts_mut(|fonts| fonts.glyph_width(&typography.font, 'M'))
+            .max(1.0),
+        typography.row_height,
+    )
+}
 /// Where a page goes in `bounds`. A `Cursor` position is beneath the
 /// terminal row `cursor_row` of `anchor_bounds`, and at the bottom without
-/// one.
+/// one. With a `layout`, it is inside the padding that leaves, with no
+/// margin of its own, and takes all of that when the layout's preview
+/// fills it. `cell` is the size of one cell of the page's text.
 fn placement(
     position: config::Position,
+    layout: Option<&config::Layout>,
     cursor_row: Option<u32>,
     anchor_bounds: Option<egui::Rect>,
-    row_height: f32,
+    cell: egui::Vec2,
     bounds: egui::Rect,
 ) -> nfm_egui::Placement {
-    let mut placement = nfm_egui::Placement::new(bounds);
+    let row_height = cell.y;
+    let padding = layout.and_then(|layout| layout.padding);
+    let mut placement =
+        nfm_egui::Placement::new(padding.map_or(bounds, |padding| padding.within(bounds, cell)));
+    if padding.is_some() {
+        placement.margin = 0.0;
+    }
     placement.position = match position {
+        _ if layout.is_some_and(config::Layout::fills) => nfm_egui::Position::FullPane,
         config::Position::Top => nfm_egui::Position::Top,
         config::Position::Center => nfm_egui::Position::Center,
         config::Position::Bottom => nfm_egui::Position::Bottom,

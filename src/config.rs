@@ -290,6 +290,14 @@ fn parse_picker_table(
     if let Some(keys) = parsed.keys_mut() {
         *keys = local_keys;
     }
+    // A `position` that names one of `picker_layouts`. One that names
+    // none is refused when the picker is made of it.
+    if let Some(layout) = parsed.presentation.layout_name.as_deref().and_then(|layout| {
+        lua.app_data_ref::<crate::picker::config::Layouts>()
+            .and_then(|layouts| layouts.named(layout))
+    }) {
+        parsed.presentation.lay_out(layout);
+    }
     if let Some(callback) = callback {
         parsed.set_callback(callback);
     }
@@ -362,6 +370,9 @@ struct AppConfig {
     workspaces: crate::terminal::workspace::Config,
     picker_defaults: crate::picker::config::PickerDefaults,
     builtin_pickers: crate::picker::config::BuiltinPickers,
+    /// Parsed before the pickers, which name them.
+    #[serde(skip)]
+    picker_layouts: crate::picker::config::Layouts,
     cursor_scroll_padding: Option<u32>,
     #[serde(skip)]
     quick_selects: quick_selects::Definitions,
@@ -605,6 +616,7 @@ impl AppConfig {
         let mut parsed_keys = None;
         let mut parsed_tables = std::collections::BTreeMap::new();
         let mut parsed_pickers = None;
+        let mut parsed_layouts = crate::picker::config::Layouts::default();
         let mut actions = std::collections::BTreeMap::new();
         if let mlua::Value::Table(root) = &value {
             if let Some(keys) = root
@@ -699,6 +711,20 @@ impl AppConfig {
                     );
                 }
                 root.raw_set("actions", mlua::Value::Nil)
+                    .map_err(|e| e.to_string())?;
+            }
+            // Before the pickers, which name them.
+            if let Some(layouts) = root
+                .get::<_, Option<mlua::Value>>("picker_layouts")
+                .map_err(|e| e.to_string())?
+            {
+                let layouts = lua
+                    .from_value(layouts)
+                    .map_err(|e| format!("picker_layouts: {e}"))
+                    .and_then(crate::picker::config::Layouts::new)?;
+                lua.set_app_data(layouts.clone());
+                parsed_layouts = layouts;
+                root.raw_set("picker_layouts", mlua::Value::Nil)
                     .map_err(|e| e.to_string())?;
             }
             if let Some(pickers) = root
@@ -803,6 +829,7 @@ impl AppConfig {
             tables: parsed_tables,
         };
         config.pickers = parsed_pickers;
+        config.picker_layouts = parsed_layouts;
         config.actions = actions;
         Ok(config)
     }
@@ -933,6 +960,7 @@ impl ReloadSource {
                 )?
                 .with_workspaces(config.workspaces)?
                 .with_builtin_pickers(config.builtin_pickers)
+                .with_layouts(config.picker_layouts)
                 .with_pipe_policy(config.picker_pipe)
                 .with_quick_selects(config.quick_selects)?
                 .with_cursor_scroll_padding(
@@ -1073,6 +1101,7 @@ pub(crate) fn prepare_with_reload(
                         )?
                         .with_workspaces(config.workspaces)?
                         .with_builtin_pickers(config.builtin_pickers)
+                        .with_layouts(config.picker_layouts)
                         .with_pipe_policy(config.picker_pipe)
                         .with_quick_selects(config.quick_selects)?
                         .with_cursor_scroll_padding(
@@ -1833,6 +1862,73 @@ mod tests {
                 .unwrap();
             assert_eq!(options.position, crate::picker::config::Position::FullPane);
             assert_eq!(options.result_rows, rows);
+        }
+    }
+
+    #[test]
+    fn a_position_names_a_layout_which_says_where_a_picker_goes_and_how_big_it_is() {
+        use crate::picker::config::{Fill, Layout, Padding, Position, PreviewRows};
+        let config = parse(
+            "local items = {{text='item',value='value'}}
+            return {
+              picker_layouts = {
+                lsp_full = { position='Center', padding={top=5, bottom=5, left=4}, result_rows=10, preview_rows='Fill' },
+                tight = { padding=1, preview_rows=20 },
+              },
+              pickers = {
+                fixed = {type='Items', items=items, position='lsp_full', result_rows=3},
+                dynamic = function() return {type='Items', items=items, position='tight', result_rows=3} end,
+                plain = {type='Items', items=items, position='Top'},
+                far = {type='Daemon', picker='Places', position='lsp_full'},
+              },
+              builtin_pickers = { lines = { position='tight' } },
+            }",
+        )
+        .unwrap();
+        let layouts = config.picker_layouts.clone();
+        let bindings = compile(config).with_layouts(layouts);
+        let options = |name: &str| bindings.named(name).unwrap().resolve(&Default::default()).unwrap();
+        let full = Layout {
+            position: Some(Position::Center),
+            padding: Some(Padding { top: 5, bottom: 5, left: 4, right: 0 }),
+            result_rows: Some(10),
+            preview_rows: Some(PreviewRows::Fill(Fill::Fill)),
+        };
+        let tight = Layout {
+            padding: Some(Padding { top: 1, bottom: 1, left: 1, right: 1 }),
+            preview_rows: Some(PreviewRows::Rows(20)),
+            ..Default::default()
+        };
+        assert_eq!((bindings.layouts.named("lsp_full"), bindings.layouts.named("tight")), (Some(full), Some(tight)));
+        // What the layout says is the layout's; the rest is the picker's.
+        let fixed = options("fixed");
+        assert_eq!((fixed.position, fixed.result_rows, fixed.layout), (Position::Center, 10, Some(full)));
+        let dynamic = options("dynamic");
+        assert_eq!((dynamic.position, dynamic.result_rows, dynamic.layout), (Position::Bottom, 3, Some(tight)));
+        let plain = options("plain");
+        assert_eq!((plain.position, plain.layout), (Position::Top, None));
+        assert_eq!(options("far").layout, Some(full));
+        assert_eq!(options("builtin.lines").layout, Some(tight));
+
+        // A name there is no layout of, where it is read and where a
+        // function gives it.
+        let unknown = parse("return {pickers={x={type='Items', items={{text='a',value='a'}}, position='nowhere'}}}").unwrap();
+        assert!(try_compile(unknown).err().unwrap().contains("picker_layouts has none of that name"));
+        let late = parse("return {pickers={x=function() return {type='Items', items={{text='a',value='a'}}, position='nowhere'} end}}").unwrap();
+        let late = compile(late).named("x").unwrap().resolve(&Default::default());
+        assert!(late.err().unwrap().contains("picker_layouts has none of that name"));
+        for bad in [
+            "picker_layouts = { Center = {} }",
+            "picker_layouts = { cursor = {} }",
+            "picker_layouts = { x = { result_rows = 0 } }",
+            "picker_layouts = { x = { preview_rows = 257 } }",
+            "picker_layouts = { x = { preview_rows = 'Most' } }",
+            "picker_layouts = { x = { padding = { above = 1 } } }",
+            "picker_layouts = { x = { padding = -1 } }",
+            "picker_layouts = { x = { position = 'tight' } }",
+            "picker_layouts = { x = { width = 80 } }",
+        ] {
+            assert!(parse(&format!("return {{ {bad} }}")).is_err(), "{bad} was taken");
         }
     }
 

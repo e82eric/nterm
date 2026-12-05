@@ -466,6 +466,11 @@ pub enum Control {
         /// put there is, and not in the middle of the pane.
         #[serde(default)]
         at_cursor: bool,
+        /// The layout its machine names for it: one of the `picker_layouts`
+        /// of the UI's own file, which lays it out if it has one of that
+        /// name, and as any other picker if not.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<String>,
         /// The keys the picker's own machine does something for, each
         /// known by its place here: see `PickerSaid::Key`.
         #[serde(default)]

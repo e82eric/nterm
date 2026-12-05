@@ -92,9 +92,10 @@ impl Output {
         let appearance = super::appearance(&self.typography, ctx);
         let placement = super::placement(
             self.position,
+            None,
             self.cursor_row,
             self.anchor_bounds,
-            self.typography.row_height,
+            super::cell(&self.typography, ctx),
             bounds,
         );
         match self.shared.show(ctx, placement, &appearance, !interactive) {

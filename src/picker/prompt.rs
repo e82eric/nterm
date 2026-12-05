@@ -81,9 +81,10 @@ impl Prompt {
         let appearance = super::appearance(&self.typography, ctx);
         let placement = super::placement(
             self.position,
+            None,
             self.cursor_row,
             self.anchor_bounds,
-            self.typography.row_height,
+            super::cell(&self.typography, ctx),
             bounds,
         );
         match self

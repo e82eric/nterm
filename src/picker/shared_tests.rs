@@ -43,7 +43,7 @@ fn workspace_scope_expands_picker_without_changing_cursor_origin() {
         assert!(panel.width() > expected.width() * 0.9);
         picker.position = config::Position::Cursor;
         picker.cursor_row = Some(3);
-        let placement = picker.placement(workspace);
+        let placement = picker.placement(&ctx, workspace);
         assert_eq!(
             placement.anchor,
             Some(egui::pos2(
@@ -52,6 +52,75 @@ fn workspace_scope_expands_picker_without_changing_cursor_origin() {
             ))
         );
     }
+}
+
+#[test]
+fn a_layout_pads_the_pane_in_cells_and_its_preview_fills_what_is_left() {
+    let ctx = egui::Context::default();
+    let mut picker = items(&ctx);
+    picker.position = config::Position::Center;
+    let padding = config::Padding { top: 2, bottom: 3, left: 4, right: 5 };
+    picker.layout = Some(config::Layout { padding: Some(padding), ..Default::default() });
+    let pane = egui::Rect::from_min_size(egui::pos2(10.0, 40.0), egui::vec2(900.0, 600.0));
+    let frames = |picker: &mut Picker| {
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 750.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    picker.show_scoped(ui.ctx(), pane, None, true);
+                },
+            );
+            output.textures_delta.clear();
+        }
+        ctx.memory(|m| m.area_rect(egui::Id::new(("nterm-picker", picker.session_id)))).unwrap()
+    };
+    // Padded, and in the middle of what the padding leaves, with no margin
+    // of its own.
+    let panel = frames(&mut picker);
+    let cell = cell(&picker.typography, &ctx);
+    let inside = egui::Rect::from_min_max(
+        pane.min + egui::vec2(4.0 * cell.x, 2.0 * cell.y),
+        pane.max - egui::vec2(5.0 * cell.x, 3.0 * cell.y),
+    );
+    let placement = picker.placement(&ctx, pane);
+    assert_eq!((placement.bounds, placement.margin, placement.position), (inside, 0.0, nfm_egui::Position::Center));
+    assert!((panel.left() - inside.left()).abs() < 1.0 && (panel.right() - inside.right()).abs() < 1.0, "{panel:?}");
+    assert!((panel.center().y - inside.center().y).abs() < 3.0 && panel.height() < inside.height(), "{panel:?}");
+    // Filling: all of what the padding leaves, wherever it was to go.
+    picker.layout = Some(config::Layout {
+        padding: Some(padding),
+        preview_rows: Some(config::PreviewRows::Fill(config::Fill::Fill)),
+        ..Default::default()
+    });
+    assert_eq!(picker.placement(&ctx, pane).position, nfm_egui::Position::FullPane);
+    let panel = frames(&mut picker);
+    assert!(inside.expand(1.0).contains_rect(panel) && panel.expand(1.0).contains_rect(inside), "{panel:?} {inside:?}");
+    // The page that breaks a line is laid out as its own settings say.
+    picker.line_split = true;
+    let placement = picker.placement(&ctx, pane);
+    assert_eq!((placement.bounds, placement.position), (pane, nfm_egui::Position::Center));
+}
+
+#[test]
+fn padding_too_big_for_the_pane_leaves_room_for_the_picker() {
+    let cell = egui::vec2(10.0, 20.0);
+    let bounds = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(400.0, 300.0));
+    let within = |padding: config::Padding| padding.within(bounds, cell);
+    // 40 columns by 15 rows: this much fits.
+    let fits = within(config::Padding { top: 1, bottom: 2, left: 3, right: 4 });
+    assert_eq!(fits, egui::Rect::from_min_max(egui::pos2(130.0, 70.0), egui::pos2(460.0, 310.0)));
+    // This much does not: 20 columns and 6 rows are left, the padding of
+    // each side made smaller by the same part.
+    let squeezed = within(config::Padding { top: 30, bottom: 60, left: 100, right: 100 });
+    assert_eq!(squeezed.size(), egui::vec2(200.0, 120.0));
+    assert_eq!(squeezed.center().x, bounds.center().x);
+    assert_eq!(squeezed.top() - bounds.top(), 60.0);
+    // A pane smaller than that is all the picker's.
+    let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 60.0));
+    assert_eq!(config::Padding { top: 5, bottom: 5, left: 5, right: 5 }.within(small, cell), small);
 }
 
 #[test]

@@ -63,6 +63,9 @@ return {
 
 For all of them `query` is the text the picker opens with, and `position =
 "cursor"` shows it at the pane's cursor instead of in the middle of the pane.
+A `position` that is a name of your own is one of the window's
+[`picker_layouts`](pickers.md#layouts), which says where the picker goes and
+how big it is; a window that has none of that name shows it as any other.
 The window needs `picker_pipe.enabled`.
 
 `files.files`, `files.directories` and `files.all` list the files, the
@@ -242,7 +245,9 @@ So far it runs these types, with the fields they have in `nterm.lua`:
 | `FileSystem` | `roots`, `max_depth`, `files_only`, `directories_only`, `relative` |
 
 and of the fields every picker has: `position` (`Cursor` shows it at the
-cursor), `sort`, `initial_query` and `preview_visible`.
+cursor, and a name that is no position is one of the window's
+[`picker_layouts`](pickers.md#layouts)), `sort`, `initial_query` and
+`preview_visible`.
 
 What the picker is opened with fills in the rest. An argument of `args`, or
 `path`, written as `"{name}"` is the text given under that name, as one

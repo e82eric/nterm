@@ -1322,6 +1322,9 @@ pub(crate) struct Shown {
     /// them.
     pub(crate) preview: Option<bool>,
     /// Whether it is shown at the pane's cursor.
+    /// The layout its machine names for it, to be looked up in this
+    /// window's `picker_layouts`.
+    pub(crate) layout: Option<String>,
     pub(crate) at_cursor: bool,
     /// The pane's number for it, when the pane asked for it itself and no
     /// program did.
@@ -1399,6 +1402,7 @@ impl Shown {
             query,
             preview: None,
             at_cursor: false,
+            layout: None,
             asked: None,
             follows: false,
             keys: Vec::new(),
@@ -1670,7 +1674,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             // it to be shown. The daemon finds the rows, where the program
             // is; only what it sends is drawn here, so this is the same for
             // a daemon on another machine.
-            Frame::Control(Control::PickerOpen { picker, pane, label, query, preview, at_cursor, ask, follows, keys, prompt }) => match pane.and_then(|pane| daemon.pane(pane)) {
+            Frame::Control(Control::PickerOpen { picker, pane, label, query, preview, at_cursor, layout, ask, follows, keys, prompt }) => match pane.and_then(|pane| daemon.pane(pane)) {
                 Some(link) => {
                     let (to, woken) = (daemon.clone(), link.clone());
                     let tell = move |control: Control| {
@@ -1688,7 +1692,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                         to.control(control);
                     };
                     let shown = Shown::new(picker, label, query, tell, move || woken.wake_pane());
-                    let shown = Arc::new(Shown { preview, at_cursor, asked: ask, follows, keys, prompt, ..shown });
+                    let shown = Arc::new(Shown { preview, at_cursor, layout, asked: ask, follows, keys, prompt, ..shown });
                     if let Some(ask) = ask {
                         daemon.asks.lock().unwrap().remove(&ask);
                     }

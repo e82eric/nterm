@@ -396,6 +396,53 @@ Details = {
 }
 ```
 
+### Layouts
+
+A layout is a place and a size under a name of your own, in the top-level
+`picker_layouts`. A picker takes one by giving its name as its `position`:
+
+```lua
+picker_layouts = {
+  lsp_full = {
+    position = "Center",
+    padding = { top = 5, bottom = 5, left = 5, right = 5 },
+    result_rows = 10,
+    preview_rows = "Fill",
+  },
+  narrow = { padding = { left = 30, right = 30 }, preview_rows = 20 },
+},
+pickers = {
+  Details = { type = "Items", items = { ... }, position = "lsp_full" },
+},
+```
+
+- `position`: `"Top"`, `"Center"`, `"Bottom"`, `"Cursor"` or `"FullPane"`.
+- `padding`: the cells left free at each edge of the pane, or of the workspace
+  with `scope = "Workspace"`: rows above and below, columns at the sides. One
+  number is all four; a table names those it has, and the rest are 0. The
+  picker goes by `position` inside what the padding leaves, with no margin of
+  its own. `"Cursor"` still opens beneath the cursor's row. In a pane too
+  small for it the padding shrinks, so that 20 columns and 6 rows are left.
+- `result_rows`: 1–256.
+- `preview_rows`: 1–256, or `"Fill"`: the picker takes all the height the
+  padding leaves, and the preview the rows the results leave of it, as
+  `FullPane` does of the whole pane. `position` then says nothing.
+
+What a layout leaves out is as the picker has it; what it says is the
+layout's, whatever the picker says beside it. A name `picker_layouts` has no
+layout of is an error, and a layout cannot be named as a position is.
+Ctrl+Shift+F still toggles the whole pane. An `Argument` prompt and an
+`Output` page take a layout's `position` and nothing else of it.
+
+A picker a session daemon runs takes the window's layouts too. A `type =
+"Daemon"` entry names one as any picker does. One opened from a shell, or from
+Neovim, names it as its `position` parameter (`npick Files position=lsp_full`,
+`lsp.references { position = "lsp_full" }`), and a picker of
+`nterm-daemon.lua` as its `position`. The daemon sends the name and the
+window showing the pane looks it up in its own `picker_layouts`: a name it has
+none of changes nothing, so one `nterm-daemon.lua` serves windows that have
+the layout and windows that do not.
+
 Set the top-level `picker_defaults = { unique = true }` to enable deduplication
 by default for Scrollback and Command pickers, including function-defined
 pickers. Individual definitions can override it with `unique = false` or

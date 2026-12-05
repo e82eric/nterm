@@ -63,6 +63,7 @@ pub(crate) fn picker_options(names: Vec<String>) -> crate::picker::config::Optio
         scope: Scope::Pane,
         result_rows: Options::default().result_rows,
         position: Position::Center,
+        layout: None,
         sort: Sort::Score,
         callback: None,
         keys: Vec::new(),

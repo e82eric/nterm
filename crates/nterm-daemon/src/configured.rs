@@ -72,6 +72,11 @@ pub(crate) struct Presentation {
     /// window lays its pages out itself.
     scope: Option<String>,
     result_rows: Option<usize>,
+    /// What its `position` was, where that is none of the five: the name
+    /// of a layout, which the window showing the picker looks up in its
+    /// own file's `picker_layouts`.
+    #[serde(skip)]
+    pub(crate) layout: Option<String>,
 }
 impl Default for Presentation {
     fn default() -> Self {
@@ -82,6 +87,7 @@ impl Default for Presentation {
             preview_visible: true,
             scope: None,
             result_rows: None,
+            layout: None,
         }
     }
 }
@@ -577,7 +583,18 @@ fn define(lua: &Lua, value: mlua::Value) -> Result<Defined, String> {
         Some(other) => return Err(format!("the daemon runs no picker of type {other}")),
         None => return Err("it has no type".into()),
     }
-    let presentation: Presentation = serde_json::from_value(common.into()).map_err(|error| error.to_string())?;
+    // A position that is none of the five is the name of a layout of the
+    // window's: see `Presentation::layout`.
+    let layout = match common.get("position") {
+        Some(serde_json::Value::String(name)) if serde_json::from_value::<Position>(name.as_str().into()).is_err() => {
+            let name = name.clone();
+            common.remove("position");
+            Some(name)
+        }
+        _ => None,
+    };
+    let mut presentation: Presentation = serde_json::from_value(common.into()).map_err(|error| error.to_string())?;
+    presentation.layout = layout;
     let lists: Lists = serde_json::from_value(fields.into()).map_err(|error| error.to_string())?;
     match &lists {
         Lists::Command { args, .. } if args.first().is_none_or(String::is_empty) => {
@@ -659,6 +676,25 @@ mod tests {
     /// The repository's `lua` folder, which is `share/nterm/lua` once installed.
     fn repository_lua() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("lua")
+    }
+
+    #[test]
+    fn a_position_that_is_none_of_the_five_names_a_layout_of_the_windows() {
+        let path = file(
+            "layout",
+            r#"return { pickers = {
+              Wide = { type = "Items", items = {}, position = "lsp_full" },
+              Middle = { type = "Items", items = {}, position = "Center" },
+              Odd = { type = "Items", items = {}, position = 5 },
+            } }"#,
+        );
+        let configured = Configured::new(Some(path.clone()));
+        let wide = configured.picker("Wide").unwrap().unwrap().presentation;
+        assert_eq!((wide.position, wide.layout.as_deref()), (Position::default(), Some("lsp_full")));
+        let middle = configured.picker("Middle").unwrap().unwrap().presentation;
+        assert_eq!((middle.position, middle.layout), (Position::Center, None));
+        assert!(configured.picker("Odd").is_err());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
