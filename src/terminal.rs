@@ -339,8 +339,7 @@ impl TerminalView {
                 });
         let bindings = self.picker_bindings.clone();
         if let Some(pane) = self.terminal_mut(origin) {
-            let picker = pane::FromPicker { accepted: action.accepted, bindings: &bindings };
-            pane.finish_lua(result, Some(picker), ctx);
+            pane.finish_lua(result, Some(&bindings), ctx);
         }
     }
     fn floating_request(
