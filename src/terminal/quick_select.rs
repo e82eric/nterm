@@ -120,7 +120,6 @@ impl Hints {
             .map(|open| Self::Open(Box::new(open)))
     }
 
-
     /// Run `events`: typing narrows the labels, which are drawn again, and a
     /// page makes the hints again over the next screen. A chosen label does
     /// what it does: copies here, or ends with its match, for the pane to
@@ -209,7 +208,6 @@ impl Open {
         state.set_purpose(purpose);
         Some(Self { state, definition })
     }
-
 
     /// Do what the label at `cell` does.
     fn choose(

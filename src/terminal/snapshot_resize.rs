@@ -23,7 +23,7 @@ impl TerminalPane {
         }
         let mut cells = Vec::new();
         let anchors = match &mut self.copy {
-            Some(copy) => Some(copy.cells(&self.terminal, before.total_rows, &mut cells)?),
+            Some(copy) => copy.cells(&self.terminal, before.total_rows, &mut cells)?,
             None => None,
         };
         let purpose = self.quick_select.as_ref().and_then(Hints::origin).map(|origin| {
