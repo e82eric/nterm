@@ -15,7 +15,6 @@ use nfm_egui::copy_mode::{
 use nfm_egui::quick_select::Purpose as QuickSelectPurpose;
 use super::pages::{Here, PickerOpen, Pages};
 
-
 /// What a daemon is asked to start a shell with. Omitted fields use the
 /// terminal defaults.
 #[derive(Clone, Debug, Default)]
@@ -391,7 +390,6 @@ pub(super) struct PaneStatus<'a> {
     pub(super) separator: egui::Color32,
     pub(super) detail: Option<String>,
 }
-
 
 impl TerminalPane {
     pub(super) fn status<'a>(&'a self, command_label: &'a str) -> PaneStatus<'a> {

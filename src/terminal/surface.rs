@@ -145,7 +145,6 @@ extern "C" fn nterm_runtime_issue(
     });
 }
 
-
 /// Have a pane's window draw. `wake` is the pane's `WakeState`. From the
 /// session thread, where asking the egui context would not be heard.
 pub(crate) fn wake_from_session(wake: *mut c_void) {

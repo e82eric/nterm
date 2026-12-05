@@ -76,7 +76,6 @@ pub(crate) struct FontData {
     pub(crate) variations: [FontVariation; 32],
 }
 
-
 /// ghostty_host_backend_s: what makes a surface one its host drives.
 #[repr(C)]
 pub(crate) struct HostBackend {
