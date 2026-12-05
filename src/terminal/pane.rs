@@ -1087,9 +1087,9 @@ impl TerminalPane {
         match ended {
             Ended::Nothing => {}
             Ended::App(action) => return Some(action),
-            // Sent to the shell: back to live output.
+            // Sent to the shell, under the one rule for a send.
             Ended::Text(text) => {
-                self.close_copy_mode();
+                self.leave_for_send();
                 self.terminal.paste(&text);
             }
             Ended::Action(action) => {
