@@ -15,6 +15,12 @@ use crate::picker::config::Bindings;
 use crate::search::{SearchResult, SearchUi, SnapshotSearchAdapter};
 use nfm_egui::copy_controller::{CopyController, CopyEffect, CopyUpdate};
 use nfm_egui::copy_mode::{CopyMode, CopySelection, Motion, TextRow, VisualMode};
+#[cfg(test)]
+use nfm_egui::copy_mode::{
+    CopyTextObject, ViewportPosition, copy_digit, copy_jump_prefix, copy_motion,
+    copy_motion_with_prefix, copy_scroll_direction, copy_text_object_key,
+    copy_viewport_position_key, is_copy_modifier_key,
+};
 use nfm_egui::quick_select::Purpose;
 
 const EXPIRED: &str = "The copy-mode snapshot is no longer available";
@@ -1560,5 +1566,280 @@ mod resize_tests {
         assert_eq!(cells.len(), 4);
         assert_eq!(cells[0], cells[3]);
         assert_eq!(cells[1], cells[2]);
+    }
+}
+
+#[cfg(test)]
+mod copy_shortcut_tests {
+    #[test]
+    fn scroll_shortcuts_accept_platform_command_alias_for_control() {
+        use super::copy_scroll_direction;
+        for command in [false, true] {
+            let modifiers = egui::Modifiers {
+                ctrl: true,
+                command,
+                ..Default::default()
+            };
+            assert_eq!(copy_scroll_direction(egui::Key::E, modifiers), Some(true));
+            assert_eq!(copy_scroll_direction(egui::Key::Y, modifiers), Some(false));
+            assert_eq!(copy_scroll_direction(egui::Key::U, modifiers), None);
+            for invalid in [
+                egui::Modifiers {
+                    shift: true,
+                    ..modifiers
+                },
+                egui::Modifiers {
+                    alt: true,
+                    ..modifiers
+                },
+                egui::Modifiers {
+                    ctrl: false,
+                    ..modifiers
+                },
+            ] {
+                assert_eq!(copy_scroll_direction(egui::Key::E, invalid), None);
+                assert_eq!(copy_scroll_direction(egui::Key::Y, invalid), None);
+            }
+        }
+    }
+
+    #[test]
+    fn viewport_position_keys_require_unmodified_z_suffixes() {
+        use super::{ViewportPosition, copy_viewport_position_key};
+        for (key, position) in [
+            (egui::Key::T, ViewportPosition::Top),
+            (egui::Key::Z, ViewportPosition::Center),
+            (egui::Key::B, ViewportPosition::Bottom),
+        ] {
+            assert_eq!(
+                copy_viewport_position_key(key, egui::Modifiers::NONE),
+                Some(position)
+            );
+            assert_eq!(copy_viewport_position_key(key, egui::Modifiers::CTRL), None);
+            assert_eq!(
+                copy_viewport_position_key(key, egui::Modifiers::SHIFT),
+                None
+            );
+        }
+        assert_eq!(
+            copy_viewport_position_key(egui::Key::W, egui::Modifiers::NONE),
+            None
+        );
+    }
+
+    use super::{
+        CopyTextObject, copy_digit, copy_jump_prefix, copy_motion, copy_motion_with_prefix,
+        copy_text_object_key, is_copy_modifier_key,
+    };
+
+    #[test]
+    fn standalone_modifier_events_do_not_consume_yank_targets() {
+        for key in [
+            egui::Key::ShiftLeft,
+            egui::Key::ShiftRight,
+            egui::Key::ControlLeft,
+            egui::Key::ControlRight,
+            egui::Key::AltLeft,
+            egui::Key::AltRight,
+            egui::Key::SuperLeft,
+            egui::Key::SuperRight,
+        ] {
+            assert!(is_copy_modifier_key(key));
+        }
+        assert!(!is_copy_modifier_key(egui::Key::W));
+        assert!(!is_copy_modifier_key(egui::Key::Escape));
+    }
+
+    #[test]
+    fn yank_text_object_keys_include_shifted_big_words_and_delimiters() {
+        let shift = egui::Modifiers::SHIFT;
+        assert!(matches!(
+            copy_text_object_key(egui::Key::W, shift),
+            Some(CopyTextObject::Word(true))
+        ));
+        assert!(matches!(
+            copy_text_object_key(egui::Key::W, egui::Modifiers::NONE),
+            Some(CopyTextObject::Word(false))
+        ));
+        assert!(matches!(
+            copy_text_object_key(egui::Key::Quote, shift),
+            Some(CopyTextObject::Quote('"'))
+        ));
+        assert!(matches!(
+            copy_text_object_key(egui::Key::OpenCurlyBracket, shift),
+            Some(CopyTextObject::Delimiter('{', '}'))
+        ));
+        // The pane registers `c` for commands; nfm has no built-in for it.
+        assert!(copy_text_object_key(egui::Key::C, egui::Modifiers::NONE).is_none());
+    }
+
+    #[test]
+    fn viewport_and_page_keys_respect_modifiers() {
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            copy_motion(egui::Key::H, shift),
+            Some(nfm_egui::copy_mode::Motion::ViewportTop)
+        ));
+        assert!(matches!(
+            copy_motion(egui::Key::M, shift),
+            Some(nfm_egui::copy_mode::Motion::ViewportMiddle)
+        ));
+        assert!(matches!(
+            copy_motion(egui::Key::L, shift),
+            Some(nfm_egui::copy_mode::Motion::ViewportBottom)
+        ));
+        assert!(matches!(
+            copy_motion(egui::Key::PageUp, egui::Modifiers::NONE),
+            Some(nfm_egui::copy_mode::Motion::PageUp)
+        ));
+        assert!(matches!(
+            copy_motion(egui::Key::PageDown, egui::Modifiers::NONE),
+            Some(nfm_egui::copy_mode::Motion::PageDown)
+        ));
+        assert!(matches!(
+            copy_motion(egui::Key::U, ctrl),
+            Some(nfm_egui::copy_mode::Motion::HalfPageUp)
+        ));
+        assert!(matches!(
+            copy_motion(egui::Key::D, ctrl),
+            Some(nfm_egui::copy_mode::Motion::HalfPageDown)
+        ));
+        assert!(copy_motion(egui::Key::H, ctrl).is_none());
+    }
+
+    #[test]
+    fn text_motion_keys_are_copy_mode_only() {
+        use nfm_egui::copy_mode::Motion;
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            copy_motion(egui::Key::Num6, shift),
+            Some(Motion::FirstNonblank)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::Num4, shift),
+            Some(Motion::LastNonblank)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::W, egui::Modifiers::NONE),
+            Some(Motion::ForwardWord)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::B, egui::Modifiers::NONE),
+            Some(Motion::BackwardWord)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::E, egui::Modifiers::NONE),
+            Some(Motion::ForwardWordEnd)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::Num0, egui::Modifiers::NONE),
+            Some(Motion::RowStart)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::W, shift),
+            Some(Motion::ForwardBigWord)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::B, shift),
+            Some(Motion::BackwardBigWord)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::E, shift),
+            Some(Motion::ForwardBigWordEnd)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::G, shift),
+            Some(Motion::ScrollbackBottom)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::Num5, shift),
+            Some(Motion::MatchingBracket)
+        );
+        assert_eq!(
+            copy_jump_prefix(egui::Key::F, egui::Modifiers::NONE),
+            Some((true, false))
+        );
+        assert_eq!(copy_jump_prefix(egui::Key::F, shift), Some((false, false)));
+        assert_eq!(
+            copy_jump_prefix(egui::Key::T, egui::Modifiers::NONE),
+            Some((true, true))
+        );
+        assert_eq!(copy_jump_prefix(egui::Key::T, shift), Some((false, true)));
+    }
+
+    #[test]
+    fn gg_prefix_moves_to_scrollback_top_and_other_keys_cancel_it() {
+        use nfm_egui::copy_mode::{CopyMode, Motion};
+        let mut mode = CopyMode::default();
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, egui::Key::G, egui::Modifiers::NONE),
+            None
+        );
+        assert!(mode.pending_g);
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, egui::Key::G, egui::Modifiers::NONE),
+            Some(Motion::ScrollbackTop)
+        );
+        assert!(!mode.pending_g);
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, egui::Key::G, egui::Modifiers::NONE),
+            None
+        );
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, egui::Key::H, egui::Modifiers::NONE),
+            Some(Motion::Left)
+        );
+        assert!(!mode.pending_g);
+    }
+
+    #[test]
+    fn next_copy_motions_and_digits_have_distinct_bindings() {
+        use nfm_egui::copy_mode::{CopyMode, Motion};
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(copy_digit(egui::Key::Num0), Some(0));
+        assert_eq!(copy_digit(egui::Key::Num9), Some(9));
+        assert_eq!(
+            copy_motion(egui::Key::Plus, egui::Modifiers::NONE),
+            Some(Motion::NextLineNonblank)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::Minus, egui::Modifiers::NONE),
+            Some(Motion::PreviousLineNonblank)
+        );
+        assert_eq!(
+            copy_motion(egui::Key::Minus, shift),
+            Some(Motion::LineNonblank)
+        );
+        let mut mode = CopyMode::default();
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, egui::Key::G, egui::Modifiers::NONE),
+            None
+        );
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, egui::Key::E, egui::Modifiers::NONE),
+            Some(Motion::PreviousWordEnd)
+        );
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, egui::Key::G, egui::Modifiers::NONE),
+            None
+        );
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, egui::Key::E, shift),
+            Some(Motion::PreviousBigWordEnd)
+        );
     }
 }
