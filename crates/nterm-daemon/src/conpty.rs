@@ -16,6 +16,9 @@ use windows_sys::Win32::{
     Storage::FileSystem::{ReadFile, WriteFile},
     System::{
         Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole},
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        },
         LibraryLoader::{GetProcAddress, LoadLibraryExW},
         Pipes::CreatePipe,
         Threading::*,
@@ -172,11 +175,93 @@ impl Process {
     }
 }
 
+/// What runs a pseudoconsole: an `OpenConsole.exe` or a `conhost.exe`, a
+/// process of its own that the daemon is the parent of. A pane's output ends
+/// when it does, whatever its shell is doing.
+pub struct Host {
+    handle: Handle,
+    pub pid: u32,
+}
+
+impl Host {
+    /// The code it ended with, of one that has ended or does within `wait`.
+    pub fn ended(&self, wait: std::time::Duration) -> Option<u32> {
+        let mut code = 0u32;
+        unsafe {
+            if WaitForSingleObject(self.handle.0, wait.as_millis() as u32) != WAIT_OBJECT_0
+                || GetExitCodeProcess(self.handle.0, &mut code) == 0
+            {
+                return None;
+            }
+        }
+        Some(code)
+    }
+}
+
+/// An exit code as it is known: `1`, or `0xC0000005` of one the system gave.
+pub fn code(code: u32) -> String {
+    if code >= 0x8000_0000 { format!("{code:#010X}") } else { code.to_string() }
+}
+
+/// The pseudoconsole hosts the daemon is the parent of.
+fn hosts() -> Vec<u32> {
+    let mut found = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return found;
+        }
+        let snapshot = Handle(snapshot);
+        let own = GetCurrentProcessId();
+        let mut entry: PROCESSENTRY32W = zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot.0, &mut entry);
+        while more != 0 {
+            if entry.th32ParentProcessID == own {
+                let length = entry.szExeFile.iter().position(|unit| *unit == 0).unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..length]);
+                if ["OpenConsole.exe", "conhost.exe"].iter().any(|host| name.eq_ignore_ascii_case(host)) {
+                    found.push(entry.th32ProcessID);
+                }
+            }
+            more = Process32NextW(snapshot.0, &mut entry);
+        }
+    }
+    found
+}
+
+/// Create a pseudoconsole and find its host: the one the daemon has that it
+/// had not before. None if that cannot be told, which costs the log what
+/// became of the host and nothing else.
+fn create(api: &Api, size: COORD, input: HANDLE, output: HANDLE) -> Result<(Console, Option<Host>), i32> {
+    // One at a time, so that a host found is this pseudoconsole's.
+    static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _creating = CREATING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = hosts();
+    let mut console: HPCON = 0;
+    let result = unsafe { (api.create)(size, input, output, 0, &mut console) };
+    if result < 0 {
+        return Err(result);
+    }
+    let console = Console(console);
+    let mut new = hosts().into_iter().filter(|pid| !before.contains(pid));
+    let host = match (new.next(), new.next()) {
+        (Some(pid), None) => {
+            let handle =
+                unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            (!handle.is_null()).then(|| Host { handle: Handle(handle), pid })
+        }
+        _ => None,
+    };
+    Ok((console, host))
+}
+
 pub struct Spawned {
     pub console: Console,
     pub output: Output,
     pub input: Input,
     pub process: Process,
+    pub host: Option<Host>,
 }
 
 fn clamp(cells: u16) -> i16 {
@@ -239,20 +324,9 @@ pub fn spawn(
     let api = api();
     let (input_read, input_write) = pipe()?;
     let (output_read, output_write) = pipe()?;
-    let mut console: HPCON = 0;
-    let result = unsafe {
-        (api.create)(
-            COORD { X: clamp(cols), Y: clamp(rows) },
-            input_read.0,
-            output_write.0,
-            0,
-            &mut console,
-        )
-    };
-    if result < 0 {
-        return Err(io::Error::other(format!("CreatePseudoConsole failed ({result:#x})")));
-    }
-    let console = Console(console);
+    let (console, host) =
+        create(api, COORD { X: clamp(cols), Y: clamp(rows) }, input_read.0, output_write.0)
+            .map_err(|result| io::Error::other(format!("CreatePseudoConsole failed ({result:#x})")))?;
     // The pseudoconsole holds its own copies of these ends.
     drop((input_read, output_write));
 
@@ -345,5 +419,6 @@ pub fn spawn(
             pid: process.dwProcessId,
             creation_time: (start.dwHighDateTime as u64) << 32 | start.dwLowDateTime as u64,
         },
+        host,
     })
 }

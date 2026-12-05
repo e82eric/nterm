@@ -873,6 +873,9 @@ impl Session {
         let command = if command.trim().is_empty() { conpty::shell() } else { command };
         let spawned = conpty::spawn(&command, cwd.as_deref(), &env, size.cols, size.rows)
             .map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        let conpty::Spawned { console, output, input, process, host } = spawned;
+        #[cfg(not(windows))]
         let conpty::Spawned { console, output, input, process } = spawned;
 
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
@@ -896,6 +899,13 @@ impl Session {
             "pane {id}: pid {} {}x{} {:?}",
             pane.process.pid, size.cols, size.rows, pane.command
         ));
+        // Which process its pseudoconsole is, so that one that goes on its
+        // own can be told from the others, in this log and in the system's.
+        #[cfg(windows)]
+        match &host {
+            Some(host) => log(format_args!("pane {id}: its console's host is pid {}", host.pid)),
+            None => log(format_args!("pane {id}: its console's host was not found")),
+        }
 
         let thread = |name: &str| std::thread::Builder::new().name(format!("pane {id} {name}"));
         thread("input")
@@ -922,14 +932,36 @@ impl Session {
                         let count = match output.read(&mut buffer) {
                             Ok(count) if count > 0 => count,
                             end => {
-                                let mut state = pane.state.lock().unwrap();
-                                state.silent = true;
                                 // The pseudoconsole is closed here once the
                                 // shell has ended. Output that ends while it
                                 // is still open ended some other way.
-                                if state.console.is_some() {
+                                let lost = {
+                                    let mut state = pane.state.lock().unwrap();
+                                    state.silent = true;
+                                    state.console.is_some()
+                                };
+                                if lost {
+                                    // What became of the host says why: a
+                                    // code of the system's is a crash, and
+                                    // any other is what ended it gave. Not
+                                    // under the lock: a host that is ending
+                                    // is waited for.
+                                    #[cfg(windows)]
+                                    let host = match &host {
+                                        Some(host) => match host.ended(Duration::from_secs(1)) {
+                                            Some(code) => format!(
+                                                "; its console's host, pid {}, ended with {}",
+                                                host.pid,
+                                                conpty::code(code)
+                                            ),
+                                            None => format!("; its console's host, pid {}, is still running", host.pid),
+                                        },
+                                        None => String::new(),
+                                    };
+                                    #[cfg(not(windows))]
+                                    let host = "";
                                     log(format_args!(
-                                        "pane {}: output ended (error {}) with its shell still running",
+                                        "pane {}: output ended (error {}) with its shell still running{host}",
                                         pane.id,
                                         end.err().unwrap_or(0)
                                     ));

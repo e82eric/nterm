@@ -2260,27 +2260,36 @@ fn a_pseudoconsole_that_goes_on_its_own_is_logged() {
         let pane = ui.shell();
         ui.input(pane, "echo ready\r");
         ui.until_text("the shell's echo", |text| text.contains("\nready"));
-        // What runs a pseudoconsole is a process the daemon started.
+        // What runs a pseudoconsole is a process the daemon started, and
+        // said which when the pane started.
+        let said = format!("pane {pane}: its console's host is pid ");
+        let log = logged(session, "the console's host", |log| log.contains(&said));
+        let host = log.lines().find_map(|line| line.split_once(&said)).unwrap().1.to_owned();
         let ended = std::process::Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command"])
-            .arg(format!(
-                "$hosts = @(Get-CimInstance Win32_Process -Filter \"ParentProcessId={} and \
-                 (Name='OpenConsole.exe' or Name='conhost.exe')\"); \
-                 $hosts | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}; $hosts.Count",
-                daemon_pid(&ui)
-            ))
+            .arg(format!("Stop-Process -Id {host} -Force -ErrorAction Stop"))
             .output()
             .unwrap();
-        assert_eq!(String::from_utf8_lossy(&ended.stdout).trim(), "1", "{ended:?}");
-        // Its output ends before the shell is known to have, and is said to.
+        assert!(ended.status.success(), "{ended:?}");
+        // Its output ends before the shell is known to have, and is said to,
+        // with what became of the host: the code that what ended it gave,
+        // which is -1 of `Stop-Process`.
         let ended = format!("pane {pane}: output ended (error ");
         let log = logged(session, "that the output ended", |log| log.contains(&ended));
-        assert!(log.contains("with its shell still running"), "{log}");
+        let became =
+            format!("with its shell still running; its console's host, pid {host}, ended with 0xFFFFFFFF\n");
+        assert!(log.contains(&became), "{log}");
         // Nothing more is taken for the shell, which is said as well. The
         // first bytes after may still be taken, so more than one are sent.
+        // A shell the system ends with its host has no input to refuse.
         let refused = format!("pane {pane}: input not taken (error ");
+        let exited = format!("pane {pane}: exited with ");
         let deadline = Instant::now() + WAIT;
-        while !logged(session, "anything", |_| true).contains(&refused) {
+        loop {
+            let log = logged(session, "anything", |_| true);
+            if log.contains(&refused) || log.contains(&exited) {
+                break;
+            }
             assert!(Instant::now() < deadline, "input was never refused");
             ui.input(pane, "echo more\r");
             std::thread::sleep(Duration::from_millis(50));
