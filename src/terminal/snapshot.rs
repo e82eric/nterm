@@ -35,6 +35,9 @@ pub(super) enum Snapshot {
     /// Held, as this generation, and the view, its top and rows, that its
     /// decorations were last drawn for: they cover only that view.
     At(u64, Cell<Option<(u64, u32)>>),
+    /// It could not be had, and why: each that reads it is told, and it is
+    /// not asked for again until it is let go.
+    Failed(String),
 }
 
 impl Terminal {
@@ -62,40 +65,41 @@ impl Terminal {
         }
     }
 
-    /// Read the held copy: its generation, or why it could not be had. One
-    /// held is shared, and one asked for is waited for: None meanwhile. Otherwise
-    /// it is taken. A terminal whose shell runs in the session daemon keeps
-    /// only its screen, so the daemon's terminal, which holds the history,
-    /// is asked for, and comes to `held_came`. Before the shell has started
-    /// there is no history, and the surface's own terminal is held at once.
+    /// Read the held copy: its generation, or why it could not be had; None
+    /// while it is asked for. Whoever reads it first takes it, and the rest
+    /// are given the same. A terminal whose shell runs in the session daemon
+    /// keeps only its screen, so the daemon's terminal, which holds the
+    /// history, is asked for, and comes to `held_came`. Before the shell has
+    /// started there is no history, and the surface's own terminal is held
+    /// at once.
     pub(in crate::terminal) fn read_held(&mut self) -> Option<Result<u64, String>> {
-        match self.snapshot {
-            Snapshot::At(generation, _) => return Some(Ok(generation)),
-            Snapshot::Asked { .. } => return None,
-            Snapshot::Live => {}
+        if let Snapshot::Live = self.snapshot {
+            self.snapshot = match self.session.ask_snapshot() {
+                Some(Ok(ask)) => Snapshot::Asked { ask, since: Instant::now() },
+                Some(Err(why)) => Snapshot::Failed(why.to_owned()),
+                None => {
+                    let mut generation = 0;
+                    if unsafe { nterm_host_snapshot_begin(self.host, &mut generation) } {
+                        Snapshot::At(generation, Cell::default())
+                    } else {
+                        Snapshot::Failed("Unable to freeze the terminal".to_owned())
+                    }
+                }
+            };
         }
-        let generation = match self.session.ask_snapshot() {
-            Some(Ok(ask)) => {
-                self.snapshot = Snapshot::Asked { ask, since: Instant::now() };
-                return None;
-            }
-            Some(Err(why)) => Err(why.to_owned()),
-            None => {
-                let mut generation = 0;
-                unsafe { nterm_host_snapshot_begin(self.host, &mut generation) }
-                    .then_some(generation)
-                    .ok_or_else(|| "Unable to freeze the terminal".to_owned())
-            }
-        };
-        self.snapshot = generation.as_ref().map_or(Snapshot::Live, |generation| Snapshot::At(*generation, Cell::default()));
-        Some(generation)
+        match &self.snapshot {
+            Snapshot::At(generation, _) => Some(Ok(*generation)),
+            Snapshot::Failed(why) => Some(Err(why.clone())),
+            Snapshot::Live | Snapshot::Asked { .. } => None,
+        }
     }
 
     /// The held copy asked for with `ask` has come, `bytes`, or will not,
-    /// and why. None if it is no longer asked for: it is dropped unread.
-    pub(in crate::terminal) fn held_came(&mut self, ask: u64, bytes: Result<Vec<u8>, String>) -> Option<Result<u64, String>> {
+    /// and why: it is read when next it is. One no longer asked for is
+    /// dropped unread.
+    pub(in crate::terminal) fn held_came(&mut self, ask: u64, bytes: Result<Vec<u8>, String>) {
         if self.asked() != Some(ask) {
-            return None;
+            return;
         }
         let generation = bytes.and_then(|bytes| {
             let mut generation = 0;
@@ -103,12 +107,15 @@ impl Terminal {
                 .then_some(generation)
                 .ok_or_else(|| "Unable to read the session daemon's terminal".to_owned())
         });
-        self.snapshot = generation.as_ref().map_or(Snapshot::Live, |generation| Snapshot::At(*generation, Cell::default()));
-        Some(generation)
+        self.snapshot = match generation {
+            Ok(generation) => Snapshot::At(generation, Cell::default()),
+            Err(why) => Snapshot::Failed(why),
+        };
+        self.context().request_repaint();
     }
 
-    /// Let go of the held copy, or of asking for it: one that comes then is
-    /// dropped.
+    /// Let go of the held copy, of asking for it, or of why it could not be
+    /// had: one that comes then is dropped.
     pub(in crate::terminal) fn release_held(&mut self) {
         if let Snapshot::At(generation, _) = std::mem::take(&mut self.snapshot) {
             unsafe { nterm_host_snapshot_end(self.host, generation) };

@@ -298,11 +298,12 @@ impl TerminalPane {
         // Native code invalidates decorations when their presentation changes,
         // including a reflow that leaves the viewport at the same row.
         self.refresh_decorations();
+        // What nothing reads any more is let go: a quick select left while
+        // it waited, or why the copy could not be had once all have been told.
+        self.settle_snapshot();
         // The held copy waited for is said to be once it has been for long
         // enough: see `status`.
-        if self.snapshot_read()
-            && let Some(left) = self.terminal.waited().and_then(|waited| WAIT_SHOWN.checked_sub(waited))
-        {
+        if let Some(left) = self.terminal.waited().and_then(|waited| WAIT_SHOWN.checked_sub(waited)) {
             ctx.request_repaint_after(left);
         }
     }
@@ -980,9 +981,9 @@ impl TerminalPane {
     /// The held copy asked for with `ask` has come, `bytes`, or will not,
     /// and why. One no longer asked for is dropped unread.
     fn snapshot_came(&mut self, ask: u64, bytes: Result<Vec<u8>, String>) {
-        if let Some(generation) = self.terminal.held_came(ask, bytes) {
-            self.arrived(generation);
-            self.terminal.context().request_repaint();
+        if self.terminal.asked() == Some(ask) {
+            self.terminal.held_came(ask, bytes);
+            self.take_copy();
         }
     }
 
