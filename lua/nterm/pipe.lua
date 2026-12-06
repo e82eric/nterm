@@ -85,7 +85,7 @@ local function batches(rows)
   for id, row in ipairs(rows) do
     local encoded = vim.json.encode({
       id = tostring(id), text = row.text, value = row.value, description = row.description,
-      asks = row.asks and true or nil,
+      asks = row.asks and true or nil, columns = row.columns,
     })
     local size = #encoded + 1
     if ENVELOPE + size <= MAX_FRAME then

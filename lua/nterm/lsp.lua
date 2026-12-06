@@ -93,15 +93,18 @@ local function show(options, origin, on_cancel)
   })
 end
 
--- Rows of quickfix items: text(item) is what each shows. A file Neovim has
+-- Rows of quickfix items: text(item) is what each shows, and, second, what
+-- it shows in each column of a picker that has them. A file Neovim has
 -- changed is previewed as it is in Neovim.
 local function rows_of(items, text)
   local rows, cache = {}, {}
   for _, item in ipairs(items) do
     local path = places.path_of(item)
     if path then
+      local shows, columns = text(item)
       rows[#rows + 1] = {
-        text = text(item),
+        text = shows,
+        columns = columns,
         value = places.place_of(item),
         description = places.description(item.bufnr or places.buffer_of(path), item.lnum, cache),
       }
@@ -185,20 +188,65 @@ function M.references(options)
   end)
 end
 
--- Symbols as rows: `[Kind] name`, and, with where, where each is.
+-- The daemon's picker of symbols: one with the columns Kind, Name and
+-- Where (`places.picker { columns = { "Kind", "Name", "Where" } }`, which
+-- the defaults have as `Symbols`). A daemon with none of that name shows
+-- them in its picker of places, each as one line.
+M.symbols = "Symbols"
+
+-- A picker of symbols, as show's of places. What it is given is kept, for
+-- the picker of places that is opened in its place when the daemon has
+-- no picker of symbols.
+local function show_symbols(options, origin, on_cancel)
+  local current, given
+  local function open(picker)
+    current = places.show({
+      picker = picker, params = places.params(options), rows = true, origin = origin, tag = true,
+      fallback = options.fallback, on_cancel = on_cancel,
+      refused = picker and function(_, code)
+        if code ~= "bad_request" then
+          return false
+        end
+        open(nil)
+        if given then
+          current.rows(given)
+        end
+        return true
+      end or nil,
+    })
+  end
+  open(M.symbols)
+  local shown = {}
+  function shown.rows(rows)
+    given = rows
+    current.rows(rows)
+  end
+  function shown.close(...)
+    current.close(...)
+  end
+  return shown
+end
+
+-- Symbols as rows, in columns: what each is, its name, and where it is:
+-- its file and line with where, its line in the buffer without. As one
+-- line each is `[Kind] name`, and with where, where it is.
 local function symbol_rows(where)
   return function(items)
     return rows_of(items, function(item)
       local text = places.one_line(item.text)
+      local name = text:gsub("^%[.-%]%s*", "", 1)
+      local at = tostring(item.lnum or 0)
       if where then
-        text = string.format("%s  %s:%d", text, places.short(places.path_of(item) or ""), item.lnum or 0)
+        at = string.format("%s:%d", places.short(places.path_of(item) or ""), item.lnum or 0)
+        text = text .. "  " .. at
       end
-      return text
+      return text, { item.kind or "", name, at }
     end), "No symbols found"
   end
 end
 
--- The symbols of the buffer, in the order they are in it: `[Kind] name`.
+-- The symbols of the buffer, in the order they are in it: what each is,
+-- its name and its line.
 function M.document_symbols(options)
   options = options or {}
   local method = "textDocument/documentSymbol"
@@ -207,7 +255,7 @@ function M.document_symbols(options)
   end
   local origin = places.here()
   local params = { textDocument = vim.lsp.util.make_text_document_params(origin.buf) }
-  streamed(show(options, origin), method, params, symbols_of, symbol_rows(false))
+  streamed(show_symbols(options, origin), method, params, symbols_of, symbol_rows(false))
 end
 
 -- The workspace's symbols matching a query asked for first, as servers list
@@ -223,7 +271,7 @@ function M.workspace_symbols(options)
   local origin = places.here()
   local function prompt(query)
     places.ask(options, "Symbols:", query, function(typed)
-      local shown = show(options, origin, function()
+      local shown = show_symbols(options, origin, function()
         prompt(typed)
       end)
       streamed(shown, method, { query = typed }, symbols_of, symbol_rows(true))

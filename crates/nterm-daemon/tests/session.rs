@@ -3048,6 +3048,53 @@ fn a_program_says_what_shows_for_a_row_it_gave_as_one_to_ask_it_of() {
     ui.shutdown();
 }
 
+#[test]
+fn a_picker_of_rows_its_program_gives_shows_them_in_the_columns_its_file_names() {
+    let session = session("pick-given-columns");
+    let folder = Tree(std::env::temp_dir().join(format!("nterm-pickers-{session}")));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let text = r#"local places = require("nterm.places")
+        return { pickers = {
+          Symbols = places.picker { columns = { "Kind", "Name", "Where" } },
+          Both = { type = "Items", items = { { text = "a", value = "a" } }, columns = { "A" } },
+        } }"#;
+    let _daemon = daemon_with_file(&session, &folder.0, text);
+    let mut ui = Ui::connect(&session);
+    let pane = ui.shell();
+    let (mut asker, picker) = ui.picker(&session, pane, "Symbols", serde_json::json!({}));
+    // A row with fewer columns than there are, and one with none: its text.
+    asker.say(serde_json::json!({"type": "items", "request_id": "r1", "sequence": 0, "items": [
+        {"text": "[Function] main  src/main.rs:3", "value": "src/main.rs:3:1:",
+         "columns": ["Function", "main", "src/main.rs:3"]},
+        {"text": "[Struct] Configuration", "value": "src/lib.rs:9:1:", "columns": ["Struct", "Configuration"]},
+        {"text": "plain", "value": "p"},
+    ]}));
+    asker.say(serde_json::json!({"type": "end_items", "request_id": "r1"}));
+    // Lined up under the names, as the lines a command prints are.
+    let found = ui.query(picker, 0, "");
+    assert_eq!(found.header.as_deref(), Some("Kind      Name           Where"));
+    let shown: Vec<&str> = found.texts().into_iter().map(str::trim_end).collect();
+    assert_eq!(shown, ["Function  main           src/main.rs:3", "Struct    Configuration", "plain"]);
+    // What is typed is looked for in them, and the row is what was given.
+    let found = ui.query(picker, 1, "config");
+    assert_eq!(found.rows.len(), 1);
+    // It shows as the picker's file says, by what the row is.
+    let Control::PickerPreviewed { error, .. } = ui.preview(picker, 1, found.serial, found.rows[0].0) else {
+        unreachable!()
+    };
+    assert!(error.is_some_and(|error| error.contains("lib.rs")), "its file, which is not there, was not looked for");
+    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
+    assert_eq!(asker.result().1["selected"][0]["value"], "src/lib.rs:9:1:");
+
+    // Columns are for rows a program gives.
+    let asker = Asker::ask(&session, pane, "Both", serde_json::json!({}));
+    let (status, refused) = asker.result();
+    assert_eq!((status.as_str(), &refused["code"]), ("error", &"bad_request".into()));
+    assert!(refused["message"].as_str().unwrap().contains("columns are for rows a program gives"), "{refused}");
+    ui.shutdown();
+}
+
 /// Neovim, where there is one, opens a picker with the modules that come
 /// with nterm and says what shows for a row of it: `lua/nterm/pipe.lua`
 /// speaks to the pipe itself on Windows, which is where this is run.
@@ -3080,18 +3127,31 @@ fn neovim_gives_a_picker_rows_and_says_what_shows_for_one_that_asks() {
     let asks = format!(
         r#"vim.opt.rtp:append("{root}")
         local ended = function(lines) vim.fn.writefile(lines, "{chosen}") vim.cmd("qa!") end
-        local shown = require("nterm.places").show {{
-          rows = true,
-          preview = function(row, answer)
-            vim.defer_fn(function()
-              answer {{ lines = {{ "class A", "decompiled " .. row.value }}, name = "A.cs", extension = "cs", line = 2 }}
-            end, 20)
-          end,
-          choose = function(value, spec) ended({{ value, spec.query }}) end,
-          on_cancel = function() ended({{ "cancelled" }}) end,
-          fallback = function() ended({{ "refused" }}) end,
-        }}
-        shown.rows({{ {{ text = "Decompiled", value = "7", asks = true }}, {{ text = "Said", value = "just text" }} }})"#,
+        local function open(picker)
+          local shown = require("nterm.places").show {{
+            picker = picker,
+            rows = true,
+            preview = function(row, answer)
+              vim.defer_fn(function()
+                answer {{ lines = {{ "class A", "decompiled " .. row.value }}, name = "A.cs", extension = "cs", line = 2 }}
+              end, 20)
+            end,
+            choose = function(value, spec) ended({{ value, spec.query }}) end,
+            on_cancel = function() ended({{ "cancelled" }}) end,
+            fallback = function() ended({{ "refused" }}) end,
+            -- A picker the daemon has not got: the one it has, in its place.
+            refused = picker and function(_, code)
+              if code ~= "bad_request" then return false end
+              open(nil)
+              return true
+            end or nil,
+          }}
+          shown.rows({{
+            {{ text = "Decompiled", value = "7", asks = true, columns = {{ "no", "columns", "here" }} }},
+            {{ text = "Said", value = "just text" }},
+          }})
+        end
+        open("Symbols")"#,
         root = lua(&root),
         chosen = lua(&chosen),
     );

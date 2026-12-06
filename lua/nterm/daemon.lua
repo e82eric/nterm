@@ -124,6 +124,8 @@ function M.defaults(options)
   -- places it gives, the files under its directory as rg lists them, and
   -- the folders under it. Ripgrep is its grep.
   pickers.Places = places.picker()
+  -- A server's symbols, in columns: what each is, its name, and where.
+  pickers.Symbols = places.picker { columns = { "Kind", "Name", "Where" } }
   pickers["Project files"] = find.files_picker()
   pickers.Folders = find.directories_picker()
   if M.windows then

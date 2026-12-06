@@ -216,7 +216,11 @@ Elsewhere it runs `npick`.
   `implementations` wait for the server, so as to go straight to the one
   place there is without a picker. `workspace_symbols` first asks for a
   query with the `prompt` picker, and Escape on its symbols goes back to the
-  query.
+  query. Symbols show in the columns Kind, Name and Where (a symbol's file
+  and line, or of the buffer's own its line), in the daemon's `Symbols`
+  picker, `places.picker { columns = { "Kind", "Name", "Where" } }`;
+  `lsp.symbols` names another. A daemon with no such picker shows them in
+  `Places`, each as one line.
 - `nterm.find`: `files` (the daemon's `Project files`,
   `find.files_picker()`: `rg --files`, so `.gitignore` is kept), `directories`
   (`Folders`, `find.directories_picker()`; Enter changes Neovim's
@@ -226,7 +230,8 @@ Elsewhere it runs `npick`.
 
 Each takes `{ fallback = fn }`, run instead when Neovim is not in a pane or
 the window will not show the picker, and `{ position = "cursor" }`. The
-defaults have the daemon's half: `Places`, `Project files` and `Folders`.
+defaults have the daemon's half: `Places`, `Symbols`, `Project files` and
+`Folders`.
 
 `nterm.pipe` also opens a float beside Neovim's pane, which is no picker:
 `pipe.float({ command, cwd }, function(code, why) end)` runs `command` there,
@@ -242,7 +247,9 @@ do.
 -- nterm-daemon.lua
 local find = require("nterm.find")
 local places = require("nterm.places")
--- pickers = { Places = places.picker(), ["Project files"] = find.files_picker(),
+-- pickers = { Places = places.picker(),
+--             Symbols = places.picker { columns = { "Kind", "Name", "Where" } },
+--             ["Project files"] = find.files_picker(),
 --             Folders = find.directories_picker(), Ripgrep = ..., ... }
 
 -- Neovim
@@ -274,7 +281,7 @@ read, or whose `prompt_patterns` are not patterns, gives no pickers and no
 patterns, and each window shows a note saying why.
 
 The default is `require("nterm.daemon").defaults()`: `Files`, `Directories`,
-`Near`, `Ripgrep`, `Places`, `Project files`, `Folders`, `Commits` and the `Git ...` pickers of `nterm.git` on every
+`Near`, `Ripgrep`, `Places`, `Symbols`, `Project files`, `Folders`, `Commits` and the `Git ...` pickers of `nterm.git` on every
 machine, and `History` and `Completions` of PowerShell on Windows. They work
 the same on Windows and Linux, so one file serves every machine: what they
 type at the prompt (going to a folder, opening a match in nvim, the names the
@@ -311,7 +318,7 @@ So far it runs these types, with the fields they have in `nterm.lua`:
 | --- | --- |
 | `Command` | `args`, `cwd`, `success_exit_codes`, `line_continuation`, `unique` |
 | `File` | `path`, `reverse`, `line_continuation`, `unique` |
-| `Items` | `items`, a list of `{ text, value }`; with none, the rows the program that opens it pipes in |
+| `Items` | `items`, a list of `{ text, value }`; with none, the rows the program that opens it pipes in, and `columns` for those |
 | `FileSystem` | `roots`, `max_depth`, `files_only`, `directories_only`, `relative` |
 
 and of the fields every picker has: `position` (`Cursor` shows it at the
@@ -407,6 +414,12 @@ A `Command` picker may have `columns = { "Hash", "Date", "Subject" }`, as in
 read as it is for a window's own picker of columns. The row itself is still
 the line as it was printed, which is what `action`, `preview` and `keys` are
 given. `columns` do not go with `line_continuation` or `unique`.
+
+An `Items` picker with no `items` may have `columns` too, for the rows its
+program gives: each row says what it shows in them, as a list, `columns`,
+beside its `text` and `value`. A row with fewer leaves the rest empty, and one
+with none shows its `text` in the first. The row is still its `value`.
+`columns` do not go with `items` written in the file.
 
 Modules load as in `nterm.lua`: `require("nterm.git")` gives the pickers of
 git that are installed with nterm (`share\nterm\lua`, beside the daemon), so
@@ -667,7 +680,9 @@ a time and keep each message under 1 MiB.
 
 A row's `id` and `value` are optional: the id is its place among the rows,
 and the value its `text`, without them. `description` is optional too: what a
-preview of the file is given as `item.description`. A row is one line: line
+preview of the file is given as `item.description`. So is `columns`, a list
+of what the row shows in each column of a picker whose file names columns;
+any other picker shows its `text`. A row is one line: line
 breaks in its `text` show as spaces. Rows sent to a picker that takes none end
 it with an error result, code `bad_request`: `this picker takes no rows`.
 

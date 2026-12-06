@@ -137,6 +137,11 @@ pub(crate) enum Lists {
         items: Option<Vec<Item>>,
         #[serde(default)]
         enter_action: Option<String>,
+        /// The names of the columns its program's rows are given in, which
+        /// then show under those names, lined up. For rows a program
+        /// gives: not with `items`.
+        #[serde(default)]
+        columns: Option<Vec<String>>,
     },
     /// The files and folders under `roots`, or under the folder the picker
     /// was opened in with none.
@@ -607,6 +612,9 @@ fn define(lua: &Lua, value: mlua::Value) -> Result<Defined, String> {
         }
         Lists::Items { items: Some(items), .. } if items.len() > MOST_ITEMS => {
             return Err(format!("it has more than {MOST_ITEMS} rows"));
+        }
+        Lists::Items { items: Some(_), columns: Some(_), .. } => {
+            return Err("columns are for rows a program gives, and not with items".into());
         }
         Lists::FileSystem { files_only: true, directories_only: true, .. } => {
             return Err("files_only and directories_only are not both to be set".into());

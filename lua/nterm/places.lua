@@ -15,13 +15,14 @@ local M = {}
 -- The daemon's half ----------------------------------------------------
 
 -- A picker of the rows a program gives, each previewed by M.preview().
--- Options: preview (in place of M.preview(), false for none), and the
--- fields any picker has: position, preview_visible, sort, initial_query,
--- keys.
+-- Options: preview (in place of M.preview(), false for none); columns, the
+-- names of those its rows are given in (a row's `columns`), which then
+-- show lined up under them; and the fields any picker has: position,
+-- preview_visible, sort, initial_query, keys.
 function M.picker(options)
   options = options or {}
   local made = { type = "Items" }
-  for _, name in ipairs({ "position", "preview_visible", "sort", "initial_query", "keys" }) do
+  for _, name in ipairs({ "position", "preview_visible", "sort", "initial_query", "keys", "columns" }) do
     made[name] = options[name]
   end
   if options.preview ~= false then
@@ -329,10 +330,14 @@ local last
 --   choose(value, spec): what is done with the row chosen (M.go there)
 --   on_cancel(): at Escape
 --   fallback(): when the window will not show it
+--   refused(why, code): asked first when it could not be shown, with the
+--     daemon's code for why; true if it has seen to it, and then nothing
+--     is said and fallback is not called
 --   origin: where the cursor was (M.here())
 --   tag: whether going there is put on the tag stack
 -- Gives back
---   rows(list): the rows, each { text, value, description, asks }, all at once;
+--   rows(list): the rows, each { text, value, description, asks, columns },
+--     all at once (columns: what it shows in each of the picker's);
 --     none closes the picker, saying "Nothing found".
 --   close(message, level): close the picker, saying message if given.
 function M.show(spec)
@@ -346,7 +351,7 @@ function M.show(spec)
   end
   local over = false
   local options = { rows = spec.rows, preview = spec.preview }
-  local request = require("nterm.pipe").open(spec.picker or M.options.picker, spec.params, options, function(value, why, _, query)
+  local request = require("nterm.pipe").open(spec.picker or M.options.picker, spec.params, options, function(value, why, code, query)
     if over then
       return
     end
@@ -362,7 +367,7 @@ function M.show(spec)
       if spec.on_cancel then
         spec.on_cancel()
       end
-    else
+    elseif not (spec.refused and spec.refused(why, code)) then
       vim.notify("nterm: " .. why, vim.log.levels.WARN)
       if spec.fallback then
         spec.fallback()

@@ -19,7 +19,9 @@
 //!   that takes none end it with an error `bad_request`;
 //!   `{"type":"end_items","request_id":ID}` says there are no more, and is
 //!   answered `{"type":"input_complete","request_id":ID}`. Until then the
-//!   picker shows it is still loading; given no rows, it is empty;
+//!   picker shows it is still loading; given no rows, it is empty. A row
+//!   may have `"columns":[..]`, what it shows in each column of a picker
+//!   whose file names columns;
 //!   a picker `prompt` has no rows and takes none: it asks for a line of
 //!   text, and what is typed is what is chosen;
 //! - a row given with `"asks":true` is one whose program says what shows
@@ -192,6 +194,10 @@ struct Item {
     /// `Said::Previewed`.
     #[serde(default)]
     asks: bool,
+    /// What it shows in each of the picker's columns, in their order, for
+    /// a picker whose file names columns.
+    #[serde(default)]
+    columns: Option<Vec<String>>,
 }
 
 /// A picker the daemon has: what it lists.
@@ -224,8 +230,9 @@ enum Lists {
     Table { command: CommandSourceOptions, names: Vec<String>, delimiter: String },
     /// Rows that are written in the file of the pickers.
     Fixed(Vec<crate::configured::Item>),
-    /// What the program that asked gives, as `items`.
-    Given,
+    /// What the program that asked gives, as `items`: in columns of these
+    /// names, where the picker's file names some.
+    Given(Option<Vec<String>>),
     /// Nothing: the picker asks for a line of text, and what is typed is
     /// what is chosen.
     Typed(PickerPrompt),
@@ -361,7 +368,7 @@ fn define(name: &str, params: &BTreeMap<String, String>) -> Result<Definition, S
     };
     let query = params.get("query").cloned().unwrap_or_default();
     let (label, lists, query) = match name {
-        "items" => (given("label").unwrap_or("Items").chars().take(MOST_LABEL).collect(), Lists::Given, query),
+        "items" => (given("label").unwrap_or("Items").chars().take(MOST_LABEL).collect(), Lists::Given(None), query),
         "prompt" => {
             let asks = PickerPrompt {
                 prompt: given("prompt").map(|prompt| line(prompt, MOST_LABEL)),
@@ -508,8 +515,18 @@ fn configured(
             Lists::File(options)
         }
         Of::Items { items: Some(items), .. } => Lists::Fixed(items),
-        // None written: the program that opens it gives them.
-        Of::Items { items: None, .. } => Lists::Given,
+        // None written: the program that opens it gives them, in the
+        // columns the file names, if it names any.
+        Of::Items { items: None, columns, .. } => {
+            if let Some(names) = &columns {
+                if names.is_empty() || names.len() > 32 {
+                    return Err("it has from 1 to 32 columns".into());
+                }
+                nfm_picker_sources::structured::StructuredSchema::new(names.clone())
+                    .map_err(|error| format!("columns: {error}"))?;
+            }
+            Lists::Given(columns)
+        }
         Of::FileSystem { roots, max_depth, files_only, directories_only, relative, .. } => {
             let mut roots: Vec<PathBuf> = match params.get("roots") {
                 Some(roots) => serde_json::from_str::<Vec<String>>(roots)
@@ -788,7 +805,7 @@ enum Source {
 /// The rows a program has given.
 struct Given {
     /// Where they are added, until the program says it has no more.
-    adding: Option<PublishingStreamingItemStoreWithPayload<()>>,
+    adding: Option<Adding>,
     /// By row: the program's name for it, what it is, what it said of it,
     /// and whether it is asked what shows for it.
     rows: Vec<(String, Value, Option<String>, bool)>,
@@ -796,8 +813,19 @@ struct Given {
 /// The rows a program gives a picker, and where they are put. The program's
 /// connection has it as the picker does, so what it gives is put there
 /// without the picker being looked for.
+/// Where a program's rows are added: as lines, or in so many columns.
+enum Adding {
+    Lines(PublishingStreamingItemStoreWithPayload<()>),
+    Table(Box<nfm_picker_sources::structured::StructuredStreamingStore>, usize),
+}
+/// What a program's rows are searched as: lines, or rows of columns where
+/// the picker's file names some.
+enum Fed {
+    Lines(Arc<SnapshotStore<Lines>>),
+    Table(Arc<SnapshotStore<Table>>),
+}
 struct Feed {
-    store: Arc<SnapshotStore<Lines>>,
+    store: Fed,
     given: Mutex<Given>,
     /// The way to the program that gives the rows, and its name for what
     /// it asked: it is asked what shows for a row that `asks`. None for
@@ -817,22 +845,53 @@ impl Feed {
                 continue;
             }
             // A row is one line, whatever is in what it shows.
-            let shows: String =
-                item.text.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect();
-            adding.add_item(shows.as_bytes(), ());
+            let line = |text: &str| -> String {
+                text.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect()
+            };
+            match adding {
+                Adding::Lines(lines) => {
+                    lines.add_item(line(&item.text).as_bytes(), ());
+                }
+                // What it shows in each column: a row given none is its
+                // text, in the first. More than there are columns are left.
+                Adding::Table(table, count) => {
+                    let mut fields: Vec<String> = match &item.columns {
+                        Some(columns) => columns.iter().map(|column| line(column)).collect(),
+                        None => vec![line(&item.text)],
+                    };
+                    fields.resize(*count, String::new());
+                    if table.add_record(&csv::StringRecord::from(fields)).is_err() {
+                        left_out += 1;
+                        continue;
+                    }
+                }
+            }
             let id = item.id.unwrap_or_else(|| rows.len().to_string());
             rows.push((id, item.value.unwrap_or(Value::String(item.text)), item.description, item.asks));
         }
-        adding.publish();
+        match (adding, &self.store) {
+            (Adding::Lines(lines), _) => lines.publish(),
+            (Adding::Table(table, _), Fed::Table(store)) => store.publish(table.snapshot()),
+            (Adding::Table(..), Fed::Lines(_)) => {}
+        }
         if left_out > 0 {
-            self.store.add_skipped(left_out);
+            match &self.store {
+                Fed::Lines(store) => store.add_skipped(left_out),
+                Fed::Table(store) => store.add_skipped(left_out),
+            }
         }
     }
 
     /// The program has given all its rows.
     fn complete(&self) {
-        if let Some(mut adding) = self.given.lock().unwrap().adding.take() {
-            adding.complete();
+        match (self.given.lock().unwrap().adding.take(), &self.store) {
+            (Some(Adding::Lines(mut lines)), _) => lines.complete(),
+            // Given none, it is a table of none.
+            (Some(Adding::Table(mut table, _)), Fed::Table(store)) => {
+                store.publish(table.snapshot());
+                store.complete();
+            }
+            _ => {}
         }
     }
 }
@@ -859,7 +918,10 @@ impl Source {
         match self {
             Self::Walk { store, .. } => Found::Walk(store.clone()),
             Self::Read { store, .. } => Found::Lines(store.clone()),
-            Self::Given(feed) => Found::Lines(feed.store.clone()),
+            Self::Given(feed) => match &feed.store {
+                Fed::Lines(store) => Found::Lines(store.clone()),
+                Fed::Table(store) => Found::Table(store.clone()),
+            },
             Self::Table { store, .. } => Found::Table(store.clone()),
         }
     }
@@ -1234,7 +1296,7 @@ impl Pickers {
                 command.command.program.display(),
                 command.command.working_directory.as_deref().unwrap_or(Path::new(".")).display()
             ),
-            Lists::Given => "of what its program gives".to_owned(),
+            Lists::Given(_) => "of what its program gives".to_owned(),
             Lists::Typed(_) => "of no rows, asking for text".to_owned(),
             Lists::Fixed(rows) => format!("of {} rows", rows.len()),
         };
@@ -1365,11 +1427,26 @@ impl Pickers {
                     }
                     adding.publish();
                     adding.complete();
+                    let store = Fed::Lines(store);
                     Source::Given(Arc::new(Feed { store, given: Mutex::new(Given { adding: None, rows }), program: None }))
                 }
-                Lists::Given => {
-                    let store = Arc::new(SnapshotStore::new_append_only());
-                    let adding = Some(PublishingStreamingItemStoreWithPayload::new(store.clone()));
+                Lists::Given(columns) => {
+                    use nfm_picker_sources::structured::{StructuredSchema, StructuredStreamingStore};
+                    // The names were looked at when the picker was defined:
+                    // were they no columns after all, the rows are lines.
+                    let schema = columns.and_then(|names| Some((names.len(), StructuredSchema::new(names).ok()?)));
+                    let (store, adding) = match schema {
+                        Some((count, schema)) => {
+                            let adding = Adding::Table(Box::new(StructuredStreamingStore::new(schema)), count);
+                            (Fed::Table(Arc::new(SnapshotStore::new())), adding)
+                        }
+                        None => {
+                            let store = Arc::new(SnapshotStore::new_append_only());
+                            let adding = Adding::Lines(PublishingStreamingItemStoreWithPayload::new(store.clone()));
+                            (Fed::Lines(store), adding)
+                        }
+                    };
+                    let adding = Some(adding);
                     let program = match &asker {
                         Asker::Program { to, request_id } => Some((to.clone(), request_id.clone())),
                         _ => None,
@@ -1477,7 +1554,7 @@ impl Pickers {
         let definition = if shows { self.define(name, params, at_cursor) } else { Err(format!("pane {pane} is not shown here")) };
         let definition = match definition {
             // It has no program to give it rows, or to give the text to.
-            Ok(Definition { lists: Lists::Given | Lists::Typed(_), .. }) => {
+            Ok(Definition { lists: Lists::Given(_) | Lists::Typed(_), .. }) => {
                 Err(format!("{name} is a picker for a program"))
             }
             other => other,
@@ -1508,7 +1585,7 @@ impl Pickers {
         at_cursor: &dyn Fn() -> nterm_session::protocol::AtCursor,
     ) -> Result<(), String> {
         let definition = match self.define(name, params, at_cursor)? {
-            Definition { lists: Lists::Given | Lists::Typed(_), .. } => {
+            Definition { lists: Lists::Given(_) | Lists::Typed(_), .. } => {
                 return Err(format!("{name} is a picker for a program"));
             }
             definition => definition,
@@ -2159,7 +2236,7 @@ mod tests {
     #[test]
     fn the_daemon_has_a_picker_of_what_its_program_gives_and_no_other() {
         let items = define("items", &params(&[("query", "git"), ("position", "cursor")])).unwrap();
-        assert!(matches!(items.lists, Lists::Given) && matches!(items.sort, SearchSortMode::Score));
+        assert!(matches!(items.lists, Lists::Given(None)) && matches!(items.sort, SearchSortMode::Score));
         assert_eq!((items.label.as_str(), items.query.as_str(), items.preview, items.at_cursor), ("Items", "git", None, true));
         // A position that is none a picker has of itself names a layout,
         // which the window has.
