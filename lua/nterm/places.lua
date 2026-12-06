@@ -322,13 +322,17 @@ local last
 --   picker: the daemon's picker (M.options.picker)
 --   params: what it is opened with (M.params(spec))
 --   rows: true when the picker takes rows, given later with :rows
+--   preview(row, answer): what shows for a row given with `asks = true`,
+--     said when it can be by calling answer { text | lines, name,
+--     extension, line } or answer { error = why }: for what Neovim has to
+--     work out, and no file holds. Where the pipe is spoken by Neovim.
 --   choose(value, spec): what is done with the row chosen (M.go there)
 --   on_cancel(): at Escape
 --   fallback(): when the window will not show it
 --   origin: where the cursor was (M.here())
 --   tag: whether going there is put on the tag stack
 -- Gives back
---   rows(list): the rows, each { text, value, description }, all at once;
+--   rows(list): the rows, each { text, value, description, asks }, all at once;
 --     none closes the picker, saying "Nothing found".
 --   close(message, level): close the picker, saying message if given.
 function M.show(spec)
@@ -341,7 +345,8 @@ function M.show(spec)
     last = spec
   end
   local over = false
-  local request = require("nterm.pipe").open(spec.picker or M.options.picker, spec.params, { rows = spec.rows }, function(value, why, _, query)
+  local options = { rows = spec.rows, preview = spec.preview }
+  local request = require("nterm.pipe").open(spec.picker or M.options.picker, spec.params, options, function(value, why, _, query)
     if over then
       return
     end

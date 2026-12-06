@@ -9,6 +9,7 @@
 --     -- wrong, and code: the daemon's code for it (refused, no_window, ...)
 --   end)
 --   request.rows({ { text = "shown", value = "returned", description = "for the preview" } })
+--   -- or { text = ..., value = ..., asks = true }: see M.open's options.preview
 --   request.close() -- leave: the picker ends, and the function is not called
 --
 --   -- A float beside the pane, which goes when what it runs has ended.
@@ -84,6 +85,7 @@ local function batches(rows)
   for id, row in ipairs(rows) do
     local encoded = vim.json.encode({
       id = tostring(id), text = row.text, value = row.value, description = row.description,
+      asks = row.asks and true or nil,
     })
     local size = #encoded + 1
     if ENVELOPE + size <= MAX_FRAME then
@@ -359,6 +361,7 @@ local function open_direct(picker, params, options, on_end)
   local pending -- rows given, not yet all sent
   local takes, sent_end = nil, false
   local next_batch, in_flight, sequence = 1, false, 0
+  local given -- the rows, by the place each has among them: its id
   local pipe
 
   local function finish(value, why, code, query)
@@ -395,6 +398,43 @@ local function open_direct(picker, params, options, on_end)
     in_flight = true
   end
 
+  -- The daemon asks what shows for a row that `asks`: options.preview says,
+  -- when it can, by calling what it is given. Once: the daemon passes on
+  -- only the answer to the row last rested on, so one that comes late for
+  -- a row left is no matter.
+  local function previewing(number, row)
+    local answered = false
+    local function answer(shows)
+      if over or answered then
+        return
+      end
+      answered = true
+      shows = shows or {}
+      local told = { type = "previewed", request_id = REQUEST_ID, preview = number }
+      if shows.error then
+        told.error = tostring(shows.error)
+      else
+        told.text = shows.text or (shows.lines and table.concat(shows.lines, "\n")) or ""
+        told.name, told.extension, told.line = shows.name, shows.extension, shows.line
+        told.syntax = shows.syntax or (shows.extension and "Auto" or "PlainText")
+      end
+      local encoded = vim.json.encode(told)
+      if #encoded + ENVELOPE > MAX_FRAME then
+        told = { type = "previewed", request_id = REQUEST_ID, preview = number, error = "It is too long to show" }
+        encoded = vim.json.encode(told)
+      end
+      pipe:write(frame(KIND_SHELL, 0, encoded))
+    end
+    if not (options.preview and row) then
+      answer()
+      return
+    end
+    local ran, why = pcall(options.preview, row, answer)
+    if not ran then
+      answer({ error = tostring(why) })
+    end
+  end
+
   local function said(message)
     local kind = message.type
     if kind == "opened" then
@@ -403,6 +443,8 @@ local function open_direct(picker, params, options, on_end)
     elseif kind == "ack" or kind == "input_complete" then
       in_flight = false
       pump()
+    elseif kind == "preview" then
+      previewing(message.preview, given and given[tonumber(message.id)])
     elseif kind == "result" then
       if message.status == "accepted" then
         local chosen = message.selected and message.selected[1]
@@ -436,6 +478,7 @@ local function open_direct(picker, params, options, on_end)
     if over or pending then
       return
     end
+    given = rows
     pending = batches(rows)
     pump()
   end
@@ -516,7 +559,12 @@ end
 
 -- Open the daemon's picker `picker` with `params` (strings). With
 -- options.rows, it takes rows, given with request.rows(list) once, all at
--- once; until then it shows that it is loading. on_end is called on
+-- once; until then it shows that it is loading. A row with `asks = true` is
+-- one Neovim says what shows for, where the picker has previews and the
+-- pipe is spoken here: options.preview(row, answer) is called when it is
+-- rested on, and calls answer when it can, with { text | lines, name,
+-- extension, syntax, line } (line: the one shown in the middle, marked),
+-- or { error = why }. on_end is called on
 -- Neovim's loop, once, unless request.close() comes first: with the value
 -- chosen (and, fourth, what was typed, where the pipe is spoken here), or
 -- nil and true when cancelled, or nil, why, and the daemon's code when it

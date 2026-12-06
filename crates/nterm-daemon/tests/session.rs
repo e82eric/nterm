@@ -2967,6 +2967,170 @@ fn a_picker_of_the_machines_file_takes_the_rows_its_program_gives_and_shows_what
     ui.shutdown();
 }
 
+#[test]
+fn a_program_says_what_shows_for_a_row_it_gave_as_one_to_ask_it_of() {
+    let session = session("pick-asks");
+    let folder = Tree(std::env::temp_dir().join(format!("nterm-pickers-{session}")));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let text = r#"local places = require("nterm.places")
+        return { pickers = { Places = places.picker() } }"#;
+    let _daemon = daemon_with_file(&session, &folder.0, text);
+    let mut ui = Ui::connect(&session);
+    let pane = ui.shell();
+    // Opened with a layout of the window's own, as a plugin's picker may be.
+    let params = serde_json::json!({"label": "Find Usages", "position": "decompiled"});
+    let mut asker = Asker::ask(&session, pane, "Places", params);
+    let Control::PickerOpen { picker, preview, layout, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. }))
+    else {
+        unreachable!()
+    };
+    assert!(preview.is_some());
+    assert_eq!(layout.as_deref(), Some("decompiled"));
+    // The program is told that it will be asked.
+    let opened = asker.told();
+    assert_eq!((&opened["rows"], &opened["previews"]), (&true.into(), &true.into()), "{opened}");
+    asker.say(serde_json::json!({"type": "items", "request_id": "r1", "sequence": 0, "items": [
+        {"id": "seven", "text": "Decompiled", "value": "0", "asks": true},
+        {"id": "plain", "text": "Said", "value": "just text"},
+    ]}));
+    asker.say(serde_json::json!({"type": "end_items", "request_id": "r1"}));
+    let answer = |asker: &mut Asker, what: serde_json::Value| asker.0.send(what.to_string().as_bytes()).expect("send");
+    let any = |c: &Control| matches!(c, Control::PickerPreviewed { .. });
+    let rest = |ui: &mut Ui, request, serial, row| {
+        ui.send(Control::Picker { picker, said: PickerSaid::Preview { request, serial, row } })
+    };
+
+    // The row that asks: its program is asked, by its own name for the row,
+    // and what it answers is what shows.
+    let found = ui.query(picker, 1, "decompiled");
+    let (serial, asks) = (found.serial, found.rows[0].0);
+    rest(&mut ui, 1, serial, asks);
+    let asked = asker.told();
+    assert_eq!(asked, serde_json::json!({"type": "preview", "request_id": "r1", "preview": 1, "id": "seven"}));
+    answer(&mut asker, serde_json::json!({
+        "type": "previewed", "request_id": "r1", "preview": 1,
+        "text": "class A {}", "name": "A.cs", "extension": "cs", "syntax": "Auto", "line": 1,
+    }));
+    let Control::PickerPreviewed { request, text, name, line, syntax, extension, error, .. } = ui.control(any) else {
+        unreachable!()
+    };
+    assert_eq!((request, text.as_str(), name.as_deref(), line), (1, "class A {}", Some("A.cs"), Some(1)));
+    assert_eq!((syntax.as_deref(), extension.as_deref(), error), (Some("Auto"), Some("cs"), None));
+
+    // Asked twice before it answers, only the last answer is passed on; and
+    // it may say that it has nothing to show, and why.
+    rest(&mut ui, 2, serial, asks);
+    rest(&mut ui, 3, serial, asks);
+    assert_eq!((&asker.told()["preview"], &asker.told()["preview"]), (&2.into(), &3.into()));
+    answer(&mut asker, serde_json::json!({"type": "previewed", "request_id": "r1", "preview": 2, "text": "too late"}));
+    answer(&mut asker, serde_json::json!({"type": "previewed", "request_id": "r1", "preview": 3, "error": "It could not be decompiled"}));
+    let Control::PickerPreviewed { request, error, .. } = ui.control(any) else { unreachable!() };
+    assert_eq!((request, error.as_deref()), (3, Some("It could not be decompiled")));
+
+    // A row that does not ask shows what the picker's file says, and the
+    // program is asked nothing. What it says of a row left is not shown.
+    let found = ui.query(picker, 2, "said");
+    rest(&mut ui, 4, found.serial, asks);
+    assert_eq!(asker.told()["preview"], 4);
+    let said = found.rows[0].0;
+    rest(&mut ui, 5, found.serial, said);
+    let Control::PickerPreviewed { request, text, .. } = ui.control(any) else { unreachable!() };
+    assert_eq!((request, text.as_str()), (5, "just text"));
+    answer(&mut asker, serde_json::json!({"type": "previewed", "request_id": "r1", "preview": 4, "text": "left"}));
+    rest(&mut ui, 6, found.serial, said);
+    let Control::PickerPreviewed { request, text, .. } = ui.control(any) else { unreachable!() };
+    assert_eq!((request, text.as_str()), (6, "just text"));
+
+    // The program is told the row chosen, as of any picker.
+    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: asks } });
+    assert_eq!(asker.result().1["selected"][0]["id"], "seven");
+    ui.shutdown();
+}
+
+/// Neovim, where there is one, opens a picker with the modules that come
+/// with nterm and says what shows for a row of it: `lua/nterm/pipe.lua`
+/// speaks to the pipe itself on Windows, which is where this is run.
+#[test]
+fn neovim_gives_a_picker_rows_and_says_what_shows_for_one_that_asks() {
+    if !cfg!(windows) || std::process::Command::new("nvim").arg("--version").output().is_err() {
+        return;
+    }
+    struct Ends(std::process::Child);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let session = session("pick-neovim");
+    let folder = Tree(std::env::temp_dir().join(format!("nterm-pickers-{session}")));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let text = r#"local places = require("nterm.places")
+        return { pickers = { Places = places.picker() } }"#;
+    let _daemon = daemon_with_file(&session, &folder.0, text);
+    let mut ui = Ui::connect(&session);
+    let pane = ui.shell();
+
+    let lua = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
+    let (chosen, script) = (folder.0.join("chosen.txt"), folder.0.join("ask.lua"));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // What it says comes later, as what has to be worked out does.
+    let asks = format!(
+        r#"vim.opt.rtp:append("{root}")
+        local ended = function(lines) vim.fn.writefile(lines, "{chosen}") vim.cmd("qa!") end
+        local shown = require("nterm.places").show {{
+          rows = true,
+          preview = function(row, answer)
+            vim.defer_fn(function()
+              answer {{ lines = {{ "class A", "decompiled " .. row.value }}, name = "A.cs", extension = "cs", line = 2 }}
+            end, 20)
+          end,
+          choose = function(value, spec) ended({{ value, spec.query }}) end,
+          on_cancel = function() ended({{ "cancelled" }}) end,
+          fallback = function() ended({{ "refused" }}) end,
+        }}
+        shown.rows({{ {{ text = "Decompiled", value = "7", asks = true }}, {{ text = "Said", value = "just text" }} }})"#,
+        root = lua(&root),
+        chosen = lua(&chosen),
+    );
+    std::fs::write(&script, asks).unwrap();
+    let mut neovim = std::process::Command::new("nvim");
+    neovim.args(["--headless", "--clean", "-c"]).arg(format!("luafile {}", lua(&script)));
+    neovim.env("NTERM_DAEMON_PIPE", pipe::name(&session).unwrap()).env("NTERM_PANE", pane.to_string());
+    neovim.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let mut neovim = Ends(neovim.spawn().unwrap());
+
+    let Control::PickerOpen { picker, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. })) else {
+        unreachable!()
+    };
+    let found = ui.query(picker, 1, "decomp");
+    let (serial, row) = (found.serial, found.rows[0].0);
+    let Control::PickerPreviewed { text, name, line, syntax, extension, error, .. } = ui.preview(picker, 1, serial, row)
+    else {
+        unreachable!()
+    };
+    assert_eq!((text.as_str(), name.as_deref(), line, error), ("class A\ndecompiled 7", Some("A.cs"), Some(2), None));
+    assert_eq!((syntax.as_deref(), extension.as_deref()), (Some("Auto"), Some("cs")));
+    // The row it did not say to ask of shows as the picker's file says.
+    let other = ui.query(picker, 2, "said");
+    let Control::PickerPreviewed { text, .. } = ui.preview(picker, 2, other.serial, other.rows[0].0) else {
+        unreachable!()
+    };
+    assert_eq!(text, "just text");
+
+    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial, row } });
+    let deadline = Instant::now() + WAIT;
+    while neovim.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "Neovim was not told the row chosen");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // With what was typed when it was chosen.
+    assert_eq!(std::fs::read_to_string(&chosen).unwrap().lines().collect::<Vec<_>>(), ["7", "said"]);
+    ui.shutdown();
+}
+
 /// A daemon serving `session` with pickers of files, of folders and of what
 /// was typed, made with the modules that come with nterm as a machine's
 /// file makes them. A row of files or folders is said from the folder

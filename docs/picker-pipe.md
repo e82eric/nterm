@@ -203,7 +203,13 @@ Elsewhere it runs `npick`.
   Neovim has changed, or one that is not a file, is shown as it is in
   Neovim: its text is written to a file of Neovim's temporary folder, which
   the row's `description` names. `places.resume()` shows the last picker
-  again, with what was typed when its row was chosen.
+  again, with what was typed when its row was chosen. A row given with
+  `asks = true` is one no file holds what shows for: when it is rested on,
+  `places.show`'s `preview(row, answer)` is called in Neovim, and calls
+  `answer { text, extension, name, line }` when it has worked it out, or
+  `answer { error = why }`. A plugin that decompiles, or asks a server,
+  shows what it finds that way. This is where the pipe is spoken by Neovim
+  (Windows); a preview is waited for as any is, for 15 seconds.
 - `nterm.lsp`: `references`, `document_symbols` and `diagnostics` open the
   picker at once, loading, and its rows come when the server answers; none
   closes it. `definitions`, `declarations`, `type_definitions` and
@@ -631,12 +637,14 @@ at most 1 MiB; a larger one is dropped unanswered.
 The daemon answers once a window has been asked to show the picker:
 
 ```json
-{"type":"opened","request_id":"r1","rows":true}
+{"type":"opened","request_id":"r1","rows":true,"previews":true}
 ```
 
 `rows` says whether the picker takes the program's rows. The supplied clients
 treat an `opened` without it as an error: `the session daemon did not say
-whether the picker takes rows`.
+whether the picker takes rows`. `previews` says whether the program will be
+asked what shows for the rows it says to ask it of: see
+[Previews the program gives](#previews-the-program-gives).
 
 A picker that cannot be opened ends the request with an error result: code
 `bad_request` for a name the daemon has no picker for, or a picker of the file
@@ -695,6 +703,41 @@ not enabled, another overlay is open, or the pane is not the one in use),
 `no_such_row` when the row the window chose is no longer one of those sent. A client that leaves ends its
 picker.
 
+### Previews the program gives
+
+What shows for a row is the picker's to say, in `nterm-daemon.lua`. A program
+may say it instead for a row of its own, one it gives with `"asks":true`, in
+a picker that has previews and takes rows (`opened` has `"previews":true`):
+
+```json
+{"type":"items","request_id":"r1","sequence":0,"items":[{"id":"7","text":"Foo.Bar()","asks":true}]}
+```
+
+When the row is rested on, the program is asked, by its `id`:
+
+```json
+{"type":"preview","request_id":"r1","preview":17,"id":"7"}
+```
+
+and answers when it can, with the same `preview`:
+
+```json
+{"type":"previewed","request_id":"r1","preview":17,"text":"class Foo {\n...","name":"Foo.cs","extension":"cs","syntax":"Auto","line":42}
+```
+
+`text` is what shows; `name`, `extension` and `syntax` say how it is coloured,
+as a `Text` of `resolve` does; `line` is shown in the middle, marked. `"error"`
+in place of `text` says why there is nothing to show. The answer is one
+message, so at most 1 MiB.
+
+The daemon waits for nothing: a row that asks is the program's to answer, and
+the window waits 15 seconds, as for any preview. Only the answer to the row
+last rested on is passed on. There is no message that stops an earlier one: a
+program that is asked again may leave off what it was finding, and what it
+says late is dropped. A row without `asks` shows what the picker's file says,
+and the program is asked nothing. A picker with no preview of its own
+(`items`) asks for none, whatever its rows say.
+
 In place of `open`, a client may ask for a float beside its pane, which runs
 a command line (the machine's shell when there is none) in a folder (a whole
 path; where the pane's shell is when there is none):
@@ -748,9 +791,11 @@ On Windows:
   named `nterm-session-...` and confirms that the pipe is owned by its user.
 
 What a program can run is what the machine's `nterm-daemon.lua` names: it asks
-for a picker by name and gives it strings. It cannot send a command, a preview
-or a picker definition, and the program a `Command` picker runs is always the
-one the file names. A picker opened by a program returns its row: the file's
+for a picker by name and gives it strings. It cannot send a command or a
+picker definition, and the program a `Command` picker runs is always the one
+the file names. What it may say shows for a row of its own (`asks`) is text
+for the window to lay out, as the row's own text is: nothing in it is opened
+or run. A picker opened by a program returns its row: the file's
 `action` is not run. Its keys are, as when a window opens it. The window shows
 a program's picker only with `picker_pipe.enabled`.
 

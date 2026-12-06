@@ -22,6 +22,14 @@
 //!   picker shows it is still loading; given no rows, it is empty;
 //!   a picker `prompt` has no rows and takes none: it asks for a line of
 //!   text, and what is typed is what is chosen;
+//! - a row given with `"asks":true` is one whose program says what shows
+//!   for it, where the picker has previews (`opened` then has
+//!   `"previews":true`). When the UI rests on it the program is sent
+//!   `{"type":"preview","request_id":ID,"preview":N,"id":ROW}`, and answers
+//!   when it can with `{"type":"previewed","request_id":ID,"preview":N,
+//!   "text":..,"name":..,"extension":..,"syntax":..,"line":N}`, or with
+//!   `"error"` in place of `text`. Only the answer to the last asked is
+//!   passed on: there is nothing to say to stop an earlier one;
 //! - `{"type":"cancel"}`, or leaving, ends it;
 //! - `{"type":"float","request_id":ID,"command":LINE,"cwd":FOLDER}`, in
 //!   place of `open`, asks for no picker: a float beside the program's
@@ -136,6 +144,22 @@ enum Said {
         #[serde(default)]
         cwd: Option<String>,
     },
+    /// What shows for the row the program was asked of with `preview`.
+    Previewed {
+        preview: u64,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        extension: Option<String>,
+        #[serde(default)]
+        syntax: Option<String>,
+        #[serde(default)]
+        line: Option<u64>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     Cancel,
     #[serde(other)]
     Other,
@@ -164,6 +188,10 @@ struct Item {
     /// `item.description`.
     #[serde(default)]
     description: Option<String>,
+    /// Whether the program says what shows for it, when it is asked: see
+    /// `Said::Previewed`.
+    #[serde(default)]
+    asks: bool,
 }
 
 /// A picker the daemon has: what it lists.
@@ -761,8 +789,9 @@ enum Source {
 struct Given {
     /// Where they are added, until the program says it has no more.
     adding: Option<PublishingStreamingItemStoreWithPayload<()>>,
-    /// By row: the program's name for it, what it is, and what it said of it.
-    rows: Vec<(String, Value, Option<String>)>,
+    /// By row: the program's name for it, what it is, what it said of it,
+    /// and whether it is asked what shows for it.
+    rows: Vec<(String, Value, Option<String>, bool)>,
 }
 /// The rows a program gives a picker, and where they are put. The program's
 /// connection has it as the picker does, so what it gives is put there
@@ -770,6 +799,10 @@ struct Given {
 struct Feed {
     store: Arc<SnapshotStore<Lines>>,
     given: Mutex<Given>,
+    /// The way to the program that gives the rows, and its name for what
+    /// it asked: it is asked what shows for a row that `asks`. None for
+    /// rows no program gives.
+    program: Option<(Outbox, Value)>,
 }
 impl Feed {
     /// The program gives rows. They are not taken once it has said it has
@@ -788,7 +821,7 @@ impl Feed {
                 item.text.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect();
             adding.add_item(shows.as_bytes(), ());
             let id = item.id.unwrap_or_else(|| rows.len().to_string());
-            rows.push((id, item.value.unwrap_or(Value::String(item.text)), item.description));
+            rows.push((id, item.value.unwrap_or(Value::String(item.text)), item.description, item.asks));
         }
         adding.publish();
         if left_out > 0 {
@@ -849,6 +882,8 @@ struct Row {
     value: Value,
     /// What the program that gave it said of it.
     description: Option<String>,
+    /// Whether that program says what shows for it.
+    asks: bool,
 }
 
 struct Picker {
@@ -1112,10 +1147,13 @@ impl Pickers {
                 };
                 let id = request_id.clone();
                 let asker = Asker::Program { to: showing.program, request_id };
+                let previews = definition.preview.is_some();
                 let (number, feed) = self.open(definition, asker, None, Some(showing.pane), showing.ui, showing.ui_outbox);
                 // Whether it takes rows, so the program knows whether to
-                // send them: its own stdin may hold none for it.
-                reply(program, json!({"type": "opened", "request_id": id, "rows": feed.is_some()}));
+                // send them: its own stdin may hold none for it. And whether
+                // it will be asked what shows for those that `asks`.
+                let previews = previews && feed.is_some();
+                reply(program, json!({"type": "opened", "request_id": id, "rows": feed.is_some(), "previews": previews}));
                 Opening::Opened(Mine { number, feed })
             }
             Some(Said::Float { request_id, command, cwd }) => Opening::Float { request_id, command, cwd },
@@ -1160,6 +1198,23 @@ impl Pickers {
                     feed.complete();
                 }
                 reply(program, json!({"type": "input_complete", "request_id": request_id}));
+                true
+            }
+            Some(Said::Previewed { preview, text, name, extension, syntax, line, error }) => {
+                let picker = self.open.lock().unwrap().get(&mine.number).cloned();
+                if let Some(Body::Rows(listing)) = picker.as_ref().map(|picker| &picker.body) {
+                    listing.told(Control::PickerPreviewed {
+                        picker: mine.number,
+                        request: preview,
+                        text: text.unwrap_or_default(),
+                        name,
+                        truncated: false,
+                        line: line.filter(|line| *line > 0),
+                        syntax,
+                        extension,
+                        error,
+                    });
+                }
                 true
             }
             // Not understood, or a second picker asked for: left unanswered,
@@ -1306,16 +1361,20 @@ impl Pickers {
                         let shows: String =
                             item.text.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect();
                         adding.add_item(shows.as_bytes(), ());
-                        rows.push((rows.len().to_string(), Value::String(item.value), None));
+                        rows.push((rows.len().to_string(), Value::String(item.value), None, false));
                     }
                     adding.publish();
                     adding.complete();
-                    Source::Given(Arc::new(Feed { store, given: Mutex::new(Given { adding: None, rows }) }))
+                    Source::Given(Arc::new(Feed { store, given: Mutex::new(Given { adding: None, rows }), program: None }))
                 }
                 Lists::Given => {
                     let store = Arc::new(SnapshotStore::new_append_only());
                     let adding = Some(PublishingStreamingItemStoreWithPayload::new(store.clone()));
-                    let given = Arc::new(Feed { store, given: Mutex::new(Given { adding, rows: Vec::new() }) });
+                    let program = match &asker {
+                        Asker::Program { to, request_id } => Some((to.clone(), request_id.clone())),
+                        _ => None,
+                    };
+                    let given = Arc::new(Feed { store, given: Mutex::new(Given { adding, rows: Vec::new() }), program });
                     feed = Some(given.clone());
                     Source::Given(given)
                 }
@@ -1510,6 +1569,7 @@ impl Pickers {
                     text: text.clone(),
                     value: Value::String(text.clone()),
                     description: None,
+                    asks: false,
                 };
                 self.end(number, Outcome::Accepted(row), false);
             }
@@ -1648,6 +1708,16 @@ impl Listing {
         let _ = self.ui_outbox.send(Frame::Control(control).encode());
     }
 
+    /// The picker's program says what shows for a row it was asked of. The
+    /// UI is told only of the row it last asked for: another has been
+    /// rested on since, or the picker has ended, when it is not that one.
+    fn told(&self, previewed: Control) {
+        let Control::PickerPreviewed { request, .. } = &previewed else { return };
+        if self.wanted.load(Ordering::Acquire) == *request {
+            self.tell_ui(previewed);
+        }
+    }
+
     fn query(self: &Arc<Self>, revision: u64, query: String, rows: usize) {
         let mut state = self.state.lock().unwrap();
         let Some(flow) = &mut state.flow else { return };
@@ -1757,14 +1827,14 @@ impl Listing {
             (index, source.get_string_lossy(index, &mut Vec::new()), source.item(index)?)
         };
         Some(match &self.source {
-            Source::Walk { .. } => Row { id: row.to_string(), text, value: Value::String(shown), description: None },
+            Source::Walk { .. } => Row { id: row.to_string(), text, value: Value::String(shown), description: None, asks: false },
             Source::Read { whole, .. } | Source::Table { whole, .. } => {
                 let whole = whole.lock().unwrap().get(&index).cloned();
-                Row { id: row.to_string(), text, value: Value::String(whole.unwrap_or(shown)), description: None }
+                Row { id: row.to_string(), text, value: Value::String(whole.unwrap_or(shown)), description: None, asks: false }
             }
             Source::Given(feed) => {
-                let (id, value, description) = feed.given.lock().unwrap().rows.get(index)?.clone();
-                Row { id, text, value, description }
+                let (id, value, description, asks) = feed.given.lock().unwrap().rows.get(index)?.clone();
+                Row { id, text, value, description, asks }
             }
         })
     }
@@ -1776,6 +1846,16 @@ impl Listing {
     /// file or a folder has anything to show.
     fn preview(&self, request: u64, serial: u64, row: u64) {
         let found = self.row(serial, row);
+        // A row whose program says what shows for it: the program is asked,
+        // and answers when it can. Nothing here waits for it.
+        if let (Source::Given(feed), Some(Row { id, asks: true, .. })) = (&self.source, &found)
+            && let Some((program, request_id)) = &feed.program
+        {
+            // What is being found for a row before this one is stopped.
+            self.wanted.store(request, Ordering::Release);
+            reply(program, json!({"type": "preview", "request_id": request_id, "preview": request, "id": id}));
+            return;
+        }
         let wanted = match (&self.resolves, &self.source, found) {
             (Some(resolves), _, Some(Row { text, value, description, .. })) if resolves.preview => {
                 let value = match value {
