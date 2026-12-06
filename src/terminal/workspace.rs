@@ -364,8 +364,13 @@ pub(crate) struct CreateOptions {
     pub index: Option<usize>,
     /// `None` uses the configured `workspaces.default_layout`.
     pub layout: Option<Layout>,
-    /// Where the first shell starts. `None` is where the active pane is.
-    pub cwd: Option<String>,
+    /// Its panes, in their order, each with what its shell is started
+    /// with. `None` is one pane, started as the terminal's are. The first
+    /// has focus.
+    pub panes: Option<Vec<PaneOptions>>,
+    /// Whether the window goes to it: when its daemon says it is there, or
+    /// at once to one `ensure_workspace` found.
+    pub select: bool,
     /// The place its shells run in. `None` is the current workspace's.
     #[serde(skip)]
     pub place: Option<crate::session::Place>,
@@ -381,12 +386,41 @@ impl CreateOptions {
     /// place, whatever place the current one is in. A folder of this
     /// machine is no folder of a remote, nor the other way round.
     pub(crate) fn in_folder(place: crate::session::Place, folder: String) -> Self {
-        let (cwd, there) = match place {
-            crate::session::Place::Here => (Some(folder), None),
+        let (panes, there) = match place {
+            crate::session::Place::Here => (Some(vec![PaneOptions { cwd: Some(folder), command: None }]), None),
             crate::session::Place::Remote(_) => (None, Some(folder)),
         };
-        Self { cwd, there, place: Some(place), ..Default::default() }
+        Self { panes, there, place: Some(place), ..Default::default() }
     }
+    /// What each of its panes is started with, the first of them in
+    /// `there` when that is said. A workspace has a pane.
+    pub(crate) fn spawns(&self, place: &crate::session::Place) -> Result<Vec<super::spawn::SpawnOptions>, String> {
+        let one = [PaneOptions::default()];
+        let panes = self.panes.as_deref().unwrap_or(&one);
+        if panes.is_empty() {
+            return Err("a workspace has at least one pane".into());
+        }
+        let mut spawns = Vec::with_capacity(panes.len());
+        for pane in panes {
+            let spawn = super::spawn::SpawnOptions {
+                command: pane.command.clone(),
+                cwd: pane.cwd.clone(),
+                place: Some(place.clone()),
+                ..Default::default()
+            };
+            spawn.validate()?;
+            spawns.push(spawn);
+        }
+        spawns[0].there = self.there.clone();
+        Ok(spawns)
+    }
+}
+/// A pane of `app:create_workspace`'s `panes`: how to start its shell.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct PaneOptions {
+    pub command: Option<String>,
+    pub cwd: Option<String>,
 }
 /// `app:create_pane` options: the destination workspace (current by default)
 /// and how to start the shell. Tiled panes have no names.
@@ -628,14 +662,40 @@ mod tests {
         // Of the place whose folder it is, whatever place the current
         // workspace is in.
         let chosen = CreateOptions::in_folder(Place::Here, "C:/src/project".into());
-        assert_eq!((chosen.cwd.as_deref(), chosen.there), (Some("C:/src/project"), None));
+        let first = chosen.spawns(&Place::Here).unwrap().remove(0);
+        assert_eq!((first.cwd.as_deref(), first.there), (Some("C:/src/project"), None));
         assert_eq!(chosen.place, Some(Place::Here));
         // A remote's folder is said apart, as the remote's, and not as a
         // directory of this machine.
         let vm = Place::Remote("vm".into());
         let chosen = CreateOptions::in_folder(vm.clone(), "C:/src/project".into());
-        assert_eq!((chosen.cwd, chosen.there.as_deref()), (None, Some("C:/src/project")));
+        let first = chosen.spawns(&vm).unwrap().remove(0);
+        assert_eq!((first.cwd, first.there.as_deref()), (None, Some("C:/src/project")));
         assert_eq!(chosen.place, Some(vm));
+    }
+    #[test]
+    fn a_workspace_a_script_asks_for_is_gone_to_only_when_it_says() {
+        let said = |options: serde_json::Value| serde_json::from_value::<CreateOptions>(options).unwrap().select;
+        assert!(!said(serde_json::json!({ "layout": "tile" })));
+        assert!(said(serde_json::json!({ "select": true })));
+    }
+    #[test]
+    fn a_workspace_a_script_asks_for_has_the_panes_it_says() {
+        use crate::session::Place;
+        let asked = |options: serde_json::Value| {
+            let options = serde_json::from_value::<CreateOptions>(options).map_err(|error| error.to_string())?;
+            let spawns = options.spawns(&Place::Here)?;
+            Ok::<_, String>(spawns.into_iter().map(|spawn| (spawn.command, spawn.cwd)).collect::<Vec<_>>())
+        };
+        // With none said, one, started as the terminal's are.
+        assert_eq!(asked(serde_json::json!({})), Ok(vec![(None, None)]));
+        // Each as it is said, in the order said.
+        let two = serde_json::json!({ "panes": [{ "cwd": "C:/src", "command": "pwsh.exe" }, {}] });
+        assert_eq!(asked(two), Ok(vec![(Some("pwsh.exe".into()), Some("C:/src".into())), (None, None)]));
+        // None at all is no workspace, and a pane's are said in `panes`.
+        assert_eq!(asked(serde_json::json!({ "panes": [] })), Err("a workspace has at least one pane".into()));
+        assert!(asked(serde_json::json!({ "panes": [{ "cwd": "" }] })).is_err());
+        assert!(asked(serde_json::json!({ "cwd": "C:/src" })).is_err());
     }
     #[test]
     fn a_workspace_is_called_after_its_directory_and_counted_from_the_second() {

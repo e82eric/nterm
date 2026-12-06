@@ -700,16 +700,10 @@ impl TerminalView {
     pub(super) fn create_workspace_in(&mut self, place: crate::session::Place, cwd: String) -> Result<(), String> {
         let name = workspace::named_after(&cwd, &self.workspaces);
         let options = workspace::CreateOptions::in_folder(place.clone(), cwd);
-        let spawn = super::spawn::SpawnOptions {
-            cwd: options.cwd,
-            there: options.there,
-            place: Some(place.clone()),
-            ..Default::default()
-        };
-        let spawn = self.beside_active(spawn);
+        let spawn = self.beside_active(options.spawns(&place)?.remove(0));
         let mode = self.picker_bindings.default_layout;
         // It is here, and gone to, when its daemon says it is there.
-        let asked = super::restore::Asked { select: true };
+        let asked = super::restore::Asked { select: true, more: Vec::new() };
         self.ask_for_workspace(&place, &spawn, mode, name, asked)
     }
     /// Ask what to call a workspace, starting from what it is called now.
@@ -1242,7 +1236,11 @@ impl TerminalView {
         match request {
             Request::Ensure(o) => {
                 if let Some(w) = self.workspaces.iter().find(|w| o.index == Some(w.index)) {
-                    return Ok(json!(w));
+                    let (id, found) = (w.id, json!(w));
+                    if o.select {
+                        self.select_workspace(id)?;
+                    }
+                    return Ok(found);
                 }
                 self.workspace_request(Request::Create(o), gl)
             }
@@ -1266,17 +1264,20 @@ impl TerminalView {
                 // Spawn before publishing the workspace so failures leave the
                 // workspace collection and focus untouched.
                 let place = o.place.clone().unwrap_or_else(|| self.current_place());
-                let spawn = super::spawn::SpawnOptions {
-                    cwd: o.cwd.clone(),
-                    there: o.there.clone(),
-                    place: Some(place.clone()),
-                    ..Default::default()
-                };
-                let spawn = self.beside_active(spawn);
+                // Each pane that names no folder starts where the active
+                // pane is, as the first always has.
+                let mut spawns = o.spawns(&place)?.into_iter().map(|spawn| self.beside_active(spawn));
+                let spawn = spawns.next().expect("a workspace has a pane");
+                // The daemon makes a workspace around one pane. The rest
+                // are asked for when it says the workspace is there, and
+                // go with what is asked until then: see `Asked`.
+                let more = spawns
+                    .map(|spawn| super::restore::More { command: spawn.command, cwd: spawn.cwd, beside: spawn.beside })
+                    .collect();
                 let mode = o.layout.unwrap_or(self.picker_bindings.default_layout);
                 // It is here when its daemon says it is there: there is
                 // nothing of it to give back yet.
-                let asked = super::restore::Asked { select: false };
+                let asked = super::restore::Asked { select: o.select, more };
                 self.ask_for_workspace(&place, &spawn, mode, None, asked)?;
                 Ok(Value::Null)
             }

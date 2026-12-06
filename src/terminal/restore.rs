@@ -139,24 +139,47 @@ fn place(pwd: &str) -> String {
 /// daemon says is this window's. The window keeps nothing of what it
 /// asked.
 /// It is to be a new workspace of the window, after those it has when
-/// the daemon answers. Gone to when `select`.
+/// the daemon answers. Gone to when `select`. Its daemon makes it around
+/// one pane: `more` are the panes it is to have after that one, which
+/// are asked for when the daemon says the workspace is there.
+#[derive(Debug, PartialEq)]
 pub(super) struct Asked {
     pub(super) select: bool,
+    pub(super) more: Vec<More>,
+}
+
+/// A pane a workspace asked for is to have besides its first: what its
+/// shell is started with, as `spawn::SpawnOptions` says it.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(super) struct More {
+    pub(super) command: Option<String>,
+    pub(super) cwd: Option<String>,
+    pub(super) beside: Option<PaneId>,
 }
 
 impl Asked {
-    /// The note that says it.
+    /// The note that says it: whether it is gone to, and then the panes
+    /// it is to have besides its first, when there are any.
     pub(super) fn note(&self) -> String {
-        u8::from(self.select).to_string()
+        let mut note = u8::from(self.select).to_string();
+        if !self.more.is_empty() {
+            note.push_str(&serde_json::to_string(&self.more).expect("panes are said as JSON"));
+        }
+        note
     }
 
     /// What a note says was asked.
     fn of(note: &str) -> Option<Self> {
-        match note {
-            "1" => Some(Self { select: true }),
-            "0" => Some(Self { select: false }),
-            _ => None,
-        }
+        let select = match note.as_bytes().first()? {
+            b'1' => true,
+            b'0' => false,
+            _ => return None,
+        };
+        let more = match &note[1..] {
+            "" => Vec::new(),
+            more => serde_json::from_str(more).ok()?,
+        };
+        Some(Self { select, more })
     }
 }
 
@@ -175,7 +198,7 @@ impl TerminalView {
             workspace::appearance(&listing.sessions.iter().find(|session| session.id == held.id)?.layout)
         });
         let space = self.space_of(looks.as_ref()).ok_or("the window has not been drawn yet")?;
-        let asked = Asked { select: true };
+        let asked = Asked { select: true, more: Vec::new() };
         // With where it is shown, so that its panes have their sizes here
         // if the daemon lets this window show it.
         let change = nterm_session::layout::Change::Show { note: Some(asked.note()), space };
@@ -254,12 +277,14 @@ impl TerminalView {
                 }
                 // A workspace its daemon has made because this window asked.
                 let mut select = None;
+                let mut more = None;
                 if shown(&self.workspaces).is_none() {
                     match news.note.as_deref().and_then(Asked::of) {
-                        Some(Asked { select: go }) => {
+                        Some(asked) => {
                             // A new one, after those the window has now.
                             let workspace = self.workspaces.insert(place.clone(), news.session.clone(), news.layout.clone());
-                            select = go.then_some(workspace.id);
+                            select = asked.select.then_some(workspace.id);
+                            more = Some((workspace.id, asked.more));
                         }
                         None => {}
                     }
@@ -283,6 +308,23 @@ impl TerminalView {
                 emptied |= self.workspaces[at].tiled().panes.is_empty();
                 if let Some(id) = select.filter(|_| !self.workspaces[at].tiled().panes.is_empty()) {
                     let _ = self.select_workspace(id);
+                }
+                // The panes it was asked to have besides its first, after
+                // it in their order, with focus left on the first. One
+                // whose shell does not start is refused by the daemon,
+                // which is said, and the workspace has the others.
+                for (id, pane) in more.into_iter().flat_map(|(id, more)| more.into_iter().map(move |pane| (id, pane))) {
+                    let spawn = super::spawn::SpawnOptions {
+                        command: pane.command,
+                        cwd: pane.cwd,
+                        beside: pane.beside,
+                        place: Some(place.clone()),
+                        there: None,
+                    };
+                    if let Err(error) = self.place_pane(spawn, id, None, false) {
+                        self.show_error("A pane of the new workspace was not started", error);
+                        break;
+                    }
                 }
                 self.context.request_repaint();
             }
@@ -441,6 +483,26 @@ pub(super) mod tests {
         rows.into_iter().map(|row| row.cells[0].clone()).collect()
     }
 
+    #[test]
+    fn what_a_workspace_was_asked_for_is_read_back_from_its_note() {
+        // Only whether it is gone to, as one digit.
+        for select in [false, true] {
+            let asked = Asked { select, more: Vec::new() };
+            assert_eq!(asked.note(), if select { "1" } else { "0" });
+            assert_eq!(Asked::of(&asked.note()), Some(asked));
+        }
+        // And the panes it is to have besides its first, as they were said.
+        let more = vec![
+            More { command: Some("pwsh.exe -NoLogo".into()), cwd: Some(r"C:\src".into()), beside: None },
+            More { command: None, cwd: None, beside: Some(7) },
+        ];
+        let asked = Asked { select: true, more };
+        assert_eq!(Asked::of(&asked.note()), Some(asked));
+        // A note that is none of this window's says nothing.
+        for note in ["", "2", "1x", "yes"] {
+            assert_eq!(Asked::of(note), None, "{note}");
+        }
+    }
     #[test]
     fn a_reported_directory_is_shown_as_a_path() {
         assert_eq!(place("kitty-shell-cwd://localhost/C:/src/nterm"), "C:/src/nterm");

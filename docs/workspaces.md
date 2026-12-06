@@ -336,8 +336,8 @@ the same names as `app:set_workspace_layout`.
 
 | Method | Result / behavior |
 | --- | --- |
-| `app:create_workspace {index=?,layout=?}` | Nothing; the workspace is asked of its daemon and appears, with one pane, when it answers |
-| `app:ensure_workspace {...}` | The existing workspace with that index; otherwise as `create_workspace` (nil) |
+| `app:create_workspace {index=?,layout=?,select=?,panes=?}` | Nothing; the workspace is asked of its daemon and appears when it answers. `panes` is a list of its panes in their order, each `{command=?,cwd=?}` as `app:create_pane` takes them; without it there is one pane, started as the terminal's are. With `select = true` the window goes to it then; without, it stays where it is |
+| `app:ensure_workspace {...}` | The existing workspace with that index, gone to at once with `select = true`; otherwise as `create_workspace` (nil) |
 | `app:get_workspaces()` | Workspace descriptions in index order |
 | `app:get_workspace(id?)` | Description, current by default; nil for missing ID |
 | `app:select_workspace(id)` | Switch workspace |
@@ -352,6 +352,26 @@ the same names as `app:set_workspace_layout`.
 | `app:close_pane(id)` | Ask the pane's session daemon to close it and end its shell; a workspace left with no pane goes with it. The window stays open after its final pane. An error when the workspace's session daemon cannot be asked: the connection to it is lost, and the workspace goes from the window with it |
 | `app:float_pane(id)` | Turn a tiled pane into a floating pane in its workspace. Nothing; the float appears when its daemon answers |
 | `app:tile_floating_pane(id?)` | Turn a float (default: the current workspace's that shows or showed last) into a tiled pane of its workspace after the focused pane; returns the pane's `{id,workspace}` |
+
+`app:create_workspace` makes a workspace with the panes it is to have:
+
+```lua
+app:create_workspace {
+  layout = "tile", select = true,
+  panes = {
+    { cwd = "C:/src/nterm", command = "nvim" },
+    { cwd = "C:/src/nterm" },
+  },
+}
+```
+
+The first pane has focus. A pane that names no `cwd` starts where the active
+pane's shell is. The daemon makes the workspace with its first pane and is
+asked for the others when it has: one whose shell does not start, as with a
+`cwd` that is not there, is said and left out, and the workspace has the
+rest. With a first pane that does not start there is no workspace. An empty
+`panes` is an error, and so is a `cwd` or `command` beside `panes` rather
+than in it.
 
 Workspace descriptions include `id`, `index`, ordered `panes`, `focused`, `layout`,
 optional `appearance`, `floats` in the order they were made, and `visible_float`.
