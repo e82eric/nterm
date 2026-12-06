@@ -2474,12 +2474,12 @@ fn a_picker_of_folders_and_the_ways_a_ui_ends_one() {
     assert_eq!(ui.query(picker, 1, "").texts(), [".", "a", "b"]);
 
     // Closed with nothing chosen.
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     assert_eq!(asker.result().0, "cancelled");
 
     // Not shown at all.
     let (asker, picker) = ui.picker(&session, pane, "Directories", params());
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: Some("busy".into()) } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: Some("busy".into()), row: None } });
     let (status, result) = asker.result();
     assert_eq!(status, "error");
     assert_eq!((&result["code"], &result["message"]), (&"refused".into(), &"busy".into()));
@@ -2572,7 +2572,7 @@ fn what_a_program_says_before_its_picker_opens_and_a_second_it_asks_for() {
     assert_eq!((&ack["type"], &ack["request_id"]), (&"ack".into(), &"r1".into()));
     asker.say(serde_json::json!({"type": "end_items", "request_id": "r1"}));
     assert_eq!(ui.query(picker, 0, "").texts(), ["late"]);
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     assert_eq!(asker.result().0, "cancelled");
 
     // A program that says it is done before it has asked for a picker is
@@ -2686,7 +2686,7 @@ fn a_ui_is_sent_what_shows_for_a_row_of_a_picker() {
         std::path::Path::new(&tree.path()).join("Top.PNG"),
     )
     .unwrap();
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     assert_eq!(asker.result().0, "cancelled");
     let (asker, picker) = ui.picker(&session, pane, "Files", serde_json::json!({"cwd": tree.path()}));
     let found = ui.query(picker, 0, "top");
@@ -2696,7 +2696,7 @@ fn a_ui_is_sent_what_shows_for_a_row_of_a_picker() {
     let Frame::Previewed { picker: of, request, kind, bytes, .. } = sent else { unreachable!() };
     assert_eq!((of, request, kind), (picker, 7, nterm_session::protocol::PreviewKind::Image));
     assert_eq!(bytes, picture);
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     assert_eq!(asker.result().0, "cancelled");
 
     // Folders: what is in the one selected.
@@ -2711,7 +2711,7 @@ fn a_ui_is_sent_what_shows_for_a_row_of_a_picker() {
     let shown = ui.preview(picker, 1, found.serial, row);
     let Control::PickerPreviewed { text, name, .. } = shown else { unreachable!() };
     assert_eq!((text.as_str(), name), ("alpha.txt\nbeta.txt", None));
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     assert_eq!(asker.result().0, "cancelled");
     ui.shutdown();
 }
@@ -2843,7 +2843,7 @@ fn a_picker_of_rows_its_program_gives_and_what_the_program_is_told_of_one() {
     assert_eq!(ended["type"], "input_complete");
     let none = ui.query(picker, 0, "");
     assert_eq!((none.matched, none.texts().len()), (0, 0));
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     assert_eq!(asker.result().0, "cancelled");
 
     // A picker that lists something else says it takes no rows. Rows given
@@ -2896,13 +2896,13 @@ fn a_picker_that_asks_for_text_gives_its_program_what_was_typed() {
     // With nothing said of it, it shows nothing of its own; closed, nothing
     // was typed.
     let (asker, picker) = ui.picker(&session, pane, "prompt", serde_json::json!({}));
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     assert_eq!(asker.result().0, "cancelled");
 
     // Text is nothing to a picker of rows, which goes on.
     let (asker, picker) = ui.picker(&session, pane, "items", serde_json::json!({}));
     ui.send(Control::Picker { picker, said: PickerSaid::Submit { text: "typed".into() } });
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     assert_eq!(asker.result().0, "cancelled");
 
     // It is a program's to ask for: a UI has its own.
@@ -2961,7 +2961,7 @@ fn a_picker_of_the_machines_file_takes_the_rows_its_program_gives_and_shows_what
         asker.say(serde_json::json!({"type": "end_items", "request_id": "r1"}));
         let (text, error) = shows(&mut ui, picker, 1, "path");
         assert!(error.is_none() && text.contains("-Path <string[]>") && text.contains("Required?"), "{text} {error:?}");
-        ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+        ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
         assert_eq!(asker.result().0, "cancelled");
     }
     ui.shutdown();
@@ -3379,14 +3379,14 @@ fn a_picker_of_the_lines_a_search_finds_and_one_whose_search_fails() {
     let shown = ui.preview(picker, 1, found.serial, found.rows[0].0);
     let Control::PickerPreviewed { text, name, line, error, .. } = shown else { unreachable!() };
     assert_eq!((text.as_str(), name.as_deref(), line, error), ("// first\nb/gamma.rs\n", Some("gamma.rs"), Some(2), None));
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     assert_eq!(asker.result().0, "cancelled");
 
     // Nothing found is a picker of nothing, not one that failed.
     let params = serde_json::json!({"cwd": tree.path(), "pattern": "nowhere in any of them"});
     let (asker, picker) = ui.picker(&session, pane, "Ripgrep", params);
     assert_eq!(ui.query(picker, 0, "").matched, 0);
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     assert_eq!(asker.result().0, "cancelled");
     ui.shutdown();
     assert!(daemon.wait().unwrap().success());
@@ -3423,7 +3423,7 @@ fn a_ui_asks_for_a_picker_for_itself_and_is_told_what_the_row_it_chose_is() {
     };
     assert_eq!(ask, Some(42));
     assert_ne!(second, picker);
-    ui.send(Control::Picker { picker: second, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker: second, said: PickerSaid::Close { refused: None, row: None } });
 
     // Refused, by its own number: a picker there is not, one that is for a
     // program, one that cannot be shown, and one over a pane it does not show.
@@ -3511,7 +3511,7 @@ fn the_pickers_of_the_machines_file_are_opened_by_name_as_the_daemons_own_are() 
     let opened = ask(&mut ui, "Typed", params(&[("cwd", &cwd), ("history", "typed.txt")]));
     let Control::PickerOpen { picker, .. } = opened else { panic!("{opened:?}") };
     assert_eq!(ui.query(picker, 0, "").texts(), ["first", "second"]);
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
 
     // Rows written in the file, shown where the file says and with what it
     // says is typed already. What the row chosen is, is its value.
@@ -3538,7 +3538,7 @@ fn the_pickers_of_the_machines_file_are_opened_by_name_as_the_daemons_own_are() 
     let shown = ui.preview(picker, 1, found.serial, found.rows[0].0);
     let Control::PickerPreviewed { text, .. } = shown else { unreachable!() };
     assert_eq!(text, "b/gamma.rs");
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
 
     // Folders: the one it is opened in, which is the first with nothing
     // typed, and those under it.
@@ -3548,14 +3548,14 @@ fn the_pickers_of_the_machines_file_are_opened_by_name_as_the_daemons_own_are() 
     assert_eq!(std::path::Path::new(&found.rows[0].1), std::path::Path::new(&cwd), "{:?}", found.rows);
     let under = found.texts();
     assert!(under.iter().any(|folder| std::path::Path::new(folder).ends_with("b")), "{under:?}");
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     // As they are from it, the one it is opened in is `.`.
     let opened = ask(&mut ui, "Beside", params(&[("cwd", &cwd)]));
     let Control::PickerOpen { picker, .. } = opened else { panic!("{opened:?}") };
     let found = ui.query(picker, 0, "");
     assert_eq!(found.rows[0].1, ".", "{:?}", found.rows);
     assert!(found.texts().contains(&"b"), "{:?}", found.texts());
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
 
     // A program in the shell opens them as it does the daemon's own.
     let (asker, picker) = ui.picker(&session, pane, "Fixed", serde_json::json!({}));
@@ -3582,14 +3582,14 @@ fn the_pickers_of_the_machines_file_are_opened_by_name_as_the_daemons_own_are() 
     };
     assert_eq!(label, "Own", "the daemon's own items picker did not open");
     assert_eq!(asker.told()["type"], "opened");
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     assert_eq!(asker.result().0, "cancelled");
 
     // The file is read again once it has changed: no restart.
     write(r#"return { pickers = { Fixed = { type = "Items", items = { { text = "Three", value = "3" } } } } }"#);
     let Control::PickerOpen { picker, .. } = ask(&mut ui, "Fixed", params(&[])) else { panic!("did not open") };
     assert_eq!(ui.query(picker, 0, "").texts(), ["Three"]);
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     let Control::PickerRefused { message, .. } = ask(&mut ui, "Said", params(&[("word", "x")])) else {
         panic!("a picker the file no longer has opened")
     };
@@ -3665,7 +3665,7 @@ fn a_function_of_the_machines_file_says_what_shows_for_a_row() {
     // Every row of it has a preview, shown or hidden at first as it says.
     let (hidden, preview) = open(&mut ui, 1, "Hidden");
     assert_eq!(preview, Some(false));
-    ui.send(Control::Picker { picker: hidden, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker: hidden, said: PickerSaid::Close { refused: None, row: None } });
     let (picker, preview) = open(&mut ui, 2, "Rows");
     assert_eq!(preview, Some(true));
     let found = ui.query(picker, 0, "");
@@ -3722,7 +3722,7 @@ fn a_function_of_the_machines_file_says_what_shows_for_a_row() {
     // A picker that ends while a program runs for a row does not wait.
     ask(&mut ui, "slow");
     std::thread::sleep(Duration::from_millis(300));
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
 
     // Rows that are files are given as `item.path`, and the file's
     // function is what says what shows: not the daemon's own.
@@ -3732,7 +3732,7 @@ fn a_function_of_the_machines_file_says_what_shows_for_a_row() {
     let shown = ui.preview(picker, 1, found.serial, found.rows[0].0);
     let Control::PickerPreviewed { text, .. } = shown else { unreachable!() };
     assert!(text.starts_with("is ") && text.ends_with("gamma.rs"), "{text}");
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     ui.shutdown();
     assert!(daemon.wait().unwrap().success());
     assert!(began.elapsed() < Duration::from_secs(20), "the daemon waited for a stopped program");
@@ -4179,7 +4179,7 @@ fn a_ui_is_given_a_search_of_folders_over_no_pane() {
     let shown = ui.preview(picker, 1, found.serial, found.rows[0].0);
     let Control::PickerPreviewed { text, .. } = shown else { unreachable!() };
     assert!(text.contains("inner") && text.contains("a-file.txt"), "{text}");
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
 
     // Two levels of them.
     let opened = ask(&mut ui, 8, vec![root.clone()], 2);
@@ -4188,7 +4188,7 @@ fn a_ui_is_given_a_search_of_folders_over_no_pane() {
     assert_eq!(found.texts(), [whole("one") + std::path::MAIN_SEPARATOR_STR + "inner"]);
     // A third level is not listed, whatever else of the path matches.
     assert!(ui.query(picker, 1, "deepest").texts().iter().all(|folder| !folder.ends_with("deepest")));
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
 
     // With nowhere to look, or somewhere that is no folder, it is refused.
     for roots in [Vec::new(), vec![whole("none-such")]] {
@@ -4297,46 +4297,52 @@ fn a_ui_is_shown_again_the_picker_it_last_had_over_a_pane_as_it_was_left() {
     };
     assert_eq!(resumes, None);
     assert_eq!(ui.query(picker, 0, "").matched, 4);
-    assert_eq!(ui.query(picker, 1, "gam").texts(), [native("b/gamma.rs")]);
-    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    let found = ui.query(picker, 1, "gam");
+    assert_eq!(found.texts(), [native("b/gamma.rs")]);
+    let gamma = found.rows[0].0;
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: Some(gamma) } });
 
     // It comes back under another number, saying which it is, with what
-    // was typed; and a row of it is chosen as one of the first was.
+    // was typed and the row it was left on; and a row of it is chosen as
+    // one of the first was.
     ui.send(Control::PickerResume { ask: 42, pane });
     let opened = ui.control(|c| matches!(c, Control::PickerOpen { .. }));
-    let Control::PickerOpen { picker: again, pane: Some(over), label, query, ask, resumes, preview, .. } = opened else {
+    let Control::PickerOpen { picker: again, pane: Some(over), label, query, ask, resumes, preview, row, .. } = opened else {
         unreachable!()
     };
     assert_ne!(again, picker);
     assert_eq!((over, label.as_str(), query.as_str(), ask, resumes), (pane, "Files", "gam", Some(42), Some(picker)));
+    assert_eq!(row, Some(gamma));
     assert!(preview.is_some());
     let found = ui.query(again, 0, "gam");
     assert_eq!(found.texts(), [native("b/gamma.rs")]);
     assert_eq!(ui.query(again, 1, "").matched, 4);
     let found = ui.query(again, 2, "alp");
-    ui.send(Control::Picker { picker: again, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
+    let alpha = found.rows[0].0;
+    ui.send(Control::Picker { picker: again, said: PickerSaid::Accept { serial: found.serial, row: alpha } });
     let Control::PickerChosen { picker: of, value, .. } = ui.control(|c| matches!(c, Control::PickerChosen { .. })) else {
         unreachable!()
     };
     let whole = tree.0.join("a").join("alpha.txt").to_string_lossy().into_owned();
     assert_eq!((of, value), (again, whole));
 
-    // And again, as it was left that time, known by its first number still.
+    // And again, as it was left that time, on the row that was chosen,
+    // known by its first number still.
     ui.send(Control::PickerResume { ask: 43, pane });
-    let Control::PickerOpen { picker: third, query, resumes, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. }))
+    let Control::PickerOpen { picker: third, query, resumes, row, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. }))
     else {
         unreachable!()
     };
-    assert_eq!((query.as_str(), resumes), ("alp", Some(picker)));
+    assert_eq!((query.as_str(), resumes, row), ("alp", Some(picker), Some(alpha)));
     // One the UI will not show is kept as it was.
-    ui.send(Control::Picker { picker: third, said: PickerSaid::Close { refused: Some("another is open".into()) } });
+    ui.send(Control::Picker { picker: third, said: PickerSaid::Close { refused: Some("another is open".into()), row: None } });
     ui.send(Control::PickerResume { ask: 44, pane });
-    let Control::PickerOpen { picker: fourth, query, resumes, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. }))
+    let Control::PickerOpen { picker: fourth, query, resumes, row, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. }))
     else {
         unreachable!()
     };
-    assert_eq!((query.as_str(), resumes), ("alp", Some(picker)));
-    ui.send(Control::Picker { picker: fourth, said: PickerSaid::Close { refused: None } });
+    assert_eq!((query.as_str(), resumes, row), ("alp", Some(picker), Some(alpha)));
+    ui.send(Control::Picker { picker: fourth, said: PickerSaid::Close { refused: None, row: None } });
     ui.panes();
     ui.shutdown();
 }
@@ -4359,7 +4365,7 @@ fn a_program_is_shown_again_the_picker_it_had_and_is_asked_what_shows_for_its_ro
         };
         (picker, query, resumes)
     };
-    let close = |ui: &mut Ui, picker| ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    let close = |ui: &mut Ui, picker| ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     // A program that asks for the one kept as `id` to be shown again.
     let resume = |id: u32| {
         let mut program = nterm_session::shell::Program::pick(&session, pane).expect("connect");

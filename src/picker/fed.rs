@@ -82,6 +82,7 @@ impl Fed {
             nfm_egui::PickerConfig {
                 title: label.clone(),
                 initial_query: shown.query.chars().take(4096).collect(),
+                initial_row: shown.row.map(|row| row as usize),
                 preview_visible: shown.preview == Some(true),
                 ..Default::default()
             },
@@ -230,7 +231,8 @@ impl Fed {
         };
         match picker.show(ctx, placement, &appearance, !interactive).event {
             Some(nfm_egui::PickerEvent::Cancelled) => {
-                self.shown.close(None);
+                // With the row it is left on, for one that is brought back.
+                self.shown.close_on(picker.selection().map(|selection| selection.index));
                 Some(Action::Cancel)
             }
             // One of the picker's own keys: its machine says what is done.
@@ -524,7 +526,7 @@ mod tests {
         frame(&ctx, &mut fed, vec![]);
         let action = frame(&ctx, &mut fed, vec![key(egui::Key::Escape)]);
         assert!(matches!(action, Some(Action::Cancel)));
-        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Close { refused: None } }]);
+        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Close { refused: None, row: None } }]);
     }
 
     #[test]
@@ -563,6 +565,33 @@ mod tests {
     }
 
     #[test]
+    fn one_brought_back_starts_on_the_row_it_was_left_on_and_says_the_row_it_is_closed_on() {
+        let ctx = egui::Context::default();
+        let rows = [(12, "alpha.txt"), (3, "also.rs"), (8, "c.rs")];
+        let (mut shown, daemon) = shown("");
+        Arc::get_mut(&mut shown).unwrap().row = Some(3);
+        let mut fed = Fed::start(ctx.clone(), shown.clone());
+        found(&shown, 1, 0, "", &rows);
+        frame(&ctx, &mut fed, vec![]);
+        frame(&ctx, &mut fed, vec![]);
+        told(&daemon);
+        // Closed where it opened: on the row it was told to start on.
+        let action = frame(&ctx, &mut fed, vec![key(egui::Key::Escape)]);
+        assert!(matches!(action, Some(Action::Cancel)));
+        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Close { refused: None, row: Some(3) } }]);
+
+        // And that row is the one Enter chooses.
+        let (mut shown, daemon) = self::shown("");
+        Arc::get_mut(&mut shown).unwrap().row = Some(8);
+        let mut fed = Fed::start(ctx.clone(), shown.clone());
+        found(&shown, 1, 0, "", &rows);
+        frame(&ctx, &mut fed, vec![]);
+        told(&daemon);
+        assert!(matches!(frame(&ctx, &mut fed, vec![key(egui::Key::Enter)]), Some(Action::Close)));
+        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Accept { serial: 1, row: 8 } }]);
+    }
+
+    #[test]
     fn the_selected_row_is_copied_here_and_the_picker_stays() {
         let ctx = egui::Context::default();
         let (shown, daemon) = shown("");
@@ -597,9 +626,10 @@ mod tests {
         found(&shown, 1, 0, "", &[(0, "top.md")]);
         frame(&ctx, &mut fed, vec![]);
         told(&daemon);
-        let action = frame(&ctx, &mut fed, vec![key(egui::Key::Escape)]);
+                // With the row it is closed on.
+let action = frame(&ctx, &mut fed, vec![key(egui::Key::Escape)]);
         assert!(matches!(action, Some(Action::Cancel)));
-        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Close { refused: None } }]);
+        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Close { refused: None, row: Some(0) } }]);
         drop(fed);
         assert_eq!(told(&daemon), []);
 
@@ -608,7 +638,7 @@ mod tests {
         let fed = Fed::start(ctx.clone(), shown);
         told(&daemon);
         drop(fed);
-        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Close { refused: None } }]);
+        assert_eq!(told(&daemon), [Control::Picker { picker: 7, said: PickerSaid::Close { refused: None, row: None } }]);
     }
 
     #[test]

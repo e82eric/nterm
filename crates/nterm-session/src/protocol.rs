@@ -181,6 +181,11 @@ pub enum PickerSaid {
     Close {
         #[serde(default)]
         refused: Option<String>,
+        /// The row the selection was on, where it was on one of the rows
+        /// last sent: the row a picker that is kept starts on when it is
+        /// brought back. See `PickerOpen`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<u64>,
     },
     /// `text` was typed and entered in a picker that asks for a line of
     /// text, one opened with `prompt`. The picker is over, and its program
@@ -503,6 +508,11 @@ pub enum Control {
         /// often it is brought back. See `PickerResume`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resumes: Option<u32>,
+        /// The row the selection starts on, of one brought back: the row
+        /// it was left on, which was the one chosen if one was. On the
+        /// first row where the rows found for `query` do not have it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<u64>,
     },
     /// To a UI: the picker it asked for with `ask` is not run, and why.
     PickerRefused { ask: u64, message: String },
@@ -834,7 +844,7 @@ mod tests {
         round_trip(Frame::File { request: 4, extension: String::new(), bytes: vec![] });
         round_trip(Control::FileKept { request: 3, path: r"C:\a\b.png".into() }.into());
         round_trip(Control::Picker { picker: 4, said: PickerSaid::Submit { text: "fn \"main\"".into() } }.into());
-        round_trip(Control::Picker { picker: 4, said: PickerSaid::Close { refused: None } }.into());
+        round_trip(Control::Picker { picker: 4, said: PickerSaid::Close { refused: None, row: None } }.into());
         round_trip(Control::AtCursorAsk { ask: 7, pane: 2 }.into());
         let recent = vec!["$ ls".into(), "a  b".into(), "$ git st".into()];
         let at = AtCursor { line: "$ git st".into(), before: "$ git".into(), column: 5, recent };

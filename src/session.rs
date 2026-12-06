@@ -645,7 +645,7 @@ impl Drop for Folders {
         self.daemon.folders.lock().unwrap().remove(&self.ask);
         if let Some(picker) = self.state.lock().unwrap().picker {
             self.daemon.folder_searches.lock().unwrap().remove(&picker);
-            self.daemon.control(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+            self.daemon.control(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
         }
     }
 }
@@ -1339,6 +1339,8 @@ pub(crate) struct Shown {
     /// It is one shown before, brought back as it was left: the number it
     /// was first shown with. See `Control::PickerResume`.
     pub(crate) resumes: Option<u32>,
+    /// The row the selection starts on, of one brought back.
+    pub(crate) row: Option<u64>,
     state: Mutex<Showing>,
 }
 
@@ -1411,6 +1413,7 @@ impl Shown {
             keys: Vec::new(),
             prompt: None,
             resumes: None,
+            row: None,
             state: Mutex::default(),
         }
     }
@@ -1575,10 +1578,20 @@ impl Shown {
     /// The picker is closed here with nothing chosen, or, with `refused`,
     /// is not shown at all.
     pub(crate) fn close(&self, refused: Option<String>) {
+        self.close_with(refused, None);
+    }
+
+    /// The picker is closed here with nothing chosen, the selection on
+    /// row `row` of its rows if it was on one.
+    pub(crate) fn close_on(&self, row: Option<usize>) {
+        self.close_with(None, row.map(|row| row as u64));
+    }
+
+    fn close_with(&self, refused: Option<String>, row: Option<u64>) {
         if std::mem::replace(&mut self.state.lock().unwrap().over, true) {
             return;
         }
-        (self.tell)(Control::Picker { picker: self.picker, said: PickerSaid::Close { refused } });
+        (self.tell)(Control::Picker { picker: self.picker, said: PickerSaid::Close { refused, row } });
     }
 
     /// The daemon ended it: its program went, or the daemon did.
@@ -1684,7 +1697,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             // it to be shown. The daemon finds the rows, where the program
             // is; only what it sends is drawn here, so this is the same for
             // a daemon on another machine.
-            Frame::Control(Control::PickerOpen { picker, pane, label, query, preview, at_cursor, layout, ask, follows, keys, prompt, resumes }) => match pane.and_then(|pane| daemon.pane(pane)) {
+            Frame::Control(Control::PickerOpen { picker, pane, label, query, preview, at_cursor, layout, ask, follows, keys, prompt, resumes, row }) => match pane.and_then(|pane| daemon.pane(pane)) {
                 Some(link) => {
                     // What the pane asked with, to be forgotten here. The
                     // daemon's own, brought back because the pane asked,
@@ -1708,7 +1721,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                         to.control(control);
                     };
                     let shown = Shown::new(picker, label, query, tell, move || woken.wake_pane());
-                    let shown = Arc::new(Shown { preview, at_cursor, layout, asked: ask, follows, keys, prompt, resumes, ..shown });
+                    let shown = Arc::new(Shown { preview, at_cursor, layout, asked: ask, follows, keys, prompt, resumes, row, ..shown });
                     if let Some(ask) = asked {
                         daemon.asks.lock().unwrap().remove(&ask);
                     }
@@ -1725,13 +1738,13 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                             daemon.folder_searches.lock().unwrap().insert(picker, Arc::downgrade(&search));
                             search.opened(picker);
                         }
-                        None => daemon.control(Control::Picker { picker, said: PickerSaid::Close { refused: None } }),
+                        None => daemon.control(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } }),
                     }
                 }
                 // The pane went as the program asked.
                 None => {
                     let refused = Some("the pane is not shown".to_owned());
-                    daemon.control(Control::Picker { picker, said: PickerSaid::Close { refused } });
+                    daemon.control(Control::Picker { picker, said: PickerSaid::Close { refused, row: None } });
                 }
             },
             Frame::Control(Control::PickerRows {

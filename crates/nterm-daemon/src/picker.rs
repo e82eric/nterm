@@ -1039,6 +1039,9 @@ struct Listing {
     id: u32,
     /// How it was opened, to be opened so again if it is kept.
     opened: Opened,
+    /// The row the selection was last said to be on: the one chosen, or
+    /// the one it was closed on.
+    left_on: Mutex<Option<u64>>,
     source: Arc<Source>,
     sort: SearchSortMode,
     /// The way to the thread that reads previews, once one was asked for.
@@ -1075,6 +1078,9 @@ struct Opened {
     preview: Option<bool>,
     at_cursor: bool,
     layout: Option<String>,
+    /// The row the selection starts on, of one brought back: the row it
+    /// was left on.
+    row: Option<u64>,
 }
 
 /// The pickers under way, by number, and the one kept for each pane.
@@ -1591,6 +1597,7 @@ impl Pickers {
             preview: definition.preview,
             at_cursor: definition.at_cursor,
             layout: definition.layout,
+            row: None,
         };
         let rows = source.map(|source| (Arc::new(source), definition.sort, definition.resolves));
         self.show(number, number, opened, rows, prompt, asker, ask, pane, ui, ui_outbox);
@@ -1633,6 +1640,7 @@ impl Pickers {
                 open: Arc::downgrade(&self.open),
                 carries: carries.clone(),
                 id,
+                left_on: Mutex::new(opened.row),
                 opened,
                 source,
                 sort,
@@ -1658,6 +1666,7 @@ impl Pickers {
             follows,
             prompt,
             resumes: (id != number).then_some(id),
+            row: told.row,
         });
     }
 
@@ -1829,6 +1838,14 @@ impl Pickers {
     /// it for a picker that has ended, or that another UI shows.
     pub(crate) fn from_ui(&self, ui: u64, number: u32, said: &PickerSaid) {
         let Some(picker) = self.shown_by(number, ui) else { return };
+        // The row it is left on, to start on if it is kept and brought back.
+        if let (
+            Body::Rows(listing),
+            PickerSaid::Accept { row, .. } | PickerSaid::Key { row, .. } | PickerSaid::Close { row: Some(row), .. },
+        ) = (&picker.body, said)
+        {
+            *listing.left_on.lock().unwrap() = Some(*row);
+        }
         match (&picker.body, said) {
             (Body::Rows(listing), PickerSaid::Query { revision, query, rows }) => {
                 listing.query(*revision, query.clone(), *rows as usize);
@@ -1861,7 +1878,7 @@ impl Pickers {
                 };
                 self.end(number, Outcome::Accepted(row), false);
             }
-            (_, PickerSaid::Close { refused }) => {
+            (_, PickerSaid::Close { refused, .. }) => {
                 let outcome = match refused {
                     Some(message) => Outcome::Error { code: "refused", message: message.clone() },
                     None => Outcome::Cancelled("picker_closed"),
@@ -1947,7 +1964,7 @@ fn end(open: &Open, number: u32, outcome: Outcome, tell_ui: bool) {
                 let keeping = Kept {
                     id: listing.id,
                     whose,
-                    opened: Opened { query: typed, ..listing.opened.clone() },
+                    opened: Opened { query: typed, row: *listing.left_on.lock().unwrap(), ..listing.opened.clone() },
                     sort: listing.sort,
                     resolves: listing.resolves.clone(),
                     source: listing.source.clone(),

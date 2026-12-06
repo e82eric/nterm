@@ -723,7 +723,8 @@ picker.
 ### The last picker, again
 
 The daemon keeps the last picker of rows that ended over each pane, chosen
-from or closed: the rows it listed, and what was typed. It is kept only if it
+from or closed: the rows it listed, what was typed, and the row it was left
+on, which is the one chosen if one was. It is kept only if it
 had listed all its rows when it ended, so a search of files still walking is
 not, and only if its rows take no more than about a gigabyte. One that is not
 kept leaves the one before it kept. A picker that asks for text is not kept.
@@ -759,8 +760,8 @@ daemon has it no more: another picker was kept over the pane since, or it was
 a window's.
 
 What is listed is as it was when the picker ended: files made or removed
-since are not seen. The row the selection was on is not kept: it opens on
-the first row found for what was typed.
+since are not seen. It opens on the row it was left on, and on the first row
+found for what was typed where the window did not say which that was.
 
 ### Previews the program gives
 
