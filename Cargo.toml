@@ -3,7 +3,6 @@
 [workspace]
 members = ["crates/nterm-session", "crates/nterm-daemon"]
 default-members = [".", "crates/nterm-daemon"]
-exclude = ["spike/daemon-spike"]
 
 [package]
 name = "nterm"
