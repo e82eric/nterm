@@ -354,6 +354,33 @@ with no query, since the word was the first one's, and Enter puts the hash in
 the word's place: `git show src/a`, a file, then a commit, gives
 `git show 1a2b3c4`.
 
+The app also bundles `nterm.github`, which finds a repository on GitHub and
+opens a workspace in it:
+
+```lua
+local github = require("nterm.github")
+return {
+  pickers = {
+    GitHub = github.search(),
+    ["GitHub repos"] = github.repos { root = "C:/src" },
+  },
+  keys = { { key = "h", mods = "CTRL|ALT", picker = "GitHub" } },
+}
+```
+
+`GitHub` asks what to search for, in GitHub's own search syntax (`fuzzy
+language:rust`, `user:junegunn`), and shows up to 100 repositories it finds on
+top, in Repo / Stars / Language / Description columns, in GitHub's order.
+GitHub is asked once; typing narrows what it found. Enter makes a workspace
+and goes to it: in `root/NAME` when that folder is there, and otherwise in a
+shell that runs `git clone` into it from `root` and goes in, staying in
+`root` if the clone fails. A folder is looked for by the repository's name
+alone, whoever its owner is. The search is run by PowerShell 7 (`pwsh`), so
+that and `git` have to be on the PATH. It sends the token in `GH_TOKEN` or
+`GITHUB_TOKEN` when the window has one; without one only public repositories
+are found, and GitHub answers ten searches a minute. See `lua/nterm/github.lua`
+for its options.
+
 ## Picker sources and common options
 
 Every picker accepts `scope = "Pane"` or `"Workspace"`. Pane scope is the default;

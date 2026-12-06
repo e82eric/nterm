@@ -4511,6 +4511,90 @@ mod tests {
     }
 
     #[test]
+    fn bundled_github_module_asks_github_and_opens_a_workspace_for_a_repository() {
+        use crate::lua_callbacks::Command;
+        use crate::terminal::{workspace::Request, workspace_ui::HostRequest};
+        // A root with one repository's folder in it already.
+        let root = std::env::temp_dir().join(format!("nterm-github-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("here")).unwrap();
+        let root_said = root.to_string_lossy().replace('\\', "/");
+        let config = parse(&format!(
+            r#"
+            local github = require('nterm.github')
+            -- What is typed is in the script only as part of a URL.
+            local script = github.script("fuzzy 'x'; rm $y", 7)
+            assert(script:find("per_page=7&q=fuzzy%20%27x%27%3B%20rm%20%24y'", 1, true), script)
+            assert(not script:find('rm $y', 1, true))
+            -- A row's repository, and no path or command from one that is not.
+            local owner, name = github.repository('junegunn/fzf\t1\tGo\tA finder')
+            assert(owner == 'junegunn' and name == 'fzf')
+            for _, row in ipairs({{ 'a/..\t', 'a/b c\t', "a/b';x\t", 'a\t', 'a/b' }}) do
+              assert(github.repository(row) == nil, row)
+            end
+            assert(not pcall(github.repos), 'the picker needs its root')
+            return {{ pickers = {{
+              GitHub = github.search(),
+              ['GitHub repos'] = github.repos {{ root = '{root_said}/' }},
+            }} }}
+            "#
+        ))
+        .unwrap();
+        let bindings = compile(config);
+        let context = PickerContext::default();
+        let enter = |name: &str, value: &str| {
+            let callback = match bindings.named(name).unwrap().open(&context).unwrap() {
+                crate::picker::config::PageOptions::Prompt(options) => {
+                    let crate::picker::config::PromptAction::Lua(callback) = options.action else {
+                        panic!("{name}: not a Lua action")
+                    };
+                    callback
+                }
+                crate::picker::config::PageOptions::Picker(options) => options.callback.unwrap(),
+                crate::picker::config::PageOptions::Output(_) => panic!("{name}: an output page"),
+            };
+            let mut asked = Vec::new();
+            let commands = callback
+                .with_host(
+                    &mut |request| {
+                        let HostRequest::Workspace(Request::Create(options)) = request else { panic!("not a workspace") };
+                        asked.push(options);
+                        Ok(serde_json::Value::Null)
+                    },
+                    || callback.call(value, value, false, None, None, &Default::default()),
+                )
+                .unwrap();
+            (commands, asked)
+        };
+
+        // The prompt shows what GitHub finds, and nothing for nothing typed.
+        let (commands, _) = enter("GitHub", "fuzzy finder");
+        let [Command::PushPicker { name, params }] = &commands[..] else { panic!("{commands:?}") };
+        assert_eq!(name, "GitHub repos");
+        assert!(params["script"].contains("&q=fuzzy%20finder'"), "{}", params["script"]);
+        assert!(enter("GitHub", "  ").0.is_empty());
+
+        // A repository that is there: a workspace in its folder, gone to.
+        let (_, asked) = enter("GitHub repos", "someone/here\t1\tRust\tIt is there");
+        let [options] = &asked[..] else { panic!("{asked:?}") };
+        let [pane] = &options.panes.as_deref().unwrap()[..] else { panic!("{options:?}") };
+        assert!(options.select);
+        assert_eq!((pane.cwd.clone(), pane.command.clone()), (Some(format!("{root_said}/here")), None));
+
+        // One that is not: a shell in the root that clones it and goes in.
+        let (_, asked) = enter("GitHub repos", "someone/absent\t1\tRust\tIt is not");
+        let [options] = &asked[..] else { panic!("{asked:?}") };
+        let [pane] = &options.panes.as_deref().unwrap()[..] else { panic!("{options:?}") };
+        assert_eq!(pane.cwd.as_deref(), Some(root_said.as_str()));
+        let command = pane.command.as_deref().unwrap();
+        assert!(command.contains("git clone 'https://github.com/someone/absent.git'"), "{command}");
+        assert!(command.contains(&format!("'{root_said}/absent'")), "{command}");
+
+        // A row that is no repository's asks for nothing.
+        assert!(enter("GitHub repos", "not a row").1.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn bundled_git_module_quotes_and_parses_and_builds_pickers() {
         use crate::lua_callbacks::Command;
         let config = parse(
