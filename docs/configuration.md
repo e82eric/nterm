@@ -308,6 +308,7 @@ keys = {
 
 Supported action names are `NewWindow`, `ReloadConfig`, `ShowMessages`,
 `OpenErrorLog`, `OpenThemePicker`, `ToggleFloatingPane`, `CreateFloatingPane`, `OpenSearch`,
+`ResumePicker` (see [The last picker, again](picker-pipe.md#the-last-picker-again)),
 `EnterCopyMode`, `ExitCopyMode`, `OpenQuickSelect`, `PreviousCommand`,
 `NextCommand`, `ScrollLineUp`, and `ScrollLineDown`, plus the workspace and
 layout actions listed in [Workspaces](workspaces.md#default-bindings) and the names of your Lua

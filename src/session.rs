@@ -1336,6 +1336,9 @@ pub(crate) struct Shown {
     pub(crate) keys: Vec<nterm_session::protocol::PickerBinding>,
     /// With this it has no rows: it asks for a line of text, shown so.
     pub(crate) prompt: Option<nterm_session::protocol::PickerPrompt>,
+    /// It is one shown before, brought back as it was left: the number it
+    /// was first shown with. See `Control::PickerResume`.
+    pub(crate) resumes: Option<u32>,
     state: Mutex<Showing>,
 }
 
@@ -1407,8 +1410,15 @@ impl Shown {
             follows: false,
             keys: Vec::new(),
             prompt: None,
+            resumes: None,
             state: Mutex::default(),
         }
+    }
+
+    /// The number it was first shown with: its own, unless it is one
+    /// brought back.
+    pub(crate) fn first(&self) -> u32 {
+        self.resumes.unwrap_or(self.picker)
     }
 
     /// What shows for `row` of the answer `rows`, asked of the daemon and
@@ -1674,8 +1684,14 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             // it to be shown. The daemon finds the rows, where the program
             // is; only what it sends is drawn here, so this is the same for
             // a daemon on another machine.
-            Frame::Control(Control::PickerOpen { picker, pane, label, query, preview, at_cursor, layout, ask, follows, keys, prompt }) => match pane.and_then(|pane| daemon.pane(pane)) {
+            Frame::Control(Control::PickerOpen { picker, pane, label, query, preview, at_cursor, layout, ask, follows, keys, prompt, resumes }) => match pane.and_then(|pane| daemon.pane(pane)) {
                 Some(link) => {
+                    // What the pane asked with, to be forgotten here. The
+                    // daemon's own, brought back because the pane asked,
+                    // is still the daemon's: it does what is done with the
+                    // row chosen, and says nothing of it.
+                    let asked = ask;
+                    let ask = ask.filter(|_| !follows);
                     let (to, woken) = (daemon.clone(), link.clone());
                     let tell = move |control: Control| {
                         // Either ends it here: the daemon says no more of it,
@@ -1692,8 +1708,8 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                         to.control(control);
                     };
                     let shown = Shown::new(picker, label, query, tell, move || woken.wake_pane());
-                    let shown = Arc::new(Shown { preview, at_cursor, layout, asked: ask, follows, keys, prompt, ..shown });
-                    if let Some(ask) = ask {
+                    let shown = Arc::new(Shown { preview, at_cursor, layout, asked: ask, follows, keys, prompt, resumes, ..shown });
+                    if let Some(ask) = asked {
                         daemon.asks.lock().unwrap().remove(&ask);
                     }
                     daemon.pickers.lock().unwrap().insert(picker, shown.clone());
@@ -2344,6 +2360,12 @@ impl Link {
         params: std::collections::BTreeMap<String, String>,
     ) -> Result<u64, &'static str> {
         self.ask(|ask, pane| Control::PickerAsk { ask, pane, picker, params })
+    }
+
+    /// Ask the session daemon to show again the picker it last showed over
+    /// this pane, as it was left. Answered as `ask_picker` is.
+    pub(crate) fn ask_resume(self: &Arc<Self>) -> Result<u64, &'static str> {
+        self.ask(|ask, pane| Control::PickerResume { ask, pane })
     }
 
     /// Ask the session daemon what is at the pane's cursor. Returns the

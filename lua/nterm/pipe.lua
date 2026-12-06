@@ -363,8 +363,14 @@ local function open_direct(picker, params, options, on_end)
   local next_batch, in_flight, sequence = 1, false, 0
   local given -- the rows, by the place each has among them: its id
   local pipe
+  -- One the daemon kept, shown again: it has the rows, and these are the
+  -- same ones, to say what shows for those that ask.
+  local resume = options.resume
+  if resume then
+    given = resume.rows
+  end
 
-  local function finish(value, why, code, query)
+  local function finish(value, why, code, query, kept)
     if over then
       return
     end
@@ -372,7 +378,7 @@ local function open_direct(picker, params, options, on_end)
     if pipe and not pipe:is_closing() then
       pipe:close()
     end
-    on_end(value, why, code, query)
+    on_end(value, why, code, query, kept)
   end
 
   local function send(message)
@@ -446,12 +452,15 @@ local function open_direct(picker, params, options, on_end)
     elseif kind == "preview" then
       previewing(message.preview, given and given[tonumber(message.id)])
     elseif kind == "result" then
+      -- What the daemon keeps it as, to be shown again, if it keeps it.
+      local kept = type(message.kept) == "number" and message.kept or nil
+      local query = type(message.query) == "string" and message.query or nil
       if message.status == "accepted" then
         local chosen = message.selected and message.selected[1]
         local value = chosen and chosen.value
-        finish(type(value) == "string" and value or vim.json.encode(value), nil, nil, message.query)
+        finish(type(value) == "string" and value or vim.json.encode(value), nil, nil, query, kept)
       elseif message.status == "cancelled" then
-        finish(nil, true)
+        finish(nil, true, nil, query, kept)
       else
         finish(nil, message.message or "the session daemon reported an error", message.code)
       end
@@ -472,10 +481,10 @@ local function open_direct(picker, params, options, on_end)
     end
     return request
   end
-  send({ type = "open", request_id = REQUEST_ID, picker = picker, params = params })
+  send({ type = "open", request_id = REQUEST_ID, picker = picker, params = params, resume = resume and resume.id or nil })
 
   function request.rows(rows)
-    if over or pending then
+    if over or pending or resume then
       return
     end
     given = rows
@@ -566,9 +575,13 @@ end
 -- extension, syntax, line } (line: the one shown in the middle, marked),
 -- or { error = why }. on_end is called on
 -- Neovim's loop, once, unless request.close() comes first: with the value
--- chosen (and, fourth, what was typed, where the pipe is spoken here), or
--- nil and true when cancelled, or nil, why, and the daemon's code when it
--- failed.
+-- chosen, or nil and true when cancelled, or nil, why, and the daemon's
+-- code when it failed. Where the pipe is spoken here it is told, fourth,
+-- what was typed, and fifth, what the daemon keeps the picker as, if it
+-- keeps it: one of rows that had all of them when it ended. With
+-- options.resume = { id = that, rows = the rows it was given } the daemon
+-- shows that one again as it was left, and is given no rows; it fails
+-- with the code `not_kept` if the daemon has it no more.
 function M.open(picker, params, options, on_end)
   options = options or {}
   -- An object for the daemon even with nothing in it: `{}` would be a list.

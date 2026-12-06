@@ -203,7 +203,9 @@ Elsewhere it runs `npick`.
   Neovim has changed, or one that is not a file, is shown as it is in
   Neovim: its text is written to a file of Neovim's temporary folder, which
   the row's `description` names. `places.resume()` shows the last picker
-  again, with what was typed when its row was chosen. A row given with
+  again, with the rows it had and what was typed: as the daemon kept it
+  (see [The last picker, again](#the-last-picker-again)), or given its
+  rows again where the daemon did not keep it. A row given with
   `asks = true` is one no file holds what shows for: when it is rested on,
   `places.show`'s `preview(row, answer)` is called in Neovim, and calls
   `answer { text, extension, name, line }` when it has worked it out, or
@@ -717,6 +719,48 @@ not enabled, another overlay is open, or the pane is not the one in use),
 `source_failed` when what the picker lists could not be read or run, and
 `no_such_row` when the row the window chose is no longer one of those sent. A client that leaves ends its
 picker.
+
+### The last picker, again
+
+The daemon keeps the last picker of rows that ended over each pane, chosen
+from or closed: the rows it listed, and what was typed. It is kept only if it
+had listed all its rows when it ended, so a search of files still walking is
+not, and only if its rows take no more than about a gigabyte. One that is not
+kept leaves the one before it kept. A picker that asks for text is not kept.
+The one kept goes with its pane.
+
+It is shown again for whoever asked for it first, as only they know what is
+done with a row of it.
+
+A window asks with the action `ResumePicker`, for the pickers it opened
+itself (`type = "Daemon"`) and those the daemon opened after them:
+
+```lua
+keys = { { key = "r", mods = "ALT|SHIFT", action = "ResumePicker" } }
+```
+
+A program is told what its picker is kept as in its result, `"kept":N`
+(`null` when it is not kept), with accepted and cancelled alike, and
+cancelled has `query` too. It asks for that one with `resume` in `open`, and
+gives no rows:
+
+```json
+{"type":"open","request_id":"r2","picker":"Places","resume":7}
+```
+
+```json
+{"type":"opened","request_id":"r2","rows":false,"previews":true,"resumed":7}
+```
+
+It goes on as any picker does: the program is asked what shows for the rows
+it gave with `asks`, and is given the row chosen. A picker brought back keeps
+the number it was first kept as. The request fails with `not_kept` when the
+daemon has it no more: another picker was kept over the pane since, or it was
+a window's.
+
+What is listed is as it was when the picker ended: files made or removed
+since are not seen. The row the selection was on is not kept: it opens on
+the first row found for what was typed.
 
 ### Previews the program gives
 

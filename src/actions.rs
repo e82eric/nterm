@@ -38,6 +38,9 @@ pub(crate) enum AppAction {
     CreateFloatingPane,
     ToggleFloatingPane,
     OpenPicker(String),
+    /// Show again the picker the session daemon last showed over the pane,
+    /// with the rows it had and what was typed.
+    ResumePicker,
     /// A named picker that opens over the window: its source is a command
     /// palette, the themes or the messages (`Source::opens_on_window`).
     OpenWindowPicker(String),
@@ -165,6 +168,7 @@ impl AppAction {
             "CreateFloatingPane" => Self::CreateFloatingPane,
             "ToggleFloatingPane" => Self::ToggleFloatingPane,
             "OpenSearch" => Self::OpenSearch,
+            "ResumePicker" => Self::ResumePicker,
             "EnterCopyMode" => Self::EnterCopyMode,
             "ExitCopyMode" => Self::ExitCopyMode,
             "OpenQuickSelect" => Self::OpenQuickSelect(None),
@@ -204,6 +208,7 @@ impl AppAction {
             | Self::CreateFloatingPane
             | Self::ToggleFloatingPane
             | Self::OpenPicker(_)
+            | Self::ResumePicker
             | Self::OpenSearch
             | Self::EnterCopyMode
             | Self::ExitCopyMode
@@ -408,6 +413,12 @@ pub(crate) fn catalog(bindings: &Bindings, copying: bool) -> Vec<Entry> {
             "search.open",
             "Search terminal",
             AppAction::OpenSearch,
+            true,
+        ),
+        (
+            "picker.resume",
+            "Show the last picker again",
+            AppAction::ResumePicker,
             true,
         ),
         (

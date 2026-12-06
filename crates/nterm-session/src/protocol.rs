@@ -326,6 +326,14 @@ pub enum Control {
         #[serde(default)]
         params: std::collections::BTreeMap<String, String>,
     },
+    /// From a UI: show again the picker last shown over `pane`, which the
+    /// UI shows, with the rows it had and what was typed. The daemon keeps
+    /// the last picker of rows that ended over a pane with all its rows
+    /// listed, whoever asked for it. Answered as `PickerAsk` is: with
+    /// `PickerOpen`, whose `resumes` says which picker it is, or with
+    /// `PickerRefused` when none is kept, or when the one kept is a
+    /// program's, which only the program can be given a row of.
+    PickerResume { ask: u64, pane: PaneId },
     /// From a UI: a search of the folders under `roots`, to `depth` levels
     /// of them (nothing or less is all), over no pane: for what the UI
     /// shows of its own, as its list of where a workspace can be started.
@@ -489,6 +497,12 @@ pub enum Control {
         /// `PickerSaid::Submit` or `PickerSaid::Close`.
         #[serde(default)]
         prompt: Option<PickerPrompt>,
+        /// It is one that was shown before and kept, brought back with the
+        /// rows it had and what was typed, which is its `query`: the
+        /// number it was first open with, which it is known by however
+        /// often it is brought back. See `PickerResume`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resumes: Option<u32>,
     },
     /// To a UI: the picker it asked for with `ask` is not run, and why.
     PickerRefused { ask: u64, message: String },

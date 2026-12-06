@@ -559,6 +559,10 @@ impl PaneController {
         use crate::actions::AppAction;
         if matches!(action, AppAction::ExitCopyMode) {
             self.close_copy_mode();
+        } else if matches!(action, AppAction::ResumePicker) {
+            // Over the held copy too, as a picker the user opens is.
+            let here = self.opening_picker();
+            self.pages.resume(&mut self.terminal, &here);
         } else if let Some(copy) = &mut self.copy {
             let ended = copy.action(&mut self.terminal, action);
             self.copy_ended(ended);

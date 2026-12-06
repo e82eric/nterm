@@ -1098,6 +1098,7 @@ impl Session {
                 ));
                 session.end_channels(|_, channel| channel.pane == pane.id, true);
                 session.pickers.end_where(|of, _| of == Some(pane.id), true);
+                session.pickers.forget(pane.id);
                 session.broadcast(Control::Exited { pane: pane.id, code });
                 // It goes from its workspace, unless closing it took it
                 // from there already, and from here: no UI has to ask.
@@ -1525,6 +1526,13 @@ fn converse(
                 }
                 None => Control::AtCursorRefused { ask, message: format!("the session daemon has no pane {pane}") },
             });
+            continue;
+        }
+        if let Control::PickerResume { ask, pane } = &control {
+            let shows = session.pane(*pane).is_some_and(|pane| {
+                pane.state.lock().unwrap().fed.as_ref().is_some_and(|(shown, _)| *shown == id)
+            });
+            session.pickers.resumed(id, outbox, *ask, *pane, shows);
             continue;
         }
         if let Control::PickerAsk { ask, pane, picker, params } = &control {

@@ -340,7 +340,7 @@ local last
 --     all at once (columns: what it shows in each of the picker's);
 --     none closes the picker, saying "Nothing found".
 --   close(message, level): close the picker, saying message if given.
-function M.show(spec)
+function M.show(spec, kept)
   spec.origin = spec.origin or M.here()
   spec.params = spec.params or M.params(spec)
   -- What the last picker wrote for its previews is for it alone; one
@@ -351,13 +351,21 @@ function M.show(spec)
   end
   local over = false
   local options = { rows = spec.rows, preview = spec.preview }
-  local request = require("nterm.pipe").open(spec.picker or M.options.picker, spec.params, options, function(value, why, code, query)
+  -- One the daemon kept is shown again as it was left: it has the rows.
+  if kept then
+    options.resume = { id = kept, rows = spec.given or {} }
+  end
+  local request = require("nterm.pipe").open(spec.picker or M.options.picker, spec.params, options, function(value, why, code, query, keeps)
     if over then
       return
     end
     over = true
+    -- What the daemon keeps it as, and what was typed, for M.resume.
+    if value or why == true then
+      spec.kept = keeps
+      spec.query = query or spec.query
+    end
     if value then
-      spec.query = query
       if spec.choose then
         spec.choose(value, spec)
       else
@@ -367,6 +375,9 @@ function M.show(spec)
       if spec.on_cancel then
         spec.on_cancel()
       end
+    elseif kept and code == "not_kept" then
+      -- The daemon has it no more: shown as it is without.
+      M.resume()
     elseif not (spec.refused and spec.refused(why, code)) then
       vim.notify("nterm: " .. why, vim.log.levels.WARN)
       if spec.fallback then
@@ -400,8 +411,10 @@ function M.show(spec)
   return shown
 end
 
--- Show the last picker again, with what was typed when its row was chosen,
--- and the same rows.
+-- Show the last picker again, with the rows it had and what was typed: as
+-- the daemon kept it, where it did (one that had all its rows when it
+-- ended, where the pipe is spoken here), and given its rows again where
+-- it did not.
 function M.resume()
   if not last then
     vim.notify("nterm: no picker to resume")
@@ -411,8 +424,14 @@ function M.resume()
   if not M.ready(spec) then
     return
   end
-  spec.params.query = spec.query
   spec.origin = M.here()
+  if spec.kept then
+    local kept = spec.kept
+    spec.kept = nil
+    M.show(spec, kept)
+    return
+  end
+  spec.params.query = spec.query
   local shown = M.show(spec)
   if spec.rows then
     shown.rows(spec.given or {})

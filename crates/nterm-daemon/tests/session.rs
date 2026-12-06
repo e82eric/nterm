@@ -3127,6 +3127,9 @@ fn neovim_gives_a_picker_rows_and_says_what_shows_for_one_that_asks() {
     let asks = format!(
         r#"vim.opt.rtp:append("{root}")
         local ended = function(lines) vim.fn.writefile(lines, "{chosen}") vim.cmd("qa!") end
+        -- The first row chosen has the picker shown again, as the daemon
+        -- kept it; the second ends it.
+        local first
         local function open(picker)
           local shown = require("nterm.places").show {{
             picker = picker,
@@ -3136,7 +3139,14 @@ fn neovim_gives_a_picker_rows_and_says_what_shows_for_one_that_asks() {
                 answer {{ lines = {{ "class A", "decompiled " .. row.value }}, name = "A.cs", extension = "cs", line = 2 }}
               end, 20)
             end,
-            choose = function(value, spec) ended({{ value, spec.query }}) end,
+            choose = function(value, spec)
+              if first then
+                ended({{ first[1], first[2], value, spec.query }})
+                return
+              end
+              first = {{ value, spec.query }}
+              vim.schedule(require("nterm.places").resume)
+            end,
             on_cancel = function() ended({{ "cancelled" }}) end,
             fallback = function() ended({{ "refused" }}) end,
             -- A picker the daemon has not got: the one it has, in its place.
@@ -3181,13 +3191,25 @@ fn neovim_gives_a_picker_rows_and_says_what_shows_for_one_that_asks() {
     assert_eq!(text, "just text");
 
     ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial, row } });
+    // Neovim asks for it again, as the daemon kept it: it gives no rows,
+    // and says what shows for the one that asks as it did.
+    let Control::PickerOpen { picker: again, query, resumes, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!((query.as_str(), resumes), ("said", Some(picker)));
+    let found = ui.query(again, 1, "decomp");
+    let (serial, row) = (found.serial, found.rows[0].0);
+    let Control::PickerPreviewed { text, .. } = ui.preview(again, 1, serial, row) else { unreachable!() };
+    assert_eq!(text, "class A\ndecompiled 7");
+    ui.send(Control::Picker { picker: again, said: PickerSaid::Accept { serial, row } });
     let deadline = Instant::now() + WAIT;
     while neovim.0.try_wait().unwrap().is_none() {
         assert!(Instant::now() < deadline, "Neovim was not told the row chosen");
         std::thread::sleep(Duration::from_millis(10));
     }
-    // With what was typed when it was chosen.
-    assert_eq!(std::fs::read_to_string(&chosen).unwrap().lines().collect::<Vec<_>>(), ["7", "said"]);
+    // Each with what was typed when it was chosen.
+    assert_eq!(std::fs::read_to_string(&chosen).unwrap().lines().collect::<Vec<_>>(), ["7", "said", "7", "decomp"]);
     ui.shutdown();
 }
 
@@ -4243,5 +4265,180 @@ fn a_program_is_given_a_float_and_told_how_what_it_ran_ended() {
     ui.leave(pane);
     let (status, result) = ask(pane, SHELL).result();
     assert_eq!((status.as_str(), &result["code"]), ("error", &serde_json::json!("refused")));
+    ui.shutdown();
+}
+
+#[test]
+fn a_ui_is_shown_again_the_picker_it_last_had_over_a_pane_as_it_was_left() {
+    let session = session("pick-resume-ui");
+    let _pickers = with_pickers(&session);
+    let tree = Tree::new("resume-ui");
+    let mut ui = Ui::connect(&session);
+    let pane = ui.shell();
+    let cwd = tree.path();
+    let refused = |ui: &mut Ui| {
+        let Control::PickerRefused { ask, message } = ui.control(|c| matches!(c, Control::PickerRefused { .. })) else {
+            unreachable!()
+        };
+        (ask, message)
+    };
+
+    // None has been shown there yet.
+    ui.send(Control::PickerResume { ask: 40, pane });
+    let (ask, message) = refused(&mut ui);
+    assert_eq!(ask, 40);
+    assert!(message.contains("no picker to bring back"), "{message}");
+
+    // One that had listed all its rows is kept as it is closed.
+    let params = [("cwd".to_owned(), cwd.clone())].into_iter().collect();
+    ui.send(Control::PickerAsk { ask: 41, pane, picker: "Files".into(), params });
+    let Control::PickerOpen { picker, resumes, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. })) else {
+        unreachable!()
+    };
+    assert_eq!(resumes, None);
+    assert_eq!(ui.query(picker, 0, "").matched, 4);
+    assert_eq!(ui.query(picker, 1, "gam").texts(), [native("b/gamma.rs")]);
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+
+    // It comes back under another number, saying which it is, with what
+    // was typed; and a row of it is chosen as one of the first was.
+    ui.send(Control::PickerResume { ask: 42, pane });
+    let opened = ui.control(|c| matches!(c, Control::PickerOpen { .. }));
+    let Control::PickerOpen { picker: again, pane: Some(over), label, query, ask, resumes, preview, .. } = opened else {
+        unreachable!()
+    };
+    assert_ne!(again, picker);
+    assert_eq!((over, label.as_str(), query.as_str(), ask, resumes), (pane, "Files", "gam", Some(42), Some(picker)));
+    assert!(preview.is_some());
+    let found = ui.query(again, 0, "gam");
+    assert_eq!(found.texts(), [native("b/gamma.rs")]);
+    assert_eq!(ui.query(again, 1, "").matched, 4);
+    let found = ui.query(again, 2, "alp");
+    ui.send(Control::Picker { picker: again, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
+    let Control::PickerChosen { picker: of, value, .. } = ui.control(|c| matches!(c, Control::PickerChosen { .. })) else {
+        unreachable!()
+    };
+    let whole = tree.0.join("a").join("alpha.txt").to_string_lossy().into_owned();
+    assert_eq!((of, value), (again, whole));
+
+    // And again, as it was left that time, known by its first number still.
+    ui.send(Control::PickerResume { ask: 43, pane });
+    let Control::PickerOpen { picker: third, query, resumes, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!((query.as_str(), resumes), ("alp", Some(picker)));
+    // One the UI will not show is kept as it was.
+    ui.send(Control::Picker { picker: third, said: PickerSaid::Close { refused: Some("another is open".into()) } });
+    ui.send(Control::PickerResume { ask: 44, pane });
+    let Control::PickerOpen { picker: fourth, query, resumes, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!((query.as_str(), resumes), ("alp", Some(picker)));
+    ui.send(Control::Picker { picker: fourth, said: PickerSaid::Close { refused: None } });
+    ui.panes();
+    ui.shutdown();
+}
+
+#[test]
+fn a_program_is_shown_again_the_picker_it_had_and_is_asked_what_shows_for_its_rows() {
+    let session = session("pick-resume-program");
+    let folder = Tree(std::env::temp_dir().join(format!("nterm-pickers-{session}")));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let text = r#"local places = require("nterm.places")
+        return { pickers = { Places = places.picker() } }"#;
+    let _daemon = daemon_with_file(&session, &folder.0, text);
+    let mut ui = Ui::connect(&session);
+    let pane = ui.shell();
+    let opened = |ui: &mut Ui| {
+        let Control::PickerOpen { picker, query, resumes, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. }))
+        else {
+            unreachable!()
+        };
+        (picker, query, resumes)
+    };
+    let close = |ui: &mut Ui, picker| ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None } });
+    // A program that asks for the one kept as `id` to be shown again.
+    let resume = |id: u32| {
+        let mut program = nterm_session::shell::Program::pick(&session, pane).expect("connect");
+        let open = serde_json::json!({"type": "open", "request_id": "r1", "picker": "Places", "resume": id});
+        let _ = program.send(open.to_string().as_bytes());
+        Asker(program)
+    };
+
+    // It gives its rows and says there are no more: closed, it is kept, and
+    // the program is told what as.
+    let mut asker = Asker::ask(&session, pane, "Places", serde_json::json!({"label": "Find Usages"}));
+    let (picker, _, resumes) = opened(&mut ui);
+    assert_eq!(resumes, None);
+    assert_eq!(asker.told()["type"], "opened");
+    asker.say(serde_json::json!({"type": "items", "request_id": "r1", "sequence": 0, "items": [
+        {"id": "seven", "text": "Decompiled", "value": "0", "asks": true},
+        {"id": "plain", "text": "Said", "value": "just text"},
+    ]}));
+    asker.say(serde_json::json!({"type": "end_items", "request_id": "r1"}));
+    assert_eq!(ui.query(picker, 0, "decomp").matched, 1);
+    close(&mut ui, picker);
+    let (status, result) = asker.result();
+    assert_eq!((status.as_str(), &result["kept"], &result["query"]), ("cancelled", &picker.into(), &"decomp".into()));
+
+    // It is the program's to bring back: only it can be given a row of it.
+    ui.send(Control::PickerResume { ask: 9, pane });
+    let Control::PickerRefused { ask, message } = ui.control(|c| matches!(c, Control::PickerRefused { .. })) else {
+        unreachable!()
+    };
+    assert_eq!(ask, 9);
+    assert!(message.contains("a program's"), "{message}");
+
+    // Another program asks for it by what it was kept as, and gives no
+    // rows: it has those it had, and what was typed.
+    let mut asker = resume(picker);
+    let (again, query, resumes) = opened(&mut ui);
+    assert_eq!((query.as_str(), resumes), ("decomp", Some(picker)));
+    let told = asker.told();
+    assert_eq!(
+        (&told["type"], &told["rows"], &told["previews"], &told["resumed"]),
+        (&"opened".into(), &false.into(), &true.into(), &picker.into()),
+        "{told}"
+    );
+    let found = ui.query(again, 0, "decomp");
+    assert_eq!(found.texts(), ["Decompiled"]);
+    // It is the one asked what shows for a row that asks.
+    let (serial, row) = (found.serial, found.rows[0].0);
+    ui.send(Control::Picker { picker: again, said: PickerSaid::Preview { request: 1, serial, row } });
+    assert_eq!(asker.told(), serde_json::json!({"type": "preview", "request_id": "r1", "preview": 1, "id": "seven"}));
+    asker.0.send(serde_json::json!({"type": "previewed", "request_id": "r1", "preview": 1, "text": "class A {}"}).to_string().as_bytes()).expect("send");
+    let Control::PickerPreviewed { text, .. } = ui.control(|c| matches!(c, Control::PickerPreviewed { .. })) else {
+        unreachable!()
+    };
+    assert_eq!(text, "class A {}");
+    // And the one given the row chosen, with what it is kept as still.
+    ui.send(Control::Picker { picker: again, said: PickerSaid::Accept { serial, row } });
+    let (status, result) = asker.result();
+    assert_eq!((status.as_str(), &result["kept"]), ("accepted", &picker.into()));
+    assert_eq!((&result["selected"][0]["id"], &result["selected"][0]["value"]), (&"seven".into(), &"0".into()));
+
+    // One that had not been given all its rows is not kept, and leaves the
+    // one before it kept.
+    let mut asker = Asker::ask(&session, pane, "Places", serde_json::json!({}));
+    let (unfinished, _, _) = opened(&mut ui);
+    assert_eq!(asker.told()["type"], "opened");
+    let taken = asker.say(serde_json::json!({"type": "items", "request_id": "r1", "sequence": 0, "items": [{"text": "One"}]}));
+    assert_eq!(taken["type"], "ack");
+    close(&mut ui, unfinished);
+    let (status, result) = asker.result();
+    assert_eq!((status.as_str(), &result["kept"]), ("cancelled", &serde_json::Value::Null));
+    let asker = resume(unfinished);
+    let (status, result) = asker.result();
+    assert_eq!((status.as_str(), &result["code"]), ("error", &"not_kept".into()), "{result}");
+    let asker = resume(picker);
+    let (third, query, resumes) = opened(&mut ui);
+    assert_eq!((query.as_str(), resumes), ("decomp", Some(picker)));
+    assert_eq!(asker.told()["type"], "opened");
+    close(&mut ui, third);
+    assert_eq!(asker.result().0, "cancelled");
+    ui.panes();
     ui.shutdown();
 }

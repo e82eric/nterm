@@ -32,6 +32,10 @@
 //!   "text":..,"name":..,"extension":..,"syntax":..,"line":N}`, or with
 //!   `"error"` in place of `text`. Only the answer to the last asked is
 //!   passed on: there is nothing to say to stop an earlier one;
+//! - `"resume":N` in `open` asks for no new picker: the one the daemon kept
+//!   as `N`, shown again with the rows it had and what was typed (see
+//!   `Kept`). It is answered `opened` with `"rows":false` and `"resumed":N`,
+//!   or an error `not_kept`;
 //! - `{"type":"cancel"}`, or leaving, ends it;
 //! - `{"type":"float","request_id":ID,"command":LINE,"cwd":FOLDER}`, in
 //!   place of `open`, asks for no picker: a float beside the program's
@@ -40,8 +44,10 @@
 //!   result `exited` with its `code` when what it ran has ended. `cancel`,
 //!   or leaving, ends what it runs;
 //! - `{"type":"result","request_id":ID,"status":...}` is how it ended:
-//!   `accepted` with `selected` and `query`, `cancelled`, `exited` with
-//!   `code` (a float's), or `error` with `code` and `message`.
+//!   `accepted` with `selected` and `query`, `cancelled` with `query`,
+//!   `exited` with `code` (a float's), or `error` with `code` and
+//!   `message`. Accepted or cancelled, `kept` is what the daemon keeps the
+//!   picker as, to be asked for again with `resume`, where it keeps it.
 
 use crate::configured::{Configured, Defined};
 use crate::previewing::{Previewer, Shows};
@@ -125,6 +131,10 @@ enum Said {
         picker: String,
         #[serde(default)]
         params: BTreeMap<String, String>,
+        /// The picker to show again in place of a new one: what the result
+        /// of one the program had said it was `kept` as.
+        #[serde(default)]
+        resume: Option<u32>,
     },
     Items {
         #[serde(default)]
@@ -829,8 +839,9 @@ struct Feed {
     given: Mutex<Given>,
     /// The way to the program that gives the rows, and its name for what
     /// it asked: it is asked what shows for a row that `asks`. None for
-    /// rows no program gives.
-    program: Option<(Outbox, Value)>,
+    /// rows no program gives. Another's when the picker is brought back
+    /// for it: see `Kept`.
+    program: Mutex<Option<(Outbox, Value)>>,
 }
 impl Feed {
     /// The program gives rows. They are not taken once it has said it has
@@ -928,6 +939,47 @@ impl Source {
     fn skipped(&self) -> usize {
         self.found().skipped_items()
     }
+    /// Whether it has all the rows it will have.
+    fn done(&self) -> bool {
+        self.found().is_done()
+    }
+    /// About how much its rows take, in bytes: what they show, counted
+    /// from some of them, and what each is where that is kept apart. It is
+    /// to tell a list that is small from one that is not, and no more.
+    fn size(&self) -> usize {
+        // What is kept of a row besides what it shows, at the least.
+        const EACH: usize = 64;
+        const COUNTED: usize = 1024;
+        let shown = self.found().snapshot().map_or(0, |rows| {
+            let count = rows.len();
+            let step = (count / COUNTED).max(1);
+            let mut buffer = Vec::new();
+            let (mut counted, mut bytes) = (0, 0);
+            for index in (0..count).step_by(step) {
+                bytes += rows.get_string_lossy(index, &mut buffer).len();
+                counted += 1;
+            }
+            if counted == 0 { 0 } else { count.saturating_mul(bytes / counted + EACH) }
+        });
+        let kept = match self {
+            Self::Walk { .. } => 0,
+            Self::Read { whole, .. } | Self::Table { whole, .. } => {
+                whole.lock().unwrap().values().map(|line| line.len() + EACH).sum()
+            }
+            Self::Given(feed) => {
+                let given = feed.given.lock().unwrap();
+                let of = |(id, value, description, _): &(String, Value, Option<String>, bool)| {
+                    let value = match value {
+                        Value::String(value) => value.len(),
+                        other => other.to_string().len(),
+                    };
+                    id.len() + value + description.as_ref().map_or(0, String::len) + EACH
+                };
+                given.rows.iter().map(of).sum()
+            }
+        };
+        shown.saturating_add(kept)
+    }
     fn stop(&self) {
         match self {
             Self::Walk { scan, .. } => scan.cancel(),
@@ -979,10 +1031,15 @@ struct Listing {
     pane: Option<PaneId>,
     ui_outbox: Outbox,
     /// The pickers under way, of which its own is one: its thread ends it.
-    open: std::sync::Weak<Mutex<HashMap<u32, Arc<Picker>>>>,
+    open: std::sync::Weak<Open>,
     /// Does what a function of the picker's asked for: see `carry_out`.
     carries: Option<Carries>,
-    source: Source,
+    /// The number it was first open with, which it is kept by: its own
+    /// unless it is one brought back.
+    id: u32,
+    /// How it was opened, to be opened so again if it is kept.
+    opened: Opened,
+    source: Arc<Source>,
     sort: SearchSortMode,
     /// The way to the thread that reads previews, once one was asked for.
     previews: Mutex<Option<std::sync::mpsc::Sender<(u64, Wanted)>>>,
@@ -1008,6 +1065,54 @@ struct State {
     /// What the search last found for that query.
     last: Option<Answer>,
 }
+
+/// How a picker of rows is shown: what its UI is told as it opens.
+#[derive(Clone)]
+struct Opened {
+    label: String,
+    /// What was typed as it opened.
+    query: String,
+    preview: Option<bool>,
+    at_cursor: bool,
+    layout: Option<String>,
+}
+
+/// The pickers under way, by number, and the one kept for each pane.
+#[derive(Default)]
+struct Open {
+    pickers: Mutex<HashMap<u32, Arc<Picker>>>,
+    kept: Mutex<HashMap<PaneId, Kept>>,
+}
+
+/// The last picker of rows that ended over a pane, kept to be shown again
+/// as it was: the rows it listed, and what was typed. One is kept only if
+/// it had listed all its rows when it ended, and they are not more than
+/// `MOST_KEPT`; one that is not kept leaves the one before it kept. A
+/// picker that asks for text is not kept, and nor is one over no pane.
+///
+/// It is brought back for whoever asked for it first, as only they know
+/// what to do with a row of it: a UI with `Control::PickerResume`, a
+/// program with `resume` in its `open`.
+struct Kept {
+    /// The number it was first open with: see `Listing::id`.
+    id: u32,
+    whose: Whose,
+    opened: Opened,
+    sort: SearchSortMode,
+    resolves: Option<Resolves>,
+    source: Arc<Source>,
+}
+/// Who asked for a picker that is kept: see `Asker`.
+#[derive(Clone, Copy, PartialEq)]
+enum Whose {
+    Program,
+    Ui,
+    Following,
+}
+
+/// The most a kept picker's rows may take, as near as is counted: see
+/// `Source::size`.
+const MOST_KEPT: usize = 1 << 30;
 
 /// Who asked for a picker.
 enum Asker {
@@ -1108,7 +1213,7 @@ fn carry_out(carries: &Option<Carries>, ui: u64, pane: Option<PaneId>, steps: Ve
 
 pub(crate) struct Pickers {
     next: AtomicU32,
-    open: Arc<Mutex<HashMap<u32, Arc<Picker>>>>,
+    open: Arc<Open>,
     /// How the daemon carries out what a picker's function asks for.
     /// Without one nothing is done.
     carries: std::sync::OnceLock<Carries>,
@@ -1193,12 +1298,34 @@ impl Pickers {
     /// it asks for it.
     pub(crate) fn opening(&self, bytes: &[u8], showing: impl FnOnce() -> Result<Showing, String>, program: &Outbox, at_cursor: &dyn Fn() -> nterm_session::protocol::AtCursor) -> Opening {
         match Said::read(bytes) {
-            Some(Said::Open { request_id, picker, params }) => {
+            Some(Said::Open { request_id, picker, params, resume }) => {
                 let refuse = |code: &'static str, message: String| {
                     log(format_args!("picker {picker} refused: {message}"));
                     result(program, &request_id, "error", json!({"code": code, "message": message}));
                     Opening::Over
                 };
+                // One it had, shown again as it was left: it gives no rows,
+                // and is asked what shows for those that `asks` as the
+                // program that gave them was.
+                if let Some(id) = resume {
+                    let showing = match showing() {
+                        Ok(showing) => showing,
+                        Err(message) => return refuse("no_window", message),
+                    };
+                    let mine = |kept: &Kept| kept.id == id && kept.whose == Whose::Program;
+                    let Some(kept) = self.kept(showing.pane, mine) else {
+                        return refuse("not_kept", format!("picker {id} is not kept to be shown again"));
+                    };
+                    if let Source::Given(feed) = &*kept.source {
+                        *feed.program.lock().unwrap() = Some((showing.program.clone(), request_id.clone()));
+                    }
+                    let previews = kept.opened.preview.is_some() && matches!(*kept.source, Source::Given(_));
+                    let reply_to = request_id.clone();
+                    let asker = Asker::Program { to: showing.program, request_id };
+                    let number = self.bring_back(kept, asker, None, showing.pane, showing.ui, showing.ui_outbox);
+                    reply(program, json!({"type": "opened", "request_id": reply_to, "rows": false, "previews": previews, "resumed": id}));
+                    return Opening::Opened(Mine { number, feed: None });
+                }
                 let definition = match self.define(&picker, &params, at_cursor) {
                     Ok(definition) => definition,
                     Err(message) => return refuse("bad_request", message),
@@ -1263,7 +1390,7 @@ impl Pickers {
                 true
             }
             Some(Said::Previewed { preview, text, name, extension, syntax, line, error }) => {
-                let picker = self.open.lock().unwrap().get(&mine.number).cloned();
+                let picker = self.open.pickers.lock().unwrap().get(&mine.number).cloned();
                 if let Some(Body::Rows(listing)) = picker.as_ref().map(|picker| &picker.body) {
                     listing.told(Control::PickerPreviewed {
                         picker: mine.number,
@@ -1428,7 +1555,7 @@ impl Pickers {
                     adding.publish();
                     adding.complete();
                     let store = Fed::Lines(store);
-                    Source::Given(Arc::new(Feed { store, given: Mutex::new(Given { adding: None, rows }), program: None }))
+                    Source::Given(Arc::new(Feed { store, given: Mutex::new(Given { adding: None, rows }), program: Mutex::new(None) }))
                 }
                 Lists::Given(columns) => {
                     use nfm_picker_sources::structured::{StructuredSchema, StructuredStreamingStore};
@@ -1451,51 +1578,135 @@ impl Pickers {
                         Asker::Program { to, request_id } => Some((to.clone(), request_id.clone())),
                         _ => None,
                     };
+                    let program = Mutex::new(program);
                     let given = Arc::new(Feed { store, given: Mutex::new(Given { adding, rows: Vec::new() }), program });
                     feed = Some(given.clone());
                     Source::Given(given)
                 }
             })
         };
-        let keys = definition.resolves.as_ref().map(|resolves| resolves.keys.clone()).unwrap_or_default();
+        let opened = Opened {
+            label: definition.label,
+            query: definition.query,
+            preview: definition.preview,
+            at_cursor: definition.at_cursor,
+            layout: definition.layout,
+        };
+        let rows = source.map(|source| (Arc::new(source), definition.sort, definition.resolves));
+        self.show(number, number, opened, rows, prompt, asker, ask, pane, ui, ui_outbox);
+        if let Some(begin) = begin {
+            begin();
+        }
+        (number, feed)
+    }
+
+    /// Have the UI `ui` show picker `number`, which is one of those open
+    /// from now: of `rows`, or asking for text with `prompt`. `id` is the
+    /// number it was first open with, another when it is one brought back.
+    #[allow(clippy::too_many_arguments)]
+    fn show(
+        &self,
+        number: u32,
+        id: u32,
+        opened: Opened,
+        rows: Option<(Arc<Source>, SearchSortMode, Option<Resolves>)>,
+        prompt: Option<PickerPrompt>,
+        asker: Asker,
+        ask: Option<u64>,
+        pane: Option<PaneId>,
+        ui: u64,
+        ui_outbox: Outbox,
+    ) {
+        let keys = match &rows {
+            Some((_, _, Some(resolves))) => resolves.keys.clone(),
+            _ => Vec::new(),
+        };
         let carries = self.carries.get().cloned();
         let follows = matches!(asker, Asker::Following);
-        let body = match source {
-            Some(source) => Body::Rows(Arc::new(Listing {
+        let told = opened.clone();
+        let body = match rows {
+            Some((source, sort, resolves)) => Body::Rows(Arc::new(Listing {
                 number,
                 ui,
                 pane,
                 ui_outbox: ui_outbox.clone(),
                 open: Arc::downgrade(&self.open),
                 carries: carries.clone(),
+                id,
+                opened,
                 source,
-                sort: definition.sort,
+                sort,
                 previews: Mutex::default(),
-                resolves: definition.resolves,
+                resolves,
                 wanted: Arc::default(),
                 state: Mutex::new(State { flow: Some(Flow::new()), ..Default::default() }),
             })),
             None => Body::Text,
         };
         let picker = Arc::new(Picker { number, pane, ui, ui_outbox, asker, carries, body });
-        self.open.lock().unwrap().insert(number, picker.clone());
+        self.open.pickers.lock().unwrap().insert(number, picker.clone());
         picker.tell_ui(Control::PickerOpen {
             picker: number,
             pane: picker.pane,
-            label: definition.label,
-            query: definition.query,
-            preview: definition.preview,
-            at_cursor: definition.at_cursor,
-            layout: definition.layout,
+            label: told.label,
+            query: told.query,
+            preview: told.preview,
+            at_cursor: told.at_cursor,
+            layout: told.layout,
             keys,
             ask,
             follows,
             prompt,
+            resumes: (id != number).then_some(id),
         });
-        if let Some(begin) = begin {
-            begin();
+    }
+
+    /// Take the picker kept for `pane`, if `wanted` says it is the one to
+    /// bring back: it is left kept if not.
+    fn kept(&self, pane: PaneId, wanted: impl FnOnce(&Kept) -> bool) -> Option<Kept> {
+        let mut kept = self.open.kept.lock().unwrap();
+        if !wanted(kept.get(&pane)?) {
+            return None;
         }
-        (number, feed)
+        kept.remove(&pane)
+    }
+
+    /// Show again the picker `kept` over `pane`, with the rows it had and
+    /// what was typed, for `asker`. Returns its number, a new one.
+    fn bring_back(&self, kept: Kept, asker: Asker, ask: Option<u64>, pane: PaneId, ui: u64, ui_outbox: Outbox) -> u32 {
+        let number = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        log(format_args!("picker {number}: {} again, as picker {} left it, for pane {pane}", kept.opened.label, kept.id));
+        let rows = Some((kept.source, kept.sort, kept.resolves));
+        self.show(number, kept.id, kept.opened, rows, None, asker, ask, Some(pane), ui, ui_outbox);
+        number
+    }
+
+    /// The UI `ui` asks for the picker kept for `pane` to be shown again,
+    /// with its own number `ask` for it: see `Control::PickerResume`.
+    /// `shows` is whether it is the UI that shows the pane.
+    pub(crate) fn resumed(&self, ui: u64, ui_outbox: &Outbox, ask: u64, pane: PaneId, shows: bool) {
+        let refuse = |message: String| {
+            log(format_args!("no picker was brought back for pane {pane}: {message}"));
+            let _ = ui_outbox.send(Frame::Control(Control::PickerRefused { ask, message }).encode());
+        };
+        if !shows {
+            return refuse(format!("pane {pane} is not shown here"));
+        }
+        let Some(kept) = self.kept(pane, |kept| kept.whose != Whose::Program) else {
+            let programs = self.open.kept.lock().unwrap().contains_key(&pane);
+            return refuse(if programs {
+                "The last picker here was a program's, which is the one to bring it back".to_owned()
+            } else {
+                "There is no picker to bring back here".to_owned()
+            });
+        };
+        let asker = if kept.whose == Whose::Following { Asker::Following } else { Asker::Ui };
+        self.bring_back(kept, asker, Some(ask), pane, ui, ui_outbox.clone());
+    }
+
+    /// The pane has gone: the picker kept for it is not.
+    pub(crate) fn forget(&self, pane: PaneId) {
+        self.open.kept.lock().unwrap().remove(&pane);
     }
 
     /// A picker of lines that are read as they come, of a file or of what a
@@ -1611,7 +1822,7 @@ impl Pickers {
 
     /// The picker `number`, if UI `ui` is the one that shows it.
     fn shown_by(&self, number: u32, ui: u64) -> Option<Arc<Picker>> {
-        self.open.lock().unwrap().get(&number).filter(|picker| picker.ui == ui).cloned()
+        self.open.pickers.lock().unwrap().get(&number).filter(|picker| picker.ui == ui).cloned()
     }
 
     /// What the UI `ui` said of the picker `number`. Nothing is done with
@@ -1675,7 +1886,7 @@ impl Pickers {
     /// its pane's shell has ended. The UI is told unless it has gone.
     pub(crate) fn end_where(&self, which: impl Fn(Option<PaneId>, u64) -> bool, tell_ui: bool) {
         let ended: Vec<u32> = {
-            let open = self.open.lock().unwrap();
+            let open = self.open.pickers.lock().unwrap();
             open.values().filter(|p| which(p.pane, p.ui)).map(|p| p.number).collect()
         };
         for number in ended {
@@ -1695,20 +1906,56 @@ impl Pickers {
 
 /// End picker `number` of those `open`, if it is still one of them: its
 /// program is told how, and its UI unless that is what ended it.
-fn end(open: &Mutex<HashMap<u32, Arc<Picker>>>, number: u32, outcome: Outcome, tell_ui: bool) {
-    let Some(picker) = open.lock().unwrap().remove(&number) else { return };
+fn end(open: &Open, number: u32, outcome: Outcome, tell_ui: bool) {
+    let Some(picker) = open.pickers.lock().unwrap().remove(&number) else { return };
+    // The number it is kept as, if it is: see `Kept`.
+    let mut kept = None;
     let query = match &picker.body {
         Body::Rows(listing) => {
+            // Asked before it is stopped, which leaves it with what it has.
+            let done = listing.source.done();
             listing.source.stop();
             listing.wanted.store(u64::MAX, Ordering::Release);
             let mut state = listing.state.lock().unwrap();
+            let searched = state.search.is_some();
             if let Some(search) = state.search.take() {
                 search.stop();
             }
             state.flow = None;
             state.last = None;
             state.sent.clear();
-            std::mem::take(&mut state.query)
+            let query = std::mem::take(&mut state.query);
+            drop(state);
+            // One that went wrong is not kept, unless it is one brought
+            // back that the UI would not show: it is kept as it was.
+            let ended = match &outcome {
+                Outcome::Error { code, .. } => *code == "refused" && listing.id != number,
+                _ => true,
+            };
+            if let Some(pane) = picker.pane
+                && ended
+                && done
+                && listing.source.size() <= MOST_KEPT
+            {
+                let whose = match &picker.asker {
+                    Asker::Program { .. } => Whose::Program,
+                    Asker::Ui => Whose::Ui,
+                    Asker::Following => Whose::Following,
+                };
+                // Opened and closed with nothing asked, it is as it opened.
+                let typed = if searched { query.clone() } else { listing.opened.query.clone() };
+                let keeping = Kept {
+                    id: listing.id,
+                    whose,
+                    opened: Opened { query: typed, ..listing.opened.clone() },
+                    sort: listing.sort,
+                    resolves: listing.resolves.clone(),
+                    source: listing.source.clone(),
+                };
+                open.kept.lock().unwrap().insert(pane, keeping);
+                kept = Some(listing.id);
+            }
+            query
         }
         // What was typed is all there was to find with.
         Body::Text => match &outcome {
@@ -1722,7 +1969,8 @@ fn end(open: &Mutex<HashMap<u32, Arc<Picker>>>, number: u32, outcome: Outcome, t
         Outcome::Cancelled(reason) => format!("cancelled ({reason})"),
         Outcome::Error { message, .. } => format!("failed: {message}"),
     };
-    log(format_args!("picker {number}: {how}"));
+    let keeps = kept.map(|id| format!(", kept as {id}")).unwrap_or_default();
+    log(format_args!("picker {number}: {how}{keeps}"));
     let message = match &outcome {
         Outcome::Error { message, .. } => Some(message.clone()),
         _ => None,
@@ -1752,13 +2000,17 @@ fn end(open: &Mutex<HashMap<u32, Arc<Picker>>>, number: u32, outcome: Outcome, t
         (Asker::Program { .. }, Outcome::Acted) => {}
         (Asker::Program { to, request_id }, outcome) => {
             match outcome {
+                // With what it is kept as, where it is: the program can
+                // ask for it to be shown again.
                 Outcome::Accepted(row) => result(
                     to,
                     request_id,
                     "accepted",
-                    json!({"selected": [{"id": row.id, "text": row.text, "value": row.value}], "query": query}),
+                    json!({"selected": [{"id": row.id, "text": row.text, "value": row.value}], "query": query, "kept": kept}),
                 ),
-                Outcome::Cancelled(reason) => result(to, request_id, "cancelled", json!({"reason": reason})),
+                Outcome::Cancelled(reason) => {
+                    result(to, request_id, "cancelled", json!({"reason": reason, "query": query, "kept": kept}))
+                }
                 Outcome::Acted => {}
                 Outcome::Error { code, message } => {
                     result(to, request_id, "error", json!({"code": code, "message": message}))
@@ -1903,7 +2155,7 @@ impl Listing {
             let index = usize::try_from(row).ok().filter(|index| *index < source.len())?;
             (index, source.get_string_lossy(index, &mut Vec::new()), source.item(index)?)
         };
-        Some(match &self.source {
+        Some(match &*self.source {
             Source::Walk { .. } => Row { id: row.to_string(), text, value: Value::String(shown), description: None, asks: false },
             Source::Read { whole, .. } | Source::Table { whole, .. } => {
                 let whole = whole.lock().unwrap().get(&index).cloned();
@@ -1925,15 +2177,15 @@ impl Listing {
         let found = self.row(serial, row);
         // A row whose program says what shows for it: the program is asked,
         // and answers when it can. Nothing here waits for it.
-        if let (Source::Given(feed), Some(Row { id, asks: true, .. })) = (&self.source, &found)
-            && let Some((program, request_id)) = &feed.program
+        if let (Source::Given(feed), Some(Row { id, asks: true, .. })) = (&*self.source, &found)
+            && let Some((program, request_id)) = &*feed.program.lock().unwrap()
         {
             // What is being found for a row before this one is stopped.
             self.wanted.store(request, Ordering::Release);
             reply(program, json!({"type": "preview", "request_id": request_id, "preview": request, "id": id}));
             return;
         }
-        let wanted = match (&self.resolves, &self.source, found) {
+        let wanted = match (&self.resolves, &*self.source, found) {
             (Some(resolves), _, Some(Row { text, value, description, .. })) if resolves.preview => {
                 let value = match value {
                     Value::String(value) => value,
@@ -1964,7 +2216,7 @@ impl Listing {
             let (asked, asking) = std::sync::mpsc::channel::<(u64, Wanted)>();
             let (number, ui) = (self.number, self.ui_outbox.clone());
             let (resolves, latest) = (self.resolves.clone(), self.wanted.clone());
-            let files = matches!(self.source, Source::Walk { .. });
+            let files = matches!(*self.source, Source::Walk { .. });
             let open = self.open.clone();
             // What the picker's function asks for is the daemon's to carry
             // out, once the picker is over when it is to be: another picker

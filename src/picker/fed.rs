@@ -13,6 +13,7 @@ use std::sync::Arc;
 /// What is done with the row chosen of a picker the pane asked the daemon
 /// for: the Lua action of its definition, run with what it was opened with,
 /// or with none the row's value is typed into the pane.
+#[derive(Clone)]
 pub(crate) struct Accept {
     pub(crate) callback: Option<std::rc::Rc<crate::lua_callbacks::Callback>>,
     pub(crate) params: std::collections::BTreeMap<String, String>,

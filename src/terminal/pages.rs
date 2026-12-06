@@ -16,7 +16,14 @@ pub(super) struct Pages {
     font: crate::picker::font::PickerFont,
     /// What the pane waits on the session daemon for before a picker opens.
     pending: Option<Pending>,
+    /// The last pickers the pane asked the daemon for, by the number each
+    /// was first shown with: what is done with a row of one, should the
+    /// daemon bring it back. See `resume`.
+    asked: std::collections::VecDeque<(u32, crate::picker::Accept, Option<crate::picker::config::Layout>)>,
 }
+
+/// How many of the pickers a pane asked for it can still be given back.
+const REMEMBERED: usize = 8;
 
 /// What the pane says of itself when a picker opens over it.
 pub(super) struct Here {
@@ -44,6 +51,8 @@ struct Pending {
 enum Waits {
     /// The daemon runs the picker and says when it is open.
     Picker(Asked),
+    /// The daemon shows again the one it kept for the pane, if it has one.
+    Resume,
     /// The picker's definition is a function of what is at the cursor, which
     /// the daemon says: see `Link::ask_at_cursor`.
     AtCursor(AskedAtCursor),
@@ -116,6 +125,7 @@ impl Pages {
             stack: PageStack::new(),
             font: crate::picker::font::PickerFont::new(terminal.context(), |bold| terminal.font(bold)),
             pending: None,
+            asked: Default::default(),
         }
     }
 
@@ -388,6 +398,20 @@ impl Pages {
         Overlays { pages: self.stack.len(), search: here.search, quick_select: here.quick_select }
     }
 
+    /// Ask the session daemon for the picker it last showed over the pane,
+    /// as it was left: the rows it had, and what was typed. The daemon
+    /// keeps one that had listed all its rows when it ended. Nothing is
+    /// asked while a picker is showing.
+    pub(super) fn resume(&mut self, terminal: &mut Terminal, here: &Here) {
+        if !self.stack.is_empty() {
+            return;
+        }
+        match terminal.session().ask_resume() {
+            Ok(ask) => self.pending = Some(Pending { ask, overlays: self.overlays(here), waits: Waits::Resume }),
+            Err(why) => terminal.show_error("Could not show the last picker again", why.into()),
+        }
+    }
+
     /// What the pane waited for with `ask`, now answered: taken, and given
     /// back if what waited may open, which it may when the pane is the one
     /// in use and what is over it is as it was when it was asked for.
@@ -584,6 +608,10 @@ impl Pages {
             // pickers was. That one has ended, and has gone from here
             // by now or goes first.
             Event::Shown(shown) if shown.follows => {
+                // Brought back because the pane asked: that is answered.
+                if shown.resumes.is_some() {
+                    self.pending.take_if(|pending| matches!(pending.waits, Waits::Resume));
+                }
                 self.end_closed(terminal, ctx);
                 match refuses(interactive, self.overlays(here), Overlays::default()) {
                     None => self.show_fed(ctx, shown, None, None, true, here, bindings),
@@ -599,7 +627,29 @@ impl Pages {
                         if asked.replace {
                             drop(self.stack.apply(Outcome::Back));
                         }
+                        let first = shown.first();
+                        self.asked.retain(|(number, ..)| *number != first);
+                        self.asked.push_back((first, asked.accept.clone(), asked.layout));
+                        while self.asked.len() > REMEMBERED {
+                            self.asked.pop_front();
+                        }
                         self.show_fed(ctx, shown, Some(asked.accept), asked.layout, asked.direct, here, bindings);
+                    }
+                    // One this pane asked for before, as it was left: what
+                    // is done with its row is what was to be done then.
+                    Some(Waits::Resume) => {
+                        let first = shown.first();
+                        let known = self.asked.iter().find(|(number, ..)| *number == first);
+                        match known.map(|(_, accept, layout)| (accept.clone(), *layout)) {
+                            Some((accept, layout)) => self.show_fed(ctx, shown, Some(accept), layout, true, here, bindings),
+                            None => {
+                                shown.close(None);
+                                terminal.show_error(
+                                    "Could not show the last picker again",
+                                    "This window is not the one that opened it, and does not know what is done with a row of it".into(),
+                                );
+                            }
+                        }
                     }
                     _ => shown.close(None),
                 }
@@ -634,6 +684,10 @@ impl Pages {
             }
             Event::Refused { ask, message } => {
                 if let Some(pending) = self.pending.take_if(|pending| pending.ask == ask) {
+                    if matches!(pending.waits, Waits::Resume) {
+                        terminal.show_error("Could not show the last picker again", message);
+                        return;
+                    }
                     let why = match pending.waits {
                         Waits::Picker(Asked { cwd: false, .. }) => {
                             format!("{message}\nThe shell has not said which directory it is in.")
