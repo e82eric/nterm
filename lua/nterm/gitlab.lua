@@ -19,7 +19,8 @@
 -- `host` is the GitLab's address, "https://gitlab.com" without one. Both
 -- pickers have to be given the same.
 --
--- GitLab is asked by PowerShell 7 (`pwsh`), with a token when there is one:
+-- GitLab is asked by PowerShell (Windows' own there, and `pwsh` anywhere
+-- else), with a token when there is one:
 -- without one only public projects are found. A token that only finds
 -- projects needs no scope but `read_api`. It is the one Windows Credential
 -- Manager keeps under the name `credential` gives, when it gives one, and
@@ -32,7 +33,8 @@
 --
 -- The clone is `git clone` over https, run in the new workspace's shell,
 -- where it shows how it goes and can ask for a password: git has its own
--- way to keep one. pwsh and git have to be on the PATH.
+-- way to keep one. git has to be on the PATH, and `pwsh` on Windows, which
+-- the clone is run by.
 --
 -- A project is looked for under `root` by its own name alone, the last
 -- part of its path, so a folder there of that name is taken for it
@@ -56,7 +58,7 @@ function M.address(host)
   return host
 end
 
--- What pwsh runs to ask the GitLab at `host` for `query`: a row for each
+-- What PowerShell runs to ask the GitLab at `host` for `query`: a row for each
 -- project, its path, stars and description with tabs between, the most
 -- starred first. The query is in it encoded, so nothing typed is read as
 -- PowerShell. The token goes as a bearer's, which one of a sign-in is and
@@ -68,7 +70,8 @@ function M.script(query, options)
   return forge.script(forge.token(options.credential, { "GITLAB_TOKEN" }), {
     "$h = @{}",
     "if ($t) { $h.Authorization = 'Bearer ' + $t }",
-    "(Invoke-RestMethod -Headers $h -Uri '" .. url .. "') | ForEach-Object { "
+  }, forge.asked(url), {
+    "$found | ForEach-Object { "
       .. "$_.path_with_namespace + [char]9 + $_.star_count + [char]9 + ($_.description -replace '\\s+', ' ') }",
   })
 end

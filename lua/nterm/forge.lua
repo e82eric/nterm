@@ -1,7 +1,7 @@
 -- What the pickers of a forge's repositories have in common, whichever
 -- forge it is: see nterm.github and nterm.gitlab, which say what each asks
 -- its forge and how a row of the answer is read. A prompt asks what to
--- search for, the forge is asked once by PowerShell 7 (`pwsh`), and Enter on
+-- search for, the forge is asked once by PowerShell (see `M.shell`), and Enter on
 -- a repository opens a new workspace in its folder under `root`, cloning it
 -- there first when it is not there yet.
 local M = {}
@@ -10,6 +10,11 @@ local M = {}
 local passed = { "position", "preview_visible", "sort", "initial_query", "keys", "scope" }
 
 local windows = package.config:sub(1, 1) == "\\"
+
+-- The PowerShell that asks a forge: the one Windows has of its own, which
+-- is always there and is the one the CredentialManager module was made
+-- for, and PowerShell 7 anywhere else. A script is written for both.
+M.shell = windows and "powershell" or "pwsh"
 
 -- Text as part of a URL: only letters, digits and `- . _ ~` as they are.
 function M.encoded(text)
@@ -30,7 +35,7 @@ end
 -- there when there is none: the one Windows Credential Manager keeps as
 -- `credential`, when one is named, and else the first of the environment's
 -- `variables` that is set. The token is never in the script, which is on
--- pwsh's command line: the script reads it as it runs.
+-- a command line: the script reads it as it runs.
 --
 -- A credential is read with Get-StoredCredential, of the CredentialManager
 -- module:
@@ -38,13 +43,19 @@ end
 --   New-StoredCredential -Target NAME -UserName token -Password TOKEN -Persist LocalMachine
 -- With one named and no such command the script fails and says so, since
 -- going on without the token would only find less with no word of why.
+-- The name goes into the script between single quotes, so it is one of
+-- letters, digits and `. _ - : / @`, as the names of those kept already
+-- are: `gitlab.example.com/api-token`, `git:https://gitlab.example.com`.
 function M.token(credential, variables)
   local lines = { "$t = $null" }
   if credential ~= nil then
     assert(
-      type(credential) == "string" and credential:match("^[%w._-]+$"),
-      "nterm.forge: a credential is a name of letters, digits and . _ -, not " .. tostring(credential)
+      type(credential) == "string" and credential:match("^[%w._:/@-]+$"),
+      "nterm.forge: a credential is a name of letters, digits and . _ - : / @, not " .. tostring(credential)
     )
+    -- Asked for by name: a command is not always found in a module that
+    -- has not been loaded.
+    lines[#lines + 1] = "Import-Module CredentialManager -ErrorAction SilentlyContinue"
     lines[#lines + 1] = "if (-not (Get-Command Get-StoredCredential -ErrorAction SilentlyContinue)) { "
       .. "throw 'There is no Get-StoredCredential to read the credential " .. credential
       .. " with: Install-Module CredentialManager -Scope CurrentUser' }"
@@ -57,13 +68,15 @@ function M.token(credential, variables)
   return lines
 end
 
--- A script of pwsh from lists of its lines, which prints what it finds as
--- UTF-8 and shows no progress bar. It has no double quote in it: it is one
--- argument of a command line.
+-- A script of PowerShell from lists of its lines, which prints what it
+-- finds as UTF-8, shows no progress bar, and is let speak TLS 1.2, which
+-- Windows' own PowerShell does not always offer and a forge asks for. It
+-- has no double quote in it: it is one argument of a command line.
 function M.script(...)
   local lines = {
     "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)",
     "$ProgressPreference = 'SilentlyContinue'",
+    "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12",
   }
   for _, more in ipairs({ ... }) do
     for _, line in ipairs(more) do
@@ -73,9 +86,21 @@ function M.script(...)
   return table.concat(lines, "; ")
 end
 
+-- The lines of a script that ask for `url` with the headers in `$h` and
+-- leave what it answers, read as JSON, in `$found`. The answer is read as
+-- UTF-8 whatever it says it is: Windows' own PowerShell takes one that
+-- does not say for Latin-1, and a description in another alphabet comes
+-- out as nonsense.
+function M.asked(url)
+  return {
+    "$r = Invoke-WebRequest -UseBasicParsing -Headers $h -Uri '" .. url .. "'",
+    "$found = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json",
+  }
+end
+
 -- The prompt of a forge. `forge` says its own: repos (the name its picker
 -- of repositories has in `pickers` unless options.repos names another),
--- prompt, placeholder, and script, the pwsh script that asks it for what
+-- prompt, placeholder, and script, the script that asks it for what
 -- was typed.
 function M.search(options, forge)
   options = options or {}
@@ -138,7 +163,7 @@ function M.repos(options, forge)
   local clone = options.clone or M.clone
   local picker = {
     type = "Command",
-    args = { "pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "{script}" },
+    args = { M.shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "{script}" },
     columns = forge.columns,
     sort = "Source",
     preview_visible = false,

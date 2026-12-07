@@ -378,8 +378,9 @@ GitHub is asked once; typing narrows what it found. Enter makes a workspace
 and goes to it: in `root/NAME` when that folder is there, and otherwise in a
 shell that runs `git clone` into it from `root` and goes in, staying in
 `root` if the clone fails. A folder is looked for by the repository's name
-alone, whoever its owner is. The search is run by PowerShell 7 (`pwsh`), so
-that and `git` have to be on the PATH. It sends the token in `GH_TOKEN` or
+alone, whoever its owner is. The search is run by Windows' own PowerShell
+there and by PowerShell 7 (`pwsh`) anywhere else, and the clone by `git`, in
+a `pwsh` on Windows: those have to be on the PATH. It sends the token in `GH_TOKEN` or
 `GITHUB_TOKEN` when the window has one; without one only public repositories
 are found, and GitHub answers ten searches a minute. See `lua/nterm/github.lua`
 for its options.

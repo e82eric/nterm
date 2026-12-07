@@ -4631,12 +4631,18 @@ mod tests {
             -- environment's: its name is in the script, and no token is.
             local kept = gitlab.script('x', {{ credential = 'nterm-gitlab' }})
             local read = kept:find("Get-StoredCredential -Target 'nterm-gitlab'", 1, true)
+            local loaded = kept:find('Import-Module CredentialManager', 1, true)
+            assert(loaded and loaded < read, kept)
             assert(read and read < kept:find('$env:GITLAB_TOKEN', 1, true), kept)
             assert(not kept:find('"', 1, true), kept)
+            -- One kept already, under a name with a path or an address in it.
+            for _, name in ipairs({{ 'gitlab.host.net/api-token', 'git:https://gitlab.host.net', 'me@gitlab' }}) do
+              assert(gitlab.script('x', {{ credential = name }}):find("-Target '" .. name .. "'", 1, true), name)
+            end
             local hub = github.script('x', nil, 'nterm-github')
             assert(hub:find("Get-StoredCredential -Target 'nterm-github'", 1, true) and hub:find('$env:GH_TOKEN', 1, true), hub)
             -- Neither a name nor an address goes into a script as PowerShell.
-            for _, name in ipairs({{ "a'; rm", 'a b', '', 7 }}) do
+            for _, name in ipairs({{ "a'; rm", 'a b', '', 'a$b', 'a`b', 'a"b', 7 }}) do
               assert(not pcall(gitlab.script, 'x', {{ credential = name }}), tostring(name))
             end
             for _, host in ipairs({{ 'http://gitlab.com', 'https://gitlab.com/', "https://a';x", 'https://a/b', 'gitlab.com', 7 }}) do
@@ -4654,6 +4660,13 @@ mod tests {
               assert(gitlab.repository(row) == nil, row)
             end
             assert(not pcall(gitlab.repos), 'the picker needs its root')
+            -- Asked by the PowerShell a Windows has of its own, which the
+            -- module that reads a credential was made for.
+            local shell = package.config:sub(1, 1) == string.char(92) and 'powershell' or 'pwsh'
+            assert(gitlab.repos({{ root = '{root_said}' }}).args[1] == shell)
+            assert(github.repos({{ root = '{root_said}' }}).args[1] == shell)
+            -- What is answered is read as UTF-8, whatever asks.
+            assert(script:find('[Text.Encoding]::UTF8.GetString(', 1, true) and script:find('Tls12', 1, true), script)
             local ours = {{ host = 'https://git.example.com', credential = 'nterm-gitlab', root = '{root_said}/' }}
             return {{ pickers = {{
               GitLab = gitlab.search(ours),

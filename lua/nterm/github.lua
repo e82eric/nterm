@@ -14,14 +14,15 @@
 --     keys = { { key = "h", mods = "CTRL|ALT", picker = "GitHub" } },
 --   }
 --
--- GitHub is asked by PowerShell 7 (`pwsh`), with a token when there is one:
+-- GitHub is asked by PowerShell (Windows' own there, and `pwsh` anywhere
+-- else), with a token when there is one:
 -- without one only public repositories are found, and GitHub answers ten
 -- searches a minute. The token is the one Windows Credential Manager keeps
 -- under the name `credential` gives, when it gives one (see nterm.forge
 -- for how one is kept), and else the one in GH_TOKEN or GITHUB_TOKEN. The
 -- clone is `git clone`, run in the new workspace's shell, where it shows
--- how it goes and can ask for a password. pwsh and git have to be on the
--- PATH.
+-- how it goes and can ask for a password, by `pwsh` on Windows. git has
+-- to be on the PATH.
 --
 -- A repository is looked for under `root` by its name alone, so a folder
 -- there of that name is taken for it whoever's repository it is.
@@ -35,7 +36,7 @@ M.most = 100
 M.is_there = forge.is_there
 M.clone = forge.clone
 
--- What pwsh runs to ask GitHub for `query`: a row for each repository, its
+-- What PowerShell runs to ask GitHub for `query`: a row for each repository, its
 -- name, stars, language and description with tabs between. The query is in
 -- it encoded, so nothing typed is read as PowerShell.
 function M.script(query, most, credential)
@@ -44,7 +45,8 @@ function M.script(query, most, credential)
   return forge.script(forge.token(credential, { "GH_TOKEN", "GITHUB_TOKEN" }), {
     "$h = @{ Accept = 'application/vnd.github+json' }",
     "if ($t) { $h.Authorization = 'Bearer ' + $t }",
-    "(Invoke-RestMethod -Headers $h -Uri '" .. url .. "').items | ForEach-Object { "
+  }, forge.asked(url), {
+    "$found.items | ForEach-Object { "
       .. "$_.full_name + [char]9 + $_.stargazers_count + [char]9 + $_.language + [char]9 + ($_.description -replace '\\s+', ' ') }",
   })
 end
