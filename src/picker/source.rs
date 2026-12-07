@@ -718,8 +718,9 @@ impl PickerSource {
             .expect("valid command palette schema");
         let mut structured = StructuredStreamingStore::new(schema);
         // What is typed finds a window's own workspaces before the sessions
-        // no window shows, and those before the machines. The picker shows
-        // each group's title before its rows.
+        // no window shows, and those before the machines, and those before
+        // what the configuration adds. The picker shows each group's title
+        // before its rows.
         if workspaces {
             structured.set_group_titles(WORKSPACE_GROUPS.map(String::from).to_vec());
         }
@@ -739,6 +740,7 @@ impl PickerSource {
                 let group = match entry.action {
                     AppAction::SelectWorkspaceId(_) => 0,
                     AppAction::AttachSession(_) => 1,
+                    AppAction::WindowPage(_) => 3,
                     _ => 2,
                 };
                 structured.add_record_in_group(&record, group)
@@ -1083,7 +1085,7 @@ macro_rules! delegate_snapshot {
 }
 /// The titles of the groups of the rows of a picker of workspaces, by the
 /// number of the group: see `PickerSource::rows`.
-const WORKSPACE_GROUPS: [&str; 3] = ["Attached", "Detached", "Machines"];
+const WORKSPACE_GROUPS: [&str; 4] = ["Attached", "Detached", "Machines", "Actions"];
 /// What a picker of workspaces calls the folders it lists after its rows.
 const FOLDERS_GROUP: &str = "Folders";
 /// The search of rows that were found and put in order by a search

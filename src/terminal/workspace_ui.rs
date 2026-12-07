@@ -529,7 +529,7 @@ impl TerminalView {
                 id: format!("action.{name}"),
                 label: String::new(),
                 shortcut: None,
-                cells: vec![name.clone(), "action".into(), String::new(), String::new(), String::new()],
+                cells: vec![name.clone(), String::new(), String::new(), String::new(), String::new()],
                 action: AppAction::WindowPage(name.clone()),
             }));
         }
