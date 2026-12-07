@@ -384,6 +384,43 @@ that and `git` have to be on the PATH. It sends the token in `GH_TOKEN` or
 are found, and GitHub answers ten searches a minute. See `lua/nterm/github.lua`
 for its options.
 
+`nterm.gitlab` is the same for a GitLab, the one at `host` (`https://gitlab.com`
+without one), whose projects show in Project / Stars / Description columns,
+the most starred first:
+
+```lua
+local gitlab = require("nterm.gitlab")
+-- The same for both pickers: each takes what is its own.
+local ours = { host = "https://gitlab.example.com", credential = "nterm-gitlab", root = "C:/src" }
+return {
+  pickers = {
+    GitLab = gitlab.search(ours),
+    ["GitLab repos"] = gitlab.repos(ours),
+  },
+  workspaces = { actions = { "GitLab" } },
+}
+```
+
+A project in a group inside a group (`group/sub/project`) is cloned by its
+whole path and looked for under `root` by its own name, the last part.
+
+A token in an environment variable is in the environment of every program
+the window starts. `credential` names one that Windows Credential Manager
+keeps instead, which the search reads as it runs: the token is then in no
+file as it is, in no program's environment, and never on a command line. It
+is kept with the `CredentialManager` PowerShell module, as the user nterm
+runs as, and one that only finds projects needs no scope but `read_api`:
+
+```powershell
+Install-Module CredentialManager -Scope CurrentUser
+New-StoredCredential -Target nterm-gitlab -UserName token -Password TOKEN -Persist LocalMachine
+```
+
+With `credential` named and no such module the search fails and says so. With
+none named the token is the one in `GITLAB_TOKEN`, and with neither only
+public projects are found. `github.search { credential = "…" }` reads
+GitHub's token the same way, before `GH_TOKEN` and `GITHUB_TOKEN`.
+
 ## Picker sources and common options
 
 Every picker accepts `scope = "Pane"` or `"Workspace"`. Pane scope is the default;

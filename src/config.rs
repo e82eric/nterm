@@ -4608,6 +4608,116 @@ mod tests {
     }
 
     #[test]
+    fn bundled_gitlab_module_asks_a_gitlab_with_a_kept_token_and_clones_from_it() {
+        use crate::lua_callbacks::Command;
+        use crate::terminal::{workspace::Request, workspace_ui::HostRequest};
+        let root = std::env::temp_dir().join(format!("nterm-gitlab-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("here")).unwrap();
+        let root_said = root.to_string_lossy().replace('\\', "/");
+        let config = parse(&format!(
+            r#"
+            local gitlab = require('nterm.gitlab')
+            local github = require('nterm.github')
+            -- What is typed is in the script only as part of a URL, and it
+            -- has no double quote: it is one argument of a command line.
+            local script = gitlab.script("fuzzy 'x'; rm $y", {{ host = 'https://git.example.com:8443', most = 7 }})
+            assert(script:find("'https://git.example.com:8443/api/v4/projects?simple=true&order_by=star_count&per_page=7&search=fuzzy%20%27x%27%3B%20rm%20%24y'", 1, true), script)
+            assert(not script:find('rm $y', 1, true) and not script:find('"', 1, true), script)
+            -- With no credential named the token is the environment's, and
+            -- nothing is asked of Credential Manager.
+            assert(script:find('$t = $env:GITLAB_TOKEN', 1, true) and not script:find('Get-StoredCredential', 1, true), script)
+            assert(gitlab.script('x'):find("'https://gitlab.com/api/v4/", 1, true))
+            -- With one, it is read as the script runs, before the
+            -- environment's: its name is in the script, and no token is.
+            local kept = gitlab.script('x', {{ credential = 'nterm-gitlab' }})
+            local read = kept:find("Get-StoredCredential -Target 'nterm-gitlab'", 1, true)
+            assert(read and read < kept:find('$env:GITLAB_TOKEN', 1, true), kept)
+            assert(not kept:find('"', 1, true), kept)
+            local hub = github.script('x', nil, 'nterm-github')
+            assert(hub:find("Get-StoredCredential -Target 'nterm-github'", 1, true) and hub:find('$env:GH_TOKEN', 1, true), hub)
+            -- Neither a name nor an address goes into a script as PowerShell.
+            for _, name in ipairs({{ "a'; rm", 'a b', '', 7 }}) do
+              assert(not pcall(gitlab.script, 'x', {{ credential = name }}), tostring(name))
+            end
+            for _, host in ipairs({{ 'http://gitlab.com', 'https://gitlab.com/', "https://a';x", 'https://a/b', 'gitlab.com', 7 }}) do
+              assert(not pcall(gitlab.script, 'x', {{ host = host }}), tostring(host))
+              assert(not pcall(gitlab.search, {{ host = host }}), tostring(host))
+              assert(not pcall(gitlab.repos, {{ host = host, root = '{root_said}' }}), tostring(host))
+            end
+            -- A row's project, in a group or in groups inside one, and no
+            -- path or command from one that is not.
+            local path, name = gitlab.repository('group/sub/project\t1\tA project')
+            assert(path == 'group/sub/project' and name == 'project')
+            path, name = gitlab.repository('someone/fzf\t1\t')
+            assert(path == 'someone/fzf' and name == 'fzf')
+            for _, row in ipairs({{ 'a/..\t', 'a/b c\t', "a/b';x\t", 'a\t', 'a/b', 'a//b\t', '/a\t', 'a/\t', '../a\t' }}) do
+              assert(gitlab.repository(row) == nil, row)
+            end
+            assert(not pcall(gitlab.repos), 'the picker needs its root')
+            local ours = {{ host = 'https://git.example.com', credential = 'nterm-gitlab', root = '{root_said}/' }}
+            return {{ pickers = {{
+              GitLab = gitlab.search(ours),
+              ['GitLab repos'] = gitlab.repos(ours),
+            }} }}
+            "#
+        ))
+        .unwrap();
+        let bindings = compile(config);
+        let context = PickerContext::default();
+        let enter = |name: &str, value: &str| {
+            let callback = match bindings.named(name).unwrap().open(&context).unwrap() {
+                crate::picker::config::PageOptions::Prompt(options) => {
+                    let crate::picker::config::PromptAction::Lua(callback) = options.action else {
+                        panic!("{name}: not a Lua action")
+                    };
+                    callback
+                }
+                crate::picker::config::PageOptions::Picker(options) => options.callback.unwrap(),
+                crate::picker::config::PageOptions::Output(_) => panic!("{name}: an output page"),
+            };
+            let mut asked = Vec::new();
+            let commands = callback
+                .with_host(
+                    &mut |request| {
+                        let HostRequest::Workspace(Request::Create(options)) = request else { panic!("not a workspace") };
+                        asked.push(options);
+                        Ok(serde_json::Value::Null)
+                    },
+                    || callback.call(value, value, false, None, None, &Default::default()),
+                )
+                .unwrap();
+            (commands, asked)
+        };
+
+        // The prompt shows what that GitLab finds, asked with the token kept.
+        let (commands, _) = enter("GitLab", "fuzzy finder");
+        let [Command::PushPicker { name, params }] = &commands[..] else { panic!("{commands:?}") };
+        assert_eq!(name, "GitLab repos");
+        let script = &params["script"];
+        assert!(script.contains("'https://git.example.com/api/v4/projects?") && script.contains("&search=fuzzy%20finder'"), "{script}");
+        assert!(script.contains("-Target 'nterm-gitlab'"), "{script}");
+        assert!(enter("GitLab", "  ").0.is_empty());
+
+        // A project that is there, by its own name: a workspace in its folder.
+        let (_, asked) = enter("GitLab repos", "group/sub/here\t1\tIt is there");
+        let [options] = &asked[..] else { panic!("{asked:?}") };
+        let [pane] = &options.panes.as_deref().unwrap()[..] else { panic!("{options:?}") };
+        assert_eq!((pane.cwd.clone(), pane.command.clone()), (Some(format!("{root_said}/here")), None));
+
+        // One that is not: cloned from that GitLab, by its whole path.
+        let (_, asked) = enter("GitLab repos", "group/sub/absent\t1\tIt is not");
+        let [options] = &asked[..] else { panic!("{asked:?}") };
+        let [pane] = &options.panes.as_deref().unwrap()[..] else { panic!("{options:?}") };
+        assert_eq!(pane.cwd.as_deref(), Some(root_said.as_str()));
+        let command = pane.command.as_deref().unwrap();
+        assert!(command.contains("git clone 'https://git.example.com/group/sub/absent.git'"), "{command}");
+        assert!(command.contains(&format!("'{root_said}/absent'")), "{command}");
+
+        assert!(enter("GitLab repos", "not a row").1.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn bundled_git_module_quotes_and_parses_and_builds_pickers() {
         use crate::lua_callbacks::Command;
         let config = parse(
