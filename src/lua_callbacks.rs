@@ -735,6 +735,15 @@ mod tests {
         }
     }
 
+    /// Going back to the shell is asked for by name: a send asks for
+    /// nothing but the send.
+    #[test]
+    fn return_to_shell_is_its_own_command_and_a_send_is_only_a_send() {
+        let callback = callback("return function(app, item) app:return_to_shell(); app:paste(item.value) end");
+        let commands = callback.call("shown", "typed", false, None, None, &Default::default()).unwrap();
+        assert!(matches!(&commands[..], [Command::ReturnToShell, Command::Paste(text)] if text == "typed"), "{commands:?}");
+    }
+
     #[test]
     fn replace_picker_queues_name_and_optional_parameters() {
         let callback = callback(
@@ -764,6 +773,9 @@ mod tests {
 #[derive(Debug)]
 pub(crate) enum Command {
     ClosePicker,
+    /// Close the picker and the pages beneath it, and leave copy mode: the
+    /// pane is back at its shell.
+    ReturnToShell,
     ReplacePicker {
         name: String,
         params: std::collections::BTreeMap<String, String>,
@@ -1073,6 +1085,7 @@ impl UserData for App {
             },
         );
         methods.add_method("close_picker", |_, app, ()| app.push(Command::ClosePicker));
+        methods.add_method("return_to_shell", |_, app, ()| app.push(Command::ReturnToShell));
         methods.add_method("replace_picker", |_, app, (name, params): (String, Option<std::collections::BTreeMap<String, String>>)| {
             let params = params.unwrap_or_default();
             if name.is_empty() || name.contains('\0') || params.iter().any(|(key, value)| key.contains('\0') || value.contains('\0')) {

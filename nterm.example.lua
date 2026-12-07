@@ -103,7 +103,7 @@ local config = {
           mods = "CTRL",
           description = "Send selection to terminal",
           action = function(app, item)
-            app:close_picker()
+            app:return_to_shell()
             app:paste(item.value)
           end,
         },

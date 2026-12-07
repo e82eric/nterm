@@ -335,6 +335,7 @@ pickers = {
       position = "Cursor",
       sort = "Source",
       action = function(app, item)
+        app:return_to_shell()
         app:replace_prompt(item.value, erase_count, 0)
       end,
     }

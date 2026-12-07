@@ -365,6 +365,9 @@ return {
     ["GitHub repos"] = github.repos { root = "C:/src" },
   },
   keys = { { key = "h", mods = "CTRL|ALT", picker = "GitHub" } },
+  -- A row for it in the picker of workspaces, which a window with no
+  -- workspace shows: see workspaces.md.
+  workspaces = { actions = { "GitHub" } },
 }
 ```
 
@@ -921,14 +924,15 @@ the picker's default shortcuts and receive `(app, item, params)`, just like an
 acceptance callback. The selected item is captured before the callback runs.
 The command palette, the theme picker and the messages picker run no Lua
 `keys`: ones written for them are accepted and do nothing.
-Callbacks leave the picker open unless they call `app:close_picker()`:
+Callbacks leave the picker open unless they call `app:close_picker()` or
+`app:return_to_shell()`:
 
 ```lua
 builtin_pickers = {
   lines = {
     keys = {
       { key = "Enter", mods = "CTRL", description = "Paste selected line", action = function(app, item)
-        app:close_picker()
+        app:return_to_shell()
         app:paste(item.value)
       end },
     },
@@ -936,8 +940,8 @@ builtin_pickers = {
 }
 ```
 
-Here Enter still navigates to the line, while Ctrl+Enter closes the picker and
-pastes its text without submitting it. The optional `description` appears in
+Here Enter still navigates to the line, while Ctrl+Enter goes back to the
+shell and pastes its text without submitting it. The optional `description` appears in
 picker help; it defaults to "Run picker Lua action". Local bindings support the same key and
 modifier names as application bindings, with a Lua function as `action`. They also
 work in named picker definitions and tables returned by picker factories.
@@ -948,7 +952,7 @@ Use `key = "DoubleClick"` to override double-click acceptance on a result row:
 
 ```lua
 { key = "DoubleClick", description = "Paste clicked line", action = function(app, item)
-  app:close_picker()
+  app:return_to_shell()
   app:paste(item.value)
 end },
 ```
@@ -987,7 +991,13 @@ Scrollback items have `item.range.start` and `.end`, each with zero-based `x` an
 `y` cells, and `item.snapshot_generation`.
 
 `app:paste(text)` pastes without Enter. `app:send_text(text)` sends typed input,
-with line breaks translated to Enter keys. `app:navigate(item)` enters copy mode
+with line breaks translated to Enter keys. They and `app:replace_prompt` send
+to the shell and do nothing else: a picker left open stays open, and copy mode
+stays on. `app:close_picker()` closes the picker and the pages beneath it, back
+to where they were opened from, which is copy mode if they were opened over it.
+`app:return_to_shell()` closes them and leaves copy mode too, so an action
+that may run over copy mode, a scrollback picker's or a quick select's, calls
+it before it sends. `app:navigate(item)` enters copy mode
 at a scrollback item's first cell. Paths are not automatically shell-quoted.
 `app:replace_picker(name, params)` switches to a named picker from an acceptance
 callback or picker-local key. `params` is an optional table of string values

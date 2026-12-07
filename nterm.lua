@@ -33,7 +33,7 @@ return {
     lines = {
       keys = {
         { key = "Enter", mods = "CTRL", description = "Paste selected line", action = function(app, item)
-          app:close_picker()
+          app:return_to_shell()
           app:paste(item.value)
         end },
       },
@@ -80,6 +80,7 @@ return {
         sort = "Source",
         preview_visible = false,
         action = function(app, item)
+          app:return_to_shell()
           app:replace_prompt(item.value, erase_count, 0)
         end,
       }

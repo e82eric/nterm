@@ -101,7 +101,7 @@ local config = {
           mods = "CTRL",
           description = "Send selection to terminal",
           action = function(app, item)
-            app:close_picker()
+            app:return_to_shell()
             app:paste(item.value)
           end,
         },
@@ -169,6 +169,7 @@ local config = {
         sort = "SourceOrder",
         preview_visible = false,
         action = function(app, item)
+          app:return_to_shell()
           app:replace_prompt(item.value, erase_count, 0)
         end,
       }

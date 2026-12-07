@@ -82,15 +82,6 @@ impl Page {
             Self::Fed(fed) => fed.typography = typography,
         }
     }
-    /// The terminal row a `Cursor` position opens beneath.
-    pub(crate) fn set_cursor_row(&mut self, row: Option<u32>) {
-        match self {
-            Self::Picker(picker) => picker.cursor_row = row,
-            Self::Prompt(prompt) => prompt.cursor_row = row,
-            Self::Output(output) => output.cursor_row = row,
-            Self::Fed(fed) => fed.cursor_row = row,
-        }
-    }
     pub(crate) fn surrender_focus(&self) {
         match self {
             Self::Picker(picker) => picker.surrender_focus(),

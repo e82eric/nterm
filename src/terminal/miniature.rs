@@ -184,10 +184,7 @@ impl TerminalView {
         content: egui::Rect,
         gl: &glow::Context,
     ) {
-        let selected = match &self.window_picker {
-            Some(super::WindowPicker::Workspaces { picker, .. }) => picker.previewed().cloned(),
-            _ => None,
-        };
+        let selected = self.workspaces_picker().and_then(|picker| picker.previewed().cloned());
         let session = match &selected {
             Some((AppAction::AttachSession(held), _)) => Some(held),
             _ => None,

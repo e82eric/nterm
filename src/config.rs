@@ -1288,6 +1288,19 @@ mod tests {
         let deep = parse("return {workspaces={new_roots={'C:/src'},new_depth=2}}").unwrap();
         assert_eq!(deep.workspaces.new_depth, 2);
         assert!(parse("return {workspaces={new_depth=0}}").is_err());
+        // The pickers its picker has a row for, which have to be pickers.
+        let compiled = |source: &str| {
+            let config = parse(source).unwrap();
+            crate::picker::config::Bindings::compile_with_actions(config.pickers, config.keys, config.picker_defaults, config.actions)
+                .unwrap()
+                .with_workspaces(config.workspaces)
+        };
+        let ask = "pickers={Ask={type='Argument',action=function(app) app:return_to_shell() end}}";
+        let with = compiled(&format!("return {{{ask},workspaces={{actions={{'Ask'}}}}}}")).unwrap();
+        assert_eq!(with.workspace_actions, ["Ask"]);
+        let Err(why) = compiled("return {workspaces={actions={'Ask'}}}") else { panic!("no such picker") };
+        assert!(why.contains("no picker called Ask"), "{why}");
+        assert!(parse("return {workspaces={actions='Ask'}}").is_err());
         // There was once a `startup` function; it is refused like any unknown key.
         assert!(parse("return {startup=function() end}").is_err());
     }
@@ -2039,7 +2052,7 @@ mod tests {
             )
             .unwrap();
         assert!(
-            matches!(&actions[0], crate::lua_callbacks::Command::ReplacePrompt { text, before: 10, after: 0 } if text == "echo done")
+            matches!(&actions[..], [crate::lua_callbacks::Command::ReturnToShell, crate::lua_callbacks::Command::ReplacePrompt { text, before: 10, after: 0 }] if text == "echo done")
         );
         assert!(
             entry

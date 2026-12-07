@@ -20,6 +20,9 @@ pub(crate) struct Config {
     /// 1 is the folders directly inside a root, 2 those and the folders
     /// inside each of them.
     pub new_depth: i32,
+    /// The pickers the picker of workspaces has a row for, by the names
+    /// they have in `pickers`: choosing one shows it as a page on top.
+    pub actions: Vec<String>,
     pub appearance: Appearance,
 }
 // Not `#[serde(flatten)]`: it disables `deny_unknown_fields`, and typos in
@@ -51,11 +54,16 @@ impl<'de> Deserialize<'de> for Config {
         if new_depth < 1 {
             return Err(D::Error::custom("workspaces.new_depth must be at least 1"));
         }
+        let actions: Vec<String> = match fields.remove("actions") {
+            Some(actions) => serde_json::from_value(actions).map_err(D::Error::custom)?,
+            None => Vec::new(),
+        };
         let appearance = serde_json::from_value(fields.into()).map_err(D::Error::custom)?;
         Ok(Self {
             default_layout,
             new_roots: new_roots.into_iter().map(Into::into).collect(),
             new_depth,
+            actions,
             appearance,
         })
     }
@@ -67,6 +75,7 @@ impl Default for Config {
             default_layout: Layout::default(),
             new_roots: vec![crate::session::HOME_ROOT.into()],
             new_depth: 1,
+            actions: Vec::new(),
             appearance: Appearance::default(),
         }
     }

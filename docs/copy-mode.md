@@ -310,6 +310,7 @@ quick_selects = {
   commits = {
     patterns = { [[commit ([0-9a-f]{7,40})\b]] },
     action = function(app, item)
+      app:return_to_shell()
       app:send_text("git show " .. item.text .. "\r")
     end,
   },
@@ -333,9 +334,10 @@ A function `action` is called as `action(app, item)`, the same as a picker's
 `app` methods are the same, so `app:paste`, `app:send_text`,
 `app:replace_prompt`, `app:show_toast`, `app:replace_picker`, and the
 workspace and floating pane methods all work. `app:navigate(item)` enters copy
-mode at the match. If the callback does none of these, nterm returns to where it
-was: copy mode if the quick select was opened from it, otherwise the live
-terminal.
+mode at the match. Otherwise nterm returns to where it was: copy mode if the
+quick select was opened from it, otherwise the live terminal. Sending text
+does not leave copy mode, so a callback that sends calls
+`app:return_to_shell()` first, as `commits` does above.
 
 Everything else matches Alt+Space: labels, Backspace, Page Up/Down (which keep
 the same patterns), and Escape or the same shortcut to cancel. Invalid regexes

@@ -9,8 +9,10 @@ pub(crate) mod ghostty_app;
 mod layout;
 mod miniature;
 mod later;
+mod apply;
 mod copy;
 mod pages;
+mod stack;
 mod pane;
 mod quick_select;
 mod spawn;
@@ -76,39 +78,42 @@ pub(crate) struct TerminalView {
     peek_rest: miniature::Rest,
     /// The `key_tables` entry whose keys are active, if any.
     key_table: Option<String>,
-    /// The picker the window holds, while one is open.
-    window_picker: Option<WindowPicker>,
+    /// The pages the window holds rather than a pane: about no pane, and
+    /// shown in a window with no terminal too. The picker of workspaces
+    /// and sessions, the pages its rows and their actions show on top of
+    /// it, and the command palette, the theme picker or the messages
+    /// picker. Each has kept with it which of those it is: see `Kept`.
+    pages: stack::Stack<Kept>,
+    /// What Lua functions that ran for no pane asked for that answers
+    /// later: a pane keeps its own.
+    later: later::Laters,
 }
 
-/// A picker the window holds rather than a pane: about no pane, and shown
-/// in a window with no terminal too.
-enum WindowPicker {
-    /// The picker of workspaces and sessions, with what it lists.
-    Workspaces {
-        picker: Box<crate::picker::Picker>,
-        /// Its page: a remote's, or none for the first, with the window's
-        /// workspaces and this machine's sessions and folders.
-        page: Option<crate::session::Place>,
-        /// The folders it lists after its rows, and the search for them
-        /// that a daemon does, once one has been asked.
-        folders: Option<(std::sync::Arc<crate::picker::FolderRows>, Option<std::sync::Arc<crate::session::Folders>>)>,
-    },
-    /// The command palette, the theme picker or the messages picker, over
-    /// the window.
-    Over(Box<crate::picker::Picker>),
+/// Which of the window's pages a page is, kept with it: what its answer
+/// does depends on it, and nothing else says.
+#[derive(Default)]
+enum Kept {
+    /// A page of the picker of workspaces and sessions, with what it
+    /// lists: it is given its rows as it shows, a row can be done to with
+    /// it left open, and its rows run no Lua.
+    Workspaces(Listing),
+    /// The command palette, the theme picker or the messages picker: gone
+    /// with whatever it answers, and it runs no Lua.
+    Builtin,
+    /// A picker of the configuration, opened by name: its actions are Lua,
+    /// run as they are over a pane.
+    #[default]
+    Named,
 }
 
-impl WindowPicker {
-    fn picker(&self) -> &crate::picker::Picker {
-        match self {
-            Self::Workspaces { picker, .. } | Self::Over(picker) => picker,
-        }
-    }
-    fn picker_mut(&mut self) -> &mut crate::picker::Picker {
-        match self {
-            Self::Workspaces { picker, .. } | Self::Over(picker) => picker,
-        }
-    }
+/// What a page of the picker of workspaces and sessions lists.
+struct Listing {
+    /// Its page: a remote's, or none for the first, with the window's
+    /// workspaces and this machine's sessions and folders.
+    page: Option<crate::session::Place>,
+    /// The folders it lists after its rows, and the search for them
+    /// that a daemon does, once one has been asked.
+    folders: Option<(std::sync::Arc<crate::picker::FolderRows>, Option<std::sync::Arc<crate::session::Folders>>)>,
 }
 
 impl TerminalView {
@@ -123,9 +128,9 @@ impl TerminalView {
     /// would.
     pub(super) fn action_context(&self) -> crate::actions::ActionContext {
         let mut context = self.active_pane().and_then(|at| self.terminal(at)).map_or_else(Default::default, |pane| pane.action_context());
-        context.picker |= self.window_picker.is_some();
+        context.picker |= !self.pages.is_empty();
         // Its rows are every action: none is run by a key over it.
-        context.palette |= matches!(&self.window_picker, Some(WindowPicker::Over(picker)) if picker.is_command_palette());
+        context.palette |= self.pages.top().and_then(crate::picker::Page::picker).is_some_and(|picker| picker.is_command_palette());
         context
     }
     fn show_error(&mut self, title: &str, error: String) {
@@ -210,7 +215,8 @@ impl TerminalView {
             peek: None,
             peek_rest: Default::default(),
             key_table: None,
-            window_picker: None,
+            pages: Default::default(),
+            later: Default::default(),
             picker_bindings,
             floating_padding,
             new_windows: 0,
@@ -328,10 +334,8 @@ impl TerminalView {
                         selection,
                     )
                 });
-        let bindings = self.picker_bindings.clone();
-        if let Some(pane) = self.terminal_mut(origin) {
-            pane.finish_lua(result, Some(&bindings), ctx);
-        }
+        let from = apply::Origin::Page { accepted: action.accepted, generation };
+        self.apply_lua(apply::Host::Pane(origin), Some(origin), from, result, ctx);
     }
     fn floating_request(
         &mut self,
@@ -524,6 +528,13 @@ impl TerminalView {
             },
             AppAction::OpenThemePicker => self.open_window_picker(ctx, "builtin.themes"),
             AppAction::OpenWindowPicker(name) => self.open_window_picker(ctx, &name),
+            // As a page's own `app:push_picker` is done: on the window's
+            // pages, on top of the one showing, which stays.
+            AppAction::WindowPage(name) => {
+                let push = crate::lua_callbacks::Command::PushPicker { name, params: Default::default() };
+                let from = apply::Origin::Page { accepted: false, generation: None };
+                self.apply_lua(apply::Host::Window, self.active_pane(), from, Ok(vec![push]), ctx);
+            }
             AppAction::ApplyTheme(name) => match self.apply_theme(&name) {
                 Ok(()) => self.show_notice("Theme applied", name),
                 Err(error) => self.show_error("Could not apply theme", error),
@@ -585,9 +596,10 @@ impl TerminalView {
                         .with_host(&mut |request| self.host_request(request, gl), || {
                             callback.call_action(selection)
                         });
-                    if let Some(pane) = origin.and_then(|o| self.terminal_mut(o)) {
-                        pane.finish_lua(result, None, ctx);
-                    }
+                    // With no pane it is the window's to do, as far as it
+                    // can be done there.
+                    let host = origin.map_or(apply::Host::Window, apply::Host::Pane);
+                    self.apply_lua(host, origin, apply::Origin::Action, result, ctx);
                 } else if let Some(pane) = origin.and_then(|o| self.terminal_mut(o)) {
                     if let Some(entry) = entry {
                         pane.open_picker(entry);
@@ -831,17 +843,17 @@ impl TerminalView {
             _ => None,
         };
         self.close_window_picker();
-        let mut picker = Box::new(crate::picker::Picker::start_replacing(
+        let mut picker = crate::picker::Picker::start_replacing(
             None,
             None,
             ctx.clone(),
             options,
             &crate::config::prompts::Patterns::none(),
             None,
-        ));
+        );
         picker.cursor_row = cursor_row;
         picker.bind_search_wake(self.proxy.clone(), self.window.id);
-        self.window_picker = Some(WindowPicker::Over(picker));
+        self.pages.place_with(true, picker, Kept::Builtin);
         ctx.request_repaint();
     }
 
@@ -889,8 +901,8 @@ impl TerminalView {
             Some(pane) => pane.status(&self.command_label),
             None => self.empty_status(),
         };
-        if let Some(picker) = &self.window_picker {
-            status.label = picker.picker().label();
+        if let Some(label) = self.pages.label() {
+            status.label = label;
         }
         let foreground = crate::colors::palette().text;
         let painter = ui.painter().with_clip_rect(rect);

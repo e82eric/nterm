@@ -384,8 +384,19 @@ impl PaneController {
     }
 
     pub(super) fn open_picker(&mut self, entry: crate::picker::config::PickerEntry) {
+        self.open_page(entry, None, PickerOpen::Direct);
+    }
+
+    /// Open the picker of `entry` over the pane, as `open` says, with what
+    /// was asked of it. False, and why is said, if it could not.
+    pub(super) fn open_page(
+        &mut self,
+        entry: crate::picker::config::PickerEntry,
+        params: Option<std::collections::BTreeMap<String, String>>,
+        open: PickerOpen,
+    ) -> bool {
         let here = self.opening_picker();
-        self.pages.open(&mut self.terminal, entry, None, PickerOpen::Direct, &here);
+        self.pages.open(&mut self.terminal, entry, params, open, &here)
     }
 
     /// A picker is about to open over the pane, over the held copy of the
@@ -445,110 +456,71 @@ impl PaneController {
         self.terminal.selected_text()
     }
 
-    /// Call the Lua functions whose answers have come, or have waited too
-    /// long. Each frame.
-    pub(super) fn answer_laters(&mut self, ctx: &egui::Context) {
-        for (then, answer) in self.later.answered() {
-            let result = answer.call(then);
-            self.finish_lua(result, None, ctx);
-        }
+    /// The Lua functions of this pane whose answers have come, or have
+    /// waited too long, each called: what it asked for is the window's to
+    /// do. Each frame.
+    pub(super) fn laters_answered(&mut self) -> Vec<Result<Vec<crate::lua_callbacks::Command>, String>> {
+        self.later.answered().into_iter().map(|(then, answer)| answer.call(then)).collect()
     }
 
-    /// A Lua function has run for this pane, with `result`: do its commands.
-    /// `picker`, the pickers it may show, is given when the picker's action
-    /// pending here ran it; what only a picker may do refuses without one.
-    /// When the pickers end is theirs to say: see `Pages::action_starts`. A
-    /// send leaves copy mode once no picker page is open.
-    pub(super) fn finish_lua(
+    /// Start what `command` asks, if it is one that answers later;
+    /// otherwise give it back.
+    pub(super) fn ask_later(
         &mut self,
-        result: Result<Vec<crate::lua_callbacks::Command>, String>,
-        picker: Option<&crate::picker::config::Bindings>,
+        command: crate::lua_callbacks::Command,
         ctx: &egui::Context,
-    ) {
+    ) -> Option<crate::lua_callbacks::Command> {
+        self.later.ask(command, Some(self.terminal.session()), ctx)
+    }
+
+    /// Whether a picker or a page is open over the pane.
+    pub(super) fn has_pages(&self) -> bool {
+        !self.pages.is_empty()
+    }
+
+    /// Close the picker and the pages beneath it: the pane is where it was
+    /// when they opened, in copy mode if they opened over it.
+    pub(super) fn end_pages(&mut self) {
+        self.pages.end();
+    }
+
+    /// Close them, and leave copy mode and what else is over the terminal:
+    /// the pane is at its shell.
+    pub(super) fn return_to_shell(&mut self) {
+        self.pages.end();
+        self.close_copy_mode();
+    }
+
+    /// Send what `command` says to the shell, and nothing else: what is
+    /// over the terminal stays as it is.
+    pub(super) fn send(&mut self, command: crate::lua_callbacks::Command) {
         use crate::lua_callbacks::Command;
-        // An action that failed runs nothing.
-        let commands = result.unwrap_or_else(|error| {
-            let title = if picker.is_some() { "Picker action failed" } else { "Action failed" };
-            self.terminal.show_error(title, error);
-            Vec::new()
-        });
-        let accepted = self.pending_callback.as_ref().is_some_and(|callback| callback.action.accepted);
-        let mut ending = self.pages.action_starts(picker.is_some() && accepted, &commands);
-        let mut sent = false;
-        for command in commands {
-            let Some(command) = self.later.ask(command, Some(self.terminal.session()), ctx) else {
-                continue;
-            };
-            match command {
-                Command::Clipboard { .. } | Command::SendFile { .. } => {}
-                // A picker in place of this one, or a page on top of it.
-                command @ (Command::ReplacePicker { .. } | Command::PushPicker { .. }) => {
-                    let here = self.opening_picker();
-                    self.pages.open_from_action(&mut ending, &mut self.terminal, picker, command, &here);
-                }
-                Command::ClosePicker => {
-                    self.pages.end();
-                    if sent {
-                        self.close_copy_mode();
-                    }
-                }
-                Command::ShowToast {
-                    title,
-                    message,
-                    duration_ms,
-                } => self.terminal.toast(title, message, duration_ms),
-                Command::Navigate(target) => {
-                    if picker.is_none() {
-                        continue;
-                    }
-                    let generation = self.pending_callback.as_ref().and_then(|callback| callback.generation);
-                    if let Some(generation) =
-                        generation.filter(|g| self.terminal.held() == Some(*g))
-                    {
-                        self.land_in_copy(generation, target);
-                    } else {
-                        self.terminal.show_error(
-                            "Picker navigation failed",
-                            "The saved terminal view has expired. Open the picker again."
-                                .into(),
-                        );
-                    }
-                }
-                Command::Paste(text) => {
-                    self.leave_for_send();
-                    sent = true;
-                    self.terminal.paste(&text);
-                }
-                Command::SendText(text) => {
-                    self.leave_for_send();
-                    sent = true;
-                    self.terminal.type_text(&text);
-                }
-                Command::ReplacePrompt {
-                    text,
-                    before,
-                    after,
-                } => {
-                    self.leave_for_send();
-                    sent = true;
-                    self.terminal.replace_prompt(&text, before, after);
-                }
-            }
-        }
-        self.pages.action_ends(ending);
-        // The picker's action is done, and is let go.
-        if picker.is_some() {
-            self.pending_callback = None;
-        } else {
-            ctx.request_repaint();
+        match command {
+            Command::Paste(text) => self.terminal.paste(&text),
+            Command::SendText(text) => self.terminal.type_text(&text),
+            Command::ReplacePrompt { text, before, after } => self.terminal.replace_prompt(&text, before, after),
+            _ => {}
         }
     }
 
-    /// Text goes to the shell: copy mode is left once no picker page is open.
-    fn leave_for_send(&mut self) {
-        if self.pages.is_empty() {
-            self.close_copy_mode();
+    /// Land in copy mode at `target` of the held copy `generation`, which
+    /// a picker's action read; it says so if that copy is held no more.
+    pub(super) fn navigate(&mut self, generation: Option<u64>, target: SnapshotCell) {
+        match generation.filter(|generation| self.terminal.held() == Some(*generation)) {
+            Some(generation) => self.land_in_copy(generation, target),
+            None => self.terminal.show_error(
+                "Picker navigation failed",
+                "The saved terminal view has expired. Open the picker again.".into(),
+            ),
         }
+    }
+
+    pub(super) fn show_error(&mut self, title: &str, error: String) {
+        self.terminal.show_error(title, error);
+    }
+
+    pub(super) fn toast(&mut self, title: String, message: String, duration_ms: u64) {
+        self.terminal.toast(title, message, duration_ms);
     }
 
     pub(super) fn execute_action(
@@ -759,9 +731,9 @@ impl PaneController {
         match ended {
             Ended::Nothing => {}
             Ended::App(action) => return Some(action),
-            // Sent to the shell, under the one rule for a send.
+            // Sent to the shell, and the pane goes back to it.
             Ended::Text(text) => {
-                self.leave_for_send();
+                self.return_to_shell();
                 self.terminal.paste(&text);
             }
             Ended::Action(action) => {

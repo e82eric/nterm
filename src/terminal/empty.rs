@@ -5,7 +5,7 @@
 //! workspaces: each place's row there says how the connection to it is.
 //! While it waits for a workspace it has asked for, it says so.
 
-use super::{TerminalView, WindowPicker, pane::PaneStatus};
+use super::{TerminalView, pane::PaneStatus};
 use crate::graphics as glow;
 
 impl TerminalView {
@@ -43,8 +43,8 @@ impl TerminalView {
         self.say_space(content, float, ctx.pixels_per_point());
         self.apply_layout_changes(gl);
         if !self.workspaces.is_empty() {
-            // One over the window stays over the workspace that came.
-            if matches!(self.window_picker, Some(WindowPicker::Workspaces { .. })) {
+            // Any other page stays over the workspace that came.
+            if self.shows_workspaces() {
                 self.close_window_picker();
             }
             ctx.request_repaint();
@@ -64,21 +64,21 @@ impl TerminalView {
         // loss of its connection ends the wait where they are taken up,
         // in `apply_layout_changes`.
         if !self.asked.is_empty() {
-            if matches!(self.window_picker, Some(WindowPicker::Workspaces { .. })) {
+            if self.shows_workspaces() {
                 self.close_window_picker();
             }
             say(ui, content, "Starting the shell");
         }
-        if self.window_picker.is_some() {
+        if !self.pages.is_empty() {
             // There is nothing under the picker to go back to, so Escape
             // on its first page does nothing: it does not close what is
             // the whole of the window, nor start a shell nobody chose. On
-            // a remote's page it goes back to the first, as the picker
-            // closing there does.
-            if matches!(&self.window_picker, Some(WindowPicker::Workspaces { page: None, .. })) {
+            // a page over it, a remote's or one a row showed, it goes
+            // back a page.
+            if self.pages.len() == 1 && self.shows_workspaces() {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             }
-            let action = self.show_window_picker(&ctx, content, None);
+            let action = self.show_window_picker(&ctx, content, None, gl);
             // The selected session, small, in the picker's preview.
             self.show_miniature(&ctx, content, gl);
             // What was chosen is done as in any window. A workspace asked
@@ -89,9 +89,11 @@ impl TerminalView {
         }
         // With nothing asked for the window asks what to show: as it
         // starts, and again when its picker has gone with nothing chosen.
-        if self.window_picker.is_none() && self.asked.is_empty() {
+        if self.pages.is_empty() && self.asked.is_empty() {
             self.open_workspace_picker(&ctx, None);
         }
+        // What a Lua function asked for here that answers later.
+        self.answer_laters(&ctx);
         self.show_mode_status(ui, status, &[]);
         self.toasts.show(&ctx, content, egui::Id::new("window-toasts"), None, 0.0);
     }

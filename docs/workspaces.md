@@ -51,8 +51,19 @@ connected; and Folders, the folders a workspace can be started in:
 workspaces = {
   new_roots = { "C:/src", "D:/work" },  -- these folders and those inside them; { "~" } without it
   new_depth = 1,                        -- to this many levels; 1 without it
+  actions = { "GitHub" },               -- a row for each of these pickers; none without it
 }
 ```
+
+`actions` names pickers of `pickers`. Each has a row on the first page, and
+choosing it shows that picker as a page on top of this one: Escape there
+comes back, and what the page's action does is done as it is over a pane,
+`app:push_picker` and `app:create_workspace` included. The page is the
+window's own, so it opens in a window with no workspace too. There is no
+terminal under it: a picker the session daemon runs, one that reads the
+scrollback, and one made from what is at the cursor say so and do not open,
+and `app:paste`, `app:send_text` and `app:replace_prompt` go to the active
+pane, or are refused when there is none.
 
 `~` is the home folder. A group with nothing that matches what is typed is not
 shown.

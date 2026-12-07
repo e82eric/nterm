@@ -1710,6 +1710,9 @@ pub(crate) struct Bindings {
     pub(crate) new_workspace_roots: Vec<std::path::PathBuf>,
     /// `workspaces.new_depth`: how many levels of folders inside them.
     pub(crate) new_workspace_depth: i32,
+    /// `workspaces.actions`: the pickers the picker of workspaces has a
+    /// row for, each shown as a page on top of it.
+    pub(crate) workspace_actions: Vec<String>,
     pub(crate) pipe_policy: PipePolicy,
     pub(crate) builtin_pickers: BuiltinPickers,
     /// `picker_layouts`, for a picker of a session daemon that names one.
@@ -1735,6 +1738,14 @@ impl Bindings {
         // The folders are this machine's: a remote's are its entry's.
         self.new_workspace_roots = workspaces.new_roots;
         self.new_workspace_depth = workspaces.new_depth.max(1);
+        // Each is a page of the window's own, which has no terminal: a
+        // picker that needs a pane says so when its row is chosen.
+        for name in &workspaces.actions {
+            if self.named(name).is_none() {
+                return Err(format!("workspaces.actions: there is no picker called {name}"));
+            }
+        }
+        self.workspace_actions = workspaces.actions;
         Ok(self)
     }
 
@@ -1957,6 +1968,7 @@ impl Bindings {
             // `terminal::workspace::Config`.
             new_workspace_roots: vec![crate::session::HOME_ROOT.into()],
             new_workspace_depth: 1,
+            workspace_actions: Vec::new(),
             pipe_policy: PipePolicy::default(),
             model,
             builtin_pickers: BuiltinPickers::default(),

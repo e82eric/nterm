@@ -44,6 +44,10 @@ pub(crate) enum AppAction {
     /// A named picker that opens over the window: its source is a command
     /// palette, the themes or the messages (`Source::opens_on_window`).
     OpenWindowPicker(String),
+    /// A row of the picker of workspaces that the configuration adds: show
+    /// the named picker as a page of the window's, on top of the one
+    /// showing.
+    WindowPage(String),
     OpenSearch,
     EnterCopyMode,
     ExitCopyMode,
@@ -194,6 +198,7 @@ impl AppAction {
             | Self::OpenErrorLog
             | Self::OpenThemePicker
             | Self::OpenWindowPicker(_)
+            | Self::WindowPage(_)
             | Self::CreateWorkspaceIn(..)
             | Self::AttachSession(_)
             | Self::PlacePage(_)
@@ -241,6 +246,7 @@ impl AppAction {
                 | Self::OpenErrorLog
                 | Self::OpenThemePicker
                 | Self::OpenWindowPicker(_)
+                | Self::WindowPage(_)
                 | Self::ApplyTheme(_)
                 | Self::RestoreFloatingPane(_)
                 | Self::CreateFloatingPane
