@@ -275,6 +275,12 @@ trait Arrange {
         w.panes.swap(index, target);
         true
     }
+    /// What `Act::MoveToMain` does. The default makes the focused pane the
+    /// first, the others keeping their order after it.
+    fn promote(&self, w: &mut Group, index: usize) {
+        let id = w.panes.remove(index);
+        w.panes.insert(0, id);
+    }
     /// The focused pane's 1-based number in the status bar.
     fn pane_number(&self, w: &Group, index: usize) -> usize {
         let _ = w;
@@ -320,6 +326,15 @@ impl Arrange for Grid {
     fn splits(&self, w: &Group) -> Option<Splits> {
         let half = w.panes.len() / 2;
         Some(Splits { axis: self.split, groups: [0..half, half..w.panes.len()] })
+    }
+    /// As in SWM, a grid has no main pane: the focused pane swaps with the
+    /// one across the split from it, and focus stays where it was on the
+    /// screen, so doing it again undoes it.
+    fn promote(&self, w: &mut Group, index: usize) {
+        let half = w.panes.len() / 2;
+        let across = if index >= half { (index - half).min(half - 1) } else { index + half };
+        w.panes.swap(index, across);
+        w.focused = Some(w.panes[index]);
     }
 }
 
@@ -587,9 +602,8 @@ impl Group {
                 self.far(*motion, within);
             }
             Act::MoveToMain => {
-                if let Some(index) = self.focused_index() {
-                    let id = self.panes.remove(index);
-                    self.panes.insert(0, id);
+                if let Some(index) = self.focused_index().filter(|_| self.panes.len() >= 2) {
+                    arrange(self.layout).promote(self, index);
                 }
             }
         }
@@ -613,7 +627,8 @@ pub enum Act {
     Navigate { motion: Motion, moving: bool },
     /// The pane with focus goes as far in a direction as the layout allows.
     MoveFar { motion: Motion },
-    /// The pane with focus is the first.
+    /// The pane with focus is the first; in a grid, which has no main
+    /// pane, it swaps with the one across the split.
     MoveToMain,
 }
 #[cfg(test)]
@@ -680,6 +695,28 @@ mod tests {
         assert!(deck.act(&Act::Focus { pane: 3 }, &SCREEN));
         assert_eq!(deck.panes[1], 3);
         assert!(!deck.act(&Act::Focus { pane: 9 }, &SCREEN));
+    }
+
+    #[test]
+    fn move_to_main_in_a_grid_swaps_across_the_split_and_focus_keeps_its_place() {
+        // SimpleWindowManager's table: panes, the focused position, and the
+        // position it swaps with.
+        let cases =
+            [(2, 0, 1), (2, 1, 0), (4, 0, 2), (4, 1, 3), (4, 2, 0), (4, 3, 1), (5, 0, 2), (5, 1, 3), (5, 2, 0), (5, 3, 1), (5, 4, 1)];
+        for mode in [Mode::Grid, Mode::HorizontalGrid] {
+            for (count, position, across) in cases {
+                let panes: Vec<u32> = (1..=count).collect();
+                let mut grid = group(mode, &panes, panes[position]);
+                assert!(grid.act(&Act::MoveToMain, &SCREEN));
+                let mut swapped = panes.clone();
+                swapped.swap(position, across);
+                assert_eq!((grid.panes.clone(), grid.focused), (swapped, Some(panes[across])), "{count} panes, at {position}");
+                // Again puts them back.
+                assert!(grid.act(&Act::MoveToMain, &SCREEN));
+                assert_eq!((grid.panes.clone(), grid.focused), (panes.clone(), Some(panes[position])));
+            }
+            assert!(!group(mode, &[1], 1).act(&Act::MoveToMain, &SCREEN));
+        }
     }
 
     #[test]
