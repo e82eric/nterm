@@ -124,6 +124,18 @@ pub struct Workspace {
     pub appearance: Option<serde_json::Value>,
 }
 
+/// What a pane of a workspace being made is started with: see
+/// `Change::Make`, and `Change::AddFloat` for what each of them means.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Start {
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub beside: Option<PaneId>,
+}
+
 /// A change to a workspace's layout that the daemon makes when asked: see
 /// `Control::LayoutChange`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -175,22 +187,23 @@ pub enum Change {
     /// one of the floats is the tiled panes from then on, known by what
     /// it was known by: see `Workspace::remove`.
     Close { pane: PaneId },
-    /// The workspace is made, with one new pane: there was none of its
-    /// name. What the pane runs and where are as `AddFloat` says. The
-    /// workspace is arranged by `mode`, and called and drawn as said. The
-    /// asker shows it, in `space`: its pane has the size it has there.
+    /// The workspace is made, with a new tiled pane for each of `panes`,
+    /// in their order: there was none of its name. The first has focus.
+    /// What each runs and where are as `AddFloat` says. The workspace is
+    /// arranged by `mode`, and called and drawn as said. The asker shows
+    /// it, in `space`: each pane starts at the size it has there, among
+    /// the others. It is made whole or not at all: with no pane named,
+    /// or more than a daemon starts at once, which it says,
+    /// or one whose folder is not there or whose shell does not start,
+    /// there is no workspace and no shell of it runs.
     /// `note` is the asker's own, which the daemon does not read: it is
     /// sent back with the change, in `Control::LayoutChanged`, and so the
     /// asker need keep nothing of what it asked to know what the
     /// workspace it is told of was for.
     Make {
-        command: String,
+        panes: Vec<Start>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
-        #[serde(default)]
-        cwd: Option<String>,
-        #[serde(default)]
-        beside: Option<PaneId>,
         #[serde(default)]
         mode: Mode,
         #[serde(default)]
@@ -672,12 +685,10 @@ mod tests {
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         assert_eq!(serde_json::from_str::<Change>(r#"{"change":"swap","a":1}"#).unwrap(), Change::Unknown);
-        // A workspace is made by the daemon, around a pane it starts.
+        // A workspace is made by the daemon, around the panes it starts.
         let change = Change::Make {
-            command: "sh".into(),
+            panes: vec![Start { command: Some("sh".into()), ..Start::default() }, Start::default()],
             note: Some("n".into()),
-            cwd: None,
-            beside: None,
             mode: Mode::Grid,
             name: Some("n".into()),
             appearance: None,

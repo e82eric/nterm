@@ -401,10 +401,8 @@ impl Ui {
         static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let name = format!("{OWN}{}", MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let change = nterm_session::layout::Change::Make {
-            command: command.into(),
+            panes: vec![nterm_session::layout::Start { command: Some(command.into()), cwd: cwd.map(Into::into), beside }],
             note: None,
-            cwd: cwd.map(Into::into),
-            beside,
             mode: Default::default(),
             name: None,
             appearance: None,
@@ -421,16 +419,14 @@ impl Ui {
         self.send(Control::Space { session, space: space(size), window: 0 });
     }
 
-    /// Make workspace `name` as a window does: ask for it around one pane
+    /// Make workspace `name` as a window does: ask for it with one pane
     /// of `SHELL`, which is given with the group its tiled panes are, and
     /// say where it is shown.
     fn workspace(&mut self, name: &str, size: Size) -> (PaneId, nterm_session::layout::GroupId) {
         use nterm_session::layout::Change;
         let make = Change::Make {
-            command: SHELL.into(),
+            panes: vec![nterm_session::layout::Start { command: Some(SHELL.into()), cwd: None, beside: None }],
             note: None,
-            cwd: None,
-            beside: None,
             mode: Default::default(),
             name: None,
             appearance: None,
@@ -904,10 +900,8 @@ fn errors_are_reported_and_the_daemon_carries_on() {
     let mut nowhere = space(size(80, 24));
     nowhere.cells.cell_width = 0;
     let make = nterm_session::layout::Change::Make {
-        command: SHELL.into(),
+        panes: vec![nterm_session::layout::Start { command: Some(SHELL.into()), cwd: None, beside: None }],
         note: None,
-        cwd: None,
-        beside: None,
         mode: Default::default(),
         name: None,
         appearance: None,
@@ -942,10 +936,8 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     let session = session("float");
     let mut ui = Ui::connect(&session);
     let make = Change::Make {
-        command: SHELL.into(),
+        panes: vec![nterm_session::layout::Start { command: Some(SHELL.into()), cwd: None, beside: None }],
         note: None,
-        cwd: None,
-        beside: None,
         mode: Default::default(),
         name: None,
         appearance: None,
@@ -1017,15 +1009,13 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
 }
 
 #[test]
-fn a_workspace_is_made_around_a_new_pane_and_one_with_no_shell_goes_with_it() {
+fn a_workspace_is_made_around_new_panes_and_one_with_no_shell_goes_with_it() {
     use nterm_session::layout::{Change, Mode};
     let session = session("make");
     let mut ui = Ui::connect(&session);
     let make = |command: &str| Change::Make {
-        command: command.into(),
+        panes: vec![nterm_session::layout::Start { command: Some(command.into()), cwd: None, beside: None }],
         note: None,
-        cwd: None,
-        beside: None,
         mode: Mode::Grid,
         name: Some("called".into()),
         appearance: None,
@@ -1097,7 +1087,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
         inner_gap: 0.0,
         float: Rect { left: 100.0, top: 100.0, right: 504.0, bottom: 404.0 },
     };
-    let make_in = |mode: Mode, space: Space| Change::Make { command: SHELL.into(), note: None, cwd: None, beside: None, mode, name: None, appearance: None, space };
+    let make_in = |mode: Mode, space: Space| Change::Make { panes: vec![nterm_session::layout::Start { command: Some(SHELL.into()), ..Default::default() }], note: None, mode, name: None, appearance: None, space };
     let make = |mode: Mode| make_in(mode, space);
 
     // The workspace's first pane has the whole space it is made in, and
@@ -1326,10 +1316,8 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
     // What is refused is said with whose it was: the workspace it was
     // asked of, and the note the asker sent with it.
     let noted = Change::Make {
-        command: String::new(),
+        panes: vec![nterm_session::layout::Start { command: Some(String::new()), cwd: None, beside: None }],
         note: Some("mine".into()),
-        cwd: None,
-        beside: None,
         mode: Default::default(),
         name: None,
         appearance: None,
@@ -1454,10 +1442,8 @@ fn a_shell_is_not_started_in_a_folder_that_is_named_and_is_not_there() {
     // A workspace asked for in it is not made: none is listed, and no
     // shell runs.
     let make = |cwd: &str| Change::Make {
-        command: SHELL.into(),
+        panes: vec![nterm_session::layout::Start { command: Some(SHELL.into()), cwd: Some(cwd.into()), beside: None }],
         note: None,
-        cwd: Some(cwd.into()),
-        beside: None,
         mode: Default::default(),
         name: None,
         appearance: None,
@@ -1762,10 +1748,8 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
     // And one a window made, as one it took: with its window gone it
     // waits, and is not the UI's other windows' for that.
     let make = Change::Make {
-        command: SHELL.into(),
+        panes: vec![nterm_session::layout::Start { command: Some(SHELL.into()), cwd: None, beside: None }],
         note: None,
-        cwd: None,
-        beside: None,
         mode: Default::default(),
         name: None,
         appearance: None,
@@ -4446,5 +4430,74 @@ fn a_program_is_shown_again_the_picker_it_had_and_is_asked_what_shows_for_its_ro
     close(&mut ui, third);
     assert_eq!(asker.result().0, "cancelled");
     ui.panes();
+    ui.shutdown();
+}
+
+#[test]
+fn a_workspace_is_made_with_all_its_panes_or_not_at_all() {
+    use nterm_session::layout::{Change, Mode, Start};
+    let session = session("made-whole");
+    let mut ui = Ui::connect(&session);
+    let space = space(size(120, 30));
+    let pane = |command: &str, cwd: Option<&str>| Start { command: Some(command.into()), cwd: cwd.map(Into::into), beside: None };
+    let make = |panes: Vec<Start>| Change::Make { panes, note: Some("1".into()), mode: Mode::Tile, name: None, appearance: None, space };
+    // Every pane in one answer, in the order asked, the first with focus.
+    let answer = ui.asked("three", make(vec![pane(SHELL, None), pane(SHELL, None), pane(SHELL, None)]));
+    let Control::LayoutChanged { layout, panes, changes, .. } = answer else { panic!("{answer:?}") };
+    let told: Vec<PaneId> = panes.iter().map(|info| info.pane).collect();
+    let tiled = &layout.tiled.arranged;
+    assert_eq!((told.len(), changes, layout.check()), (3, 0, Ok(())));
+    assert_eq!((tiled.panes.clone(), tiled.focused), (told.clone(), Some(told[0])));
+    // Each shell started at the size its pane has among the others: none
+    // had the whole space first.
+    for info in &panes {
+        assert_eq!(Some((info.size.cols, info.size.rows)), layout.grid_of(info.pane, &space), "{info:?}");
+        assert!(info.size.cols < 120, "{info:?}");
+    }
+    let refused_as = |answer: Control, why: &str| match answer {
+        Control::Error { message, .. } => assert!(message.contains(why), "{message}"),
+        other => panic!("it was not refused: {other:?}"),
+    };
+    let running = |ui: &mut Ui| ui.panes().iter().map(|info| info.pane).collect::<Vec<_>>();
+    assert_eq!(running(&mut ui), told);
+    // A pane whose shell ends at once is one of it all the same, and goes
+    // from it after: the answer comes first, with every pane.
+    let ends = os!("cmd.exe /d /q /c echo gone", "echo gone");
+    let answer = ui.asked("two", make(vec![pane(SHELL, None), pane(ends, None)]));
+    let Control::LayoutChanged { panes, .. } = answer else { panic!("{answer:?}") };
+    let (stays, ended) = (panes[0].pane, panes[1].pane);
+    assert_eq!(panes.len(), 2);
+    let gone = ui.control(|c| matches!(c, Control::LayoutChanged { session, .. } if session == "two"));
+    let Control::LayoutChanged { layout, request, change, .. } = gone else { unreachable!() };
+    assert_eq!((request, change), (None, Some(Change::Close { pane: ended })));
+    assert_eq!(layout.tiled.arranged.panes, [stays]);
+    let told: Vec<PaneId> = told.into_iter().chain([stays]).collect();
+    // With no pane there is none, nor with more than a daemon starts at
+    // once.
+    refused_as(ui.asked("none", make(Vec::new())), "a workspace needs a pane");
+    refused_as(ui.asked("none", make(vec![pane(SHELL, None); 33])), "no more than 32 panes");
+    // Nor when a pane's folder is not there, whichever pane: nothing of it
+    // was started.
+    let gone = os!(r"C:\no-such-folder-nterm", "/no-such-folder-nterm");
+    let answer = ui.asked("none", make(vec![pane(SHELL, None), pane(SHELL, Some(gone))]));
+    let Control::Error { message, .. } = &answer else { panic!("{answer:?}") };
+    assert!(message.contains("pane 2 of the workspace") && message.contains("there is no folder"), "{message}");
+    assert_eq!(running(&mut ui), told);
+    // Nor when a later pane's shell does not start: the shells started
+    // before it are ended. Where a shell runs the command line, any line
+    // starts.
+    if cfg!(windows) {
+        let answer = ui.asked("none", make(vec![pane(SHELL, None), pane("no-such-program-here", None)]));
+        refused_as(answer, "pane 2 of the workspace");
+        let deadline = Instant::now() + WAIT;
+        while running(&mut ui) != told {
+            assert!(Instant::now() < deadline, "the shell started for a workspace not made still runs");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let listed = ui.sessions("the two workspaces", |told| told.len() == 2);
+    let mut names: Vec<&str> = listed.iter().map(|session| session.id.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["three", "two"]);
     ui.shutdown();
 }

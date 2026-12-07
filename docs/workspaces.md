@@ -377,10 +377,11 @@ app:create_workspace {
 ```
 
 The first pane has focus. A pane that names no `cwd` starts where the active
-pane's shell is. The daemon makes the workspace with its first pane and is
-asked for the others when it has: one whose shell does not start, as with a
-`cwd` that is not there, is said and left out, and the workspace has the
-rest. With a first pane that does not start there is no workspace. An empty
+pane's shell is. The daemon makes the workspace whole, each pane's shell
+started at the size the pane has among the others, or not at all: with a
+pane whose shell does not start, as with a `cwd` that is not there, there is
+no workspace, none of its shells is left running, and why is said. A
+workspace is made with at most 32 panes; more are added to it after. An empty
 `panes` is an error, and so is a `cwd` or `command` beside `panes` rather
 than in it.
 

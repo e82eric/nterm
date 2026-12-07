@@ -771,8 +771,8 @@ impl TerminalView {
         let spawn = self.beside_active(options.spawns(&place)?.remove(0));
         let mode = self.picker_bindings.default_layout;
         // It is here, and gone to, when its daemon says it is there.
-        let asked = super::restore::Asked { select: true, more: Vec::new() };
-        self.ask_for_workspace(&place, &spawn, mode, name, asked)
+        let asked = super::restore::Asked { select: true };
+        self.ask_for_workspace(&place, &[spawn], mode, name, asked)
     }
     /// Ask what to call a workspace, starting from what it is called now.
     /// Nothing typed takes its name away.
@@ -1050,8 +1050,8 @@ impl TerminalView {
     /// that keeps the workspace is asked for it, and starts its shell.
     /// Nothing is kept of what was asked: the pane is here, in its group,
     /// when the daemon says so, and what it refuses it says. See
-    /// `apply_layout_changes`. A workspace is made with its first pane:
-    /// see `ask_for_workspace`.
+    /// `apply_layout_changes`. A workspace is made with its panes: see
+    /// `ask_for_workspace`.
     pub(super) fn place_pane(
         &mut self,
         spawn: super::spawn::SpawnOptions,
@@ -1067,30 +1067,33 @@ impl TerminalView {
         }
         Err(NOT_ASKED.into())
     }
-    /// Ask the daemon of `place` to make a workspace around one new pane,
-    /// made with `spawn`: arranged by `mode`, and called and drawn as
-    /// said. `asked` is what it is for, which the daemon says back: the
+    /// Ask the daemon of `place` to make a workspace of new panes, one
+    /// made with each of `spawns`, in their order: arranged by `mode`,
+    /// and called and drawn as said. Its daemon makes it whole, or not at
+    /// all. `asked` is what it is for, which the daemon says back: the
     /// workspace is here when the daemon says it is there.
     pub(super) fn ask_for_workspace(
         &mut self,
         place: &crate::session::Place,
-        spawn: &super::spawn::SpawnOptions,
+        spawns: &[super::spawn::SpawnOptions],
         mode: workspace::Layout,
         name: Option<String>,
         asked: super::restore::Asked,
     ) -> Result<(), String> {
         const UNREACHED: &str = "the session daemon cannot be reached";
-        // The daemon starts the pane as it makes the workspace, at the
-        // size it has where this window shows a workspace drawn as the
-        // configuration says: a new one is drawn so.
+        // The daemon starts the panes as it makes the workspace, each at
+        // the size it has where this window shows a workspace drawn as
+        // the configuration says: a new one is drawn so.
         let space = self.space_of(None).ok_or("the window has not been drawn yet")?;
-        let asks = crate::session::spawn_request(place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
-        let spec = asks.ok_or(UNREACHED)?;
+        let mut panes = Vec::with_capacity(spawns.len());
+        for spawn in spawns {
+            let asks = crate::session::spawn_request(place, spawn.command.clone(), spawn.cwd.clone(), spawn.there.clone());
+            let spec = asks.ok_or(UNREACHED)?;
+            panes.push(nterm_session::layout::Start { command: Some(spec.command), cwd: spec.cwd, beside: spawn.beside });
+        }
         let change = nterm_session::layout::Change::Make {
-            command: spec.command,
+            panes,
             note: Some(asked.note()),
-            cwd: spec.cwd,
-            beside: spawn.beside,
             mode,
             name,
             appearance: None,
@@ -1334,19 +1337,12 @@ impl TerminalView {
                 let place = o.place.clone().unwrap_or_else(|| self.current_place());
                 // Each pane that names no folder starts where the active
                 // pane is, as the first always has.
-                let mut spawns = o.spawns(&place)?.into_iter().map(|spawn| self.beside_active(spawn));
-                let spawn = spawns.next().expect("a workspace has a pane");
-                // The daemon makes a workspace around one pane. The rest
-                // are asked for when it says the workspace is there, and
-                // go with what is asked until then: see `Asked`.
-                let more = spawns
-                    .map(|spawn| super::restore::More { command: spawn.command, cwd: spawn.cwd, beside: spawn.beside })
-                    .collect();
+                let spawns: Vec<_> = o.spawns(&place)?.into_iter().map(|spawn| self.beside_active(spawn)).collect();
                 let mode = o.layout.unwrap_or(self.picker_bindings.default_layout);
                 // It is here when its daemon says it is there: there is
                 // nothing of it to give back yet.
-                let asked = super::restore::Asked { select: o.select, more };
-                self.ask_for_workspace(&place, &spawn, mode, None, asked)?;
+                let asked = super::restore::Asked { select: o.select };
+                self.ask_for_workspace(&place, &spawns, mode, None, asked)?;
                 Ok(Value::Null)
             }
             Request::List => Ok(json!(self.workspaces)),

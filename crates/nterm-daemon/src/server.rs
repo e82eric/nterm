@@ -48,6 +48,11 @@ type Outbox = Sender<Vec<u8>>;
 /// the connection. No frame is empty.
 const CLOSE: &[u8] = &[];
 
+/// The most panes a workspace is made with: see `Change::Make`. Their
+/// shells are started one after another while no other change is made to
+/// any workspace, so what one request can hold up has an end.
+const MOST_MADE: usize = 32;
+
 struct Session {
     name: String,
     panes: Mutex<HashMap<PaneId, Arc<Pane>>>,
@@ -497,30 +502,71 @@ impl Session {
         use nterm_session::layout::Change;
         let client = who.client;
         let unknown = || format!("there is no workspace {name:?} here");
-        // A workspace is made around one new pane.
-        if let Change::Make { command, note: _, cwd, beside, mode, name: called, appearance, space } = change {
+        // A workspace is made around its panes, whole or not at all.
+        if let Change::Make { panes, note: _, mode, name: called, appearance, space } = change {
             if name.is_empty() {
                 return Err("a workspace needs a name".into());
             }
             if !space.sound() {
                 return Err(unsound(name, &space));
             }
-            let command = self.runs(client, Some(command));
-            let folder = self.starts_in(client, cwd, beside)?;
+            if panes.is_empty() {
+                return Err("a workspace needs a pane".into());
+            }
+            // Their shells are started while nothing else of any
+            // workspace is changed.
+            if panes.len() > MOST_MADE {
+                return Err(format!("a workspace is made with no more than {MOST_MADE} panes, not {}", panes.len()));
+            }
+            // What each pane runs and where, before any shell is started:
+            // a folder that is not there refuses the workspace with
+            // nothing to undo.
+            let several = panes.len() > 1;
+            // Which pane a refusal is of, when there are several.
+            let of = |at: usize, error: String| if several { format!("pane {} of the workspace: {error}", at + 1) } else { error };
+            let shells = panes
+                .into_iter()
+                .enumerate()
+                .map(|(at, pane)| {
+                    let folder = self.starts_in(client, pane.cwd, pane.beside).map_err(|error| of(at, error))?;
+                    Ok((self.runs(client, pane.command), folder))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             let mut sessions = self.sessions.lock().unwrap();
             if sessions.contains_key(name) {
                 return Err(format!("there is a workspace {name:?} here already"));
             }
-            let added = self.next_pane.fetch_add(1, Ordering::Relaxed);
-            let layout = nterm_session::layout::Workspace { name: called, appearance, ..nterm_session::layout::Workspace::new(self.new_group(), added, mode) };
+            // The layout as it is with every pane, so that each shell
+            // starts at the size its pane has among the others.
+            let added: Vec<PaneId> = shells.iter().map(|_| self.next_pane.fetch_add(1, Ordering::Relaxed)).collect();
+            let mut layout = nterm_session::layout::Workspace { name: called, appearance, ..nterm_session::layout::Workspace::new(self.new_group(), added[0], mode) };
+            for pane in &added[1..] {
+                layout.add_pane(*pane, layout.tiled.id, None, false)?;
+            }
             debug_assert_eq!(layout.check(), Ok(()));
-            // Its shell first: a workspace is kept while a shell of it runs.
-            let info = self.start_in(&layout, added, &space, command, folder)?;
+            // Their shells first: a workspace is kept while a shell of it
+            // runs. A shell that ends meanwhile goes from the workspace
+            // once it is there: see `left`, which waits for the sessions.
+            let mut infos = Vec::with_capacity(added.len());
+            for (at, (pane, (command, folder))) in added.iter().zip(shells).enumerate() {
+                match self.start_in(&layout, *pane, &space, command, folder) {
+                    Ok(info) => infos.push(info),
+                    Err(error) => {
+                        // Not at all: the shells started for it are ended.
+                        // They are in no workspace, and are nobody's.
+                        drop(sessions);
+                        for started in &added[..at] {
+                            self.close(client, *started);
+                        }
+                        return Err(of(at, error));
+                    }
+                }
+            }
             let saved = Saved { shown: Some(Shown { who, space }), layout: layout.clone(), changes: 0 };
             sessions.insert(name.to_string(), saved);
             drop(sessions);
             self.sessions_changed();
-            return Ok((0, layout, vec![info]));
+            return Ok((0, layout, infos));
         }
         // Who shows it: the daemon says, and a UI asks.
         {

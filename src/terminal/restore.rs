@@ -139,47 +139,27 @@ fn place(pwd: &str) -> String {
 /// daemon says is this window's. The window keeps nothing of what it
 /// asked.
 /// It is to be a new workspace of the window, after those it has when
-/// the daemon answers. Gone to when `select`. Its daemon makes it around
-/// one pane: `more` are the panes it is to have after that one, which
-/// are asked for when the daemon says the workspace is there.
+/// the daemon answers. Gone to when `select`. It says what the window
+/// does with the workspace, and nothing of what the workspace is: that is
+/// its daemon's, which is asked for all of it at once.
 #[derive(Debug, PartialEq)]
 pub(super) struct Asked {
     pub(super) select: bool,
-    pub(super) more: Vec<More>,
-}
-
-/// A pane a workspace asked for is to have besides its first: what its
-/// shell is started with, as `spawn::SpawnOptions` says it.
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-pub(super) struct More {
-    pub(super) command: Option<String>,
-    pub(super) cwd: Option<String>,
-    pub(super) beside: Option<PaneId>,
 }
 
 impl Asked {
-    /// The note that says it: whether it is gone to, and then the panes
-    /// it is to have besides its first, when there are any.
+    /// The note that says it: whether it is gone to, as one digit.
     pub(super) fn note(&self) -> String {
-        let mut note = u8::from(self.select).to_string();
-        if !self.more.is_empty() {
-            note.push_str(&serde_json::to_string(&self.more).expect("panes are said as JSON"));
-        }
-        note
+        u8::from(self.select).to_string()
     }
 
     /// What a note says was asked.
     fn of(note: &str) -> Option<Self> {
-        let select = match note.as_bytes().first()? {
-            b'1' => true,
-            b'0' => false,
-            _ => return None,
-        };
-        let more = match &note[1..] {
-            "" => Vec::new(),
-            more => serde_json::from_str(more).ok()?,
-        };
-        Some(Self { select, more })
+        match note {
+            "1" => Some(Self { select: true }),
+            "0" => Some(Self { select: false }),
+            _ => None,
+        }
     }
 }
 
@@ -198,7 +178,7 @@ impl TerminalView {
             workspace::appearance(&listing.sessions.iter().find(|session| session.id == held.id)?.layout)
         });
         let space = self.space_of(looks.as_ref()).ok_or("the window has not been drawn yet")?;
-        let asked = Asked { select: true, more: Vec::new() };
+        let asked = Asked { select: true };
         // With where it is shown, so that its panes have their sizes here
         // if the daemon lets this window show it.
         let change = nterm_session::layout::Change::Show { note: Some(asked.note()), space };
@@ -277,17 +257,15 @@ impl TerminalView {
                 }
                 // A workspace its daemon has made because this window asked.
                 let mut select = None;
-                let mut more = None;
-                if shown(&self.workspaces).is_none() {
-                    match news.note.as_deref().and_then(Asked::of) {
-                        Some(asked) => {
-                            // A new one, after those the window has now.
-                            let workspace = self.workspaces.insert(place.clone(), news.session.clone(), news.layout.clone());
-                            select = asked.select.then_some(workspace.id);
-                            more = Some((workspace.id, asked.more));
-                        }
-                        None => {}
-                    }
+                let mut made = false;
+                if shown(&self.workspaces).is_none()
+                    && let Some(asked) = news.note.as_deref().and_then(Asked::of)
+                {
+                    // A new one, after those the window has now.
+                    let workspace = self.workspaces.insert(place.clone(), news.session.clone(), news.layout.clone());
+                    select = asked.select.then_some(workspace.id);
+                    // Made for this window, if not one that waited.
+                    made = !news.taken;
                 }
                 // A session that is not shown here is not taken up here.
                 let Some(at) = shown(&self.workspaces) else { continue };
@@ -296,35 +274,33 @@ impl TerminalView {
                 // shown is left to wait, whole: its daemon lays out every
                 // pane of it, so one shown without a pane would have its
                 // other panes the wrong size, and a shell running that
-                // nothing here shows or can close.
-                if let Err(why) = self.follow(at, &news.layout, news.panes, news.taken, gl) {
+                // nothing here shows or can close. And so with a workspace
+                // just made, which is whole or is not: that one does not
+                // wait, as nobody asked for a part of it.
+                let members = news.layout.members();
+                if let Err(why) = self.follow(at, &news.layout, news.panes, news.taken || made, gl) {
                     // With its floats and every pane made for it.
                     let id = self.workspaces[at].id;
-                    self.leave(id, true);
-                    self.show_error("Session could not be shown", format!("A terminal for one of its shells could not be made: {why}. It is left as it was."));
+                    if made {
+                        // Its daemon ends each shell, and the workspace
+                        // goes with the last: asked while this window
+                        // shows it, as a close is.
+                        for pane in members {
+                            let close = nterm_session::layout::Change::Close { pane };
+                            let _ = crate::session::change_layout(&place, self.asks_as, news.session.clone(), close);
+                        }
+                        self.leave(id, false);
+                        self.show_error("The workspace could not be shown", format!("A terminal for one of its shells could not be made: {why}. It is not made."));
+                    } else {
+                        self.leave(id, true);
+                        self.show_error("Session could not be shown", format!("A terminal for one of its shells could not be made: {why}. It is left as it was."));
+                    }
                     self.context.request_repaint();
                     continue;
                 }
                 emptied |= self.workspaces[at].tiled().panes.is_empty();
                 if let Some(id) = select.filter(|_| !self.workspaces[at].tiled().panes.is_empty()) {
                     let _ = self.select_workspace(id);
-                }
-                // The panes it was asked to have besides its first, after
-                // it in their order, with focus left on the first. One
-                // whose shell does not start is refused by the daemon,
-                // which is said, and the workspace has the others.
-                for (id, pane) in more.into_iter().flat_map(|(id, more)| more.into_iter().map(move |pane| (id, pane))) {
-                    let spawn = super::spawn::SpawnOptions {
-                        command: pane.command,
-                        cwd: pane.cwd,
-                        beside: pane.beside,
-                        place: Some(place.clone()),
-                        there: None,
-                    };
-                    if let Err(error) = self.place_pane(spawn, id, None, false) {
-                        self.show_error("A pane of the new workspace was not started", error);
-                        break;
-                    }
                 }
                 self.context.request_repaint();
             }
@@ -338,19 +314,20 @@ impl TerminalView {
     /// Make the workspace at `at` what its daemon says it is: `layout`,
     /// of which `described` are the panes its daemon tells this window of
     /// first: one whose shell it has just started, or every pane of a
-    /// session `taken`. Each of them the layout has and this window does
+    /// workspace shown `whole`, one that waited or one just made. Each of
+    /// them the layout has and this window does
     /// not is made here, and a pane of the workspace that the layout does
     /// not have is closed here: a group is what its daemon says it is.
     ///
     /// A pane just added that cannot be shown is closed, by its daemon.
-    /// For a session taken, why a pane of it has no terminal here, if one
-    /// has none: the session is then not to be kept.
+    /// For one shown whole, why a pane of it has no terminal here, if one
+    /// has none: the workspace is then not to be kept.
     fn follow(
         &mut self,
         at: usize,
         layout: &Saved,
         described: Vec<crate::session::Adopt>,
-        taken: bool,
+        whole: bool,
         gl: &glow::Context,
     ) -> Result<(), String> {
         let place = self.workspaces[at].place.clone();
@@ -371,8 +348,7 @@ impl TerminalView {
                     // terminal dropped is not.
                     self.closed_panes.extend(before.map(PaneController::close));
                 }
-                // A session taken is shown whole or not at all.
-                Err(error) if taken => return Err(error),
+                Err(error) if whole => return Err(error),
                 Err(error) => {
                     // Its shell runs with nothing here to show it: its
                     // daemon is asked to close it, as any pane of the
@@ -385,7 +361,7 @@ impl TerminalView {
             }
         }
         let shown: Vec<PaneId> = self.workspaces[at].terminals.keys().copied().collect();
-        if taken && let Some(pane) = members.iter().find(|pane| !shown.contains(pane)) {
+        if whole && let Some(pane) = members.iter().find(|pane| !shown.contains(pane)) {
             return Err(format!("its daemon told nothing of pane {pane}"));
         }
         // Its tiled panes and its floats, which of them shows, what it is
@@ -487,19 +463,13 @@ pub(super) mod tests {
     fn what_a_workspace_was_asked_for_is_read_back_from_its_note() {
         // Only whether it is gone to, as one digit.
         for select in [false, true] {
-            let asked = Asked { select, more: Vec::new() };
+            let asked = Asked { select };
             assert_eq!(asked.note(), if select { "1" } else { "0" });
             assert_eq!(Asked::of(&asked.note()), Some(asked));
         }
-        // And the panes it is to have besides its first, as they were said.
-        let more = vec![
-            More { command: Some("pwsh.exe -NoLogo".into()), cwd: Some(r"C:\src".into()), beside: None },
-            More { command: None, cwd: None, beside: Some(7) },
-        ];
-        let asked = Asked { select: true, more };
-        assert_eq!(Asked::of(&asked.note()), Some(asked));
-        // A note that is none of this window's says nothing.
-        for note in ["", "2", "1x", "yes"] {
+        // A note that is none of this window's says nothing: nor one
+        // that says more than that, which a note does not.
+        for note in ["", "2", "1x", "yes", "1[]"] {
             assert_eq!(Asked::of(note), None, "{note}");
         }
     }

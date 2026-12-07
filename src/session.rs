@@ -2788,10 +2788,8 @@ mod tests {
             float: rect(360.0, 216.0),
         };
         let make = nterm_session::layout::Change::Make {
-            command: "cmd.exe /d /q /k".into(),
+            panes: vec![nterm_session::layout::Start { command: Some("cmd.exe /d /q /k".into()), ..Default::default() }],
             note: None,
-            cwd: None,
-            beside: None,
             mode: Default::default(),
             name: None,
             appearance: None,
