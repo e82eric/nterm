@@ -327,12 +327,22 @@ impl Arrange for Grid {
         let half = w.panes.len() / 2;
         Some(Splits { axis: self.split, groups: [0..half, half..w.panes.len()] })
     }
-    /// As in SWM, a grid has no main pane: the focused pane swaps with the
-    /// one across the split from it, and focus stays where it was on the
-    /// screen, so doing it again undoes it.
+    /// As in SWM, a grid has no main pane: the focused pane swaps with one
+    /// beside it, left or right, and focus stays where it was on the
+    /// screen, so doing it again undoes it. In columns that is the pane
+    /// across the split. In rows it is the pane to the left in the row, or
+    /// for the leftmost the one to its right; a pane alone in its row has
+    /// only the one across the split to swap with.
     fn promote(&self, w: &mut Group, index: usize) {
         let half = w.panes.len() / 2;
-        let across = if index >= half { (index - half).min(half - 1) } else { index + half };
+        let row = if index < half { 0..half } else { half..w.panes.len() };
+        let across = if self.split == Axis::Y && row.len() >= 2 {
+            if index > row.start { index - 1 } else { index + 1 }
+        } else if index >= half {
+            (index - half).min(half - 1)
+        } else {
+            index + half
+        };
         w.panes.swap(index, across);
         w.focused = Some(w.panes[index]);
     }
@@ -628,7 +638,7 @@ pub enum Act {
     /// The pane with focus goes as far in a direction as the layout allows.
     MoveFar { motion: Motion },
     /// The pane with focus is the first; in a grid, which has no main
-    /// pane, it swaps with the one across the split.
+    /// pane, it swaps with one beside it, left or right.
     MoveToMain,
 }
 #[cfg(test)]
@@ -698,13 +708,19 @@ mod tests {
     }
 
     #[test]
-    fn move_to_main_in_a_grid_swaps_across_the_split_and_focus_keeps_its_place() {
-        // SimpleWindowManager's table: panes, the focused position, and the
-        // position it swaps with.
-        let cases =
+    fn move_to_main_in_a_grid_swaps_left_and_right_and_focus_keeps_its_place() {
+        // Panes, the focused position, and the position it swaps with. In
+        // columns it is SimpleWindowManager's table: the pane across.
+        let columns =
             [(2, 0, 1), (2, 1, 0), (4, 0, 2), (4, 1, 3), (4, 2, 0), (4, 3, 1), (5, 0, 2), (5, 1, 3), (5, 2, 0), (5, 3, 1), (5, 4, 1)];
-        for mode in [Mode::Grid, Mode::HorizontalGrid] {
-            for (count, position, across) in cases {
+        // In rows it is the pane beside it in its row, and only for a pane
+        // alone in its row the one across.
+        let rows = [
+            (2, 0, 1), (2, 1, 0), (3, 0, 1), (3, 1, 2), (3, 2, 1), (4, 0, 1), (4, 1, 0), (4, 2, 3), (4, 3, 2),
+            (5, 0, 1), (5, 1, 0), (5, 2, 3), (5, 3, 2), (5, 4, 3),
+        ];
+        for (mode, cases) in [(Mode::Grid, &columns[..]), (Mode::HorizontalGrid, &rows[..])] {
+            for &(count, position, across) in cases {
                 let panes: Vec<u32> = (1..=count).collect();
                 let mut grid = group(mode, &panes, panes[position]);
                 assert!(grid.act(&Act::MoveToMain, &SCREEN));
