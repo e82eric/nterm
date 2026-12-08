@@ -55,9 +55,7 @@ pub(crate) struct TerminalView {
     close_requested: bool,
     /// The waiting session whose row the picker has selected, and the
     /// panes that look at it.
-    peek: Option<miniature::Peek>,
-    /// Where the selection is among the waiting sessions, and since when.
-    peek_rest: miniature::Rest,
+    miniature: miniature::Miniature,
     /// The `key_tables` entry whose keys are active, if any.
     key_table: Option<String>,
     /// The pages the window holds rather than a pane: about no pane, and
@@ -188,8 +186,7 @@ impl TerminalView {
             command_label,
             reload_source,
             close_requested: false,
-            peek: None,
-            peek_rest: Default::default(),
+            miniature: Default::default(),
             key_table: None,
             pages: Default::default(),
             later: Default::default(),
@@ -201,18 +198,6 @@ impl TerminalView {
             window,
             app,
         }
-    }
-
-    /// Creates a terminal in the window's app, for a shell the daemon of
-    /// `place` runs: a tiled or floating pane's, or a preview's.
-    fn create_terminal(
-        &self,
-        gl: &glow::Context,
-        start: &crate::session::Start,
-        place: &crate::session::Place,
-    ) -> Result<Terminal, String> {
-        Terminal::create(&self.app, &self.context, gl, self.proxy.clone(), self.window, start, place)
-            .map_err(|e| e.to_string())
     }
 
     /// `spawn` for a new shell, which starts where the active pane's shell
@@ -265,7 +250,7 @@ impl TerminalView {
         for pane in self.workspaces.terminals_mut() {
             acquired |= pane.acquire_frame();
         }
-        acquired |= self.acquire_peek_frames();
+        acquired |= self.miniature.acquire_frames();
         acquired
     }
 
@@ -753,6 +738,17 @@ impl TerminalView {
             }
         }
     }
+    /// The row selected in the picker of workspaces, small, in the
+    /// picker's preview: see `Miniature::show`. Called every frame.
+    fn show_miniature(&mut self, ctx: &egui::Context, content: egui::Rect, gl: &glow::Context) {
+        let selected = self.workspaces_picker().and_then(|picker| picker.previewed().cloned());
+        let (app, context, proxy, window) = (&self.app, &self.context, &self.proxy, self.window);
+        let make = |start: &crate::session::Start, place: &crate::session::Place| {
+            Terminal::create(app, context, gl, proxy.clone(), window, start, place).map_err(|e| e.to_string())
+        };
+        let style = miniature::Style { configured: &self.picker_bindings.workspace_appearance, floating_padding: self.floating_padding };
+        self.miniature.show(ctx, content, selected, &mut self.workspaces, &style, &make);
+    }
     pub(crate) fn update(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         self.update_workspaces(ui, gl);
         self.post_requests();
@@ -1079,7 +1075,7 @@ impl TerminalView {
     /// usual; the ones still open keep theirs when the session daemon runs
     /// them.
     pub(crate) fn destroy(&mut self) {
-        self.drop_peek();
+        self.miniature.close(&mut self.workspaces);
         self.workspaces.destroy();
     }
 }

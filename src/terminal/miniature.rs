@@ -19,8 +19,9 @@
 use super::{
     Terminal, TerminalView,
     layout::Laid as _,
+    shown::{Make, ShownWorkspaces},
 };
-use crate::{actions::AppAction, graphics as glow};
+use crate::actions::AppAction;
 use nterm_session::{layout::Workspace as Saved, protocol::PaneId};
 use std::time::{Duration, Instant};
 
@@ -55,7 +56,7 @@ const STALE: Duration = Duration::from_secs(1);
 const FIRST: [u32; 2] = [640, 480];
 
 /// The waiting session whose row is selected, and the panes looking at it.
-pub(super) struct Peek {
+struct Peek {
     /// How its daemon said the session is laid out when the panes were
     /// made. None for one that waited no more by then, which has no
     /// panes either.
@@ -79,6 +80,24 @@ impl Peek {
     fn into_panes(self) -> impl Iterator<Item = Terminal> {
         self.panes.into_iter().map(|looking| looking.pane)
     }
+
+    /// Panes that look at each shell a waiting session shows, made with
+    /// `make`. One that cannot be looked at comes back with no panes, so
+    /// that it is not asked about again every frame.
+    fn open(held: &crate::session::Held, make: Make) -> Self {
+        // One that waits no more has nothing to look at.
+        let listing = crate::session::sessions(&held.place);
+        let (layout, shells) = listing.and_then(|listing| to_look_at(&listing, &held.id)).unzip();
+        let mut panes = Vec::new();
+        for shell in shells.unwrap_or_default() {
+            let number = shell.info().pane;
+            let grid = [shell.info().size.cols, shell.info().size.rows];
+            let look = crate::session::Start::Look(Box::new(shell));
+            let Ok(pane) = make(&look, &held.place) else { continue };
+            panes.push(Looking { number, grid, pixels: None, pane });
+        }
+        Self { layout, panes, asked: Instant::now() }
+    }
 }
 
 /// Which of two previews of waiting sessions is drawn: `new`, of the row
@@ -96,7 +115,7 @@ fn shown<'a, T>(new: Option<&'a T>, ready: bool, old: Option<&'a T>) -> Option<&
 /// Where the selection is among the waiting sessions, and since when: what
 /// decides when panes are made to look at one. With it, what is kept of the
 /// rows the selection has left.
-pub(super) struct Rest {
+struct Rest {
     selected: Option<crate::session::Held>,
     since: Instant,
     /// The preview of the row the selection left, drawn until the next one
@@ -172,19 +191,40 @@ fn keep_shape(rect: egui::Rect, size: [u32; 2]) -> egui::Rect {
     egui::Rect::from_min_size(rect.min, size * scale)
 }
 
-impl TerminalView {
-    /// With the window's picker showing a preview for one of this window's
-    /// workspaces or for a waiting session, draw it small in the middle of
-    /// the preview. `content` is where the window lays out its panes.
-    /// Called every frame: it also makes and drops the panes that look at a
-    /// waiting session as the selection changes.
-    pub(super) fn show_miniature(
+/// How the window draws a workspace, as its configuration says: a
+/// miniature is drawn as the workspace would be.
+pub(super) struct Style<'a> {
+    /// How a workspace is drawn whose daemon says nothing of it.
+    pub(super) configured: &'a super::workspace::Appearance,
+    pub(super) floating_padding: Option<crate::config::FloatingPadding>,
+}
+
+/// The preview of the picker of workspaces: the panes that look at the
+/// waiting session whose row is selected, and what is kept of the rows the
+/// selection has left. A workspace of the window needs nothing kept: it is
+/// drawn by the frames its own terminals have.
+#[derive(Default)]
+pub(super) struct Miniature {
+    peek: Option<Peek>,
+    rest: Rest,
+}
+
+impl Miniature {
+    /// With the window's picker showing a preview for `selected`, the
+    /// action of its row and where its preview is, draw it small in the
+    /// middle of the preview: one of the window's `workspaces`, or a
+    /// waiting session. `content` is where the window lays out its panes.
+    /// Called every frame: it also makes, with `make`, and drops the panes
+    /// that look at a waiting session as the selection changes.
+    pub(super) fn show(
         &mut self,
         ctx: &egui::Context,
         content: egui::Rect,
-        gl: &glow::Context,
+        selected: Option<(AppAction, egui::Rect)>,
+        workspaces: &mut ShownWorkspaces,
+        style: &Style,
+        make: Make,
     ) {
-        let selected = self.workspaces_picker().and_then(|picker| picker.previewed().cloned());
         let session = match &selected {
             Some((AppAction::AttachSession(held), _)) => Some(held),
             _ => None,
@@ -192,9 +232,9 @@ impl TerminalView {
         // Making the panes that look at a session, and destroying those
         // that looked at the last, is work done here, in the frame. So it
         // waits until the selection rests: a row passed over costs nothing.
-        let (moved, wait) = self.peek_rest.on(session, Instant::now());
+        let (moved, wait) = self.rest.on(session, Instant::now());
         if moved {
-            let rest = &mut self.peek_rest;
+            let rest = &mut self.rest;
             // What was drawn for the row left stays to be drawn until the
             // next session's is ready. One that had not come that far does
             // not, and neither does any when the row is not a session's:
@@ -213,23 +253,23 @@ impl TerminalView {
         if !wait.is_zero() {
             ctx.request_repaint_after(wait);
         } else {
-            self.workspaces.destroy_later(self.peek_rest.closing.drain(..));
+            workspaces.destroy_later(self.rest.closing.drain(..));
             if self.peek.is_none() {
-                self.peek = session.map(|held| self.open_peek(held, gl));
+                self.peek = session.map(|held| Peek::open(held, make));
             }
         }
         // The one left goes when the next can be drawn in its place, or has
         // had long enough to.
-        if self.peek_rest.left.is_some() {
-            let stale = STALE.saturating_sub(self.peek_rest.since.elapsed());
+        if self.rest.left.is_some() {
+            let stale = STALE.saturating_sub(self.rest.since.elapsed());
             if stale.is_zero() || self.peek.as_ref().is_some_and(Peek::ready) {
-                let left = self.peek_rest.left.take();
-                self.workspaces.destroy_later(left.into_iter().flat_map(Peek::into_panes));
+                let left = self.rest.left.take();
+                workspaces.destroy_later(left.into_iter().flat_map(Peek::into_panes));
             } else {
                 ctx.request_repaint_after(stale);
             }
         }
-        self.refresh_peek(ctx);
+        self.refresh(ctx);
         let Some((action, preview)) = selected else { return };
         let Some(frame) = fit(preview, content.size()) else { return };
         // Above the picker, which is drawn in its own layer.
@@ -239,15 +279,15 @@ impl TerminalView {
             // A workspace of this window, by the frames its own terminals
             // keep.
             AppAction::SelectWorkspaceId(id) => {
-                let Some(workspace) = self.workspaces.by_id(id) else { return };
+                let Some(workspace) = workspaces.by_id(id) else { return };
                 let terminal = |pane| Some((workspace.terminals.get(&pane)?.terminal(), None));
-                self.draw(&painter, content, frame, &workspace.layout, terminal);
+                draw(&painter, content, frame, &workspace.layout, style, terminal);
             }
             // A waiting session, by those of the panes looking at it.
             AppAction::AttachSession(_) => {
                 let new = self.peek.as_ref();
                 let ready = new.is_some_and(Peek::ready);
-                let peek = shown(new, ready, self.peek_rest.left.as_ref());
+                let peek = shown(new, ready, self.rest.left.as_ref());
                 let Some(peek) = peek.filter(|peek| !peek.panes.is_empty()) else { return };
                 let Some(layout) = &peek.layout else { return };
                 // Each only at the size of the pane it looks at: a frame
@@ -257,93 +297,15 @@ impl TerminalView {
                     let looking = peek.panes.iter().find(|looking| looking.number == number)?;
                     Some((&looking.pane, Some(looking.pixels.unwrap_or_default())))
                 };
-                self.draw(&painter, content, frame, layout, terminal);
+                draw(&painter, content, frame, layout, style, terminal);
             }
             _ => {}
         }
     }
 
-    /// Draw a workspace laid out as `layout` small: what the window
-    /// draws in `content`, in `frame`. `terminal` gives the terminal
-    /// whose last frame is drawn for a pane, and the only size of frame
-    /// that is to be drawn for it, if only one is.
-    fn draw<'a>(
-        &self,
-        painter: &egui::Painter,
-        content: egui::Rect,
-        frame: egui::Rect,
-        layout: &Saved,
-        terminal: impl Fn(PaneId) -> Option<(&'a Terminal, Option<[u32; 2]>)>,
-    ) {
-        let palette = crate::colors::palette();
-        let outline = |rect: egui::Rect, focused: bool| {
-            let color = if focused { palette.accent } else { palette.border };
-            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, color), egui::StrokeKind::Inside);
-        };
-        // A pane's frame keeps its own shape wherever it is put. A pane
-        // that has never been shown has nothing to draw.
-        let draw = |pane: PaneId, rect: egui::Rect| {
-            let Some((terminal, wanted)) = terminal(pane) else { return };
-            if let Some((callback, size)) = terminal.miniature()
-                && wanted.is_none_or(|wanted| wanted == size)
-            {
-                painter.add(egui::PaintCallback { rect: keep_shape(rect, size), callback });
-            }
-        };
-        // As the window draws it when it is the current one, or will when
-        // it has taken it.
-        let own = super::workspace::appearance(layout);
-        let own = self.appearance_of(own.as_ref());
-        let floating = layout.visible.and_then(|id| layout.floats.iter().find(|float| float.id == id));
-        painter.rect_filled(frame.expand(MARGIN / 2.0), 2.0, palette.background);
-        let tiled = &layout.tiled.arranged;
-        for (pane, rect) in tiled.rectangles(content, false, own) {
-            let rect = place(rect, content, frame).shrink(0.5);
-            if rect.width() < 1.0 || rect.height() < 1.0 {
-                continue;
-            }
-            draw(pane, rect);
-            outline(rect, floating.is_none() && tiled.focused == Some(pane));
-        }
-        // The float that shows, over the tiled panes, which it dims as in
-        // the window, with its panes laid out in it.
-        if let Some(group) = floating.map(|float| &float.arranged) {
-            let whole = Self::floating_rect(content, self.floating_padding);
-            painter.rect_filled(frame, 0.0, palette.background.gamma_multiply(DIM));
-            painter.rect_filled(place(whole, content, frame), 0.0, palette.background);
-            let several = group.panes.len() > 1;
-            for (pane, rect) in group.rectangles(whole, true, own) {
-                let rect = place(rect, content, frame);
-                draw(pane, rect);
-                if several {
-                    outline(rect, group.focused == Some(pane));
-                }
-            }
-            outline(place(whole, content, frame), !several);
-        }
-    }
-
-    /// Panes that look at each shell a waiting session shows. One that
-    /// cannot be looked at comes back with no panes, so that it is not
-    /// asked about again every frame.
-    fn open_peek(&mut self, held: &crate::session::Held, gl: &glow::Context) -> Peek {
-        // One that waits no more has nothing to look at.
-        let listing = crate::session::sessions(&held.place);
-        let (layout, shells) = listing.and_then(|listing| to_look_at(&listing, &held.id)).unzip();
-        let mut panes = Vec::new();
-        for shell in shells.unwrap_or_default() {
-            let number = shell.info().pane;
-            let grid = [shell.info().size.cols, shell.info().size.rows];
-            let look = crate::session::Start::Look(Box::new(shell));
-            let Ok(pane) = self.create_terminal(gl, &look, &held.place) else { continue };
-            panes.push(Looking { number, grid, pixels: None, pane });
-        }
-        Peek { layout, panes, asked: Instant::now() }
-    }
-
     /// Keep the looking panes at their sizes, which is also what lets each
     /// ask for its first screen, and ask for the screens again when due.
-    fn refresh_peek(&mut self, ctx: &egui::Context) {
+    fn refresh(&mut self, ctx: &egui::Context) {
         let Some(peek) = &mut self.peek else { return };
         let scale = ctx.pixels_per_point();
         let again = peek.asked.elapsed() >= REFRESH;
@@ -373,22 +335,82 @@ impl TerminalView {
     }
 
     /// Stop looking at a waiting session. Its panes are destroyed with the
-    /// others that have closed.
-    pub(super) fn drop_peek(&mut self) {
+    /// others of `workspaces` that have closed.
+    pub(super) fn close(&mut self, workspaces: &mut ShownWorkspaces) {
         // And what is kept from the rows the selection left.
-        let peeks = self.peek.take().into_iter().chain(self.peek_rest.left.take());
-        self.workspaces.destroy_later(peeks.flat_map(Peek::into_panes));
-        self.workspaces.destroy_later(self.peek_rest.closing.drain(..));
+        let peeks = self.peek.take().into_iter().chain(self.rest.left.take());
+        workspaces.destroy_later(peeks.flat_map(Peek::into_panes));
+        workspaces.destroy_later(self.rest.closing.drain(..));
     }
 
     /// Take the latest frame of each looking pane. True if any had one.
-    pub(super) fn acquire_peek_frames(&mut self) -> bool {
+    pub(super) fn acquire_frames(&mut self) -> bool {
         let Some(peek) = &mut self.peek else { return false };
         let mut acquired = false;
         for looking in &mut peek.panes {
             acquired |= looking.pane.acquire_frame();
         }
         acquired
+    }
+}
+
+/// Draw a workspace laid out as `layout` small: what the window
+/// draws in `content`, in `frame`. `terminal` gives the terminal
+/// whose last frame is drawn for a pane, and the only size of frame
+/// that is to be drawn for it, if only one is.
+fn draw<'a>(
+    painter: &egui::Painter,
+    content: egui::Rect,
+    frame: egui::Rect,
+    layout: &Saved,
+    style: &Style,
+    terminal: impl Fn(PaneId) -> Option<(&'a Terminal, Option<[u32; 2]>)>,
+) {
+    let palette = crate::colors::palette();
+    let outline = |rect: egui::Rect, focused: bool| {
+        let color = if focused { palette.accent } else { palette.border };
+        painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, color), egui::StrokeKind::Inside);
+    };
+    // A pane's frame keeps its own shape wherever it is put. A pane
+    // that has never been shown has nothing to draw.
+    let draw = |pane: PaneId, rect: egui::Rect| {
+        let Some((terminal, wanted)) = terminal(pane) else { return };
+        if let Some((callback, size)) = terminal.miniature()
+            && wanted.is_none_or(|wanted| wanted == size)
+        {
+            painter.add(egui::PaintCallback { rect: keep_shape(rect, size), callback });
+        }
+    };
+    // As the window draws it when it is the current one, or will when
+    // it has taken it.
+    let own = super::workspace::appearance(layout);
+    let own = own.as_ref().unwrap_or(style.configured);
+    let floating = layout.visible.and_then(|id| layout.floats.iter().find(|float| float.id == id));
+    painter.rect_filled(frame.expand(MARGIN / 2.0), 2.0, palette.background);
+    let tiled = &layout.tiled.arranged;
+    for (pane, rect) in tiled.rectangles(content, false, own) {
+        let rect = place(rect, content, frame).shrink(0.5);
+        if rect.width() < 1.0 || rect.height() < 1.0 {
+            continue;
+        }
+        draw(pane, rect);
+        outline(rect, floating.is_none() && tiled.focused == Some(pane));
+    }
+    // The float that shows, over the tiled panes, which it dims as in
+    // the window, with its panes laid out in it.
+    if let Some(group) = floating.map(|float| &float.arranged) {
+        let whole = TerminalView::floating_rect(content, style.floating_padding);
+        painter.rect_filled(frame, 0.0, palette.background.gamma_multiply(DIM));
+        painter.rect_filled(place(whole, content, frame), 0.0, palette.background);
+        let several = group.panes.len() > 1;
+        for (pane, rect) in group.rectangles(whole, true, own) {
+            let rect = place(rect, content, frame);
+            draw(pane, rect);
+            if several {
+                outline(rect, group.focused == Some(pane));
+            }
+        }
+        outline(place(whole, content, frame), !several);
     }
 }
 

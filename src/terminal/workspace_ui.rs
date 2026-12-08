@@ -1147,7 +1147,7 @@ impl TerminalView {
     /// see `ShownWorkspaces::attach_session`.
     pub(super) fn attach_session(&mut self, held: &crate::session::Held) -> Result<(), String> {
         // Nothing looks at the session once it is shown.
-        self.drop_peek();
+        self.miniature.close(&mut self.workspaces);
         self.workspaces.attach_session(held)
     }
     /// Take a workspace out of this window and leave its session
