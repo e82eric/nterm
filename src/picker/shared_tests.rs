@@ -1266,7 +1266,7 @@ fn structured_command_palette_returns_typed_action() {
 #[test]
 fn workspace_picker_uses_workspace_bottom_and_returns_stable_targets() {
     use crate::actions::AppAction;
-    use crate::terminal::{workspace::Workspace, workspace_ui::workspace_picker_options};
+    use crate::terminal::{workspace::Workspace, workspace_picker::options as workspace_picker_options};
     let first = Workspace::of(41, 1, &[]);
     let second = Workspace::of(97, 2, &[]);
     let ctx = egui::Context::default();

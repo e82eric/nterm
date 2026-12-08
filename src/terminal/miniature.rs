@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 /// the tiled ones and those of the float that shows. `None` when it is
 /// not waiting.
 fn to_look_at(listing: &crate::session::Listing, id: &str) -> Option<(Saved, Vec<crate::session::Look>)> {
-    let saved = listing.sessions.iter().find(|session| session.id == id).and_then(super::restore::waits)?;
+    let saved = listing.sessions.iter().find(|session| session.id == id).and_then(super::workspace_picker::waits)?;
     let float = saved.visible.and_then(|id| saved.floats.iter().find(|float| float.id == id));
     let inside: &[PaneId] = float.map_or(&[], |float| &float.arranged.panes);
     let shells = saved.tiled.arranged.panes.iter().chain(inside).filter_map(|pane| listing.look(*pane)).collect();
@@ -213,7 +213,7 @@ impl TerminalView {
         if !wait.is_zero() {
             ctx.request_repaint_after(wait);
         } else {
-            self.closed_panes.append(&mut self.peek_rest.closing);
+            self.workspaces.destroy_later(self.peek_rest.closing.drain(..));
             if self.peek.is_none() {
                 self.peek = session.map(|held| self.open_peek(held, gl));
             }
@@ -224,7 +224,7 @@ impl TerminalView {
             let stale = STALE.saturating_sub(self.peek_rest.since.elapsed());
             if stale.is_zero() || self.peek.as_ref().is_some_and(Peek::ready) {
                 let left = self.peek_rest.left.take();
-                self.closed_panes.extend(left.into_iter().flat_map(Peek::into_panes));
+                self.workspaces.destroy_later(left.into_iter().flat_map(Peek::into_panes));
             } else {
                 ctx.request_repaint_after(stale);
             }
@@ -239,7 +239,7 @@ impl TerminalView {
             // A workspace of this window, by the frames its own terminals
             // keep.
             AppAction::SelectWorkspaceId(id) => {
-                let Some(workspace) = self.workspaces.iter().find(|w| w.id == id) else { return };
+                let Some(workspace) = self.workspaces.by_id(id) else { return };
                 let terminal = |pane| Some((workspace.terminals.get(&pane)?.terminal(), None));
                 self.draw(&painter, content, frame, &workspace.layout, terminal);
             }
@@ -377,8 +377,8 @@ impl TerminalView {
     pub(super) fn drop_peek(&mut self) {
         // And what is kept from the rows the selection left.
         let peeks = self.peek.take().into_iter().chain(self.peek_rest.left.take());
-        self.closed_panes.extend(peeks.flat_map(Peek::into_panes));
-        self.closed_panes.append(&mut self.peek_rest.closing);
+        self.workspaces.destroy_later(peeks.flat_map(Peek::into_panes));
+        self.workspaces.destroy_later(self.peek_rest.closing.drain(..));
     }
 
     /// Take the latest frame of each looking pane. True if any had one.
@@ -395,7 +395,7 @@ impl TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::restore::tests::{group as daemons, pane, session};
+    use super::super::workspace_picker::tests::{group as daemons, pane, session};
     use nterm_session::layout::{GroupId, Mode};
     use nterm_session::protocol::{PaneInfo, SessionInfo};
 

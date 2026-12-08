@@ -69,7 +69,7 @@ impl TerminalView {
             // What answers later is asked for by the pane, whose daemon
             // may be the one to answer; with no pane, by the window.
             let command = match subject {
-                Some(at) => match self.terminal_mut(at) {
+                Some(at) => match self.workspaces.terminal_mut(at) {
                     Some(pane) => pane.ask_later(command, ctx),
                     None => Some(command),
                 },
@@ -87,12 +87,12 @@ impl TerminalView {
                 Command::ClosePicker => self.end_pages(host),
                 Command::ReturnToShell => {
                     self.end_pages(host);
-                    if let Some(pane) = subject.and_then(|at| self.terminal_mut(at)) {
+                    if let Some(pane) = subject.and_then(|at| self.workspaces.terminal_mut(at)) {
                         pane.return_to_shell();
                     }
                 }
                 Command::ShowToast { title, message, duration_ms } => {
-                    match subject.and_then(|at| self.terminal_mut(at)) {
+                    match subject.and_then(|at| self.workspaces.terminal_mut(at)) {
                         Some(pane) => pane.toast(title, message, duration_ms),
                         None => self.toasts.push(title, message, duration_ms),
                     }
@@ -102,7 +102,7 @@ impl TerminalView {
                     // page read.
                     _ if !from_page => {}
                     (Host::Pane(_), Some(at)) => {
-                        if let Some(pane) = self.terminal_mut(at) {
+                        if let Some(pane) = self.workspaces.terminal_mut(at) {
                             pane.navigate(generation, target);
                         }
                     }
@@ -115,7 +115,7 @@ impl TerminalView {
                 },
                 command @ (Command::Paste(_) | Command::SendText(_) | Command::ReplacePrompt { .. }) => match subject {
                     Some(at) => {
-                        if let Some(pane) = self.terminal_mut(at) {
+                        if let Some(pane) = self.workspaces.terminal_mut(at) {
                             pane.send(command);
                         }
                     }
@@ -132,7 +132,7 @@ impl TerminalView {
         // A pane's page keeps its action until it is done: see
         // `PendingCallback`. It is let go.
         if let (true, Host::Pane(at)) = (from_page, host) {
-            if let Some(pane) = self.terminal_mut(at) {
+            if let Some(pane) = self.workspaces.terminal_mut(at) {
                 pane.pending_callback = None;
             }
         }
@@ -142,7 +142,7 @@ impl TerminalView {
     /// Say an error of a run: on its subject, or on the window when it has
     /// none or that has gone.
     fn say_error(&mut self, subject: Option<PaneAt>, title: &str, error: String) {
-        match subject.and_then(|at| self.terminal_mut(at)) {
+        match subject.and_then(|at| self.workspaces.terminal_mut(at)) {
             Some(pane) => pane.show_error(title, error),
             None => self.show_error(title, error),
         }
@@ -152,7 +152,7 @@ impl TerminalView {
     fn end_pages(&mut self, host: Host) {
         match host {
             Host::Pane(at) => {
-                if let Some(pane) = self.terminal_mut(at) {
+                if let Some(pane) = self.workspaces.terminal_mut(at) {
                     pane.end_pages();
                 }
             }
@@ -188,7 +188,7 @@ impl TerminalView {
         };
         let open = if push { PickerOpen::Page } else { PickerOpen::FromCallback };
         let has_pages = match host {
-            Host::Pane(at) => match self.terminal(at) {
+            Host::Pane(at) => match self.workspaces.terminal(at) {
                 Some(pane) => pane.has_pages(),
                 // The pane has gone, and its pages with it.
                 None => return,
@@ -202,7 +202,7 @@ impl TerminalView {
             ending.pushed();
         }
         let opened = match host {
-            Host::Pane(at) => self.terminal_mut(at).is_some_and(|pane| pane.open_page(entry, Some(params), open)),
+            Host::Pane(at) => self.workspaces.terminal_mut(at).is_some_and(|pane| pane.open_page(entry, Some(params), open)),
             Host::Window => self.open_window_page(&name, entry, params, open),
         };
         if !push {
@@ -226,7 +226,7 @@ impl TerminalView {
         } else {
             entry.open(&crate::config::PickerContext::default()).and_then(|page| page.with_request(params))
         };
-        let pane = self.active_pane().and_then(|at| self.terminal(at));
+        let pane = self.workspaces.active_pane().and_then(|at| self.workspaces.terminal(at));
         let cwd = pane.and_then(|pane| pane.terminal().pwd());
         let cursor_row = pane.and_then(|pane| pane.picker_cursor_row());
         let ctx = self.context.clone();
@@ -258,8 +258,8 @@ impl TerminalView {
         gl: &crate::graphics::Context,
         ctx: &egui::Context,
     ) {
-        let subject = self.active_pane();
-        let selection = subject.and_then(|at| self.terminal(at)).map(|pane| pane.selected_text()).unwrap_or_default();
+        let subject = self.workspaces.active_pane();
+        let selection = subject.and_then(|at| self.workspaces.terminal(at)).map(|pane| pane.selected_text()).unwrap_or_default();
         let result = action.callback.with_host(&mut |request| self.host_request(request, gl), || {
             action.callback.call_with_selection(
                 &action.text,

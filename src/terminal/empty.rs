@@ -40,7 +40,7 @@ impl TerminalView {
         // picker it asked with goes, and the next frame draws the
         // workspace.
         let float = self.floating_rect_for(content);
-        self.say_space(content, float, ctx.pixels_per_point());
+        self.workspaces.say_space(content, float, ctx.pixels_per_point(), &self.picker_bindings.workspace_appearance);
         self.apply_layout_changes(gl);
         if !self.workspaces.is_empty() {
             // Any other page stays over the workspace that came.
@@ -63,7 +63,7 @@ impl TerminalView {
         // window waits, with no picker. Its answer, its refusal or the
         // loss of its connection ends the wait where they are taken up,
         // in `apply_layout_changes`.
-        if !self.asked.is_empty() {
+        if self.workspaces.waits() {
             if self.shows_workspaces() {
                 self.close_window_picker();
             }
@@ -89,7 +89,7 @@ impl TerminalView {
         }
         // With nothing asked for the window asks what to show: as it
         // starts, and again when its picker has gone with nothing chosen.
-        if self.pages.is_empty() && self.asked.is_empty() {
+        if self.pages.is_empty() && !self.workspaces.waits() {
             self.open_workspace_picker(&ctx, None);
         }
         // What a Lua function asked for here that answers later.

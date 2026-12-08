@@ -219,14 +219,14 @@ pub(crate) struct Workspace {
     pub index: usize,
     /// The terminal of each of its panes, the tiled ones and its floats',
     /// by the number its daemon knows the pane by. They are the workspace's: they
-    /// leave the window with it, through `TerminalView::release`, which
+    /// leave the window with it, through `ShownWorkspaces::release`, which
     /// destroys them; a terminal is not destroyed by being dropped.
     pub(super) terminals: std::collections::BTreeMap<PaneId, super::PaneController>,
     /// How its daemon last said the workspace is laid out: its tiled
     /// panes, its floats and which of them shows, what it is called and
     /// how it is drawn are read from this, and nothing of them is kept
     /// beside it. It changes only by its
-    /// daemon's word: see `TerminalView::follow`.
+    /// daemon's word: see `ShownWorkspaces::follow`.
     pub layout: nterm_session::layout::Workspace,
     /// The name its session daemon keeps the workspace by, with its shells
     /// and how they are laid out. A workspace is here because a daemon
@@ -521,6 +521,64 @@ impl Workspaces {
     }
     pub(crate) fn current_id(&self) -> Option<u64> {
         self.current
+    }
+    /// Workspace `id`, if it is one of these.
+    pub(super) fn by_id(&self, id: u64) -> Option<&Workspace> {
+        self.list.iter().find(|w| w.id == id)
+    }
+    /// Where the current workspace's shells run, which is where a new pane
+    /// of it is made.
+    pub(super) fn current_place(&self) -> crate::session::Place {
+        self.current().map_or(crate::session::Place::Here, |w| w.place.clone())
+    }
+    /// Where a workspace's shells run.
+    pub(super) fn place_of(&self, id: u64) -> crate::session::Place {
+        self.by_id(id).map_or(crate::session::Place::Here, |w| w.place.clone())
+    }
+    /// Workspace `id`, to ask its daemon about a pane or a group of it.
+    /// None when the window has none such, and when the connection its
+    /// panes were made on is lost: the place's next connection knows
+    /// nothing of them, and the workspace goes from here before the next
+    /// frame: see `ShownWorkspaces::before_frame`.
+    pub(super) fn to_ask(&self, id: u64) -> Option<&Workspace> {
+        self.by_id(id).filter(|w| !w.terminals.values().any(|pane| pane.terminal().lost()))
+    }
+    /// The terminal of a pane of this window.
+    pub(super) fn terminal(&self, at: PaneAt) -> Option<&super::PaneController> {
+        self.by_id(at.workspace)?.terminals.get(&at.pane)
+    }
+    pub(super) fn terminal_mut(&mut self, at: PaneAt) -> Option<&mut super::PaneController> {
+        self.list.iter_mut().find(|w| w.id == at.workspace)?.terminals.get_mut(&at.pane)
+    }
+    /// The terminal of every pane of this window, of every workspace.
+    pub(super) fn terminals_mut(&mut self) -> impl Iterator<Item = &mut super::PaneController> {
+        self.list.iter_mut().flat_map(|w| w.terminals.values_mut())
+    }
+    /// A float of this window.
+    pub(super) fn float(&self, at: FloatAt) -> Option<&nterm_session::layout::Group> {
+        self.by_id(at.workspace)?.float(at.float)
+    }
+    /// The float that shows in the workspace the window shows.
+    pub(super) fn visible_float(&self) -> Option<&nterm_session::layout::Group> {
+        self.current()?.visible_float()
+    }
+    /// The group the pane keys act on: the shown float's, or else the
+    /// workspace's tiled panes. None with no workspace.
+    pub(super) fn active_group(&self) -> Option<&Group> {
+        match self.visible_float() {
+            Some(float) => Some(&float.arranged),
+            None => self.current().map(|w| w.tiled()),
+        }
+    }
+    /// The tiled pane with focus in the workspace the window shows, also
+    /// behind a float.
+    pub(super) fn focused_id(&self) -> Option<PaneId> {
+        self.current()?.tiled().focused
+    }
+    /// The pane that gets input: the one with focus in the group the
+    /// keys act in.
+    pub(super) fn active_pane(&self) -> Option<PaneAt> {
+        Some(PaneAt { workspace: self.current?, pane: self.active_group()?.focused? })
     }
     /// The one shown before the current one, while it is there still.
     pub(super) fn previous_id(&self) -> Option<u64> {
