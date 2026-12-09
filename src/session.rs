@@ -296,13 +296,6 @@ pub(crate) fn remotes() -> Vec<Remote> {
     REMOTES.lock().unwrap().clone()
 }
 
-// Defined by the pane, which is what the surface tells of a title or a
-// directory. `userdata` is the pane's `WakeState`.
-unsafe extern "C" {
-    fn nterm_title(userdata: *mut c_void, title: *const std::ffi::c_char);
-    fn nterm_pwd(userdata: *mut c_void, pwd: *const std::ffi::c_char);
-}
-
 /// The shell a pane being made shows. A pane starts none: its daemon
 /// starts a shell as it adds the pane to a workspace, and a pane is made
 /// here for one that runs.
@@ -2245,19 +2238,11 @@ impl Link {
         let pane = info.pane;
         state.phase = Phase::Attached { pane };
         drop(state);
-        // What the shell told the terminal before this UI was there.
-        let wake = self.wake as *mut c_void;
-        // The daemon has the URL the shell wrote; the terminal here would
-        // have told the path in it.
-        let pwd = info.pwd.as_deref().map(url_path);
-        for (text, tell) in [
-            (&info.title, nterm_title as unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char)),
-            (&pwd, nterm_pwd),
-        ] {
-            if let Some(text) = text.as_deref().and_then(|text| std::ffi::CString::new(text).ok()) {
-                unsafe { tell(wake, text.as_ptr()) };
-            }
-        }
+        // What the shell told the terminal before this UI was there, its
+        // title and its directory, comes with the screen: the surface
+        // tells the pane of them as it takes the screen, as they are then.
+        // What `info` has of them is of when the pane was listed, which a
+        // shell's first prompt can come after.
         // TODO: every pane is sent what its shell writes, and its
         // terminal here reads and draws it, whether or not the pane is
         // seen: one in a deck behind another, a hidden float, one of a
@@ -2492,8 +2477,6 @@ extern "C" fn on_write(userdata: *mut c_void, bytes: *const u8, len: usize) {
 /// where the window shows the pane's workspace (see `show_space`), and
 /// resizes the shell itself. Nothing is asked of it here.
 extern "C" fn on_resize(_userdata: *mut c_void, _cols: u16, _rows: u16, _width: u32, _height: u32) {}
-
-pub(crate) use nterm_session::url_path;
 
 /// The surface's terminal settings, at creation and on every change. The
 /// daemon's terminals must match or the two screens drift apart.

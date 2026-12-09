@@ -1226,6 +1226,11 @@ mod tests {
         let _ = terminal.feed(b"\x1b]2;build log\x07\x1b]7;file://host/C:/src\x07");
         assert_eq!(terminal.title().as_deref(), Some("build log"));
         assert_eq!(terminal.pwd().as_deref(), Some("file://host/C:/src"));
+        // A screen carries both, for the UI that starts from it: it is told
+        // them by nothing else.
+        let mut mirror = Terminal::decode(&terminal.screen(false)).unwrap();
+        assert_eq!(mirror.title().as_deref(), Some("build log"));
+        assert_eq!(mirror.pwd().as_deref(), Some("file://host/C:/src"));
     }
 
     #[test]
