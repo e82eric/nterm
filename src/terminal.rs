@@ -870,6 +870,18 @@ impl TerminalView {
         let elsewhere = place
             .name()
             .map(|name| crate::session::who_at(&place).unwrap_or_else(|| name.to_owned()));
+        // The folder the focused pane's shell last said it is in. One of
+        // this machine is told from its home folder; another machine's home
+        // is not known here.
+        let folder = self
+            .workspaces
+            .active_pane()
+            .and_then(|at| self.workspaces.terminal(at))
+            .and_then(|pane| pane.terminal().pwd())
+            .map(|pwd| {
+                let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok();
+                from_home(&pwd, home.as_deref().filter(|_| elsewhere.is_none()))
+            });
         let mut status = match self.workspaces.active_pane().and_then(|at| self.workspaces.terminal(at)) {
             Some(pane) => pane.status(&self.command_label),
             None => self.empty_status(),
@@ -1057,6 +1069,32 @@ impl TerminalView {
         if table.is_some() {
             move_keys::paint_hints(&painter, hints, label_rect, hints_right, scale);
         }
+        // The folder follows the label, where a key table's hints or the
+        // search field are otherwise. One too long for the room loses its
+        // first folders, as many as it must; with no room for its last, it
+        // is not shown.
+        if let Some(folder) = folder.filter(|_| table.is_none() && !searching) {
+            let left = label_rect.right() + 10.0 * scale;
+            let muted = palette.muted_text;
+            let mut shown = folder.clone();
+            let mut rest = folder.as_str();
+            loop {
+                let text = painter.layout_no_wrap(shown, font.clone(), muted);
+                if left + text.size().x <= hints_right {
+                    painter.galley(
+                        egui::pos2(left, rect.center().y + 1.0 - text.size().y / 2.0),
+                        text,
+                        muted,
+                    );
+                    break;
+                }
+                let Some((_, tail)) = rest.trim_start_matches('/').split_once('/') else {
+                    break;
+                };
+                rest = tail;
+                shown = format!("\u{2026}/{tail}");
+            }
+        }
         if searching {
             let search_rect = egui::Rect::from_min_max(
                 egui::pos2(label_rect.right() + 8.0, rect.top()),
@@ -1080,8 +1118,45 @@ impl TerminalView {
     }
 }
 
+/// The folder `pwd` as the status bar shows it: with `/` between its
+/// folders, and from `~` when it is `home` or in it. Windows names a folder
+/// in either case and with either slash.
+fn from_home(pwd: &str, home: Option<&str>) -> String {
+    let plain = |path: &str| {
+        let path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_owned() };
+        match path.trim_end_matches('/') {
+            "" => path,
+            trimmed => trimmed.to_owned(),
+        }
+    };
+    let pwd = plain(pwd);
+    let Some(home) = home.map(plain).filter(|home| home.trim_end_matches('/') != "") else {
+        return pwd;
+    };
+    let same = |start: &str| if cfg!(windows) { start.eq_ignore_ascii_case(&home) } else { start == home };
+    match (pwd.get(..home.len()), pwd.get(home.len()..)) {
+        (Some(start), Some(rest)) if same(start) && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
+        _ => pwd,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_bar_shows_a_folder_from_the_home_folder_it_is_in() {
+        let shown = |pwd, home| super::from_home(pwd, home);
+        assert_eq!(shown("/home/eric/src/nterm", Some("/home/eric")), "~/src/nterm");
+        assert_eq!(shown("/home/eric", Some("/home/eric/")), "~");
+        // Not one that only starts with its name, nor with no home known.
+        assert_eq!(shown("/home/erica/src", Some("/home/eric")), "/home/erica/src");
+        assert_eq!(shown("/home/eric/src/", None), "/home/eric/src");
+        assert_eq!(shown("/", Some("/")), "/");
+        if cfg!(windows) {
+            assert_eq!(shown("c:/users/Eric/src", Some("C:\\Users\\eric")), "~/src");
+            assert_eq!(shown("C:\\src\\nterm", Some("C:\\Users\\eric")), "C:/src/nterm");
+        }
+    }
+
     #[test]
     fn floating_padding_positions_all_four_edges() {
         let content = egui::Rect::from_min_size(egui::pos2(20.0, 40.0), egui::vec2(1000.0, 600.0));
