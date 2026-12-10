@@ -276,4 +276,8 @@ function Enable-NtermShellIntegration {
             [Console]::Write("`e]133;C`a")
         }
     }
+
+    # The folder now, and not only from the next prompt: a profile that calls
+    # this late, when the shell is idle, has its first prompt drawn already.
+    Send-NtermCwd
 }
