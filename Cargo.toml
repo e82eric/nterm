@@ -34,13 +34,13 @@ crossbeam-channel = "0.5"
 serde_json = "1"
 mlua = { version = "0.9.9", features = ["lua54", "vendored", "serialize"] }
 serde = { version = "1", features = ["derive"] }
-nfm_search_core = { git = "https://github.com/e82eric/npicker", rev = "3eead3608bf6921972e894fa3947fcbd78c6ce18" }
-nfm-picker-sources = { git = "https://github.com/e82eric/npicker", rev = "3eead3608bf6921972e894fa3947fcbd78c6ce18" }
-nfm-egui = { git = "https://github.com/e82eric/npicker", rev = "3eead3608bf6921972e894fa3947fcbd78c6ce18" }
-nfm-preview-file = { git = "https://github.com/e82eric/npicker", rev = "3eead3608bf6921972e894fa3947fcbd78c6ce18" }
-nfm-preview-command = { git = "https://github.com/e82eric/npicker", rev = "3eead3608bf6921972e894fa3947fcbd78c6ce18" }
-nfm-output = { git = "https://github.com/e82eric/npicker", rev = "3eead3608bf6921972e894fa3947fcbd78c6ce18" }
-nfm_file_system = { git = "https://github.com/e82eric/npicker", rev = "3eead3608bf6921972e894fa3947fcbd78c6ce18" }
+nfm_search_core = { git = "https://github.com/e82eric/npicker", rev = "5b0151339772de9866b908194f9f3dd597105533" }
+nfm-picker-sources = { git = "https://github.com/e82eric/npicker", rev = "5b0151339772de9866b908194f9f3dd597105533" }
+nfm-egui = { git = "https://github.com/e82eric/npicker", rev = "5b0151339772de9866b908194f9f3dd597105533" }
+nfm-preview-file = { git = "https://github.com/e82eric/npicker", rev = "5b0151339772de9866b908194f9f3dd597105533" }
+nfm-preview-command = { git = "https://github.com/e82eric/npicker", rev = "5b0151339772de9866b908194f9f3dd597105533" }
+nfm-output = { git = "https://github.com/e82eric/npicker", rev = "5b0151339772de9866b908194f9f3dd597105533" }
+nfm_file_system = { git = "https://github.com/e82eric/npicker", rev = "5b0151339772de9866b908194f9f3dd597105533" }
 csv = "1.3"
 # What `app:clipboard` reads: text, files, and pictures, sent on as PNGs.
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }

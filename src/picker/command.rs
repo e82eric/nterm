@@ -221,7 +221,9 @@ pub(crate) fn start_structured(
     ctx: egui::Context,
 ) -> Option<JoinHandle<()>> {
     use nfm_picker_sources::structured::{StructuredSchema, StructuredStreamingStore};
-    use nfm_preview_command::{CommandSpec, Stream, no_match_exit, run_streaming};
+    use nfm_preview_command::{
+        CommandSpec, Stream, failure, keep_start, no_match_exit, run_streaming,
+    };
     use std::sync::atomic::Ordering;
     let schema = StructuredSchema::new(columns.names.clone()).expect("validated command columns");
     let mut rows = StructuredStreamingStore::new(schema);
@@ -259,6 +261,8 @@ pub(crate) fn start_structured(
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                     let mut pending = Vec::new();
+                    // The start of stdout, to show if the command fails.
+                    let mut said = Vec::new();
                     let output = run_streaming(
                         &spec,
                         || cancelled.load(Ordering::Acquire),
@@ -266,6 +270,7 @@ pub(crate) fn start_structured(
                             if stream != Stream::Stdout {
                                 return true;
                             }
+                            keep_start(&mut said, bytes, spec.output_limit);
                             pending.extend_from_slice(bytes);
                             let mut start = 0;
                             while let Some(end) =
@@ -292,12 +297,7 @@ pub(crate) fn start_structured(
                         .code()
                         .is_some_and(|code| success_codes.contains(&code))
                     {
-                        return Err(format!(
-                            "{}\nProcess exited with {}\nStderr:\n{}",
-                            spec.describe(),
-                            output.status,
-                            String::from_utf8_lossy(&output.stderr)
-                        ));
+                        return Err(failure(&spec, output.status, &said, &output.stderr));
                     }
                     Ok(())
                 }));
@@ -667,6 +667,8 @@ mod tests {
         assert_eq!(store.snapshot().unwrap().len(), 1);
         let error = error.lock().unwrap().clone().unwrap();
         assert!(error.contains("broken"), "{error}");
+        // Some programs say what went wrong on stdout: that is reported too.
+        assert!(error.contains("Stdout:\na\tb\tc"), "{error}");
     }
 
     #[test]
