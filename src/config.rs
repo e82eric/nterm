@@ -4660,6 +4660,17 @@ mod tests {
               assert(gitlab.repository(row) == nil, row)
             end
             assert(not pcall(gitlab.repos), 'the picker needs its root')
+            -- Where a project is cloned from: over https, or over ssh at
+            -- the name the address has, without its port, or where it says.
+            assert(gitlab.remote() == 'https://gitlab.com/' and gitlab.remote(nil, false) == 'https://gitlab.com/')
+            assert(gitlab.remote('https://git.example.com:8443') == 'https://git.example.com:8443/')
+            assert(gitlab.remote('https://git.example.com:8443', true) == 'git@git.example.com:')
+            assert(gitlab.remote(nil, 'ssh://git@gitlab.com:2222') == 'ssh://git@gitlab.com:2222/')
+            assert(gitlab.remote(nil, 'ssh://me_2@gitlab.com') == 'ssh://me_2@gitlab.com/')
+            for _, ssh in ipairs({{ 'git@gitlab.com', 'ssh://gitlab.com', 'ssh://git@gitlab.com/', "ssh://git@a';x", 'ssh://git@a:b', '', 7 }}) do
+              assert(not pcall(gitlab.remote, nil, ssh), tostring(ssh))
+              assert(not pcall(gitlab.repos, {{ ssh = ssh, root = '{root_said}' }}), tostring(ssh))
+            end
             -- Asked by the PowerShell a Windows has of its own, which the
             -- module that reads a credential was made for.
             local shell = package.config:sub(1, 1) == string.char(92) and 'powershell' or 'pwsh'
@@ -4671,6 +4682,7 @@ mod tests {
             return {{ pickers = {{
               GitLab = gitlab.search(ours),
               ['GitLab repos'] = gitlab.repos(ours),
+              ['GitLab over ssh'] = gitlab.repos({{ host = ours.host, ssh = true, root = ours.root }}),
             }} }}
             "#
         ))
@@ -4725,6 +4737,13 @@ mod tests {
         let command = pane.command.as_deref().unwrap();
         assert!(command.contains("git clone 'https://git.example.com/group/sub/absent.git'"), "{command}");
         assert!(command.contains(&format!("'{root_said}/absent'")), "{command}");
+
+        // And over ssh, when the picker was told to.
+        let (_, asked) = enter("GitLab over ssh", "group/sub/absent\t1\tIt is not");
+        let [options] = &asked[..] else { panic!("{asked:?}") };
+        let [pane] = &options.panes.as_deref().unwrap()[..] else { panic!("{options:?}") };
+        let command = pane.command.as_deref().unwrap();
+        assert!(command.contains("git clone 'git@git.example.com:group/sub/absent.git'"), "{command}");
 
         assert!(enter("GitLab repos", "not a row").1.is_empty());
         std::fs::remove_dir_all(root).unwrap();

@@ -405,6 +405,16 @@ return {
 A project in a group inside a group (`group/sub/project`) is cloned by its
 whole path and looked for under `root` by its own name, the last part.
 
+The clone is over https. With `ssh = true` it is over ssh, from
+`git@gitlab.example.com:group/project.git`, with the key ssh has for that
+GitLab; the search is over https either way. A GitLab whose ssh is on another
+port, or has another user, is said whole, and nothing after it:
+
+```lua
+local ours = { host = "https://gitlab.example.com", ssh = true, root = "C:/src" }
+local theirs = { host = "https://git.example.com", ssh = "ssh://git@git.example.com:2222", root = "C:/src" }
+```
+
 A token in an environment variable is in the environment of every program
 the window starts. `credential` names one that Windows Credential Manager
 keeps instead, which the search reads as it runs: the token is then in no

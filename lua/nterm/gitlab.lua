@@ -34,7 +34,10 @@
 -- The clone is `git clone` over https, run in the new workspace's shell,
 -- where it shows how it goes and can ask for a password: git has its own
 -- way to keep one. git has to be on the PATH, and `pwsh` on Windows, which
--- the clone is run by.
+-- the clone is run by. With `ssh = true` given to M.repos it is over ssh,
+-- from `git@NAME:GROUP/PROJECT.git`, with the key ssh has for that GitLab;
+-- the search is over https either way. See M.remote for a GitLab whose ssh
+-- is on another port.
 --
 -- A project is looked for under `root` by its own name alone, the last
 -- part of its path, so a folder there of that name is taken for it
@@ -93,6 +96,29 @@ function M.search(options)
   })
 end
 
+-- What a project's path follows in the URL it is cloned from: the GitLab's
+-- address over https, and with `ssh` its address over ssh. `ssh = true` is
+-- `git@NAME:`, the name `host` has, which is how a GitLab that listens for
+-- ssh where ssh usually is says it. One that listens anywhere else, or as
+-- another user, is said whole: `ssh = "ssh://git@gitlab.example.com:2222"`,
+-- `ssh://`, a user, a name, and a port if it has one, with nothing after.
+function M.remote(host, ssh)
+  host = M.address(host)
+  if ssh == nil or ssh == false then
+    return host .. "/"
+  end
+  if ssh == true then
+    return "git@" .. host:match("^https://([%w.-]+)") .. ":"
+  end
+  local plain = type(ssh) == "string"
+    and (ssh:match("^ssh://[%w._-]+@[%w.-]+$") or ssh:match("^ssh://[%w._-]+@[%w.-]+:%d+$"))
+  assert(
+    plain,
+    "nterm.gitlab: ssh is true, or ssh://, a user and a name, such as ssh://git@gitlab.com:2222, not " .. tostring(ssh)
+  )
+  return ssh .. "/"
+end
+
 -- The path and name of a row's project, or nil for one that is not a
 -- project's. A path is a group, any groups inside it, and the project, each
 -- only letters, digits and `. _ -`: they go into a path and a command.
@@ -111,13 +137,15 @@ function M.repository(row)
   return path, name
 end
 
--- The picker of what was found. Options: host, root (the folder projects
+-- The picker of what was found. Options: host, ssh (to clone over ssh:
+-- see M.remote), root (the folder projects
 -- are under, a whole path; it has to be given), clone (in place of
 -- M.clone), layout (the new workspace's), and the fields any picker has,
 -- which are passed on as they are: position, preview_visible, sort,
 -- initial_query, keys, scope.
 function M.repos(options)
-  local host = M.address((options or {}).host)
+  -- Said wrong, it is said as the configuration is read.
+  local remote = M.remote((options or {}).host, (options or {}).ssh)
   return forge.repos(options, {
     module = "nterm.gitlab",
     title = "GitLab",
@@ -125,7 +153,7 @@ function M.repos(options)
     repository = function(row)
       local path, name = M.repository(row)
       if path then
-        return name, host .. "/" .. path .. ".git"
+        return name, remote .. path .. ".git"
       end
     end,
   })
