@@ -221,8 +221,11 @@ Elsewhere it runs `npick`.
   query. Symbols show in the columns Kind, Name and Where (a symbol's file
   and line, or of the buffer's own its line), in the daemon's `Symbols`
   picker, `places.picker { columns = { "Kind", "Name", "Where" } }`;
-  `lsp.symbols` names another. A daemon with no such picker shows them in
-  `Places`, each as one line.
+  `lsp.symbols` names another. References and the other places a server
+  finds show in the columns File, Line and Text, in the daemon's
+  `Locations` picker, `places.picker { columns = { "File", "Line", "Text" } }`;
+  `lsp.locations` names another. A daemon with no such picker shows either
+  in `Places`, each as one line.
 - `nterm.find`: `files` (the daemon's `Project files`,
   `find.files_picker()`: `rg --files`, so `.gitignore` is kept), `directories`
   (`Folders`, `find.directories_picker()`; Enter changes Neovim's
@@ -232,8 +235,8 @@ Elsewhere it runs `npick`.
 
 Each takes `{ fallback = fn }`, run instead when Neovim is not in a pane or
 the window will not show the picker, and `{ position = "cursor" }`. The
-defaults have the daemon's half: `Places`, `Symbols`, `Project files` and
-`Folders`.
+defaults have the daemon's half: `Places`, `Symbols`, `Locations`,
+`Project files` and `Folders`.
 
 `nterm.pipe` also opens a float beside Neovim's pane, which is no picker:
 `pipe.float({ command, cwd }, function(code, why) end)` runs `command` there,
@@ -251,6 +254,7 @@ local find = require("nterm.find")
 local places = require("nterm.places")
 -- pickers = { Places = places.picker(),
 --             Symbols = places.picker { columns = { "Kind", "Name", "Where" } },
+--             Locations = places.picker { columns = { "File", "Line", "Text" } },
 --             ["Project files"] = find.files_picker(),
 --             Folders = find.directories_picker(), Ripgrep = ..., ... }
 
@@ -283,7 +287,7 @@ read, or whose `prompt_patterns` are not patterns, gives no pickers and no
 patterns, and each window shows a note saying why.
 
 The default is `require("nterm.daemon").defaults()`: `Files`, `Directories`,
-`Near`, `Ripgrep`, `Places`, `Symbols`, `Project files`, `Folders`, `Commits` and the `Git ...` pickers of `nterm.git` on every
+`Near`, `Ripgrep`, `Places`, `Symbols`, `Locations`, `Project files`, `Folders`, `Commits` and the `Git ...` pickers of `nterm.git` on every
 machine, and `History` and `Completions` of PowerShell on Windows. They work
 the same on Windows and Linux, so one file serves every machine: what they
 type at the prompt (going to a folder, opening a match in nvim, the names the

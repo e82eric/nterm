@@ -113,11 +113,53 @@ local function rows_of(items, text)
   return rows
 end
 
--- A place's row: `path:line:column: text`, so what is typed matches the path
--- as well as the line.
+-- The daemon's picker of a server's places: one with the columns File,
+-- Line and Text (`places.picker { columns = { "File", "Line", "Text" } }`,
+-- which the defaults have as `Locations`). A daemon with none of that name
+-- shows them in its picker of places, each as one line.
+M.locations = "Locations"
+
+-- A picker of rows in columns, as show's of places: the daemon's `picker`.
+-- What it is given is kept, for the picker of places that is opened in its
+-- place when the daemon has no picker of that name.
+local function show_in(picker, options, origin, on_cancel)
+  local current, given
+  local function open(named)
+    current = places.show({
+      picker = named, params = places.params(options), rows = true, origin = origin, tag = true,
+      fallback = options.fallback, on_cancel = on_cancel,
+      refused = named and function(_, code)
+        if code ~= "bad_request" then
+          return false
+        end
+        open(nil)
+        if given then
+          current.rows(given)
+        end
+        return true
+      end or nil,
+    })
+  end
+  open(picker)
+  local shown = {}
+  function shown.rows(rows)
+    given = rows
+    current.rows(rows)
+  end
+  function shown.close(...)
+    current.close(...)
+  end
+  return shown
+end
+
+-- A place's row, in columns: its file, its line, and the line's text. As
+-- one line it is `path:line:column: text`. What is typed matches the path
+-- as well as the text either way.
 local function place_text(item)
-  return string.format("%s:%d:%d: %s", places.short(places.path_of(item) or ""), item.lnum or 0,
-    item.col or 0, places.one_line(item.text))
+  local path = places.short(places.path_of(item) or "")
+  local text = places.one_line(item.text)
+  return string.format("%s:%d:%d: %s", path, item.lnum or 0, item.col or 0, text),
+    { path, tostring(item.lnum or 0), text }
 end
 
 -- A picker of the places one of the location requests finds. These wait for
@@ -137,7 +179,7 @@ local function locations(method)
       elseif #items == 1 then
         places.go(places.place_of(items[1]), origin, true)
       else
-        show(options, origin).rows(rows_of(items, place_text))
+        show_in(M.locations, options, origin).rows(rows_of(items, place_text))
       end
     end)
   end
@@ -177,7 +219,7 @@ function M.references(options)
   local own_path = vim.api.nvim_buf_get_name(0)
   local own_line = vim.api.nvim_win_get_cursor(0)[1]
   local params = position(origin, { context = { includeDeclaration = options.include_declaration ~= false } })
-  streamed(show(options, origin), method, params, locations_of, function(items)
+  streamed(show_in(M.locations, options, origin), method, params, locations_of, function(items)
     local others = {}
     for _, item in ipairs(items) do
       if not (item.lnum == own_line and places.same_file(places.path_of(item), own_path)) then
@@ -194,37 +236,8 @@ end
 -- them in its picker of places, each as one line.
 M.symbols = "Symbols"
 
--- A picker of symbols, as show's of places. What it is given is kept, for
--- the picker of places that is opened in its place when the daemon has
--- no picker of symbols.
 local function show_symbols(options, origin, on_cancel)
-  local current, given
-  local function open(picker)
-    current = places.show({
-      picker = picker, params = places.params(options), rows = true, origin = origin, tag = true,
-      fallback = options.fallback, on_cancel = on_cancel,
-      refused = picker and function(_, code)
-        if code ~= "bad_request" then
-          return false
-        end
-        open(nil)
-        if given then
-          current.rows(given)
-        end
-        return true
-      end or nil,
-    })
-  end
-  open(M.symbols)
-  local shown = {}
-  function shown.rows(rows)
-    given = rows
-    current.rows(rows)
-  end
-  function shown.close(...)
-    current.close(...)
-  end
-  return shown
+  return show_in(M.symbols, options, origin, on_cancel)
 end
 
 -- Symbols as rows, in columns: what each is, its name, and where it is:

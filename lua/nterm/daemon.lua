@@ -126,6 +126,8 @@ function M.defaults(options)
   pickers.Places = places.picker()
   -- A server's symbols, in columns: what each is, its name, and where.
   pickers.Symbols = places.picker { columns = { "Kind", "Name", "Where" } }
+  -- A server's places (references, definitions), in columns.
+  pickers.Locations = places.picker { columns = { "File", "Line", "Text" } }
   pickers["Project files"] = find.files_picker()
   pickers.Folders = find.directories_picker()
   if M.windows then
