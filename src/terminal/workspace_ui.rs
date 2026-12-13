@@ -1022,7 +1022,9 @@ impl TerminalView {
         let mut append = |text: &str, color: egui::Color32| {
             job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
         };
-        append(w.layout.tag(), palette.accent);
+        // As wide as the longest tag, so that what is left of it stays
+        // where it is when the layout changes.
+        append(&format!("{:>2}", w.layout.tag()), palette.accent);
         append(" · ", palette.muted_text);
         append(&format!("{pane}/{}", w.panes.len()), palette.text);
         job
