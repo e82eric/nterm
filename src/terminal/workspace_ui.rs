@@ -54,6 +54,11 @@ pub(crate) enum WorkspaceAction {
     LastWorkspace,
     /// The 1-based workspace index shown in the bar.
     SelectWorkspace(usize),
+    /// Ask for the index the workspace is to have.
+    SwapWorkspace,
+    /// Give the workspace this 1-based index: it changes places with the
+    /// one that has it.
+    SwapWorkspaceTo(usize),
     CreatePane,
     /// Closes the visible float, or else the focused tiled pane.
     ClosePane,
@@ -91,6 +96,7 @@ impl WorkspaceAction {
         Self::NextWorkspace,
         Self::PreviousWorkspace,
         Self::LastWorkspace,
+        Self::SwapWorkspace,
         Self::CreatePane,
         Self::ClosePane,
         Self::FocusLeft,
@@ -114,8 +120,8 @@ impl WorkspaceAction {
         Self::SetGrid,
         Self::SetHorizontalGrid,
     ];
-    /// Parses a config name, including `SelectWorkspace:N` with N >= 1,
-    /// and the old `SetHorizontalDeck` name.
+    /// Parses a config name, including `SelectWorkspace:N` and
+    /// `SwapWorkspace:N`, and the old `SetHorizontalDeck` name.
     pub(crate) fn parse(name: &str) -> Option<Self> {
         if name == "SetHorizontalDeck" {
             return Some(Self::SetHorizontalGrid);
@@ -124,12 +130,13 @@ impl WorkspaceAction {
             return Some(*action);
         }
         let index = |prefix| {
-            name.strip_prefix(prefix)?
-                .parse::<usize>()
-                .ok()
-                .filter(|n| *n > 0)
+            let number = name.strip_prefix(prefix)?;
+            // Digits alone, so that a name is read back as it is written.
+            number.parse::<usize>().ok().filter(|n| n.to_string() == number)
         };
-        index("SelectWorkspace:").map(Self::SelectWorkspace)
+        index("SelectWorkspace:")
+            .map(Self::SelectWorkspace)
+            .or_else(|| index("SwapWorkspace:").map(Self::SwapWorkspaceTo))
     }
     /// The config name. Spelled out rather than derived from the variant so
     /// renaming a variant cannot silently break existing configs.
@@ -137,6 +144,8 @@ impl WorkspaceAction {
         use WorkspaceAction::*;
         match self {
             SelectWorkspace(index) => format!("SelectWorkspace:{index}").into(),
+            SwapWorkspace => "SwapWorkspace".into(),
+            SwapWorkspaceTo(index) => format!("SwapWorkspace:{index}").into(),
             RenameWorkspace => "RenameWorkspace".into(),
             DetachWorkspace => "DetachWorkspace".into(),
             EndWorkspace => "EndWorkspace".into(),
@@ -227,6 +236,8 @@ impl WorkspaceAction {
             | PreviousWorkspace
             | LastWorkspace
             | SelectWorkspace(_)
+            | SwapWorkspace
+            | SwapWorkspaceTo(_)
             | CreatePane
             | ClosePane
             | MoveToMain
@@ -244,6 +255,19 @@ impl std::fmt::Display for WorkspaceAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.name())
     }
+}
+/// Why a number is not given or gone to: it is none a workspace has.
+fn no_such_number() -> String {
+    "workspaces are numbered 1 to 9, and 0".into()
+}
+/// The number typed where `SwapWorkspace` asks for one: a whole number
+/// from 0 to 9.
+fn swap_index(typed: &str) -> Result<usize, String> {
+    typed
+        .parse::<usize>()
+        .ok()
+        .filter(|index| *index < workspace::SLOTS)
+        .ok_or_else(|| format!("{typed:?} is not a workspace number: {}", no_such_number()))
 }
 pub(crate) fn default_bindings() -> Vec<crate::picker::config::KeyBinding> {
     use crate::config::keybindings::{BindingTrigger, KeyBinding, parse_key};
@@ -288,9 +312,8 @@ pub(crate) fn default_bindings() -> Vec<crate::picker::config::KeyBinding> {
     ] {
         add(key, true, action);
     }
-    for index in 1..=10 {
-        let key = (index % 10).to_string();
-        add(&key, false, SelectWorkspace(index));
+    for index in 0..workspace::SLOTS {
+        add(&index.to_string(), false, SelectWorkspace(index));
     }
     keys
 }
@@ -594,7 +617,7 @@ impl TerminalView {
         let spawn = self.beside_active(options.spawns(&place)?.remove(0));
         let mode = self.picker_bindings.default_layout;
         // It is here, and gone to, when its daemon says it is there.
-        let asked = super::shown::Asked { select: true };
+        let asked = super::shown::Asked { select: true, slot: None };
         self.workspaces.ask_for_workspace(&place, &[spawn], mode, name, asked)
     }
     /// Ask what to call a workspace, starting from what it is called now.
@@ -615,12 +638,47 @@ impl TerminalView {
                 .iter()
                 .map(|name| ("query".to_owned(), name.clone()))
                 .collect(),
-            prompt: Some(format!("Name for workspace {}:", workspace.index)),
+            prompt: Some(format!("Name for {}:", workspace.numbered())),
             placeholder: Some("nothing, for no name".into()),
         };
         if let Some(pane) = self.workspaces.active_pane().and_then(|p| self.workspaces.terminal_mut(p)) {
             pane.open_picker(PickerEntry::Prompt(options));
         }
+    }
+    /// Ask which number workspace `id` is to have, in a prompt over the
+    /// active pane. What is typed is taken by `swap_workspace`.
+    pub(super) fn swap_workspace_prompt(&mut self, id: u64) {
+        use crate::picker::config::{PickerEntry, PromptAction, PromptOptions, Scope};
+        let Some(workspace) = self.workspaces.by_id(id) else {
+            return;
+        };
+        let options = PromptOptions {
+            scope: Scope::Workspace,
+            position: Default::default(),
+            action: PromptAction::App(std::rc::Rc::new(move |index| {
+                AppAction::SwapWorkspace { id, index }
+            })),
+            params: Default::default(),
+            prompt: Some(format!("Number for {}:", workspace.numbered())),
+            placeholder: Some(match workspace.index {
+                Some(index) => format!("1 to 9, or 0; a workspace that has it takes {index}"),
+                None => "1 to 9, or 0; a workspace that has it is left with none".into(),
+            }),
+        };
+        if let Some(pane) = self.workspaces.active_pane().and_then(|p| self.workspaces.terminal_mut(p)) {
+            pane.open_picker(PickerEntry::Prompt(options));
+        }
+    }
+    /// Give workspace `id` the number typed, as `Workspaces::swap` does.
+    /// Nothing typed asks for nothing.
+    pub(super) fn swap_workspace(&mut self, id: u64, typed: &str) -> Result<(), String> {
+        let typed = typed.trim();
+        if typed.is_empty() {
+            return Ok(());
+        }
+        let index = swap_index(typed)?;
+        self.workspaces.swap(id, index);
+        Ok(())
     }
     /// Go to workspace `id`: the one way the current workspace is
     /// changed for another of the window's. The window's picker goes as
@@ -652,7 +710,10 @@ impl TerminalView {
         }
         entries.extend(self.workspaces.iter().map(|w| crate::actions::Entry {
             id: format!("workspace.{}", w.id),
-            label: format!("Workspace {}", w.index),
+            label: match w.index {
+                Some(index) => format!("Workspace {index}"),
+                None => "Workspace with no number".into(),
+            },
             shortcut: None,
             cells: Vec::new(),
             action: AppAction::SelectWorkspaceId(w.id),
@@ -704,7 +765,7 @@ impl TerminalView {
         use serde_json::{Value, json};
         match request {
             Request::Ensure(o) => {
-                if let Some(w) = self.workspaces.iter().find(|w| o.index == Some(w.index)) {
+                if let Some(w) = o.index.and_then(|index| self.workspaces.numbered(index)) {
                     let (id, found) = (w.id, json!(w));
                     if o.select {
                         self.select_workspace(id)?;
@@ -714,21 +775,15 @@ impl TerminalView {
                 self.workspace_request(Request::Create(o), gl)
             }
             Request::Create(o) => {
-                if o.index == Some(0) {
-                    return Err("workspace index must be positive".into());
-                }
-                // A new one is after the others: an index is only
-                // checked to be the one it will have.
-                let index = o.index.unwrap_or(self.workspaces.len() + 1);
-                if self.workspaces.iter().any(|w| w.index == index) {
-                    return Err("workspace index already exists".into());
-                }
-                // Indexes stay contiguous, so only the next one can be new.
-                if index > self.workspaces.len() + 1 {
-                    return Err(format!(
-                        "workspace index {index} would leave a gap; the next index is {}",
-                        self.workspaces.len() + 1
-                    ));
+                // A number it names is one nothing has. With none named
+                // it has the lowest that is free when its daemon answers.
+                if let Some(index) = o.index {
+                    if index >= workspace::SLOTS {
+                        return Err(format!("workspace index {index}: {}", no_such_number()));
+                    }
+                    if self.workspaces.numbered(index).is_some() {
+                        return Err("workspace index already exists".into());
+                    }
                 }
                 // Spawn before publishing the workspace so failures leave the
                 // workspace collection and focus untouched.
@@ -739,7 +794,7 @@ impl TerminalView {
                 let mode = o.layout.unwrap_or(self.picker_bindings.default_layout);
                 // It is here when its daemon says it is there: there is
                 // nothing of it to give back yet.
-                let asked = super::shown::Asked { select: o.select };
+                let asked = super::shown::Asked { select: o.select, slot: o.index };
                 self.workspaces.ask_for_workspace(&place, &spawns, mode, None, asked)?;
                 Ok(Value::Null)
             }
@@ -833,15 +888,11 @@ impl TerminalView {
         let Some(current) = self.workspaces.current_id() else { return };
         let result = (|| -> Result<(), String> {
             match action {
-                SelectWorkspace(index) => {
-                    let id = self
-                        .workspaces
-                        .iter()
-                        .find(|w| w.index == index)
-                        .map(|w| w.id)
-                        .ok_or("workspace index does not exist")?;
-                    self.select_workspace(id)?;
-                }
+                SelectWorkspace(index) => match self.workspaces.numbered(index).map(|w| w.id) {
+                    Some(id) => self.select_workspace(id)?,
+                    None if index < workspace::SLOTS => return Err(format!("no workspace has the number {index}")),
+                    None => return Err(no_such_number()),
+                },
                 WorkspacePicker => self.open_workspace_picker(ctx, None),
                 RenameWorkspace => self.rename_workspace_prompt(current),
                 DetachWorkspace => self.detach_workspace(current)?,
@@ -861,6 +912,13 @@ impl TerminalView {
                     if let Some(previous) = self.workspaces.previous_id() {
                         self.select_workspace(previous)?;
                     }
+                }
+                SwapWorkspace => self.swap_workspace_prompt(current),
+                SwapWorkspaceTo(index) => {
+                    if index >= workspace::SLOTS {
+                        return Err(no_such_number());
+                    }
+                    self.workspaces.swap(current, index);
                 }
                 // Creates in the group that has focus: one more pane in the
                 // float while one is shown.
@@ -982,7 +1040,11 @@ impl TerminalView {
         let scale = self.picker_bindings.status_scale();
         let font = egui::FontId::monospace(WORKSPACE_FONT_SIZE * scale);
         let detail = ui.painter().layout_job(self.workspace_bar_detail(&font));
-        (self.workspaces.len() as f32 * (WORKSPACE_CELL * scale + WORKSPACE_GAP)
+        // A cell for each workspace that has a number, and one more while
+        // one has none.
+        let numbered = self.workspaces.iter().filter(|w| w.index.is_some()).count();
+        let cells = numbered + usize::from(numbered < self.workspaces.len());
+        (cells as f32 * (WORKSPACE_CELL * scale + WORKSPACE_GAP)
             + WORKSPACE_GAP
             + 10.0
             + detail.size().x)
@@ -1023,31 +1085,33 @@ impl TerminalView {
         );
         let cell_width = WORKSPACE_CELL * scale;
         let pitch = cell_width + WORKSPACE_GAP;
-        let slots = ((strip.width() + WORKSPACE_GAP) / pitch).floor().max(1.0) as usize;
-        let overflow = self.workspaces.len() > slots;
+        let fits = ((strip.width() + WORKSPACE_GAP) / pitch).floor().max(1.0) as usize;
+        // A cell for each workspace that has a number, in the order of
+        // their numbers: a number nothing has is not shown, and is seen to
+        // be free by not being there. After them one cell for the
+        // workspaces that have no number, or that there is no room for.
+        let current = self.workspaces.current_id();
+        let numbered = self.workspaces.iter().filter(|w| w.index.is_some()).count();
+        let overflow = numbered < self.workspaces.len() || numbered > fits;
         let visible = if overflow {
-            slots.saturating_sub(1).max(1)
+            fits.saturating_sub(1).max(1).min(numbered)
         } else {
-            self.workspaces.len()
+            numbered
         };
-        let current = self
-            .workspaces
-            .iter()
-            .position(|w| Some(w.id) == self.workspaces.current_id())
-            .unwrap_or(0);
-        let start = if current >= visible {
-            current + 1 - visible
-        } else {
-            0
-        };
-        let used = (visible + usize::from(overflow)) as f32 * pitch - WORKSPACE_GAP;
+        // With no room for them all, those up to the current one. The
+        // numbered ones are first in the list.
+        let at = self.workspaces.iter().take(numbered).position(|w| Some(w.id) == current).unwrap_or(0);
+        let start = (at + 1).saturating_sub(visible);
+        let hidden = self.workspaces.len() - visible;
+        let used = ((visible + usize::from(overflow)) as f32 * pitch - WORKSPACE_GAP).max(0.0);
         let origin = (strip.right() - used).max(strip.left());
-        let pill_fill = egui::Color32::from_white_alpha(14);
-        let hover_fill = egui::Color32::from_white_alpha(32);
+        let pill_fill = egui::Color32::from_white_alpha(26);
+        let hover_fill = egui::Color32::from_white_alpha(44);
         let mut selected = None;
-        for (slot, w) in self.workspaces.iter().skip(start).take(visible).enumerate() {
+        for (cell_at, w) in self.workspaces.iter().skip(start).take(visible).enumerate() {
+            let Some(number) = w.index else { continue };
             let cell = egui::Rect::from_min_size(
-                egui::pos2(origin + slot as f32 * pitch, strip.top()),
+                egui::pos2(origin + cell_at as f32 * pitch, strip.top()),
                 egui::vec2(cell_width, strip.height()),
             )
             .intersect(strip);
@@ -1058,37 +1122,21 @@ impl TerminalView {
                 ui.id().with(("workspace-bar", w.id)),
                 egui::Sense::CLICK,
             );
-            let active = Some(w.id) == self.workspaces.current_id();
-            let occupied = !w.tiled().panes.is_empty();
-            // Active is filled with the accent, occupied gets a subtle fill,
-            // and empty workspaces are only outlined.
-            let (fill, color) = if active {
+            // Active is filled with the accent, and the others with a
+            // fill of their own.
+            let (fill, color) = if Some(w.id) == current {
                 (palette.accent, palette.background)
             } else if response.hovered() {
                 (hover_fill, palette.text)
-            } else if occupied {
-                (pill_fill, palette.text)
             } else {
-                (egui::Color32::TRANSPARENT, palette.muted_text)
+                (pill_fill, palette.text)
             };
             painter.rect_filled(cell, 4.0, fill);
-            if fill == egui::Color32::TRANSPARENT {
-                painter.rect_stroke(
-                    cell,
-                    4.0,
-                    egui::Stroke::new(1.0, pill_fill),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            let label = if w.index == 10 {
-                "0".to_owned()
-            } else {
-                w.index.to_string()
-            };
+            // The last is shown as its key is.
             painter.text(
                 cell.center(),
                 egui::Align2::CENTER_CENTER,
-                label,
+                number.to_string(),
                 font.clone(),
                 color,
             );
@@ -1097,15 +1145,12 @@ impl TerminalView {
             }
             response.on_hover_text(format!(
                 "{} · {} · {} panes",
-                w.name().as_deref().map_or_else(
-                    || w.index.to_string(),
-                    |name| format!("{}: {name}", w.index)
-                ),
+                w.name().as_deref().map_or_else(|| number.to_string(), |name| format!("{number}: {name}")),
                 w.tiled().layout.tag(),
                 w.tiled().panes.len()
             ));
         }
-        if overflow && slots > 1 {
+        if overflow && (fits > 1 || visible == 0) {
             let cell = egui::Rect::from_min_size(
                 egui::pos2(origin + visible as f32 * pitch, strip.top()),
                 egui::vec2(cell_width, strip.height()),
@@ -1113,15 +1158,20 @@ impl TerminalView {
             let response = ui
                 .interact(cell, ui.id().with("workspace-overflow"), egui::Sense::CLICK)
                 .on_hover_text("All workspaces");
-            if response.hovered() {
+            // Filled as a number's cell is while the workspace shown has
+            // no number.
+            let active = self.workspaces.current().is_some_and(|w| w.index.is_none());
+            if active {
+                painter.rect_filled(cell, 4.0, palette.accent);
+            } else if response.hovered() {
                 painter.rect_filled(cell, 4.0, hover_fill);
             }
             painter.text(
                 cell.center(),
                 egui::Align2::CENTER_CENTER,
-                format!("+{}", self.workspaces.len() - visible),
+                format!("+{hidden}"),
                 egui::FontId::monospace((WORKSPACE_FONT_SIZE - 2.0) * scale),
-                palette.muted_text,
+                if active { palette.background } else { palette.muted_text },
             );
             if response.clicked() {
                 self.open_workspace_picker(ui.ctx(), None);
@@ -1457,7 +1507,13 @@ mod tests {
 
     #[test]
     fn workspace_action_names_round_trip() {
-        for action in WorkspaceAction::ALL.iter().copied().chain([WorkspaceAction::SelectWorkspace(3)]) {
+        let indexed = [
+            WorkspaceAction::SelectWorkspace(3),
+            WorkspaceAction::SelectWorkspace(0),
+            WorkspaceAction::SwapWorkspaceTo(2),
+            WorkspaceAction::SwapWorkspaceTo(0),
+        ];
+        for action in WorkspaceAction::ALL.iter().copied().chain(indexed) {
             assert_eq!(WorkspaceAction::parse(&action.name()), Some(action));
         }
         assert_eq!(
@@ -1467,7 +1523,11 @@ mod tests {
         for invalid in [
             "",
             "focusleft",
-            "SelectWorkspace:0",
+            "SelectWorkspace:",
+            "SelectWorkspace:03",
+            "SwapWorkspace:+3",
+            "SwapWorkspace:",
+            "SwapWorkspace:two",
             "MoveToWorkspace:1",
             "Unknown",
             // A workspace is started from a folder of the picker.
@@ -1484,6 +1544,19 @@ mod tests {
             WorkspaceAction::SelectWorkspace(3).label(),
             "Select workspace 3"
         );
+        assert_eq!(WorkspaceAction::SwapWorkspace.label(), "Swap workspace");
+        assert_eq!(WorkspaceAction::SwapWorkspaceTo(2).label(), "Swap workspace 2");
+    }
+    /// What is typed where `SwapWorkspace` asks is a number a workspace
+    /// can have: 1 to 9, or 0 for the tenth.
+    #[test]
+    fn a_swap_takes_a_number_a_workspace_can_have() {
+        assert_eq!(super::swap_index("2"), Ok(2));
+        assert_eq!(super::swap_index("0"), Ok(0));
+        for typed in ["10", "11", "-1", "two", "2.5", "2 3"] {
+            let why = format!("{typed:?} is not a workspace number: workspaces are numbered 1 to 9, and 0");
+            assert_eq!(super::swap_index(typed), Err(why));
+        }
     }
 }
 

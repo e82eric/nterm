@@ -92,7 +92,8 @@ pub(crate) fn options(
                 .iter()
                 .map(|w| crate::actions::Entry {
                     id: format!("workspace.{}", w.id),
-                    label: w.index.to_string(),
+                    // One with no number has none to show.
+                    label: w.index.map_or_else(String::new, |index| index.to_string()),
                     shortcut: None,
                     // What it is called, state, layout and panes. It is
                     // called by the folders its shells are in, which, with

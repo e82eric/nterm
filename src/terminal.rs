@@ -420,6 +420,12 @@ impl TerminalView {
                 }
             }
             AppAction::RenameWorkspacePrompt(id) => self.rename_workspace_prompt(id),
+            AppAction::SwapWorkspacePrompt(id) => self.swap_workspace_prompt(id),
+            AppAction::SwapWorkspace { id, index } => {
+                if let Err(error) = self.swap_workspace(id, &index) {
+                    self.show_error("Workspace action failed", error);
+                }
+            }
             AppAction::DetachWorkspaceId(id) => {
                 if let Err(error) = self.detach_workspace(id) {
                     self.show_error("Workspace action failed", error);

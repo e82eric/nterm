@@ -241,7 +241,7 @@ local workspace_keys = {
   {key="f",mods="ALT",action="FloatOrTilePane"},
 }
 for index=1,10 do
-  workspace_keys[#workspace_keys+1]={key=tostring(index%10),mods="ALT",action="SelectWorkspace:"..index}
+  workspace_keys[#workspace_keys+1]={key=tostring(index%10),mods="ALT",action="SelectWorkspace:"..index%10}
 end
 for _, binding in ipairs(workspace_keys) do
   config.keys[#config.keys + 1] = binding

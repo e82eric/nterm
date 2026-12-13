@@ -10,15 +10,19 @@ floats, and its daemon keeps which of its floats is visible. Switching away
 hides the overlay; returning shows that workspace's float again without
 restarting the terminal.
 
-Indexes are positions: workspaces are always numbered 1…n, and removing one
-renumbers the workspaces after it, like tmux's `renumber-windows`. New
-workspaces take the next index, n+1. A Lua `index` above n+1 would leave a gap
-and is an error. Selecting an index past the last workspace does
-nothing but report an error. Indexes can change, so use stable IDs for
-automation. New workspaces automatically
+A window has ten numbers for its workspaces, 1 to 9 and then 0, as the keys are, and a workspace keeps
+the number it has until it is given another. Removing a workspace leaves its
+number free and the others as they are: nothing is numbered again. A new
+workspace takes the first number that is free (0 is the last), or the one Lua made it for. With all ten taken, a new workspace has no number: it is in the
+workspace picker and the command palette like any other, `NextWorkspace`,
+`PreviousWorkspace` and `LastWorkspace` go to it, and it takes a number when
+it is given one with `SwapWorkspace`. A number can be given to another
+workspace, so use stable IDs for automation. New workspaces automatically
 start with one terminal pane. Closing the last tiled pane of a workspace
 with no floating pane removes the workspace, and the window goes to the one
-before it in the list, or else to the one that is first then. With floating
+before it in the list, or else to the one that is first then. The list is
+the workspaces with a number, in the order of their numbers, and then those
+with none, in the order they were made. With floating
 panes, the float that shows, or else its first float, becomes its tiled
 panes, and the workspace stays. They keep the float's arrangement and not
 the one the tiled panes had: a float starts as Tile, so a workspace that was
@@ -128,7 +132,7 @@ floating panes, copy mode, and pickers remain available.
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+Alt+1…9,0 | Select workspace index 1…10 |
+| Ctrl+Alt+1…9,0 | Go to workspace 1…9, 0 |
 | Ctrl+Alt+W | Workspace picker; type an index, arrows and Enter to select |
 | Ctrl+Alt+C | Create terminal pane (in the visible float while one is visible) |
 | Ctrl+Shift+W | Close the focused pane: of the visible float, which goes with its last pane, or else of the tiled panes (`ClosePane`) |
@@ -161,12 +165,17 @@ new tiled pane takes focus.
 A pane stays in the workspace it was made in: it can be floated or tiled
 there, but not moved to another workspace or window.
 
-The bar shows a clickable button per workspace index next to the status text.
-The active workspace is filled with the accent color, workspaces containing
-panes get a subtle fill, and empty ones are outlined. The status text after the buttons shows `layout · focused/total` panes
+The bar shows a clickable button for each workspace that has a number, by
+its number and in the order of the numbers, next to the status text. A
+number no workspace has is not shown: `1 4 7` says that 2, 3, 5 and 6 are
+free. The active workspace's button is filled with the accent color. The
+status text after the buttons shows `layout · focused/total` panes
 (in deck layout panes are numbered by creation order), before the pipe
-connection indicator. Index 10 is displayed as `0`, matching its shortcut.
-`+N` opens the picker when indexes overflow the available space. A workspace
+connection indicator. Workspace 0 is after 9, where its key is.
+A button after the numbers, `+N`, opens the picker: it is there while
+workspaces have no number, filled while one of them is the one shown, and
+when the bar has no room for every workspace's button. N is how many
+workspaces have no button. A workspace
 is started from a folder row of the workspace picker, or from Lua with
 `app:create_workspace`.
 
@@ -175,6 +184,40 @@ last workspace, tile-reversed, and horizontal-grid. Bind their
 action names in Lua: `NextWorkspace`,
 `PreviousWorkspace`, `LastWorkspace`,
 `SetTileReversed`, and `SetHorizontalGrid`.
+
+### A number no workspace has
+
+`SelectWorkspace:N` (Ctrl+Alt+N) on a number that is free does nothing but
+say that no workspace has it, and so does an N above 9. To have a workspace
+on a free number, start or show it from the workspace picker, where it takes
+the first number that is free, and give it the number with `SwapWorkspace`.
+
+### Giving a workspace another number
+
+`SwapWorkspace:N` gives the current workspace the number N, 1 to 9 or 0. A
+workspace that had N takes the number the current one had, or is left with
+none if the current one had none; a free N is just taken, and the number the
+current one had is free. The others keep theirs. The window stays on the
+workspace it shows, and `LastWorkspace` still goes to the one shown before
+it. It has no default key:
+
+```lua
+keys = {
+  -- Ctrl+Alt+Shift+1…9 puts the workspace on that number.
+  { key = "1", mods = "CTRL|ALT|SHIFT", action = "SwapWorkspace:1" },
+  { key = "2", mods = "CTRL|ALT|SHIFT", action = "SwapWorkspace:2" },
+},
+```
+
+`SwapWorkspace`, with no number, asks for it: `Swap workspace` in the command
+palette opens a prompt, and Enter on what is typed there does the same as
+`SwapWorkspace:N`. What is not a whole number from 0 to 9 is refused, and
+nothing typed does nothing. In the workspace picker, the actions for the selected
+row have `Change its number`, which asks the same of that workspace, the
+current one or another.
+
+The numbers are this window's. A session detached and shown again takes the
+first free number, as a new workspace does.
 
 Panes are not resized. Each layout gives its panes fixed shares of the
 workspace: the main pane, or the first half of a grid, has half of it, and the
@@ -347,9 +390,9 @@ the same names as `app:set_workspace_layout`.
 
 | Method | Result / behavior |
 | --- | --- |
-| `app:create_workspace {index=?,layout=?,select=?,panes=?}` | Nothing; the workspace is asked of its daemon and appears when it answers. `panes` is a list of its panes in their order, each `{command=?,cwd=?}` as `app:create_pane` takes them; without it there is one pane, started as the terminal's are. With `select = true` the window goes to it then; without, it stays where it is |
+| `app:create_workspace {index=?,layout=?,select=?,panes=?}` | Nothing; the workspace is asked of its daemon and appears when it answers. `panes` is a list of its panes in their order, each `{command=?,cwd=?}` as `app:create_pane` takes them; without it there is one pane, started as the terminal's are. With `select = true` the window goes to it then; without, it stays where it is. `index` is the number it is to have, 1 to 9 or 0 and one no workspace has, with or without free numbers before it; without it, the first that is free, 0 being the last |
 | `app:ensure_workspace {...}` | The existing workspace with that index, gone to at once with `select = true`; otherwise as `create_workspace` (nil) |
-| `app:get_workspaces()` | Workspace descriptions in index order |
+| `app:get_workspaces()` | Workspace descriptions, those with a number in the order of their numbers and then those with none |
 | `app:get_workspace(id?)` | Description, current by default; nil for missing ID |
 | `app:select_workspace(id)` | Switch workspace |
 | `app:set_workspace_layout(id,layout)` | `tile`, `tile_reversed`, `monocle`, `deck`, `horizontal_grid`, `grid` |
@@ -385,7 +428,8 @@ workspace is made with at most 32 panes; more are added to it after. An empty
 `panes` is an error, and so is a `cwd` or `command` beside `panes` rather
 than in it.
 
-Workspace descriptions include `id`, `index`, ordered `panes`, `focused`, `layout`,
+Workspace descriptions include `id`, `index` (its number, or none, as its
+optional `appearance` is none, for a workspace with no number), ordered `panes`, `focused`, `layout`,
 optional `appearance`, `floats` in the order they were made, and `visible_float`.
 Workspace IDs are window-local and valid for that window's lifetime.
 
@@ -395,11 +439,10 @@ window shows its workspace next. Each daemon numbers its own panes, so two
 workspaces kept by two daemons (one here and one on a remote, or two remotes)
 can each have a pane 1. `app:focus_pane`, `app:close_pane` and `app:float_pane`
 mean the pane of that number in the current workspace if it has one, and
-otherwise in the first workspace, in index order, that has; `app:get_panes()`
+otherwise in the first workspace, in the order of the list, that has; `app:get_panes()`
 gives each pane's workspace beside its ID. A float's ID is its daemon's number
 for it in the same way, and is meant in the same way when it is said alone:
-see [Floating panes](#floating-panes). Workspace indexes are positions that change when an
-earlier workspace is removed; Lua operations
+see [Floating panes](#floating-panes). A workspace's index is a number it can be given another in place of; Lua operations
 take IDs unless a method explicitly accepts an options table.
 
 In a window with no workspace, `app:get_workspaces()` and `app:get_panes()`
@@ -498,7 +541,7 @@ the float by. The float keeps it through a detach and in whichever window shows
 its workspace next. Each daemon numbers its own, so floats of two workspaces
 kept by two daemons can have the same ID. An ID said alone means the float of
 that number in the current workspace if it has one, and otherwise in the first
-workspace, in index order, that has.
+workspace, in the order of the list, that has.
 
 `app:get_floating_pane(id, workspace_id?)` returns a description or
 `nil`; with no target it returns the current workspace's float that shows or

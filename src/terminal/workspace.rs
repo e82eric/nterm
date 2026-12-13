@@ -214,9 +214,14 @@ pub(crate) struct FloatAt {
     pub workspace: u64,
     pub float: GroupId,
 }
+/// How many workspaces of a window have a number: 1 to this.
+pub(crate) const SLOTS: usize = 10;
 pub(crate) struct Workspace {
     pub id: u64,
-    pub index: usize,
+    /// Its number, 1 to 9 or 0, which no other of the window has. None
+    /// for one made while every number was taken, or whose number another
+    /// was given.
+    pub index: Option<usize>,
     /// The terminal of each of its panes, the tiled ones and its floats',
     /// by the number its daemon knows the pane by. They are the workspace's: they
     /// leave the window with it, through `ShownWorkspaces::release`, which
@@ -291,7 +296,7 @@ impl Serialize for Workspace {
         #[derive(Serialize)]
         struct Described<'a> {
             id: u64,
-            index: usize,
+            index: Option<usize>,
             #[serde(flatten)]
             tiled: &'a Group,
             appearance: Option<Appearance>,
@@ -308,7 +313,7 @@ impl Serialize for Workspace {
 }
 impl Workspace {
     /// A workspace its daemon says is laid out as `layout`.
-    pub fn new(id: u64, index: usize, session: impl Into<String>, layout: nterm_session::layout::Workspace) -> Self {
+    pub fn new(id: u64, index: Option<usize>, session: impl Into<String>, layout: nterm_session::layout::Workspace) -> Self {
         Self {
             id,
             index,
@@ -325,7 +330,7 @@ impl Workspace {
         use nterm_session::layout;
         let arranged = Group { panes: panes.to_vec(), focused: panes.first().copied(), layout: Layout::Tile };
         let tiled = layout::Group { id: layout::GroupId(1), arranged };
-        Self::new(id, index, "s", layout::Workspace { tiled, floats: Vec::new(), visible: None, name: None, appearance: None })
+        Self::new(id, Some(index), "s", layout::Workspace { tiled, floats: Vec::new(), visible: None, name: None, appearance: None })
     }
     /// Its tiled panes, as its daemon last said they are arranged. One
     /// of them may have no terminal here: a pane just added that could
@@ -350,6 +355,13 @@ impl Workspace {
         let at = made.iter().position(|float| Some(float.id) == from)?;
         let step = if next { 1 } else { made.len() - 1 };
         Some(made[(at + step) % made.len()].id)
+    }
+    /// What it is called where its number says which it is: `workspace 3`.
+    pub fn numbered(&self) -> String {
+        match self.index {
+            Some(index) => format!("workspace {index}"),
+            None => "the workspace with no number".into(),
+        }
     }
     /// What the user called it.
     pub fn name(&self) -> Option<String> {
@@ -450,12 +462,15 @@ impl CreatePaneOptions {
     }
 }
 
-/// Numbers workspaces 1…n in the order they are in, closing gaps left by
-/// removed ones, like tmux's `renumber-windows`. IDs do not change.
-fn renumber(workspaces: &mut [Workspace]) {
-    for (index, w) in (1..).zip(workspaces.iter_mut()) {
-        w.index = index;
-    }
+/// Where the number `index` is among the numbers: 1 is first and 0 last,
+/// as their keys are.
+fn after(index: usize) -> usize {
+    (index + SLOTS - 1) % SLOTS
+}
+/// Where a workspace is in the list: those with a number in the order of
+/// their numbers, 0 after 9, then those with none in the order they were made.
+fn place(workspace: &Workspace) -> (usize, u64) {
+    (workspace.index.map_or(usize::MAX, after), workspace.id)
 }
 
 impl Workspace {
@@ -465,13 +480,17 @@ impl Workspace {
     }
 }
 
-/// A window's workspaces, in the order of their indexes; which of them it
-/// shows, the current one; and which it showed before that. All that a
-/// window keeps of which workspace is which is here.
+/// A window's workspaces; which of them it shows, the current one; and
+/// which it showed before that. All that a window keeps of which workspace
+/// is which is here.
 ///
 /// There is a current workspace exactly while there is a workspace. The
-/// previous one is another of the list, or none. Their indexes are 1…n
-/// in the order of the list: a new one is the last.
+/// previous one is another of the list, or none. A workspace keeps the
+/// number it has, 1 to 9 or 0, until it is given another: one that goes
+/// leaves its number free, and the rest are not numbered again. Those with
+/// a number are first in the list, in the order of their numbers, 0 after
+/// 9 as the keys are, and
+/// those with none are after them, in the order they were made.
 #[derive(Default)]
 pub(crate) struct Workspaces {
     list: Vec<Workspace>,
@@ -595,25 +614,59 @@ impl Workspaces {
         self.check();
         true
     }
-    /// Add a workspace after the others, whose shells run at `place` and
-    /// are kept there as `session`, laid out as its daemon says: `layout`.
-    /// It is the current one if there was none.
+    /// The workspace that has the number `index`.
+    pub(super) fn numbered(&self, index: usize) -> Option<&Workspace> {
+        self.list.iter().find(|w| w.index == Some(index))
+    }
+    /// The first number no workspace has, if one is free: 0 is the last.
+    pub(super) fn free(&self) -> Option<usize> {
+        (1..SLOTS).chain([0]).find(|index| self.numbered(*index).is_none())
+    }
+    /// Give workspace `id` the number `index`. The one that has it takes
+    /// the number `id` had, or none if it had none; a number nothing has
+    /// is just taken. The others keep theirs. Which is current and which
+    /// was shown before stay as they are. False when it has that number
+    /// already, the number is not 0 to 9, or it is not one of these.
+    pub(super) fn swap(&mut self, id: u64, index: usize) -> bool {
+        let Some(had) = self.by_id(id).map(|w| w.index) else { return false };
+        if had == Some(index) || index >= SLOTS {
+            return false;
+        }
+        for w in &mut self.list {
+            if w.id == id {
+                w.index = Some(index);
+            } else if w.index == Some(index) {
+                w.index = had;
+            }
+        }
+        self.list.sort_by_key(place);
+        self.check();
+        true
+    }
+    /// Add a workspace, whose shells run at `place` and are kept there as
+    /// `session`, laid out as its daemon says: `layout`. Its number is
+    /// `wanted` if that is one and nothing has it, or else the lowest
+    /// that is free, or none when every number is taken. It is the current
+    /// one if there was none.
     pub(super) fn insert(
         &mut self,
         place: crate::session::Place,
         session: String,
         layout: nterm_session::layout::Workspace,
+        wanted: Option<usize>,
     ) -> &mut Workspace {
         self.made += 1;
         let id = self.made;
-        let mut w = Workspace::new(id, self.list.len() + 1, session, layout);
+        let wanted = wanted.filter(|index| *index < SLOTS && self.numbered(*index).is_none());
+        let mut w = Workspace::new(id, wanted.or_else(|| self.free()), session, layout);
         w.place = place;
         self.list.push(w);
+        self.list.sort_by_key(self::place);
         if self.current.is_none() {
             self.current = Some(id);
         }
         self.check();
-        self.list.last_mut().unwrap()
+        self.list.iter_mut().find(|w| w.id == id).unwrap()
     }
     /// The tiled pane that is meant by its number alone, which is how a
     /// script says it: that of the current workspace if it has one so
@@ -633,13 +686,12 @@ impl Workspaces {
         let found = self.current().filter(has).or_else(|| self.list.iter().find(has))?;
         Some(FloatAt { workspace: found.id, float })
     }
-    /// Take workspace `id` out, and number the rest again. If it was the
-    /// current one, the one before it in the list is, or else the one
-    /// that is first then.
+    /// Take workspace `id` out. The rest keep their numbers, and its own is
+    /// free. If it was the current one, the one before it in the list is,
+    /// or else the one that is first then.
     pub(super) fn remove(&mut self, id: u64) -> Option<Workspace> {
         let at = self.list.iter().position(|w| w.id == id)?;
         let removed = self.list.remove(at);
-        renumber(&mut self.list);
         if self.previous == Some(id) {
             self.previous = None;
         }
@@ -652,8 +704,8 @@ impl Workspaces {
         self.check();
         Some(removed)
     }
-    /// Take out the workspaces without tiled panes, in their order, and
-    /// number the rest again. The removed ones are returned: their
+    /// Take out the workspaces without tiled panes, in their order. The
+    /// removed ones are returned: their
     /// terminals are the caller's to destroy.
     #[must_use = "the terminals of removed workspaces are not destroyed by being dropped"]
     pub(super) fn prune(&mut self) -> Vec<Workspace> {
@@ -665,7 +717,9 @@ impl Workspaces {
         debug_assert_eq!(self.current.is_some(), !self.list.is_empty());
         debug_assert!(self.current.is_none_or(listed));
         debug_assert!(self.previous.is_none_or(|id| listed(id) && self.current != Some(id)));
-        debug_assert!(self.list.iter().zip(1..).all(|(w, index)| w.index == index));
+        debug_assert!(self.list.iter().all(|w| w.index.is_none_or(|index| index < SLOTS)));
+        debug_assert!(self.list.windows(2).all(|pair| place(&pair[0]) < place(&pair[1])));
+        debug_assert!(self.list.windows(2).all(|pair| pair[0].index.is_none() || pair[0].index != pair[1].index));
     }
     /// These workspaces, as a test has them.
     #[cfg(test)]
@@ -963,31 +1017,72 @@ mod tests {
         workspaces[0].layout.tiled.arranged.panes.retain(|pane| *pane != 10);
         assert_eq!(workspaces.prune().len(), 1);
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(3), None));
-        assert_eq!((workspaces.len(), workspaces[0].index), (1, 1));
+        // It keeps its number.
+        assert_eq!((workspaces.len(), workspaces[0].index), (1, Some(3)));
         // The last goes too, and the window has no workspace.
         workspaces[0].layout.tiled.arranged.panes.retain(|pane| *pane != 30);
         assert_eq!(workspaces.prune().len(), 1);
         assert!(workspaces.is_empty());
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (None, None));
     }
-    /// A new workspace is after the others, and is the current one only
-    /// when there was none.
+    /// A new workspace has the lowest number that is free, and is the
+    /// current one only when there was none.
     #[test]
-    fn a_new_workspace_is_the_last_and_is_current_when_it_is_the_only_one() {
+    fn a_new_workspace_has_the_lowest_free_number_and_is_current_when_it_is_the_only_one() {
         let mut workspaces = Workspaces::default();
         let tiled = nterm_session::layout::GroupId;
         let layout = |group: u32| nterm_session::layout::Workspace::new(tiled(group), 1, Layout::Tile);
-        let first = workspaces.insert(Default::default(), "s".into(), layout(1)).id;
+        let first = workspaces.insert(Default::default(), "s".into(), layout(1), None).id;
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(first), None));
-        let second = workspaces.insert(Default::default(), "s".into(), layout(4)).id;
+        let second = workspaces.insert(Default::default(), "s".into(), layout(4), None).id;
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(first), None));
         let listed: Vec<_> = workspaces.iter().map(|w| (w.id, w.index, w.layout.tiled.id)).collect();
-        assert_eq!(listed, vec![(first, 1, tiled(1)), (second, 2, tiled(4))]);
-        // One made after another went is the last then, with no gap.
+        assert_eq!(listed, vec![(first, Some(1), tiled(1)), (second, Some(2), tiled(4))]);
+        // One made after another went has the number that one left, and
+        // the one that stayed keeps its own.
         workspaces.remove(first);
-        let third = workspaces.insert(Default::default(), "s".into(), layout(1)).id;
+        let third = workspaces.insert(Default::default(), "s".into(), layout(1), None).id;
         assert!(third != first && third != second);
-        assert_eq!(workspaces.iter().map(|w| (w.id, w.index)).collect::<Vec<_>>(), vec![(second, 1), (third, 2)]);
+        let numbered = |w: &Workspaces| w.iter().map(|w| (w.id, w.index)).collect::<Vec<_>>();
+        assert_eq!(numbered(&workspaces), vec![(third, Some(1)), (second, Some(2))]);
+        // One made for a number has it, with a gap before it or not.
+        let seventh = workspaces.insert(Default::default(), "s".into(), layout(1), Some(7)).id;
+        assert_eq!(numbered(&workspaces), vec![(third, Some(1)), (second, Some(2)), (seventh, Some(7))]);
+        // A number that is taken, or is none of them, is the lowest free.
+        let taken = workspaces.insert(Default::default(), "s".into(), layout(1), Some(2)).id;
+        let beyond = workspaces.insert(Default::default(), "s".into(), layout(1), Some(SLOTS)).id;
+        assert_eq!(
+            numbered(&workspaces),
+            vec![(third, Some(1)), (second, Some(2)), (taken, Some(3)), (beyond, Some(4)), (seventh, Some(7))]
+        );
+        // The tenth is 0, and is after the others as its key is.
+        let zero = workspaces.insert(Default::default(), "s".into(), layout(1), Some(0)).id;
+        assert_eq!(workspaces.last().map(|w| (w.id, w.index)), Some((zero, Some(0))));
+        assert_eq!(workspaces.free(), Some(5));
+    }
+    /// With every number taken a new workspace has none, and is after
+    /// those that have one. It takes a number that is given to it.
+    #[test]
+    fn a_workspace_made_when_every_number_is_taken_has_none() {
+        let list = (1..=SLOTS).map(|index| Workspace::of(index as u64, index % SLOTS, &[])).collect();
+        let mut workspaces = Workspaces::of(list, 1, None);
+        assert_eq!(workspaces.free(), None);
+        let layout = || nterm_session::layout::Workspace::new(nterm_session::layout::GroupId(1), 1, Layout::Tile);
+        let eleventh = workspaces.insert(Default::default(), "s".into(), layout(), None).id;
+        let twelfth = workspaces.insert(Default::default(), "s".into(), layout(), Some(4)).id;
+        let last: Vec<_> = workspaces.iter().skip(SLOTS).map(|w| (w.id, w.index)).collect();
+        assert_eq!(last, vec![(eleventh, None), (twelfth, None)]);
+        assert!(workspaces.select(eleventh));
+        // A number one of the others leaves is the next one's.
+        workspaces.remove(4);
+        assert_eq!(workspaces.free(), Some(4));
+        // Given a number that is taken, it has it and the other has none.
+        assert!(workspaces.swap(eleventh, 2));
+        assert_eq!(workspaces.numbered(2).map(|w| w.id), Some(eleventh));
+        assert_eq!(workspaces.by_id(2).map(|w| w.index), Some(None));
+        let last: Vec<_> = workspaces.iter().skip(SLOTS - 1).map(|w| w.id).collect();
+        assert_eq!(last, vec![2, twelfth]);
+        assert_eq!(workspaces.current_id(), Some(eleventh));
     }
     #[test]
     fn workspaces_with_no_pane_all_go_and_the_current_one_with_them() {
@@ -1010,7 +1105,7 @@ mod tests {
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (None, None));
     }
     #[test]
-    fn removing_a_workspace_renumbers_the_rest_and_keeps_ids() {
+    fn removing_a_workspace_leaves_the_rest_their_numbers_and_ids() {
         let list: Vec<_> = (1..=3)
             .map(|i| Workspace::of(i * 10, i as usize, &[i as PaneId]))
             .collect();
@@ -1018,8 +1113,9 @@ mod tests {
         workspaces[0].layout.tiled.arranged.panes.retain(|pane| *pane != 1);
         assert_eq!(workspaces.prune().len(), 1);
         let numbered: Vec<_> = workspaces.iter().map(|w| (w.id, w.index)).collect();
-        assert_eq!(numbered, vec![(20, 1), (30, 2)]);
+        assert_eq!(numbered, vec![(20, Some(2)), (30, Some(3))]);
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(30), Some(20)));
+        assert_eq!(workspaces.free(), Some(1));
     }
     #[test]
     fn removing_background_workspace_keeps_focus_and_indexes() {
@@ -1027,7 +1123,7 @@ mod tests {
         let mut workspaces = Workspaces::of(vec![first, second], 1, Some(2));
         assert_eq!(workspaces.prune().len(), 1);
         assert_eq!(workspaces.len(), 1);
-        assert_eq!(workspaces[0].index, 1);
+        assert_eq!(workspaces[0].index, Some(1));
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(1), None));
     }
     /// A removed current workspace is followed by the one before it in
@@ -1038,21 +1134,43 @@ mod tests {
         let state = |w: &Workspaces| (w.current_id(), w.previous_id(), w.iter().map(|w| (w.id, w.index)).collect::<Vec<_>>());
         let mut workspaces = Workspaces::of(list(&[10, 20, 30]), 20, Some(30));
         assert_eq!(workspaces.remove(20).map(|w| w.id), Some(20));
-        assert_eq!(state(&workspaces), (Some(10), Some(30), vec![(10, 1), (30, 2)]));
+        assert_eq!(state(&workspaces), (Some(10), Some(30), vec![(10, Some(1)), (30, Some(3))]));
         // The first has none before it: the one that is first then, which
         // was the previous one and so is that no more.
         workspaces.remove(10);
-        assert_eq!(state(&workspaces), (Some(30), None, vec![(30, 1)]));
+        assert_eq!(state(&workspaces), (Some(30), None, vec![(30, Some(3))]));
         // One that is not the current one leaves it, and is not the
         // previous one any more.
         let mut workspaces = Workspaces::of(list(&[10, 20]), 20, Some(10));
         workspaces.remove(10);
-        assert_eq!(state(&workspaces), (Some(20), None, vec![(20, 1)]));
+        assert_eq!(state(&workspaces), (Some(20), None, vec![(20, Some(2))]));
         assert!(workspaces.remove(99).is_none());
         // Going to one makes the one left the previous one.
         let mut workspaces = Workspaces::of(list(&[10, 20]), 20, None);
         assert!(workspaces.select(10) && !workspaces.select(10) && !workspaces.select(99));
         assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(10), Some(20)));
+    }
+    /// A workspace given another's number changes numbers with it, one
+    /// given a free number just takes it, and nothing else moves.
+    #[test]
+    fn a_workspace_given_a_number_changes_numbers_with_the_one_that_has_it() {
+        let list = |ids: &[u64]| ids.iter().zip(1..).map(|(id, index)| Workspace::of(*id, index, &[])).collect::<Vec<_>>();
+        let numbered = |w: &Workspaces| w.iter().map(|w| (w.id, w.index.unwrap())).collect::<Vec<_>>();
+        let mut workspaces = Workspaces::of(list(&[10, 20, 30, 40]), 40, Some(20));
+        assert!(workspaces.swap(40, 2));
+        assert_eq!(numbered(&workspaces), vec![(10, 1), (40, 2), (30, 3), (20, 4)]);
+        // Which is shown, and which was before it, are as they were.
+        assert_eq!((workspaces.current_id(), workspaces.previous_id()), (Some(40), Some(20)));
+        // One that is not the current one, to an earlier or a later number.
+        assert!(workspaces.swap(10, 3));
+        assert_eq!(numbered(&workspaces), vec![(30, 1), (40, 2), (10, 3), (20, 4)]);
+        // A number nothing has is taken, and the one it had is free.
+        assert!(workspaces.swap(30, 9));
+        assert_eq!(numbered(&workspaces), vec![(40, 2), (10, 3), (20, 4), (30, 9)]);
+        assert_eq!(workspaces.free(), Some(1));
+        // Its own number, one that is none of them, and one not here.
+        assert!(!workspaces.swap(40, 2) && !workspaces.swap(30, SLOTS) && !workspaces.swap(99, 1));
+        assert_eq!(numbered(&workspaces), vec![(40, 2), (10, 3), (20, 4), (30, 9)]);
     }
     #[test]
     fn layouts_keep_rectangles_inside_tiny_and_large_windows() {

@@ -17,6 +17,11 @@ pub(crate) enum AppAction {
     EndSession(crate::session::Held),
     /// Call a workspace of this window `name`; nothing takes its name away.
     RenameWorkspace { id: u64, name: String },
+    /// Ask for the index a workspace of this window is to have.
+    SwapWorkspacePrompt(u64),
+    /// Give a workspace of this window the index typed: it changes places
+    /// with the one that has it.
+    SwapWorkspace { id: u64, index: String },
     /// Make a workspace whose first shell starts in a directory, and go to
     /// it: a folder of that place, where the workspace then is.
     CreateWorkspaceIn(crate::session::Place, String),
@@ -70,14 +75,15 @@ pub(crate) enum AppAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowCommand {
     RenameWorkspace,
+    SwapWorkspace,
     DetachWorkspace,
     EndWorkspace,
 }
 
 impl RowCommand {
     /// What the picker of workspaces and sessions offers for a row.
-    pub(crate) const WORKSPACE: [Self; 3] =
-        [Self::RenameWorkspace, Self::DetachWorkspace, Self::EndWorkspace];
+    pub(crate) const WORKSPACE: [Self; 4] =
+        [Self::RenameWorkspace, Self::SwapWorkspace, Self::DetachWorkspace, Self::EndWorkspace];
 
     /// Whether the picker stays open through the command, as it does
     /// through a copy: its rows are given again and it says what was done.
@@ -109,7 +115,7 @@ impl RowCommand {
     /// that field's cut.
     pub(crate) fn key(self) -> Option<(egui::Modifiers, egui::Key)> {
         match self {
-            Self::RenameWorkspace => None,
+            Self::RenameWorkspace | Self::SwapWorkspace => None,
             Self::DetachWorkspace => Some((egui::Modifiers::CTRL, egui::Key::D)),
             Self::EndWorkspace => Some((egui::Modifiers::CTRL, egui::Key::Q)),
         }
@@ -118,6 +124,7 @@ impl RowCommand {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::RenameWorkspace => "Rename",
+            Self::SwapWorkspace => "Change its number (swaps with the one that has it)",
             Self::DetachWorkspace => "Detach (its shells keep running)",
             Self::EndWorkspace => "Close (ends its shells)",
         }
@@ -131,6 +138,9 @@ impl RowCommand {
         match (self, &row.action) {
             (Self::RenameWorkspace, AppAction::SelectWorkspaceId(id)) => {
                 Some(AppAction::RenameWorkspacePrompt(*id))
+            }
+            (Self::SwapWorkspace, AppAction::SelectWorkspaceId(id)) => {
+                Some(AppAction::SwapWorkspacePrompt(*id))
             }
             (Self::DetachWorkspace, AppAction::SelectWorkspaceId(id)) => {
                 Some(AppAction::DetachWorkspaceId(*id))
@@ -209,6 +219,8 @@ impl AppAction {
             | Self::DetachWorkspaceId(_)
             | Self::EndWorkspaceId(_)
             | Self::RenameWorkspace { .. }
+            | Self::SwapWorkspacePrompt(_)
+            | Self::SwapWorkspace { .. }
             | Self::RestoreFloatingPane(_)
             | Self::CreateFloatingPane
             | Self::ToggleFloatingPane
@@ -235,6 +247,8 @@ impl AppAction {
                 | Self::RenameWorkspace { .. }
                 | Self::CreateWorkspaceIn(..)
                 | Self::RenameWorkspacePrompt(_)
+                | Self::SwapWorkspacePrompt(_)
+                | Self::SwapWorkspace { .. }
                 | Self::DetachWorkspaceId(_)
                 | Self::EndWorkspaceId(_)
                 | Self::EndSession(_)
@@ -609,6 +623,11 @@ mod tests {
         assert_ne!(keys[0], keys[1]);
         assert!(RowCommand::WORKSPACE.iter().all(|command| command.key().is_some() == command.keeps_picker()));
         assert!(!RowCommand::RenameWorkspace.keeps_picker());
+        // A workspace's number is asked for as its name is, and a session
+        // that waits has none.
+        assert_eq!(RowCommand::SwapWorkspace.of(&workspace), Some(AppAction::SwapWorkspacePrompt(7)));
+        assert_eq!(RowCommand::SwapWorkspace.of(&session), None);
+        assert!(!RowCommand::SwapWorkspace.keeps_picker());
     }
     #[test]
     fn floating_entries_use_stable_ids_and_titles_and_mark_active() {
