@@ -610,15 +610,34 @@ impl TerminalView {
         }
     }
     /// Make a workspace and go to it: in `cwd`, a folder of `place`. It is
-    /// of that place and called after the folder.
-    pub(super) fn create_workspace_in(&mut self, place: crate::session::Place, cwd: String) -> Result<(), String> {
+    /// of that place and called after the folder, and is on the
+    /// number `slot` if it names one.
+    pub(super) fn create_workspace_in(&mut self, place: crate::session::Place, cwd: String, slot: Option<usize>) -> Result<(), String> {
         let name = workspace::named_after(&cwd, &self.workspaces);
         let options = workspace::CreateOptions::in_folder(place.clone(), cwd);
         let spawn = self.beside_active(options.spawns(&place)?.remove(0));
         let mode = self.picker_bindings.default_layout;
         // It is here, and gone to, when its daemon says it is there.
-        let asked = super::shown::Asked { select: true, slot: None };
+        let asked = super::shown::Asked { select: true, slot };
         self.workspaces.ask_for_workspace(&place, &[spawn], mode, name, asked)
+    }
+    /// Do `what`, a row's action of the picker of workspaces, so that the
+    /// workspace is on the number `slot`: one of the window is given it,
+    /// as `Workspaces::swap` does, and gone to; a session shown or a
+    /// workspace started has it when its daemon answers.
+    pub(super) fn open_on_number(&mut self, what: AppAction, slot: usize) -> Result<(), String> {
+        if slot >= workspace::SLOTS {
+            return Err(no_such_number());
+        }
+        match what {
+            AppAction::SelectWorkspaceId(id) => {
+                self.workspaces.swap(id, slot);
+                self.select_workspace(id)
+            }
+            AppAction::CreateWorkspaceIn(place, cwd) => self.create_workspace_in(place, cwd, Some(slot)),
+            AppAction::AttachSession(held) => self.attach_session(&held, Some(slot)),
+            _ => Ok(()),
+        }
     }
     /// Ask what to call a workspace, starting from what it is called now.
     /// Nothing typed takes its name away.
@@ -1197,10 +1216,10 @@ impl TerminalView {
     }
     /// Ask the daemon of a waiting session to let this window show it:
     /// see `ShownWorkspaces::attach_session`.
-    pub(super) fn attach_session(&mut self, held: &crate::session::Held) -> Result<(), String> {
+    pub(super) fn attach_session(&mut self, held: &crate::session::Held, slot: Option<usize>) -> Result<(), String> {
         // Nothing looks at the session once it is shown.
         self.miniature.close(&mut self.workspaces);
-        self.workspaces.attach_session(held)
+        self.workspaces.attach_session(held, slot)
     }
     /// Take a workspace out of this window and leave its session
     /// waiting in the daemon: see `ShownWorkspaces::detach_workspace`.

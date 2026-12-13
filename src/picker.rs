@@ -564,15 +564,29 @@ impl Picker {
             .collect();
         self.shared.set_bindings(bindings);
         // Numbered after the keys' actions, which is how one is told from
-        // the other when it is chosen.
-        let commands = self.source.row_commands().iter().enumerate();
-        self.shared.set_commands(
-            commands
-                .map(|(at, command)| {
-                    nfm_egui::PickerCommand::custom(self.keys.len() + at, command.title())
-                })
-                .collect(),
-        );
+        // the other when it is chosen. One that asks for text is a
+        // question, asked among the commands: see `row_answer`.
+        let (mut commands, mut questions) = (Vec::new(), Vec::new());
+        for (at, command) in self.source.row_commands().iter().enumerate() {
+            let action = match command.asks() {
+                Some((prompt, placeholder)) => {
+                    questions.push(nfm_egui::PickerQuestion {
+                        prompt: prompt.into(),
+                        placeholder: placeholder.into(),
+                        initial: String::new(),
+                    });
+                    nfm_egui::PickerAction::Ask(questions.len() - 1)
+                }
+                None => nfm_egui::PickerAction::Custom(self.keys.len() + at),
+            };
+            commands.push(nfm_egui::PickerCommand {
+                action,
+                title: command.title().into(),
+                scope: nfm_egui::CommandScope::Selection,
+            });
+        }
+        self.shared.set_commands(commands);
+        self.shared.set_questions(questions);
         if interactive && !self.shared.keybinding_help_visible() && self.source.is_scrollback() {
             if self.split_parent.is_some()
                 && ctx.input_mut(|input| {
@@ -705,8 +719,27 @@ impl Picker {
                     Some(at) => self.row_command(at, selection),
                 }
             }
+            Some(nfm_egui::PickerEvent::Answered { ask, text, selection }) => self.row_answer(ask, text, selection),
             None => None,
         }
+    }
+    /// What was typed for the question `ask`, which is the row command
+    /// that asks for text and is that far among those that do: done to the
+    /// row the question was about.
+    fn row_answer(
+        &self,
+        ask: usize,
+        text: String,
+        selection: nfm_egui::Selection<source::Candidate>,
+    ) -> Option<Action> {
+        let result = SearchResult {
+            node_index: selection.item.node_index,
+            score: 0,
+            path: selection.text,
+        };
+        let command = *self.source.row_commands().iter().filter(|command| command.asks().is_some()).nth(ask)?;
+        let row = self.source.entry(&result)?;
+        Some(Action::Execute(command.answered(&row, text)?))
     }
     /// One of the source's row commands, chosen for the selected row. One
     /// that has nothing to do with that row leaves the picker as it is.

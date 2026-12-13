@@ -6,8 +6,6 @@ pub(crate) enum AppAction {
     Workspace(WorkspaceAction),
     /// Picker results that refer to window-local IDs, not config indexes.
     SelectWorkspaceId(u64),
-    /// Ask for a name for a workspace of this window.
-    RenameWorkspacePrompt(u64),
     /// Take a workspace of this window out of it; its shells stay in the
     /// daemon.
     DetachWorkspaceId(u64),
@@ -17,11 +15,13 @@ pub(crate) enum AppAction {
     EndSession(crate::session::Held),
     /// Call a workspace of this window `name`; nothing takes its name away.
     RenameWorkspace { id: u64, name: String },
-    /// Ask for the index a workspace of this window is to have.
-    SwapWorkspacePrompt(u64),
     /// Give a workspace of this window the index typed: it changes places
     /// with the one that has it.
     SwapWorkspace { id: u64, index: String },
+    /// Do what a row of the picker of workspaces does, so that the
+    /// workspace has the number `index`: the row's own action is kept
+    /// with it. See `TerminalView::open_on_number`.
+    OpenOnNumber { what: Box<AppAction>, index: usize },
     /// Make a workspace whose first shell starts in a directory, and go to
     /// it: a folder of that place, where the workspace then is.
     CreateWorkspaceIn(crate::session::Place, String),
@@ -74,20 +74,30 @@ pub(crate) enum AppAction {
 /// it does. The picker lists them as its actions for the selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowCommand {
+    /// Call the row's workspace what is typed: see `asks` and `answered`.
     RenameWorkspace,
+    /// Give the row's workspace the number typed, and stay where the
+    /// window is.
     SwapWorkspace,
+    /// Open what the row is, on the number typed.
+    OpenOn,
     DetachWorkspace,
     EndWorkspace,
 }
 
 impl RowCommand {
-    /// What the picker of workspaces and sessions offers for a row.
-    pub(crate) const WORKSPACE: [Self; 4] =
-        [Self::RenameWorkspace, Self::SwapWorkspace, Self::DetachWorkspace, Self::EndWorkspace];
+    /// What the picker of workspaces and sessions offers for a row, in the
+    /// order the actions list has them.
+    pub(crate) const WORKSPACE: [Self; 5] = [
+        Self::RenameWorkspace,
+        Self::SwapWorkspace,
+        Self::OpenOn,
+        Self::DetachWorkspace,
+        Self::EndWorkspace,
+    ];
 
     /// Whether the picker stays open through the command, as it does
     /// through a copy: its rows are given again and it says what was done.
-    /// Not one that asks something of its own over the picker.
     pub(crate) fn keeps_picker(self) -> bool {
         matches!(self, Self::DetachWorkspace | Self::EndWorkspace)
     }
@@ -115,7 +125,7 @@ impl RowCommand {
     /// that field's cut.
     pub(crate) fn key(self) -> Option<(egui::Modifiers, egui::Key)> {
         match self {
-            Self::RenameWorkspace | Self::SwapWorkspace => None,
+            Self::RenameWorkspace | Self::SwapWorkspace | Self::OpenOn => None,
             Self::DetachWorkspace => Some((egui::Modifiers::CTRL, egui::Key::D)),
             Self::EndWorkspace => Some((egui::Modifiers::CTRL, egui::Key::Q)),
         }
@@ -125,23 +135,30 @@ impl RowCommand {
         match self {
             Self::RenameWorkspace => "Rename",
             Self::SwapWorkspace => "Change its number (swaps with the one that has it)",
+            Self::OpenOn => "Open on a number (swaps with the one that has it)",
             Self::DetachWorkspace => "Detach (its shells keep running)",
             Self::EndWorkspace => "Close (ends its shells)",
         }
     }
 
+    /// What is before the text the command asks for, and what is said
+    /// while none is typed, for a command that asks for text among the
+    /// row's actions: see `answered`.
+    pub(crate) fn asks(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::RenameWorkspace => Some(("Name:", "nothing, for no name")),
+            Self::SwapWorkspace => Some(("Number:", "1 to 9, or 0")),
+            Self::OpenOn => Some(("Open on:", "1 to 9, or 0")),
+            Self::DetachWorkspace | Self::EndWorkspace => None,
+        }
+    }
+
     /// The action for a row that `row` is the action of. `None` for a row
     /// the command has nothing to do with: a waiting session is detached
-    /// already and is named where it is shown, and a row that makes a new
-    /// one is neither a workspace nor a session.
+    /// already, and a command that asks for text does nothing until it
+    /// has it.
     pub(crate) fn of(self, row: &Entry) -> Option<AppAction> {
         match (self, &row.action) {
-            (Self::RenameWorkspace, AppAction::SelectWorkspaceId(id)) => {
-                Some(AppAction::RenameWorkspacePrompt(*id))
-            }
-            (Self::SwapWorkspace, AppAction::SelectWorkspaceId(id)) => {
-                Some(AppAction::SwapWorkspacePrompt(*id))
-            }
             (Self::DetachWorkspace, AppAction::SelectWorkspaceId(id)) => {
                 Some(AppAction::DetachWorkspaceId(*id))
             }
@@ -150,6 +167,35 @@ impl RowCommand {
             }
             (Self::EndWorkspace, AppAction::AttachSession(id)) => {
                 Some(AppAction::EndSession(id.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The action for `row` once `text` has been typed for a command that
+    /// `asks` for it. `None` for a row the command has nothing to do with:
+    /// a waiting session is named and numbered where it is shown, and a
+    /// row that makes a new one is neither a workspace nor a session. No
+    /// number typed does nothing, and what is not a number is refused as a
+    /// number no workspace can have is.
+    pub(crate) fn answered(self, row: &Entry, text: String) -> Option<AppAction> {
+        match (self, &row.action) {
+            (Self::RenameWorkspace, AppAction::SelectWorkspaceId(id)) => {
+                Some(AppAction::RenameWorkspace { id: *id, name: text })
+            }
+            (Self::SwapWorkspace, AppAction::SelectWorkspaceId(id)) => {
+                Some(AppAction::SwapWorkspace { id: *id, index: text })
+            }
+            (
+                Self::OpenOn,
+                what @ (AppAction::SelectWorkspaceId(_) | AppAction::AttachSession(_) | AppAction::CreateWorkspaceIn(..)),
+            ) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let index = text.parse().unwrap_or(usize::MAX);
+                Some(AppAction::OpenOnNumber { what: Box::new(what.clone()), index })
             }
             _ => None,
         }
@@ -212,14 +258,13 @@ impl AppAction {
             | Self::CreateWorkspaceIn(..)
             | Self::AttachSession(_)
             | Self::PlacePage(_)
+            | Self::OpenOnNumber { .. }
             | Self::EndSession(_) => true,
             Self::Workspace(_)
             | Self::SelectWorkspaceId(_)
-            | Self::RenameWorkspacePrompt(_)
             | Self::DetachWorkspaceId(_)
             | Self::EndWorkspaceId(_)
             | Self::RenameWorkspace { .. }
-            | Self::SwapWorkspacePrompt(_)
             | Self::SwapWorkspace { .. }
             | Self::RestoreFloatingPane(_)
             | Self::CreateFloatingPane
@@ -246,9 +291,8 @@ impl AppAction {
                 | Self::SelectWorkspaceId(_)
                 | Self::RenameWorkspace { .. }
                 | Self::CreateWorkspaceIn(..)
-                | Self::RenameWorkspacePrompt(_)
-                | Self::SwapWorkspacePrompt(_)
                 | Self::SwapWorkspace { .. }
+                | Self::OpenOnNumber { .. }
                 | Self::DetachWorkspaceId(_)
                 | Self::EndWorkspaceId(_)
                 | Self::EndSession(_)
@@ -622,12 +666,34 @@ mod tests {
         assert_eq!(keys.len(), 2);
         assert_ne!(keys[0], keys[1]);
         assert!(RowCommand::WORKSPACE.iter().all(|command| command.key().is_some() == command.keeps_picker()));
-        assert!(!RowCommand::RenameWorkspace.keeps_picker());
-        // A workspace's number is asked for as its name is, and a session
-        // that waits has none.
-        assert_eq!(RowCommand::SwapWorkspace.of(&workspace), Some(AppAction::SwapWorkspacePrompt(7)));
-        assert_eq!(RowCommand::SwapWorkspace.of(&session), None);
-        assert!(!RowCommand::SwapWorkspace.keeps_picker());
+        // Each of the others asks for what it needs among the row's
+        // actions, and nothing is done until that is typed.
+        for command in RowCommand::WORKSPACE {
+            assert_eq!(command.asks().is_some(), !command.keeps_picker());
+            assert!(command.asks().is_none() || command.of(&workspace).is_none());
+        }
+        // What a row opens is opened on the number typed: a workspace, a
+        // session that waits, or a folder.
+        let folder = row("", "src", AppAction::CreateWorkspaceIn(Default::default(), "E:/src".into()));
+        let on = |opened: &Entry, index| AppAction::OpenOnNumber { what: Box::new(opened.action.clone()), index };
+        for opened in [&workspace, &session, &folder] {
+            assert_eq!(RowCommand::OpenOn.answered(opened, " 5 ".into()), Some(on(opened, 5)));
+        }
+        let remote = row("", "hq", AppAction::PlacePage(Default::default()));
+        assert_eq!(RowCommand::OpenOn.answered(&remote, "5".into()), None);
+        // No number does nothing, and what is not one is a number no
+        // workspace can have, which is refused where it is opened.
+        assert_eq!(RowCommand::OpenOn.answered(&folder, " ".into()), None);
+        assert_eq!(RowCommand::OpenOn.answered(&folder, "x".into()), Some(on(&folder, usize::MAX)));
+        // A workspace is given the number typed, as `SwapWorkspace` takes
+        // it, and a session that waits has none.
+        let swaps = AppAction::SwapWorkspace { id: 7, index: "5".into() };
+        assert_eq!(RowCommand::SwapWorkspace.answered(&workspace, "5".into()), Some(swaps));
+        assert_eq!(RowCommand::SwapWorkspace.answered(&session, "5".into()), None);
+        // And the name typed, which a session that waits has not.
+        let named = AppAction::RenameWorkspace { id: 7, name: "build".into() };
+        assert_eq!(RowCommand::RenameWorkspace.answered(&workspace, "build".into()), Some(named));
+        assert_eq!(RowCommand::RenameWorkspace.answered(&session, "build".into()), None);
     }
     #[test]
     fn floating_entries_use_stable_ids_and_titles_and_mark_active() {

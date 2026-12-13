@@ -241,6 +241,8 @@ impl Fed {
                 self.shown.key(&rows, selection.item, action as u32);
                 None
             }
+            // It has no command that asks for text.
+            Some(nfm_egui::PickerEvent::Answered { .. }) => None,
             Some(nfm_egui::PickerEvent::Accepted(selection)) => {
                 let rows = selection.source_snapshot::<Rows>()?;
                 // A picker the pane asked for stays until the daemon says

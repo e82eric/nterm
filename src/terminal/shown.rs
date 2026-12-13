@@ -410,10 +410,10 @@ impl ShownWorkspaces {
     }
 
     /// Ask the daemon of a waiting session to let this window show it, as
-    /// a new workspace that is gone to. Its daemon says who shows a session: the workspace is here
+    /// a new workspace that is gone to, on the number `slot` if it names one. Its daemon says who shows a session: the workspace is here
     /// when it says this window does, and not if it says another has it.
     /// See `take_up`.
-    pub(super) fn attach_session(&mut self, held: &crate::session::Held) -> Result<(), String> {
+    pub(super) fn attach_session(&mut self, held: &crate::session::Held, slot: Option<usize>) -> Result<(), String> {
         const UNREACHED: &str = "the session daemon cannot be reached";
         // Where this window shows a workspace drawn as the session is.
         let listing = crate::session::sessions(&held.place);
@@ -421,7 +421,7 @@ impl ShownWorkspaces {
             workspace::appearance(&listing.sessions.iter().find(|session| session.id == held.id)?.layout)
         });
         let space = self.space_of(looks.as_ref()).ok_or("the window has not been drawn yet")?;
-        let asked = Asked { select: true, slot: None };
+        let asked = Asked { select: true, slot };
         // With where it is shown, so that its panes have their sizes here
         // if the daemon lets this window show it.
         let change = Change::Show { note: Some(asked.note()), space };

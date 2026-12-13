@@ -415,14 +415,17 @@ impl TerminalView {
             }
             AppAction::RenameWorkspace { id, name } => self.workspaces.rename_workspace(id, &name),
             AppAction::CreateWorkspaceIn(place, cwd) => {
-                if let Err(error) = self.create_workspace_in(place, cwd) {
+                if let Err(error) = self.create_workspace_in(place, cwd, None) {
                     self.show_error("Workspace action failed", error);
                 }
             }
-            AppAction::RenameWorkspacePrompt(id) => self.rename_workspace_prompt(id),
-            AppAction::SwapWorkspacePrompt(id) => self.swap_workspace_prompt(id),
             AppAction::SwapWorkspace { id, index } => {
                 if let Err(error) = self.swap_workspace(id, &index) {
+                    self.show_error("Workspace action failed", error);
+                }
+            }
+            AppAction::OpenOnNumber { what, index } => {
+                if let Err(error) = self.open_on_number(*what, index) {
                     self.show_error("Workspace action failed", error);
                 }
             }
@@ -438,7 +441,7 @@ impl TerminalView {
             }
             AppAction::EndSession(held) => self.workspaces.end_session(&held),
             AppAction::AttachSession(held) => {
-                if let Err(error) = self.attach_session(&held) {
+                if let Err(error) = self.attach_session(&held, None) {
                     self.show_error("Session could not be shown", error);
                 }
             }

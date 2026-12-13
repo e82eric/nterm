@@ -645,9 +645,10 @@ impl Workspaces {
     }
     /// Add a workspace, whose shells run at `place` and are kept there as
     /// `session`, laid out as its daemon says: `layout`. Its number is
-    /// `wanted` if that is one and nothing has it, or else the lowest
-    /// that is free, or none when every number is taken. It is the current
-    /// one if there was none.
+    /// `wanted` if that is one: a workspace that has it takes the number
+    /// this would have had. That is the first that is free, or none when
+    /// every number is taken, as it is with nothing wanted. It is the
+    /// current one if there was none.
     pub(super) fn insert(
         &mut self,
         place: crate::session::Place,
@@ -657,8 +658,9 @@ impl Workspaces {
     ) -> &mut Workspace {
         self.made += 1;
         let id = self.made;
-        let wanted = wanted.filter(|index| *index < SLOTS && self.numbered(*index).is_none());
-        let mut w = Workspace::new(id, wanted.or_else(|| self.free()), session, layout);
+        let wanted = wanted.filter(|index| *index < SLOTS);
+        let free = wanted.filter(|index| self.numbered(*index).is_none());
+        let mut w = Workspace::new(id, free.or_else(|| self.free()), session, layout);
         w.place = place;
         self.list.push(w);
         self.list.sort_by_key(self::place);
@@ -666,6 +668,10 @@ impl Workspaces {
             self.current = Some(id);
         }
         self.check();
+        // No more than is checked if it has the number already.
+        if let Some(wanted) = wanted {
+            self.swap(id, wanted);
+        }
         self.list.iter_mut().find(|w| w.id == id).unwrap()
     }
     /// The tiled pane that is meant by its number alone, which is how a
@@ -1048,12 +1054,14 @@ mod tests {
         // One made for a number has it, with a gap before it or not.
         let seventh = workspaces.insert(Default::default(), "s".into(), layout(1), Some(7)).id;
         assert_eq!(numbered(&workspaces), vec![(third, Some(1)), (second, Some(2)), (seventh, Some(7))]);
-        // A number that is taken, or is none of them, is the lowest free.
+        // One made for a number that is taken has it, and the one that
+        // had it has the first that was free. A number that is none of
+        // them is the first free.
         let taken = workspaces.insert(Default::default(), "s".into(), layout(1), Some(2)).id;
         let beyond = workspaces.insert(Default::default(), "s".into(), layout(1), Some(SLOTS)).id;
         assert_eq!(
             numbered(&workspaces),
-            vec![(third, Some(1)), (second, Some(2)), (taken, Some(3)), (beyond, Some(4)), (seventh, Some(7))]
+            vec![(third, Some(1)), (taken, Some(2)), (second, Some(3)), (beyond, Some(4)), (seventh, Some(7))]
         );
         // The tenth is 0, and is after the others as its key is.
         let zero = workspaces.insert(Default::default(), "s".into(), layout(1), Some(0)).id;
@@ -1069,7 +1077,7 @@ mod tests {
         assert_eq!(workspaces.free(), None);
         let layout = || nterm_session::layout::Workspace::new(nterm_session::layout::GroupId(1), 1, Layout::Tile);
         let eleventh = workspaces.insert(Default::default(), "s".into(), layout(), None).id;
-        let twelfth = workspaces.insert(Default::default(), "s".into(), layout(), Some(4)).id;
+        let twelfth = workspaces.insert(Default::default(), "s".into(), layout(), None).id;
         let last: Vec<_> = workspaces.iter().skip(SLOTS).map(|w| (w.id, w.index)).collect();
         assert_eq!(last, vec![(eleventh, None), (twelfth, None)]);
         assert!(workspaces.select(eleventh));
@@ -1083,6 +1091,12 @@ mod tests {
         let last: Vec<_> = workspaces.iter().skip(SLOTS - 1).map(|w| w.id).collect();
         assert_eq!(last, vec![2, twelfth]);
         assert_eq!(workspaces.current_id(), Some(eleventh));
+        // And so has one made for a number, with none left to change for.
+        workspaces.swap(twelfth, 4);
+        assert_eq!(workspaces.free(), None);
+        let made = workspaces.insert(Default::default(), "s".into(), layout(), Some(3)).id;
+        assert_eq!(workspaces.numbered(3).map(|w| w.id), Some(made));
+        assert_eq!(workspaces.by_id(3).map(|w| w.index), Some(None));
     }
     #[test]
     fn workspaces_with_no_pane_all_go_and_the_current_one_with_them() {

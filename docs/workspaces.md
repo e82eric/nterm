@@ -189,8 +189,8 @@ action names in Lua: `NextWorkspace`,
 
 `SelectWorkspace:N` (Ctrl+Alt+N) on a number that is free does nothing but
 say that no workspace has it, and so does an N above 9. To have a workspace
-on a free number, start or show it from the workspace picker, where it takes
-the first number that is free, and give it the number with `SwapWorkspace`.
+on a free number, open it from the workspace picker with `Open on a number`
+in the row's actions (see below).
 
 ### Giving a workspace another number
 
@@ -212,9 +212,22 @@ keys = {
 `SwapWorkspace`, with no number, asks for it: `Swap workspace` in the command
 palette opens a prompt, and Enter on what is typed there does the same as
 `SwapWorkspace:N`. What is not a whole number from 0 to 9 is refused, and
-nothing typed does nothing. In the workspace picker, the actions for the selected
-row have `Change its number`, which asks the same of that workspace, the
-current one or another.
+nothing typed does nothing.
+
+In the workspace picker, the actions for the selected row (Ctrl+Enter) ask
+what they need in the list itself, over the picker, and Escape there comes
+back to the actions, and from them to the picker. `Change its number` and
+`Open on a number` each ask for the number, 1 to 9 or 0, and Enter takes
+what is typed: Ctrl+Enter, the command, the number, Enter. No number does
+nothing, and what is not one of them is refused. `Change its number` gives
+the row's workspace the number, the current one or another, and the window
+stays where it is. `Rename` asks for the name in the same place.
+
+`Open on a number` opens what the row is on the number typed. A workspace
+of the window is given the number and gone to; a session that waits, or a
+workspace started in a folder, has it when its daemon answers. A workspace
+that has the number changes numbers with it: it takes the one this had, or
+would have had, which is the first that is free.
 
 The numbers are this window's. A session detached and shown again takes the
 first free number, as a new workspace does.
