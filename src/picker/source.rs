@@ -73,17 +73,28 @@ const FOLDER_ROWS: usize = 1 << 40;
 /// one before.
 #[derive(Default)]
 pub(crate) struct FolderRows {
-    /// The folders, and how many times they have been given.
-    rows: std::sync::Mutex<(Option<Arc<Items>>, u64)>,
+    /// The folders, how many times they have been given, and the numbers
+    /// of whoever found them for them, where it has any.
+    rows: std::sync::Mutex<(Option<Arc<Items>>, u64, Option<Arc<Numbers>>)>,
     done: AtomicBool,
     subscribers: std::sync::Mutex<Vec<crossbeam_channel::Sender<()>>>,
     /// Who says what is in one of them: see `say_inside_with`.
     inside: std::sync::Mutex<Option<Inside>>,
 }
 
-/// Says what is in a folder, as text, or why it cannot: it waits for
-/// whoever knows, until what it is given second says it is not wanted.
-pub(crate) type Inside = Arc<dyn Fn(&str, &dyn Fn() -> bool) -> Result<String, String> + Send + Sync>;
+/// A daemon's numbers for the folders it found: its number for the answer
+/// they came in, and its number for each one's row, in their order. A row
+/// is asked about by the two, as a row of any picker of the daemon's is.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Numbers {
+    pub(super) serial: u64,
+    pub(super) rows: Vec<u64>,
+}
+
+/// Says what is in a folder, as text, or why it cannot: the one that is
+/// the row of the second number in the answer of the first. It waits for
+/// whoever knows, until what it is given last says it is not wanted.
+pub(crate) type Inside = Arc<dyn Fn(u64, u64, &dyn Fn() -> bool) -> Result<String, String> + Send + Sync>;
 
 impl FolderRows {
     /// What is in a folder of them is said by `inside` from now: the
@@ -92,19 +103,36 @@ impl FolderRows {
     pub(crate) fn say_inside_with(&self, inside: Option<Inside>) {
         *self.inside.lock().unwrap() = inside;
     }
-    /// What shows for the row `row`, whose text is `folder`: what is in
-    /// the folder, when the row is one of these and someone says. Nothing
-    /// for a row of the picker's own, which the window shows small.
-    pub(super) fn preview(&self, row: usize, folder: &str, cancelled: &dyn Fn() -> bool) -> Result<Option<String>, String> {
-        if row < FOLDER_ROWS {
-            return Ok(None);
-        }
+    /// What shows for the row `row` of `searched`, the rows it was
+    /// selected in: what is in the folder, when the row is one of these, a
+    /// daemon numbered them and someone says. The row brings the numbers
+    /// it is asked about by: they are those of the folders it was one of,
+    /// whatever has been found since. Nothing for a row of the picker's
+    /// own, which the window shows small.
+    pub(super) fn preview(&self, searched: Option<&Snapshot>, row: usize, cancelled: &dyn Fn() -> bool) -> Result<Option<String>, String> {
+        let Some(at) = row.checked_sub(FOLDER_ROWS) else { return Ok(None) };
+        let Some(Snapshot::Folders(_, _, numbers)) = searched else {
+            return Err("The folders have changed".into());
+        };
+        let Some(numbers) = numbers else { return Ok(None) };
+        let row = *numbers.rows.get(at).ok_or("The folders have changed")?;
         // Not held while it waits.
         let inside = self.inside.lock().unwrap().clone();
-        inside.map(|inside| inside(folder, cancelled)).transpose()
+        inside.map(|inside| inside(numbers.serial, row, cancelled)).transpose()
     }
-    /// These are the folders now. `done` when no more are being looked for.
+    /// These are the folders now, and nobody's to ask about: none, or
+    /// some that no daemon found. `done` when no more are being looked for.
     pub(crate) fn set(&self, folders: &[String], done: bool) {
+        self.give(folders.iter().map(String::as_str), None, done);
+    }
+    /// These are the folders now: those of a daemon's answer `serial`,
+    /// each with the daemon's number for its row. `done` when no more are
+    /// being looked for.
+    pub(crate) fn found(&self, serial: u64, folders: &[(u64, String)], done: bool) {
+        let rows = folders.iter().map(|(row, _)| *row).collect();
+        self.give(folders.iter().map(|(_, folder)| folder.as_str()), Some(Arc::new(Numbers { serial, rows })), done);
+    }
+    fn give<'a>(&self, folders: impl Iterator<Item = &'a str>, numbers: Option<Arc<Numbers>>, done: bool) {
         let store = Arc::new(SnapshotStore::new());
         let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
         for folder in folders {
@@ -113,7 +141,7 @@ impl FolderRows {
         publisher.complete();
         {
             let mut rows = self.rows.lock().unwrap();
-            *rows = (store.snapshot(), rows.1 + 1);
+            *rows = (store.snapshot(), rows.1 + 1, numbers);
         }
         self.done.store(done, Ordering::Release);
         let mut subscribers = self.subscribers.lock().unwrap();
@@ -123,7 +151,7 @@ impl FolderRows {
     }
     fn snapshot(&self) -> Option<Arc<Snapshot>> {
         let rows = self.rows.lock().unwrap();
-        Some(Arc::new(Snapshot::Folders(rows.0.clone()?, rows.1)))
+        Some(Arc::new(Snapshot::Folders(rows.0.clone()?, rows.1, rows.2.clone())))
     }
     fn version(&self) -> u64 {
         self.rows.lock().unwrap().1
@@ -1092,8 +1120,9 @@ pub(super) enum Snapshot {
     ),
     /// The folders a picker of workspaces lists after its rows, each a
     /// path on a line. Their rows are numbered from `FOLDER_ROWS`.
-    /// With how many times they have been given, which is their version.
-    Folders(Arc<Items>, u64),
+    /// With how many times they have been given, which is their version,
+    /// and the numbers of the daemon that found them, for them.
+    Folders(Arc<Items>, u64, Option<Arc<Numbers>>),
 }
 #[derive(Clone, Debug)]
 pub(super) struct Candidate {
@@ -1107,7 +1136,7 @@ macro_rules! delegate_snapshot {
             Snapshot::Document(s) => ItemsSource::$method(s.as_ref(), $($arg),*),
             Snapshot::Structured(s) => ItemsSource::$method(s.as_ref(), $($arg),*),
             Snapshot::FileSystem(s, _) => ItemsSource::$method(s.as_ref(), $($arg),*),
-            Snapshot::Folders(s, _) => ItemsSource::$method(s.as_ref(), $($arg),*),
+            Snapshot::Folders(s, ..) =>ItemsSource::$method(s.as_ref(), $($arg),*),
         }
     };
 }
@@ -1127,7 +1156,7 @@ impl nfm_search_core::store::SearchPlan for AsGiven {
 impl ItemsSource for Snapshot {
     type Item = Candidate;
     fn version(&self) -> u64 {
-        if let Self::Folders(_, version) = self {
+        if let Self::Folders(_, version, _) = self {
             return *version;
         }
         delegate_snapshot!(self, version)
@@ -1510,21 +1539,36 @@ mod grouped_rows_tests {
     fn a_folders_row_shows_what_is_said_to_be_in_it_and_a_row_of_the_pickers_own_nothing() {
         let rows = FolderRows::default();
         let wanted = || false;
+        // The daemon's answer 7: its rows 40 and 12, in that order.
+        rows.found(7, &[(40, "C:/src".into()), (12, "C:/gone".into())], true);
+        let first = rows.snapshot().unwrap();
         // Nobody says yet, as before a daemon is connected to.
-        assert_eq!(rows.preview(FOLDER_ROWS, "C:/src", &wanted), Ok(None));
-        let inside: Inside = Arc::new(|folder, cancelled| match (folder, cancelled()) {
+        assert_eq!(rows.preview(Some(&first), FOLDER_ROWS, &wanted), Ok(None));
+        let inside: Inside = Arc::new(|serial, row, cancelled| match (row, cancelled()) {
             (_, true) => Err("Preview cancelled".into()),
-            ("C:/gone", _) => Err("there is no such folder".into()),
-            (folder, _) => Ok(format!("in {folder}")),
+            (12, _) => Err("there is no such folder".into()),
+            (row, _) => Ok(format!("row {row} of answer {serial}")),
         });
         rows.say_inside_with(Some(inside));
-        assert_eq!(rows.preview(FOLDER_ROWS + 3, "C:/src", &wanted), Ok(Some("in C:/src".into())));
-        assert_eq!(rows.preview(FOLDER_ROWS, "C:/gone", &wanted), Err("there is no such folder".into()));
-        assert!(rows.preview(FOLDER_ROWS, "C:/src", &|| true).is_err());
+        assert_eq!(rows.preview(Some(&first), FOLDER_ROWS, &wanted), Ok(Some("row 40 of answer 7".into())));
+        assert_eq!(rows.preview(Some(&first), FOLDER_ROWS + 1, &wanted), Err("there is no such folder".into()));
+        assert!(rows.preview(Some(&first), FOLDER_ROWS, &|| true).is_err());
+        // A row is asked about by the numbers of the folders it was
+        // selected in, whatever has been found since.
+        rows.found(8, &[(3, "C:/other".into())], true);
+        assert_eq!(rows.preview(Some(&first), FOLDER_ROWS, &wanted), Ok(Some("row 40 of answer 7".into())));
+        let second = rows.snapshot().unwrap();
+        assert_eq!(rows.preview(Some(&second), FOLDER_ROWS, &wanted), Ok(Some("row 3 of answer 8".into())));
+        // One past those of its answer, and one of no rows that are known.
+        assert!(rows.preview(Some(&second), FOLDER_ROWS + 1, &wanted).is_err());
+        assert!(rows.preview(None, FOLDER_ROWS, &wanted).is_err());
         // A workspace's row, or a session's, is the window's to show.
-        assert_eq!(rows.preview(2, "C:/src", &wanted), Ok(None));
+        assert_eq!(rows.preview(Some(&second), 2, &wanted), Ok(None));
+        // Folders no daemon numbered have nothing to be asked about by.
+        rows.set(&["C:/src".into()], true);
+        assert_eq!(rows.preview(Some(&rows.snapshot().unwrap()), FOLDER_ROWS, &wanted), Ok(None));
         rows.say_inside_with(None);
-        assert_eq!(rows.preview(FOLDER_ROWS, "C:/src", &wanted), Ok(None));
+        assert_eq!(rows.preview(Some(&second), FOLDER_ROWS, &wanted), Ok(None));
     }
 
     #[test]

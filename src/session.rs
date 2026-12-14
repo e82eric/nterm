@@ -550,6 +550,27 @@ static NEXT_ASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// typed. Typing finds the rest.
 const FOLDERS_ASKED: u32 = 200;
 
+/// What a daemon says shows for a row, once it has: waited for on `answer`
+/// until it comes, `cancelled` says it is not wanted, whoever was to answer
+/// is gone, as when another is asked for in its place, or it is so long
+/// that `late` is why there is none.
+fn waited_for<T>(
+    answer: &mpsc::Receiver<Result<T, String>>,
+    cancelled: &dyn Fn() -> bool,
+    late: &str,
+) -> Result<T, String> {
+    let deadline = std::time::Instant::now() + PREVIEW_WAIT;
+    loop {
+        match answer.recv_timeout(Duration::from_millis(50)) {
+            Ok(said) => return said,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("Preview cancelled".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) if cancelled() => return Err("Preview cancelled".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() >= deadline => return Err(late.into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 /// A search of a place's folders that its daemon does for this UI, over no
 /// pane: for the list of where a workspace can be started. The daemon says
 /// what it finds for what is typed, as it finds it, each lot in place of
@@ -558,8 +579,10 @@ pub(crate) struct Folders {
     daemon: Arc<Daemon>,
     ask: u64,
     state: Mutex<FolderSearch>,
-    /// Told the folders found, and whether no more are being looked for.
-    found: Box<dyn Fn(Vec<String>, bool) + Send + Sync>,
+    /// Told the daemon's number for an answer, the folders found in it,
+    /// each with the daemon's number for its row, and whether no more are
+    /// being looked for.
+    found: Box<dyn Fn(u64, Vec<(u64, String)>, bool) + Send + Sync>,
 }
 
 #[derive(Default)]
@@ -569,9 +592,6 @@ struct FolderSearch {
     /// What was typed last, and its number.
     query: String,
     revision: u64,
-    /// The folders the daemon found last, each with its number for the
-    /// row, and its number for that answer: what a row is asked about by.
-    answer: Option<(u64, Vec<(u64, String)>)>,
     /// How many folders it was asked what is in: the number of the last.
     asked: u64,
     /// Who waits to be told what is in the folder asked about last, and
@@ -588,7 +608,7 @@ pub(crate) fn folders(
     roots: Vec<String>,
     depth: i32,
     drives: Option<u32>,
-    found: impl Fn(Vec<String>, bool) + Send + Sync + 'static,
+    found: impl Fn(u64, Vec<(u64, String)>, bool) + Send + Sync + 'static,
 ) -> Option<Arc<Folders>> {
     if roots.is_empty() && drives.is_none() {
         return None;
@@ -639,29 +659,21 @@ impl Folders {
     fn rows(&self, revision: u64, serial: u64, rows: Vec<nterm_session::protocol::PickerRow>, done: bool) {
         // Those for what is no longer typed are left: the ones for what
         // is are on their way.
-        let mut state = self.state.lock().unwrap();
-        if state.revision != revision {
-            return;
+        if self.state.lock().unwrap().revision == revision {
+            (self.found)(serial, rows.into_iter().map(|row| (row.index, row.text)).collect(), done);
         }
-        let folders = rows.iter().map(|row| row.text.clone()).collect();
-        state.answer = Some((serial, rows.into_iter().map(|row| (row.index, row.text)).collect()));
-        drop(state);
-        (self.found)(folders, done);
     }
 
-    /// What is in `folder`, one of those found last, as the daemon of its
-    /// place says: the folders in it and then the files, a name on a line.
-    /// Asked of the daemon and waited for: for the thread that lays
-    /// previews out, not the one that draws. Given up when `cancelled`, as
-    /// it is when another row is selected, and when another is asked for
-    /// in its place.
-    pub(crate) fn inside(&self, folder: &str, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    /// What is in the folder that is row `row` of the daemon's answer
+    /// `serial`, as the daemon says: the folders in it and then the files,
+    /// a name on a line. Asked of the daemon and waited for: for the thread
+    /// that lays previews out, not the one that draws. Given up when
+    /// `cancelled`, as it is when another row is selected, and when another
+    /// is asked for in its place.
+    pub(crate) fn inside(&self, serial: u64, row: u64, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
         let (said, answer) = {
             let mut state = self.state.lock().unwrap();
             let picker = state.picker.ok_or("The folders are still being looked for")?;
-            let (serial, rows) = state.answer.as_ref().ok_or("The folders are still being looked for")?;
-            let row = rows.iter().find(|(_, text)| text == folder).map(|(row, _)| *row);
-            let (serial, row) = (*serial, row.ok_or("The folders have changed")?);
             state.asked += 1;
             let request = state.asked;
             let (said, answer) = mpsc::channel();
@@ -669,19 +681,7 @@ impl Folders {
             (Control::Picker { picker, said: PickerSaid::Preview { request, serial, row } }, answer)
         };
         self.daemon.control(said);
-        let deadline = std::time::Instant::now() + PREVIEW_WAIT;
-        loop {
-            match answer.recv_timeout(Duration::from_millis(50)) {
-                Ok(inside) => return inside,
-                // Another was asked for in its place, or the search ended.
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("Preview cancelled".into()),
-                Err(mpsc::RecvTimeoutError::Timeout) if cancelled() => return Err("Preview cancelled".into()),
-                Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() >= deadline => {
-                    return Err("The session daemon did not say what is in the folder".into());
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-        }
+        waited_for(&answer, cancelled, "The session daemon did not say what is in the folder")
     }
 
     /// The daemon's answer to what was asked with `request`.
@@ -1541,19 +1541,7 @@ impl Shown {
             (Control::Picker { picker: self.picker, said: PickerSaid::Preview { request: state.previews, serial, row: row as u64 } }, answer)
         };
         (self.tell)(request);
-        let deadline = std::time::Instant::now() + PREVIEW_WAIT;
-        loop {
-            match answer.recv_timeout(Duration::from_millis(50)) {
-                Ok(previewed) => return previewed,
-                // Another was asked for in its place, or the picker ended.
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("Preview cancelled".into()),
-                Err(mpsc::RecvTimeoutError::Timeout) if cancelled() => return Err("Preview cancelled".into()),
-                Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() >= deadline => {
-                    return Err("The session daemon did not send the preview".into());
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-        }
+        waited_for(&answer, cancelled, "The session daemon did not send the preview")
     }
 
     /// The daemon's answer to the preview asked for with `request`.

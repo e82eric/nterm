@@ -187,7 +187,8 @@ impl Picker {
         let rows = folders.clone();
         let provider = move |request: nfm_egui::PreviewRequest<source::Candidate>, cancel: nfm_egui::Cancellation| {
             let selected = &request.selection;
-            let inside = rows.preview(selected.item.node_index, &selected.text, &|| cancel.is_cancelled())?;
+            let searched = selected.source_snapshot::<source::Snapshot>();
+            let inside = rows.preview(searched.as_deref(), selected.item.node_index, &|| cancel.is_cancelled())?;
             Ok(inside.map_or(nfm_egui::Preview::Empty, nfm_egui::Preview::Text))
         };
         self.shared.set_preview_provider(&self.context, Arc::new(provider));

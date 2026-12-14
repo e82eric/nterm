@@ -569,16 +569,16 @@ impl TerminalView {
                             rows.set(&[], true);
                         }
                         let to = rows.clone();
-                        let found = move |found: Vec<String>, done| to.set(&found, done);
+                        let found = move |serial, found: Vec<(u64, String)>, done| to.found(serial, &found, done);
                         *search = crate::session::folders(&place, roots, depth, drives, found);
                         // What is in one of them, the search's daemon says.
                         // The rows do not keep the search: it ends when the
                         // page goes.
                         let asked = search.as_ref().map(std::sync::Arc::downgrade);
                         rows.say_inside_with(asked.map(|asked| {
-                            let inside: crate::picker::Inside = std::sync::Arc::new(move |folder, cancelled| {
+                            let inside: crate::picker::Inside = std::sync::Arc::new(move |serial, row, cancelled| {
                                 let search = asked.upgrade().ok_or("The folders are no longer looked for")?;
-                                search.inside(folder, cancelled)
+                                search.inside(serial, row, cancelled)
                             });
                             inside
                         }));
