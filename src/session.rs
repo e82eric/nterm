@@ -571,15 +571,18 @@ struct FolderSearch {
     revision: u64,
 }
 
-/// Ask `place`'s daemon for the folders under `roots`, to `depth` levels.
-/// None without a connection, or roots.
+/// Ask `place`'s daemon for the folders under `roots`, to `depth` levels,
+/// and with `drives` for its drives after them, to that many: see
+/// `Control::FoldersAsk`. None without a connection, or anything to look
+/// under.
 pub(crate) fn folders(
     place: &Place,
     roots: Vec<String>,
     depth: i32,
+    drives: Option<u32>,
     found: impl Fn(Vec<String>, bool) + Send + Sync + 'static,
 ) -> Option<Arc<Folders>> {
-    if roots.is_empty() {
+    if roots.is_empty() && drives.is_none() {
         return None;
     }
     let daemon = daemon(place)?;
@@ -587,7 +590,7 @@ pub(crate) fn folders(
     let state = Mutex::new(FolderSearch { revision: 1, ..Default::default() });
     let folders = Arc::new(Folders { daemon: daemon.clone(), ask, state, found: Box::new(found) });
     daemon.folders.lock().unwrap().insert(ask, Arc::downgrade(&folders));
-    daemon.control(Control::FoldersAsk { ask, roots, depth });
+    daemon.control(Control::FoldersAsk { ask, roots, depth, drives });
     Some(folders)
 }
 

@@ -31,6 +31,14 @@ pub(crate) enum AppAction {
     /// Show, in the picker of workspaces, what that place has: its sessions
     /// and the folders one can be started in. It is connected to first.
     PlacePage(crate::session::Place),
+    /// Show, on top of the picker of workspaces, a page of the folders in
+    /// one folder of that place, which is first in it; with no folder, of
+    /// the place's drives. It takes the place of another such page.
+    FolderPage(crate::session::Place, Option<String>),
+    /// Show the page of the folder above the one the page of folders
+    /// lists, or of the drives above a drive, or from a page of the picker
+    /// itself. Nothing on the page of the drives.
+    FolderUp,
     ReloadConfig,
     NewWindow,
     ShowMessages,
@@ -86,6 +94,11 @@ pub(crate) enum RowCommand {
     OpenOn,
     DetachWorkspace,
     EndWorkspace,
+    /// Show what is in the row's folder, as a page.
+    OpenFolder,
+    /// Show the folder above the one the page lists: see
+    /// `AppAction::FolderUp`.
+    ParentFolder,
 }
 
 impl RowCommand {
@@ -97,6 +110,18 @@ impl RowCommand {
         Self::OpenOn,
         Self::DetachWorkspace,
         Self::EndWorkspace,
+    ];
+
+    /// What the picker of workspaces itself offers for a row: those, and
+    /// what is done with a folder's.
+    pub(crate) const LISTING: [Self; 7] = [
+        Self::RenameWorkspace,
+        Self::SwapWorkspace,
+        Self::OpenOn,
+        Self::DetachWorkspace,
+        Self::EndWorkspace,
+        Self::OpenFolder,
+        Self::ParentFolder,
     ];
 
     /// Whether the picker stays open through the command, as it does
@@ -131,6 +156,8 @@ impl RowCommand {
             Self::RenameWorkspace | Self::SwapWorkspace | Self::OpenOn => None,
             Self::DetachWorkspace => Some((egui::Modifiers::CTRL, egui::Key::D)),
             Self::EndWorkspace => Some((egui::Modifiers::CTRL, egui::Key::Q)),
+            Self::OpenFolder => Some((egui::Modifiers::NONE, egui::Key::Tab)),
+            Self::ParentFolder => Some((egui::Modifiers::CTRL, egui::Key::U)),
         }
     }
 
@@ -141,6 +168,8 @@ impl RowCommand {
             Self::OpenOn => "Open on a number (swaps with the one that has it)",
             Self::DetachWorkspace => "Detach (its shells keep running)",
             Self::EndWorkspace => "Close (ends its shells)",
+            Self::OpenFolder => "Show the folders in it",
+            Self::ParentFolder => "Show the folder above, or the drives",
         }
     }
 
@@ -152,7 +181,7 @@ impl RowCommand {
             Self::RenameWorkspace => Some(("Name:", "nothing, for no name")),
             Self::SwapWorkspace => Some(("Number:", "1 to 9, or 0")),
             Self::OpenOn => Some(("Open on:", "1 to 9, or 0")),
-            Self::DetachWorkspace | Self::EndWorkspace => None,
+            Self::DetachWorkspace | Self::EndWorkspace | Self::OpenFolder | Self::ParentFolder => None,
         }
     }
 
@@ -171,6 +200,11 @@ impl RowCommand {
             (Self::EndWorkspace, AppAction::AttachSession(id)) => {
                 Some(AppAction::EndSession(id.clone()))
             }
+            (Self::OpenFolder, AppAction::CreateWorkspaceIn(place, folder)) => {
+                Some(AppAction::FolderPage(place.clone(), Some(folder.clone())))
+            }
+            // Above what the page lists, whichever row is selected.
+            (Self::ParentFolder, _) => Some(AppAction::FolderUp),
             _ => None,
         }
     }
@@ -263,6 +297,8 @@ impl AppAction {
             | Self::CreateWorkspaceIn(..)
             | Self::AttachSession(_)
             | Self::PlacePage(_)
+            | Self::FolderPage(..)
+            | Self::FolderUp
             | Self::OpenOnNumber { .. }
             | Self::EndSession(_) => true,
             Self::Workspace(_)
@@ -303,6 +339,8 @@ impl AppAction {
                 | Self::EndSession(_)
                 | Self::AttachSession(_)
                 | Self::PlacePage(_)
+                | Self::FolderPage(..)
+                | Self::FolderUp
                 | Self::NewWindow
                 | Self::ReloadConfig
                 | Self::ShowMessages

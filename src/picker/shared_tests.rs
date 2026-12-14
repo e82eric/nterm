@@ -2243,6 +2243,39 @@ fn a_picker_of_workspaces_keeps_where_its_selection_is_as_a_remote_connects() {
 }
 
 
+/// On a folder's row Tab shows what is in the folder, and Ctrl+U what is
+/// above the page's, each as a page: Enter is what starts a workspace.
+#[test]
+fn a_folders_row_is_gone_into_with_tab_and_out_of_with_ctrl_u() {
+    use crate::actions::AppAction;
+    let ctx = egui::Context::default();
+    let place = crate::session::Place::Here;
+    // A page of folders alone has none of the picker's own rows.
+    let mut picker = workspace_picker(&ctx, Vec::new());
+    let folders = picker.list_folders(place.clone()).expect("it lists folders");
+    folders.set(&[r"C:\src".into()], true);
+    let selected = wait_selection(&ctx, &mut picker);
+    assert_eq!(selected.text, r"C:\src");
+    let pressed = |picker: &mut Picker, key, modifiers| frame(&ctx, picker, vec![self::key(key, modifiers)]).0;
+    let inside = pressed(&mut picker, egui::Key::Tab, egui::Modifiers::NONE);
+    let Some(Action::Execute(AppAction::FolderPage(of, folder))) = inside else { panic!("Tab did not go in") };
+    assert_eq!((of, folder.as_deref()), (place.clone(), Some(r"C:\src")));
+    let above = pressed(&mut picker, egui::Key::U, egui::Modifiers::CTRL);
+    assert!(matches!(above, Some(Action::Execute(AppAction::FolderUp))), "Ctrl+U did not go up");
+    let chosen = pressed(&mut picker, egui::Key::Enter, egui::Modifiers::NONE);
+    let Some(Action::Execute(AppAction::CreateWorkspaceIn(of, folder))) = chosen else { panic!("Enter") };
+    assert_eq!((of, folder.as_str()), (place, r"C:\src"));
+    // A session's row is no folder: Tab does nothing on it, and Ctrl+U
+    // goes up from the page all the same.
+    let ctx = egui::Context::default();
+    let pressed = |picker: &mut Picker, key, modifiers| frame(&ctx, picker, vec![self::key(key, modifiers)]).0;
+    let mut picker = workspace_picker(&ctx, workspace_rows("connected"));
+    wait_selection(&ctx, &mut picker);
+    assert!(pressed(&mut picker, egui::Key::Tab, egui::Modifiers::NONE).is_none());
+    let above = pressed(&mut picker, egui::Key::U, egui::Modifiers::CTRL);
+    assert!(matches!(above, Some(Action::Execute(AppAction::FolderUp))));
+}
+
 #[test]
 fn a_scrollback_picker_is_given_the_terminal_once_or_why_not() {
     let ctx = egui::Context::default();

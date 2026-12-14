@@ -53,7 +53,7 @@ use crate::configured::{Configured, Defined};
 use crate::previewing::{Previewer, Shows};
 use crate::log::log;
 use nfm_file_system::{
-    walker::{FileWalkerScan, PublishedSnapshot, ScanOptions, start_scan},
+    walker::{FileWalkerScan, PublishedSnapshot, ScanOptions, ScanRoot, start_scan},
     walker_search_store::FileSystemSearchStore,
 };
 use nfm_picker_sources::{
@@ -403,9 +403,11 @@ fn define(name: &str, params: &BTreeMap<String, String>) -> Result<Definition, S
 /// The folders `roots` and those under them, no more than `depth` levels
 /// down or all of them with 0, each as its whole path: what a UI asks for
 /// to start a workspace in (see `Control::FoldersAsk`). A root that starts
-/// with `~` is in this machine's home folder.
-fn search_of_folders(roots: &[String], depth: i32) -> Result<Definition, String> {
-    if roots.is_empty() {
+/// with `~` is in this machine's home folder. With `drives`, this machine's
+/// drives after them, to that many levels: the walk lists a folder under
+/// two of them once.
+fn search_of_folders(roots: &[String], depth: i32, drives: Option<u32>) -> Result<Definition, String> {
+    if roots.is_empty() && drives.is_none() {
         return Err("no folders to look under were given".into());
     }
     let mut whole = Vec::with_capacity(roots.len());
@@ -414,13 +416,17 @@ fn search_of_folders(roots: &[String], depth: i32) -> Result<Definition, String>
         if root.is_relative() || !root.is_dir() {
             return Err(format!("{} is not a folder", root.display()));
         }
-        whole.push(root);
+        whole.push(ScanRoot { path: root, depth: ScanRoot::levels(depth) });
+    }
+    // A drive is not looked at first: one that does not answer holds up
+    // its own part of the walk and no more.
+    if let Some(levels) = drives {
+        whole.extend(ScanRoot::all(nfm_file_system::default_roots(), Some(levels)));
     }
     Ok(Definition {
         label: "Directories".into(),
         lists: Lists::Walk(ScanOptions {
             roots: whole,
-            max_depth: depth.max(0),
             directories_only: true,
             files_only: false,
             relative: false,
@@ -561,8 +567,7 @@ fn configured(
             // any picker of the file.
             preview = Some(presentation.preview_visible);
             Lists::Walk(ScanOptions {
-                roots,
-                max_depth: max_depth.unwrap_or(i32::MAX),
+                roots: ScanRoot::all(roots, max_depth.and_then(ScanRoot::levels)),
                 directories_only,
                 files_only,
                 relative,
@@ -1817,8 +1822,16 @@ impl Pickers {
     /// The UI `ui` asks for a search of folders over no pane, with its own
     /// number `ask` for it: see `Control::FoldersAsk`. It lists whole
     /// paths, and it ends when the UI closes it or goes.
-    pub(crate) fn folders(&self, ui: u64, ui_outbox: &Outbox, ask: u64, roots: &[String], depth: i32) {
-        match search_of_folders(roots, depth) {
+    pub(crate) fn folders(
+        &self,
+        ui: u64,
+        ui_outbox: &Outbox,
+        ask: u64,
+        roots: &[String],
+        depth: i32,
+        drives: Option<u32>,
+    ) {
+        match search_of_folders(roots, depth, drives) {
             Ok(definition) => {
                 self.open(definition, Asker::Ui, Some(ask), None, ui, ui_outbox.clone());
             }
@@ -2491,15 +2504,30 @@ mod tests {
     fn a_ui_searches_folders_under_roots_and_is_given_whole_paths() {
         let here = std::env::temp_dir();
         let root = here.to_string_lossy().into_owned();
-        let folders = search_of_folders(&[root.clone(), "~".into()], 2).unwrap();
+        let folders = search_of_folders(&[root.clone(), "~".into()], 2, None).unwrap();
         let Lists::Walk(scan) = &folders.lists else { panic!("not a walk") };
         let home = in_home(PathBuf::from("~")).unwrap();
-        assert_eq!(scan.roots, [here.clone(), home]);
-        assert_eq!((scan.max_depth, scan.directories_only, scan.files_only, scan.relative), (2, true, false, false));
+        let under = ScanRoot::all([here.clone(), home], Some(2));
+        assert_eq!(scan.roots, under);
+        assert_eq!((scan.directories_only, scan.files_only, scan.relative), (true, false, false));
         assert_eq!((folders.preview, folders.at_cursor), (Some(false), false));
         for roots in [vec![], vec![".".to_owned()], vec![r"Z:\no\such\folder\anywhere".to_owned()]] {
-            assert!(search_of_folders(&roots, 0).is_err(), "{roots:?} was taken");
+            assert!(search_of_folders(&roots, 0, None).is_err(), "{roots:?} was taken");
         }
+        // The machine's drives are after the roots, to their own depth, and
+        // can be asked for alone.
+        let drives = ScanRoot::all(nfm_file_system::default_roots(), Some(1));
+        assert!(!drives.is_empty());
+        let both = search_of_folders(&[root.clone(), "~".into()], 2, Some(1)).unwrap();
+        let Lists::Walk(scan) = &both.lists else { panic!("not a walk") };
+        assert_eq!(scan.roots, [under, drives].concat());
+        let alone = search_of_folders(&[], 0, Some(0)).unwrap();
+        let Lists::Walk(scan) = &alone.lists else { panic!("not a walk") };
+        assert_eq!(scan.roots, ScanRoot::all(nfm_file_system::default_roots(), Some(0)));
+        // No depth is every level.
+        let all = search_of_folders(&[root.clone()], 0, None).unwrap();
+        let Lists::Walk(scan) = &all.lists else { panic!("not a walk") };
+        assert_eq!(scan.roots[0].depth, None);
     }
 
     #[test]

@@ -91,9 +91,20 @@ struct Listing {
     /// Its page: a remote's, or none for the first, with the window's
     /// workspaces and this machine's sessions and folders.
     page: Option<crate::session::Place>,
+    /// What it lists when it is a page of folders alone, on top of a page
+    /// of the picker: none of the picker's own rows are on it.
+    browse: Option<Browse>,
     /// The folders it lists after its rows, and the search for them
     /// that a daemon does, once one has been asked.
     folders: Option<(std::sync::Arc<crate::picker::FolderRows>, Option<std::sync::Arc<crate::session::Folders>>)>,
+}
+
+/// What a page of folders lists: a place's drives, or a folder of it and
+/// the folders in that one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Browse {
+    Drives,
+    Folder(String),
 }
 
 impl TerminalView {
@@ -452,6 +463,27 @@ impl TerminalView {
                 // This machine's are on the first page.
                 let page = (place != crate::session::Place::Here).then_some(place);
                 self.open_workspace_picker(ctx, page);
+            }
+            AppAction::FolderPage(place, folder) => {
+                self.open_folder_page(ctx, place, folder.map_or(Browse::Drives, Browse::Folder));
+            }
+            AppAction::FolderUp => {
+                let above = match self.pages.top_with() {
+                    Some((_, Kept::Workspaces(listing))) => {
+                        let above = match &listing.browse {
+                            Some(Browse::Drives) => None,
+                            Some(Browse::Folder(folder)) => {
+                                Some(workspace_picker::folder_above(folder).map_or(Browse::Drives, Browse::Folder))
+                            }
+                            None => Some(Browse::Drives),
+                        };
+                        above.map(|above| (listing.page.clone().unwrap_or_default(), above))
+                    }
+                    _ => None,
+                };
+                if let Some((place, above)) = above {
+                    self.open_folder_page(ctx, place, above);
+                }
             }
             AppAction::ReloadConfig => match self.reload_source.reload() {
                 Ok(config) => {

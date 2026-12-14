@@ -3,7 +3,7 @@ use super::{
     move_keys::{self, KeyOverlay},
     workspace::{self, FloatAt, Layout, PaneAt, Request},
 };
-use super::{Kept, Listing};
+use super::{Browse, Kept, Listing};
 use super::layout::Laid as _;
 use crate::{actions::AppAction, graphics as glow};
 use nterm_session::arrange::Act;
@@ -392,6 +392,10 @@ impl TerminalView {
     /// remote's is a page on top of the first, which Escape comes back to,
     /// and takes the place of another remote's.
     pub(super) fn open_workspace_picker(&mut self, ctx: &egui::Context, page: Option<crate::session::Place>) {
+        // A page of folders is on top of the page it was opened from.
+        if matches!(self.pages.top_with(), Some((_, Kept::Workspaces(Listing { browse: Some(_), .. })))) {
+            drop(self.pages.back());
+        }
         match (&page, self.pages.top_with().map(|(_, kept)| kept)) {
             (None, _) => self.close_window_picker(),
             (Some(_), Some(Kept::Workspaces(Listing { page: None, .. }))) => {}
@@ -411,6 +415,29 @@ impl TerminalView {
             }
         }
         let rows = super::workspace_picker::rows(&self.workspaces, &self.picker_bindings.workspace_actions, page.as_ref());
+        let alone = page.is_none();
+        self.place_listing(ctx, alone, rows, Listing { page, browse: None, folders: None });
+    }
+
+    /// Show a page of folders alone, of `place`: on top of the page of the
+    /// picker of workspaces that shows, and in place of another page of
+    /// folders. Enter on a folder starts a workspace in it, as on any page
+    /// of the picker, and Escape goes back to the page beneath.
+    pub(super) fn open_folder_page(&mut self, ctx: &egui::Context, place: crate::session::Place, browse: Browse) {
+        match self.pages.top_with().map(|(_, kept)| kept) {
+            Some(Kept::Workspaces(Listing { browse: Some(_), .. })) => drop(self.pages.back()),
+            Some(Kept::Workspaces(_)) => {}
+            // It is opened from the picker, and from nowhere else.
+            _ => return,
+        }
+        let page = (place != crate::session::Place::Here).then_some(place);
+        self.place_listing(ctx, false, Vec::new(), Listing { page, browse: Some(browse), folders: None });
+    }
+
+    /// Show a page of the picker of workspaces, with `rows` and then the
+    /// folders `listing` says it has, which the daemon of its place finds:
+    /// see `show_window_picker`.
+    fn place_listing(&mut self, ctx: &egui::Context, alone: bool, rows: Vec<crate::actions::Entry>, mut listing: Listing) {
         let mut picker = crate::picker::Picker::start_replacing(
             None,
             None,
@@ -422,34 +449,45 @@ impl TerminalView {
         // Drawn once its rows or folders are found. What is found before
         // this is drawn by the frame asked for below.
         picker.bind_search_wake(self.proxy.clone(), self.window.id);
-        // After those rows, the folders a new one can be started in, which
-        // the daemon of the page's place finds: see `show_window_picker`.
-        let (place, roots, _) = self.page_folders(page.as_ref());
-        let folders = picker.list_folders(place).and_then(|folders| {
-            // It has none until a search of them answers: with no roots
-            // none are looked for, and with no connection none can be.
+        let place = listing.page.clone().unwrap_or_default();
+        listing.folders = picker.list_folders(place).map(|folders| {
+            // It has none until a search of them answers, and with no
+            // connection none can be.
             folders.set(&[], true);
-            (!roots.is_empty()).then_some((folders, None))
+            (folders, None)
         });
-        let alone = page.is_none();
-        self.pages.place_with(alone, picker, Kept::Workspaces(Listing { page, folders }));
+        self.pages.place_with(alone, picker, Kept::Workspaces(listing));
         ctx.request_repaint();
     }
 
-    /// The place whose folders the page of the picker of workspaces lists,
-    /// the folders they are inside, and to how many levels: this machine's
-    /// on the first page, a remote's on its own.
-    fn page_folders(&self, page: Option<&crate::session::Place>) -> (crate::session::Place, Vec<String>, i32) {
+    /// What the daemon of a page of the picker of workspaces is asked to
+    /// look for: the place whose folders they are, the folders they are
+    /// inside and to how many levels, and to how many its drives after
+    /// them. The first page has this machine's and a remote's its own: the
+    /// folders the configuration names, and the drives with what is in
+    /// each. A page of folders has one folder and what is in it, or the
+    /// drives alone.
+    fn page_folders(
+        &self,
+        page: Option<&crate::session::Place>,
+        browse: Option<&Browse>,
+    ) -> (crate::session::Place, Vec<String>, i32, Option<u32>) {
         use crate::session::Place;
+        let place = page.cloned().unwrap_or_default();
+        match browse {
+            Some(Browse::Drives) => return (place, Vec::new(), 0, Some(0)),
+            Some(Browse::Folder(folder)) => return (place, vec![folder.clone()], 1, None),
+            None => {}
+        }
         let depth = self.picker_bindings.new_workspace_depth;
-        let Some(place) = page else {
+        if place == Place::Here {
             let roots = self.picker_bindings.new_workspace_roots.iter();
-            return (Place::Here, roots.map(|root| root.to_string_lossy().into_owned()).collect(), depth);
-        };
+            return (place, roots.map(|root| root.to_string_lossy().into_owned()).collect(), depth, Some(1));
+        }
         let remote = crate::session::remotes().into_iter().find(|remote| place.name() == Some(&remote.name));
         match remote {
-            Some(remote) => (place.clone(), remote.new_roots, remote.new_depth.unwrap_or(depth)),
-            None => (place.clone(), Vec::new(), depth),
+            Some(remote) => (place, remote.new_roots, remote.new_depth.unwrap_or(depth), Some(1)),
+            None => (place, Vec::new(), depth, Some(1)),
         }
     }
 
@@ -502,18 +540,22 @@ impl TerminalView {
             .map(|pane| pane.picker_typography(ctx));
         /// Which page shows: see `Kept`.
         enum Shown {
-            Workspaces(Option<crate::session::Place>),
+            Workspaces(Option<crate::session::Place>, Option<Browse>),
             Builtin,
             Named,
         }
         let shown = match self.pages.top_with()?.1 {
-            Kept::Workspaces(listing) => Shown::Workspaces(listing.page.clone()),
+            Kept::Workspaces(listing) => Shown::Workspaces(listing.page.clone(), listing.browse.clone()),
             Kept::Builtin => Shown::Builtin,
             Kept::Named => Shown::Named,
         };
-        if let Shown::Workspaces(page) = &shown {
-            let rows = super::workspace_picker::rows(&self.workspaces, &self.picker_bindings.workspace_actions, page.as_ref());
-            let (place, roots, depth) = self.page_folders(page.as_ref());
+        if let Shown::Workspaces(page, browse) = &shown {
+            // A page of folders has none of the picker's own rows.
+            let rows = match browse {
+                Some(_) => Vec::new(),
+                None => super::workspace_picker::rows(&self.workspaces, &self.picker_bindings.workspace_actions, page.as_ref()),
+            };
+            let (place, roots, depth, drives) = self.page_folders(page.as_ref(), browse.as_ref());
             if let Some((top, Kept::Workspaces(Listing { folders, .. }))) = self.pages.top_with_mut()
                 && let Some(picker) = top.picker_mut()
             {
@@ -528,7 +570,7 @@ impl TerminalView {
                         }
                         let to = rows.clone();
                         let found = move |found: Vec<String>, done| to.set(&found, done);
-                        *search = crate::session::folders(&place, roots, depth, found);
+                        *search = crate::session::folders(&place, roots, depth, drives, found);
                     }
                     if let Some(search) = search {
                         search.typed(picker.typed());
@@ -543,7 +585,7 @@ impl TerminalView {
         // The picker of workspaces is across the window; any other is
         // placed as a pane's is.
         let (bounds, within) = match shown {
-            Shown::Workspaces(_) => (content, None),
+            Shown::Workspaces(..) => (content, None),
             Shown::Builtin | Shown::Named => (pane.unwrap_or(content), Some(content)),
         };
         let bindings = self.picker_bindings.clone();
@@ -551,7 +593,7 @@ impl TerminalView {
         match (shown, action) {
             // The rows of the picker of workspaces run no Lua, and it
             // stays.
-            (Shown::Workspaces(_), Action::Custom(_)) => None,
+            (Shown::Workspaces(..), Action::Custom(_)) => None,
             // Nor do the palette, the theme picker and the messages
             // picker, which are gone with whatever they answer.
             (Shown::Builtin, Action::Custom(_)) => {
@@ -564,7 +606,7 @@ impl TerminalView {
             }
             // Done to a row with the picker left open. Its rows change as
             // the window and the daemon do, and it says what was done.
-            (Shown::Workspaces(_), Action::Stay { action, said }) => {
+            (Shown::Workspaces(..), Action::Stay { action, said }) => {
                 let done = match action {
                     AppAction::DetachWorkspaceId(id) => self.detach_workspace(id),
                     AppAction::EndWorkspaceId(id) => self.workspaces.end_workspace(id),
@@ -582,9 +624,18 @@ impl TerminalView {
                 }
                 None
             }
-            // A row that shows another page, of a place or of a picker the
-            // configuration names: this one stays, beneath it.
-            (Shown::Workspaces(_), Action::Execute(action @ (AppAction::PlacePage(_) | AppAction::WindowPage(_)))) => Some(action),
+            // A row that shows another page, of a place, of a picker the
+            // configuration names or of folders: this one stays, beneath
+            // it, or the page of folders it is gives way to the next.
+            (
+                Shown::Workspaces(..),
+                Action::Execute(
+                    action @ (AppAction::PlacePage(_)
+                    | AppAction::WindowPage(_)
+                    | AppAction::FolderPage(..)
+                    | AppAction::FolderUp),
+                ),
+            ) => Some(action),
             // Escape goes back a page, and anything else ends them all.
             (_, action) => {
                 let ended = self.pages.leave(ctx, &action);

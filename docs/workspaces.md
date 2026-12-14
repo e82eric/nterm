@@ -72,6 +72,21 @@ pane, or are refused when there is none.
 `~` is the home folder. A group with nothing that matches what is typed is not
 shown.
 
+After the folders `new_roots` finds, the Folders group has each of the
+machine's drives and the folders in it, one level of them (`/` and what is in
+it where there are no drives). A folder that is under `new_roots` and in a
+drive is listed once.
+
+Tab on a folder's row shows a page of that folder alone: the folder first,
+then the folders in it. Enter there starts a workspace in the selected one,
+as on the first page, and Tab goes into it in turn. Ctrl+U shows the folder
+above the one the page lists, and above a drive the page of the drives;
+from the first page, or a remote's, it goes to the drives at once. Escape
+comes back to the page the folders were opened from. Both are in the row's
+actions (Ctrl+Enter) too, as `Show the folders in it` and `Show the folder
+above, or the drives`. A remote's folders are its own, found by its daemon;
+one whose daemon is older than this lists no drives.
+
 The folders are found by this machine's daemon as the picker opens, and the
 best 200 for what is typed are shown, in the order the daemon finds them;
 typing more finds the rest. Until the daemon answers what was typed, the

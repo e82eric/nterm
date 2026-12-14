@@ -1559,8 +1559,8 @@ fn converse(
             session.pickers.from_ui(id, *picker, said);
             continue;
         }
-        if let Control::FoldersAsk { ask, roots, depth } = &control {
-            session.pickers.folders(id, outbox, *ask, roots, *depth);
+        if let Control::FoldersAsk { ask, roots, depth, drives } = &control {
+            session.pickers.folders(id, outbox, *ask, roots, *depth, *drives);
             continue;
         }
         // What is at a pane's cursor, read now, after the input the UI sent

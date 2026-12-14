@@ -342,6 +342,10 @@ pub enum Control {
     /// From a UI: a search of the folders under `roots`, to `depth` levels
     /// of them (nothing or less is all), over no pane: for what the UI
     /// shows of its own, as its list of where a workspace can be started.
+    /// With `drives`, the machine's drives too (`/` where there are none),
+    /// after the roots and to that many levels: 0 is the drives alone. A
+    /// folder under two of them is listed once. A daemon from before
+    /// `drives` leaves them out, and refuses a search with no roots.
     /// It is answered and goes on as a picker asked for with `PickerAsk`
     /// does, with no pane in its `PickerOpen`, and its rows are the
     /// folders' whole paths. The UI lists them; the daemon does nothing
@@ -351,6 +355,8 @@ pub enum Control {
         roots: Vec<String>,
         #[serde(default)]
         depth: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drives: Option<u32>,
     },
     /// From a UI: what is at the cursor of `pane`, for a picker of the UI's
     /// own whose definition is a function of it. Answered `AtCursor`, or

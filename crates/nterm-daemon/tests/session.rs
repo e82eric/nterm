@@ -4143,7 +4143,7 @@ fn a_ui_is_given_a_search_of_folders_over_no_pane() {
     let mut ui = Ui::connect(&session);
     // No pane at all: a window with no shell yet asks.
     let mut ask = |ui: &mut Ui, ask: u64, roots: Vec<String>, depth: i32| {
-        ui.send(Control::FoldersAsk { ask, roots, depth });
+        ui.send(Control::FoldersAsk { ask, roots, depth, drives: None });
         ui.control(|c| matches!(c, Control::PickerOpen { .. } | Control::PickerRefused { .. }))
     };
     let opened = ask(&mut ui, 7, vec![root.clone()], 1);
@@ -4181,6 +4181,30 @@ fn a_ui_is_given_a_search_of_folders_over_no_pane() {
         let refused = ask(&mut ui, 9, roots, 1);
         assert!(matches!(refused, Control::PickerRefused { ask: 9, .. }), "{refused:?}");
     }
+
+    // The machine's drives alone, with nothing in them: each once.
+    let drives = nfm_file_system::default_roots();
+    ui.send(Control::FoldersAsk { ask: 10, roots: Vec::new(), depth: 0, drives: Some(0) });
+    let opened = ui.control(|c| matches!(c, Control::PickerOpen { .. } | Control::PickerRefused { .. }));
+    let Control::PickerOpen { picker, .. } = opened else { panic!("{opened:?}") };
+    assert_eq!(ui.query(picker, 0, "").texts(), drives);
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
+    // After a folder that is asked for, which is first, and the folders
+    // in it: one of them that a drive holds is listed once.
+    let top = std::path::Path::new(&root).ancestors().find(|folder| {
+        folder.parent().is_some_and(|drive| drive.parent().is_none())
+    });
+    let top = top.expect("a folder of a drive").to_string_lossy().into_owned();
+    ui.send(Control::FoldersAsk { ask: 11, roots: vec![top.clone()], depth: 1, drives: Some(1) });
+    let opened = ui.control(|c| matches!(c, Control::PickerOpen { .. } | Control::PickerRefused { .. }));
+    let Control::PickerOpen { picker, .. } = opened else { panic!("{opened:?}") };
+    let found = ui.query(picker, 0, "");
+    // As they are found: `texts` sorts them.
+    let found: Vec<&str> = found.rows.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(found[0], top);
+    assert_eq!(found[1..=drives.len()], drives[..]);
+    assert_eq!(found.iter().filter(|folder| folder.eq_ignore_ascii_case(&top)).count(), 1, "{found:?}");
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     ui.shutdown();
 }
 

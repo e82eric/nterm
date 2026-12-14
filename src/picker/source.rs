@@ -313,8 +313,10 @@ impl PickerSource {
                     Arc::new(nfm_file_system::walker_search_store::FileSystemSearchStore::new());
                 let scan = nfm_file_system::walker::start_scan(
                     nfm_file_system::walker::ScanOptions {
-                        roots: files.roots.clone(),
-                        max_depth: files.max_depth,
+                        roots: nfm_file_system::walker::ScanRoot::all(
+                            files.roots.clone(),
+                            nfm_file_system::walker::ScanRoot::levels(files.max_depth),
+                        ),
                         files_only: files.files_only,
                         directories_only: files.directories_only,
                         relative: files.relative,
@@ -825,6 +827,8 @@ impl PickerSource {
             matches!(action, AppAction::SelectWorkspaceId(_) | AppAction::AttachSession(_))
         };
         match self {
+            // The picker of workspaces, whose rows are folders too.
+            Self::CommandPalette { workspaces: true, .. } => &RowCommand::LISTING,
             Self::CommandPalette { entries, .. }
                 if entries.iter().any(|entry| of_workspaces(&entry.action)) =>
             {

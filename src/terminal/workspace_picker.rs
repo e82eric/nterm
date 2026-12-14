@@ -225,6 +225,23 @@ fn place(pwd: &str) -> String {
     drive.unwrap_or(path).to_owned()
 }
 
+/// The folder above `folder`, a whole path of any machine, as it would be
+/// spelled there: none above a drive, `/`, or a share.
+pub(super) fn folder_above(folder: &str) -> Option<String> {
+    let between = |c: char| c == '/' || c == '\\';
+    let named = folder.trim_end_matches(between);
+    let at = named.rfind(between)?;
+    let above = &named[..at];
+    // `\\machine\share` is as far up as there are folders.
+    let shared = folder.starts_with(r"\\") || folder.starts_with("//");
+    if shared && !above.trim_start_matches(between).contains(between) {
+        return None;
+    }
+    // A drive, and the folder every other is in, end in what is between.
+    let top = above.is_empty() || above.ends_with(':');
+    Some(if top { named[..=at].to_owned() } else { above.to_owned() })
+}
+
 /// The places whose waiting sessions a page of the picker of workspaces
 /// lists: a remote's own page its own, and the first page this machine's and
 /// then those of every remote, in the order `remotes` names them.
@@ -481,6 +498,21 @@ pub(super) mod tests {
         assert_eq!(said, ("cannot be reached".into(), "the nterm on linux is another build".into()));
         assert_eq!(super::place_state(&Status::Connected), ("connected".into(), String::new()));
         assert_eq!(super::place_state(&Status::Lost), ("connection lost".into(), String::new()));
+    }
+
+    #[test]
+    fn the_folder_above_one_is_its_machines_whichever_this_one_is() {
+        let above = |folder: &str| super::folder_above(folder);
+        assert_eq!(above(r"C:\src\nterm").as_deref(), Some(r"C:\src"));
+        assert_eq!(above(r"C:\src\").as_deref(), Some(r"C:\"));
+        assert_eq!(above("C:/src").as_deref(), Some("C:/"));
+        assert_eq!(above("/home/me").as_deref(), Some("/home"));
+        assert_eq!(above("/home").as_deref(), Some("/"));
+        // Nothing is above a drive, the first folder, or a share.
+        for top in [r"C:\", "C:", "/", r"\\vm\share", r"\\vm\share\"] {
+            assert_eq!(above(top), None, "{top}");
+        }
+        assert_eq!(above(r"\\vm\share\src").as_deref(), Some(r"\\vm\share"));
     }
 
     #[test]
