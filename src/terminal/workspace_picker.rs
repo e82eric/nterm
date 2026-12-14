@@ -242,6 +242,27 @@ pub(super) fn folder_above(folder: &str) -> Option<String> {
     Some(if top { named[..=at].to_owned() } else { above.to_owned() })
 }
 
+/// What is in the folder of the selected row, in the picker's preview
+/// `preview`: as its daemon said, a name on a line, the folders first, or
+/// why it could not say. Nothing until it has said. What does not fit is
+/// not drawn.
+pub(super) fn show_inside(ctx: &egui::Context, preview: egui::Rect, font: egui::FontId, inside: Option<Result<String, String>>) {
+    let Some(inside) = inside else { return };
+    let palette = crate::colors::palette();
+    let (text, color) = match inside {
+        Ok(text) => (text, palette.text),
+        Err(why) => (why, palette.error),
+    };
+    let within = preview.shrink(INSIDE_MARGIN);
+    // Above the picker, which is drawn in its own layer.
+    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("workspace-folder-inside"));
+    let painter = ctx.layer_painter(layer).with_clip_rect(within);
+    painter.text(within.left_top(), egui::Align2::LEFT_TOP, text, font, color);
+}
+
+/// What is around the names of what is in a folder, in the preview.
+const INSIDE_MARGIN: f32 = 8.0;
+
 /// The places whose waiting sessions a page of the picker of workspaces
 /// lists: a remote's own page its own, and the first page this machine's and
 /// then those of every remote, in the order `remotes` names them.

@@ -569,6 +569,15 @@ struct FolderSearch {
     /// What was typed last, and its number.
     query: String,
     revision: u64,
+    /// The folders the daemon found last, each with its number for the
+    /// row, and its number for that answer: what a row is asked about by.
+    answer: Option<(u64, Vec<(u64, String)>)>,
+    /// How many folders it was asked what is in: the number of the last.
+    asked: u64,
+    /// The folder asked about last, the number it was asked with, and
+    /// what the daemon said is in it, or why it could not say, once it
+    /// has.
+    inside: Option<(String, u64, Option<Result<String, String>>)>,
 }
 
 /// Ask `place`'s daemon for the folders under `roots`, to `depth` levels,
@@ -626,12 +635,51 @@ impl Folders {
         self.say(&state);
     }
 
-    /// The daemon found these for what was typed at `revision`.
-    fn rows(&self, revision: u64, rows: Vec<String>, done: bool) {
+    /// The daemon found these for what was typed at `revision`, in its
+    /// answer `serial`.
+    fn rows(&self, revision: u64, serial: u64, rows: Vec<nterm_session::protocol::PickerRow>, done: bool) {
         // Those for what is no longer typed are left: the ones for what
         // is are on their way.
-        if self.state.lock().unwrap().revision == revision {
-            (self.found)(rows, done);
+        let mut state = self.state.lock().unwrap();
+        if state.revision != revision {
+            return;
+        }
+        let folders = rows.iter().map(|row| row.text.clone()).collect();
+        state.answer = Some((serial, rows.into_iter().map(|row| (row.index, row.text)).collect()));
+        drop(state);
+        (self.found)(folders, done);
+    }
+
+    /// What is in `folder`, one of those found last, as the daemon of its
+    /// place says: the folders in it and then the files, a name on a line.
+    /// It is asked the first time, and this is none until it has answered:
+    /// the UI is woken then. Only the folder asked about last is kept.
+    pub(crate) fn inside(&self, folder: &str) -> Option<Result<String, String>> {
+        let mut state = self.state.lock().unwrap();
+        if let Some((of, _, said)) = &state.inside
+            && of == folder
+        {
+            return said.clone();
+        }
+        let picker = state.picker?;
+        let (serial, rows) = state.answer.as_ref()?;
+        let (row, _) = rows.iter().find(|(_, text)| text == folder)?;
+        let (serial, row) = (*serial, *row);
+        state.asked += 1;
+        let request = state.asked;
+        state.inside = Some((folder.to_owned(), request, None));
+        drop(state);
+        self.daemon.control(Control::Picker { picker, said: PickerSaid::Preview { request, serial, row } });
+        None
+    }
+
+    /// The daemon's answer to what was asked with `request`.
+    fn said_inside(&self, request: u64, said: Result<String, String>) {
+        let mut state = self.state.lock().unwrap();
+        if let Some((_, asked, inside)) = &mut state.inside
+            && *asked == request
+        {
+            *inside = Some(said);
         }
     }
 }
@@ -1800,7 +1848,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 if let Some(search) = search {
                     // A search of folders for the UI itself, not a picker.
                     daemon.control(Control::Picker { picker, said: PickerSaid::Seen { serial } });
-                    search.rows(revision, rows.into_iter().map(|row| row.text).collect(), done);
+                    search.rows(revision, serial, rows, done);
                     wake_ui();
                 } else if let Some(shown) = shown {
                     // Said as it is taken, so that the daemon sends the next
@@ -1846,6 +1894,13 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 }
             }
             Frame::Control(Control::PickerPreviewed { picker, request, text, name, truncated, line, syntax, extension, error }) => {
+                // What is in a folder of a search for the UI itself.
+                let search = daemon.folder_searches.lock().unwrap().get(&picker).and_then(std::sync::Weak::upgrade);
+                if let Some(search) = search {
+                    search.said_inside(request, error.map_or(Ok(text), Err));
+                    wake_ui();
+                    continue;
+                }
                 let shown = daemon.pickers.lock().unwrap().get(&picker).cloned();
                 if let Some(shown) = shown {
                     shown.previewed(

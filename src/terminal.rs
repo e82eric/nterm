@@ -784,6 +784,17 @@ impl TerminalView {
     /// picker's preview: see `Miniature::show`. Called every frame.
     fn show_miniature(&mut self, ctx: &egui::Context, content: egui::Rect, gl: &glow::Context) {
         let selected = self.workspaces_picker().and_then(|picker| picker.previewed().cloned());
+        // A folder's row shows what is in the folder, which the daemon
+        // that found it says: in the text the picker's rows are in.
+        if let Some((AppAction::CreateWorkspaceIn(_, folder), preview)) = &selected {
+            let inside = match self.pages.top_with() {
+                Some((_, Kept::Workspaces(Listing { folders: Some((_, Some(search))), .. }))) => search.inside(folder),
+                _ => None,
+            };
+            let pane = self.workspaces.active_pane().and_then(|pane| self.workspaces.terminal_mut(pane));
+            let typography = pane.map(|pane| pane.picker_typography(ctx)).unwrap_or_default();
+            workspace_picker::show_inside(ctx, *preview, typography.font, inside);
+        }
         let (app, context, proxy, window) = (&self.app, &self.context, &self.proxy, self.window);
         let make = |start: &crate::session::Start, place: &crate::session::Place| {
             Terminal::create(app, context, gl, proxy.clone(), window, start, place).map_err(|e| e.to_string())
