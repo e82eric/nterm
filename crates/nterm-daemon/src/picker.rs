@@ -412,6 +412,12 @@ fn search_of_folders(roots: &[String], depth: i32, drives: Option<u32>) -> Resul
     }
     let mut whole = Vec::with_capacity(roots.len());
     for root in roots {
+        // Spelled as the folders found under it are: `E:/src` would list
+        // `E:/src\nterm`, and `E:/` what is in it as `E:/\src`.
+        let root = match cfg!(windows) {
+            true => root.replace('/', "\\"),
+            false => root.clone(),
+        };
         let root = in_home(PathBuf::from(root))?;
         if root.is_relative() || !root.is_dir() {
             return Err(format!("{} is not a folder", root.display()));
