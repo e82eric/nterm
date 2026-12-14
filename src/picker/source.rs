@@ -77,8 +77,32 @@ pub(crate) struct FolderRows {
     rows: std::sync::Mutex<(Option<Arc<Items>>, u64)>,
     done: AtomicBool,
     subscribers: std::sync::Mutex<Vec<crossbeam_channel::Sender<()>>>,
+    /// Who says what is in one of them: see `say_inside_with`.
+    inside: std::sync::Mutex<Option<Inside>>,
 }
+
+/// Says what is in a folder, as text, or why it cannot: it waits for
+/// whoever knows, until what it is given second says it is not wanted.
+pub(crate) type Inside = Arc<dyn Fn(&str, &dyn Fn() -> bool) -> Result<String, String> + Send + Sync>;
+
 impl FolderRows {
+    /// What is in a folder of them is said by `inside` from now: the
+    /// search that finds them, whose daemon reads it. The picker shows it
+    /// for the folder's row, as its preview.
+    pub(crate) fn say_inside_with(&self, inside: Option<Inside>) {
+        *self.inside.lock().unwrap() = inside;
+    }
+    /// What shows for the row `row`, whose text is `folder`: what is in
+    /// the folder, when the row is one of these and someone says. Nothing
+    /// for a row of the picker's own, which the window shows small.
+    pub(super) fn preview(&self, row: usize, folder: &str, cancelled: &dyn Fn() -> bool) -> Result<Option<String>, String> {
+        if row < FOLDER_ROWS {
+            return Ok(None);
+        }
+        // Not held while it waits.
+        let inside = self.inside.lock().unwrap().clone();
+        inside.map(|inside| inside(folder, cancelled)).transpose()
+    }
     /// These are the folders now. `done` when no more are being looked for.
     pub(crate) fn set(&self, folders: &[String], done: bool) {
         let store = Arc::new(SnapshotStore::new());
@@ -1482,6 +1506,27 @@ mod grouped_rows_tests {
             PickerSource::start(None, None, ctx, &mut options, &patterns);
         assert!(palette.members().is_none() && palette.list_folders(place).is_none());
     }
+    #[test]
+    fn a_folders_row_shows_what_is_said_to_be_in_it_and_a_row_of_the_pickers_own_nothing() {
+        let rows = FolderRows::default();
+        let wanted = || false;
+        // Nobody says yet, as before a daemon is connected to.
+        assert_eq!(rows.preview(FOLDER_ROWS, "C:/src", &wanted), Ok(None));
+        let inside: Inside = Arc::new(|folder, cancelled| match (folder, cancelled()) {
+            (_, true) => Err("Preview cancelled".into()),
+            ("C:/gone", _) => Err("there is no such folder".into()),
+            (folder, _) => Ok(format!("in {folder}")),
+        });
+        rows.say_inside_with(Some(inside));
+        assert_eq!(rows.preview(FOLDER_ROWS + 3, "C:/src", &wanted), Ok(Some("in C:/src".into())));
+        assert_eq!(rows.preview(FOLDER_ROWS, "C:/gone", &wanted), Err("there is no such folder".into()));
+        assert!(rows.preview(FOLDER_ROWS, "C:/src", &|| true).is_err());
+        // A workspace's row, or a session's, is the window's to show.
+        assert_eq!(rows.preview(2, "C:/src", &wanted), Ok(None));
+        rows.say_inside_with(None);
+        assert_eq!(rows.preview(FOLDER_ROWS, "C:/src", &wanted), Ok(None));
+    }
+
     #[test]
     fn the_folders_a_picker_of_workspaces_lists_are_rows_past_its_own() {
         let rows = Arc::new(FolderRows::default());

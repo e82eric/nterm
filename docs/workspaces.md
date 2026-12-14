@@ -90,8 +90,11 @@ one whose daemon is older than this lists no drives.
 While a folder's row is selected, the picker's preview shows what is in the
 folder, where a workspace's row shows the workspace small: the folders in
 it, each with `\` or `/` after it, then the files, by name. The daemon that
-found the folder says, so a remote's folder shows what is in it there. What
-does not fit the preview is not shown.
+found the folder says, so a remote's folder shows what is in it there. It is
+the picker's own preview, as a picker of files has: Ctrl+Page Up/Down
+scrolls it, and Ctrl+W puts the keys in it, to move, search and copy as in
+[copy mode](copy-mode.md), and gives them back. A folder with more in it than
+the daemon lists ends in `… and more`.
 
 The folders are found by this machine's daemon as the picker opens, and the
 best 200 for what is typed are shown, in the order the daemon finds them;

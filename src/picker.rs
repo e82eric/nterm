@@ -20,7 +20,7 @@ pub(crate) use output::Output;
 pub(crate) use page::Page;
 pub(crate) use prompt::Prompt;
 use source::PickerSource;
-pub(crate) use source::FolderRows;
+pub(crate) use source::{FolderRows, Inside};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -180,7 +180,18 @@ impl Picker {
         &mut self,
         place: crate::session::Place,
     ) -> Option<Arc<source::FolderRows>> {
-        self.source.list_folders(place)
+        let folders = self.source.list_folders(place)?;
+        // A folder's row shows what is in the folder, as the picker's own
+        // preview: it is scrolled, focused and copied from as any is. A
+        // row of the picker's own has none, and the window draws there.
+        let rows = folders.clone();
+        let provider = move |request: nfm_egui::PreviewRequest<source::Candidate>, cancel: nfm_egui::Cancellation| {
+            let selected = &request.selection;
+            let inside = rows.preview(selected.item.node_index, &selected.text, &|| cancel.is_cancelled())?;
+            Ok(inside.map_or(nfm_egui::Preview::Empty, nfm_egui::Preview::Text))
+        };
+        self.shared.set_preview_provider(&self.context, Arc::new(provider));
+        Some(folders)
     }
     /// What is typed in it.
     pub(crate) fn typed(&self) -> &str {

@@ -574,10 +574,9 @@ struct FolderSearch {
     answer: Option<(u64, Vec<(u64, String)>)>,
     /// How many folders it was asked what is in: the number of the last.
     asked: u64,
-    /// The folder asked about last, the number it was asked with, and
-    /// what the daemon said is in it, or why it could not say, once it
-    /// has.
-    inside: Option<(String, u64, Option<Result<String, String>>)>,
+    /// Who waits to be told what is in the folder asked about last, and
+    /// the number it was asked with.
+    asking: Option<(u64, mpsc::Sender<Result<String, String>>)>,
 }
 
 /// Ask `place`'s daemon for the folders under `roots`, to `depth` levels,
@@ -652,34 +651,46 @@ impl Folders {
 
     /// What is in `folder`, one of those found last, as the daemon of its
     /// place says: the folders in it and then the files, a name on a line.
-    /// It is asked the first time, and this is none until it has answered:
-    /// the UI is woken then. Only the folder asked about last is kept.
-    pub(crate) fn inside(&self, folder: &str) -> Option<Result<String, String>> {
-        let mut state = self.state.lock().unwrap();
-        if let Some((of, _, said)) = &state.inside
-            && of == folder
-        {
-            return said.clone();
+    /// Asked of the daemon and waited for: for the thread that lays
+    /// previews out, not the one that draws. Given up when `cancelled`, as
+    /// it is when another row is selected, and when another is asked for
+    /// in its place.
+    pub(crate) fn inside(&self, folder: &str, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+        let (said, answer) = {
+            let mut state = self.state.lock().unwrap();
+            let picker = state.picker.ok_or("The folders are still being looked for")?;
+            let (serial, rows) = state.answer.as_ref().ok_or("The folders are still being looked for")?;
+            let row = rows.iter().find(|(_, text)| text == folder).map(|(row, _)| *row);
+            let (serial, row) = (*serial, row.ok_or("The folders have changed")?);
+            state.asked += 1;
+            let request = state.asked;
+            let (said, answer) = mpsc::channel();
+            state.asking = Some((request, said));
+            (Control::Picker { picker, said: PickerSaid::Preview { request, serial, row } }, answer)
+        };
+        self.daemon.control(said);
+        let deadline = std::time::Instant::now() + PREVIEW_WAIT;
+        loop {
+            match answer.recv_timeout(Duration::from_millis(50)) {
+                Ok(inside) => return inside,
+                // Another was asked for in its place, or the search ended.
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("Preview cancelled".into()),
+                Err(mpsc::RecvTimeoutError::Timeout) if cancelled() => return Err("Preview cancelled".into()),
+                Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() >= deadline => {
+                    return Err("The session daemon did not say what is in the folder".into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
         }
-        let picker = state.picker?;
-        let (serial, rows) = state.answer.as_ref()?;
-        let (row, _) = rows.iter().find(|(_, text)| text == folder)?;
-        let (serial, row) = (*serial, *row);
-        state.asked += 1;
-        let request = state.asked;
-        state.inside = Some((folder.to_owned(), request, None));
-        drop(state);
-        self.daemon.control(Control::Picker { picker, said: PickerSaid::Preview { request, serial, row } });
-        None
     }
 
     /// The daemon's answer to what was asked with `request`.
     fn said_inside(&self, request: u64, said: Result<String, String>) {
         let mut state = self.state.lock().unwrap();
-        if let Some((_, asked, inside)) = &mut state.inside
-            && *asked == request
+        if state.asking.as_ref().is_some_and(|(asked, _)| *asked == request)
+            && let Some((_, waiting)) = state.asking.take()
         {
-            *inside = Some(said);
+            let _ = waiting.send(said);
         }
     }
 }
@@ -1897,8 +1908,8 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 // What is in a folder of a search for the UI itself.
                 let search = daemon.folder_searches.lock().unwrap().get(&picker).and_then(std::sync::Weak::upgrade);
                 if let Some(search) = search {
-                    search.said_inside(request, error.map_or(Ok(text), Err));
-                    wake_ui();
+                    let more = if truncated { "\n\u{2026} and more" } else { "" };
+                    search.said_inside(request, error.map_or(Ok(format!("{text}{more}")), Err));
                     continue;
                 }
                 let shown = daemon.pickers.lock().unwrap().get(&picker).cloned();
