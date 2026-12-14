@@ -1468,6 +1468,7 @@ fn converse(
         files: true,
         machine: machine(),
         user: either("USERNAME", "USER"),
+        nterm: nterm_session::REVISION.to_owned(),
     });
     if protocol != PROTOCOL_VERSION {
         fail(None, format!("protocol {protocol} is not supported; this daemon speaks {PROTOCOL_VERSION}"));

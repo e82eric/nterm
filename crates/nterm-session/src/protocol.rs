@@ -386,6 +386,11 @@ pub enum Control {
         machine: String,
         #[serde(default)]
         user: String,
+        /// The nterm commit the daemon was built from: its `REVISION`, for
+        /// a window to show beside its own. Nothing is checked with it. A
+        /// daemon from before it leaves this out: empty.
+        #[serde(default)]
+        nterm: String,
     },
 
     Exited { pane: PaneId, code: u32 },
@@ -919,13 +924,13 @@ mod tests {
         let welcome = br#"{"type":"welcome","protocol":16,"ghostty":"g","pid":1,"session":"s"}"#;
         let mut body = vec![KIND_CONTROL];
         body.extend_from_slice(welcome);
-        let Frame::Control(Control::Welcome { files, machine, user, snapshot, .. }) =
+        let Frame::Control(Control::Welcome { files, machine, user, snapshot, nterm, .. }) =
             Frame::decode(&body).unwrap()
         else {
             panic!("not a welcome");
         };
-        // Nor does it say where it is.
-        assert!(!files && machine.is_empty() && user.is_empty());
+        // Nor does it say where it is, or what commit it was built from.
+        assert!(!files && machine.is_empty() && user.is_empty() && nterm.is_empty());
         // Nor what snapshots it writes, and no library's version is 0.
         assert_eq!(snapshot, 0);
     }

@@ -19,6 +19,20 @@ pub mod shell;
 /// The ghostty revision this build was made from.
 pub const GHOSTTY_REVISION: &str = env!("NTERM_GHOSTTY_REVISION");
 
+/// The nterm commit this build was made from and the day of that commit,
+/// as `4f3649c 2026-12-13`; `unknown` when it was built outside a clone.
+/// Changes that were not committed are not told from it.
+pub const REVISION: &str = env!("NTERM_REVISION");
+
+/// What a build says it is, in the lines `nterm-daemon --version` prints
+/// after its name: its commit, its ghostty, and the protocol it speaks.
+pub fn version() -> String {
+    format!(
+        "{REVISION}\nghostty {GHOSTTY_REVISION}\nprotocol {}",
+        protocol::PROTOCOL_VERSION
+    )
+}
+
 /// The session a UI uses when it names none.
 pub const DEFAULT_SESSION: &str = "default";
 

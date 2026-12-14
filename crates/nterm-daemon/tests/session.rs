@@ -582,11 +582,13 @@ fn spawn_type_resize_disconnect_reconnect_snapshot() {
 fn lifecycle(session: &str) {
     let session = session.to_owned();
     let mut ui = Ui::connect(&session);
-    let Control::Welcome { protocol, ghostty, snapshot, pid, session: named, files, machine, user } =
+    let Control::Welcome { protocol, ghostty, snapshot, pid, session: named, files, machine, user, nterm } =
         ui.welcome.clone()
     else {
         panic!("no welcome");
     };
+    // The commit it was built from, which is this test's.
+    assert_eq!(nterm, nterm_session::REVISION);
     // The version at the start of the snapshots it sends.
     let mut terminal = Terminal::new(size(80, 24), &TerminalSettings::default()).unwrap();
     assert_eq!(terminal.snapshot()[8..10], snapshot.to_le_bytes());

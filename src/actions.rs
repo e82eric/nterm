@@ -35,6 +35,9 @@ pub(crate) enum AppAction {
     NewWindow,
     ShowMessages,
     OpenErrorLog,
+    /// Show what the window and each session daemon were built from: see
+    /// `about`.
+    ShowAbout,
     OpenThemePicker,
     ApplyTheme(String),
     /// A row of the palette: that float, of the workspace the palette
@@ -224,6 +227,7 @@ impl AppAction {
             "NewWindow" => Self::NewWindow,
             "ShowMessages" => Self::ShowMessages,
             "OpenErrorLog" => Self::OpenErrorLog,
+            "ShowAbout" => Self::ShowAbout,
             "OpenThemePicker" => Self::OpenThemePicker,
             "CreateFloatingPane" => Self::CreateFloatingPane,
             "ToggleFloatingPane" => Self::ToggleFloatingPane,
@@ -252,6 +256,7 @@ impl AppAction {
             | Self::ApplyTheme(_)
             | Self::ShowMessages
             | Self::OpenErrorLog
+            | Self::ShowAbout
             | Self::OpenThemePicker
             | Self::OpenWindowPicker(_)
             | Self::WindowPage(_)
@@ -302,6 +307,7 @@ impl AppAction {
                 | Self::ReloadConfig
                 | Self::ShowMessages
                 | Self::OpenErrorLog
+                | Self::ShowAbout
                 | Self::OpenThemePicker
                 | Self::OpenWindowPicker(_)
                 | Self::WindowPage(_)
@@ -461,6 +467,7 @@ pub(crate) fn catalog(bindings: &Bindings, copying: bool) -> Vec<Entry> {
             AppAction::ShowMessages,
             true,
         ),
+        ("about.show", "About nterm", AppAction::ShowAbout, true),
         (
             "floating.toggle",
             "Toggle floating pane",
@@ -602,6 +609,7 @@ mod tests {
             AppAction::EndSession("a".into()),
             AppAction::ShowMessages,
             AppAction::OpenErrorLog,
+            AppAction::ShowAbout,
             AppAction::OpenThemePicker,
             AppAction::OpenWindowPicker("builtin.command_palette".into()),
         ];
@@ -625,11 +633,11 @@ mod tests {
         };
         assert_eq!(
             listed(serde_json::json!({})),
-            ["config.reload", "errors.open", "messages.show", "picker.builtin.themes", "window.new"]
+            ["about.show", "config.reload", "errors.open", "messages.show", "picker.builtin.themes", "window.new"]
         );
         assert_eq!(
             listed(serde_json::json!({ "errors": { "type": "ErrorLog" } })),
-            ["config.reload", "messages.show", "picker.builtin.themes", "picker.errors", "window.new"]
+            ["about.show", "config.reload", "messages.show", "picker.builtin.themes", "picker.errors", "window.new"]
         );
     }
     /// The command palette opens over a picker, by its key, and no key

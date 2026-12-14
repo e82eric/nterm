@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod about;
 mod actions;
 mod app;
 mod clipboard;

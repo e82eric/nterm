@@ -492,6 +492,7 @@ impl TerminalView {
                 Err(error) => self.show_error("Could not apply theme", error),
             },
             AppAction::ShowMessages | AppAction::OpenErrorLog => self.show_messages(ctx),
+            AppAction::ShowAbout => self.open_over(ctx, crate::about::picker_options()),
             AppAction::NewWindow => {
                 self.new_windows += 1;
             }
@@ -952,7 +953,12 @@ impl TerminalView {
             );
         }
         let mut close = false;
+        let mut about = false;
         egui::Popup::menu(&menu_response).show(|ui| {
+            if ui.button("About nterm").clicked() {
+                about = true;
+                ui.close();
+            }
             if ui.button("Close window").clicked() {
                 close = true;
                 ui.close();
@@ -1116,6 +1122,9 @@ impl TerminalView {
         self.workspace_bar(ui, workspace_rect);
         // Applied once `status` no longer borrows the active pane.
         self.close_requested |= close;
+        if about {
+            self.open_over(ui.ctx(), crate::about::picker_options());
+        }
     }
 
     /// The window is closing. Panes that were closed lose their shells as

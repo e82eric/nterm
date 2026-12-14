@@ -9,11 +9,18 @@
 //! `nterm-daemon clipboard paste [--lf]` is not a daemon either, but a
 //! program for a pane's shell: it prints the text on the clipboard of the
 //! window showing the pane. See `clipboard`.
+//!
+//! `nterm-daemon --version` prints the commit it was built from, its
+//! ghostty's, and the protocol it speaks.
 
 fn main() {
     use nterm_daemon::{log, server};
     use std::time::Duration;
 
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("nterm-daemon {}", nterm_session::version());
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("clipboard") {
         clipboard(std::env::args().skip(2).collect());
     }
@@ -103,7 +110,8 @@ fn usage() -> ! {
     eprintln!(
         "usage: nterm-daemon [--session NAME] [--idle-seconds N] [--lua-config FILE]\n       \
          nterm-daemon --relay [--session NAME]\n       \
-         nterm-daemon clipboard paste [--lf]"
+         nterm-daemon clipboard paste [--lf]\n       \
+         nterm-daemon --version"
     );
     std::process::exit(2);
 }

@@ -828,6 +828,38 @@ pub(crate) fn who_at(place: &Place) -> Option<String> {
     daemon(place)?.who.clone()
 }
 
+/// What a daemon said of itself when it greeted the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Build {
+    /// The nterm commit it was built from, as `nterm_session::REVISION`
+    /// has this window's. Empty from a daemon older than saying so.
+    pub(crate) nterm: String,
+    pub(crate) ghostty: String,
+    pub(crate) pid: u32,
+}
+
+/// The daemon of each place the window has asked after: what it was built
+/// from and who it runs as, or why the window is not connected to it. This
+/// machine's first, then each remote's by name.
+pub(crate) fn daemons() -> Vec<crate::about::Daemon> {
+    let clients = CLIENTS.lock().unwrap().clone();
+    let mut daemons: Vec<_> = clients
+        .iter()
+        .filter_map(|client| {
+            let said = match &*client.state.lock().unwrap() {
+                Conn::Idle => return None,
+                Conn::Connecting => Err("still connecting".to_owned()),
+                Conn::Connected(daemon) => Ok((daemon.build.clone(), daemon.who.clone())),
+                Conn::Unavailable(error) => Err(error.clone()),
+                Conn::Lost => Err("the connection was lost".to_owned()),
+            };
+            Some((client.place.clone(), said))
+        })
+        .collect();
+    daemons.sort_by(|(a, _), (b, _)| a.name().cmp(&b.name()));
+    daemons
+}
+
 /// `user@machine`, or what there is of it; nothing when there is neither.
 fn who(user: &str, machine: &str) -> Option<String> {
     match (user.is_empty(), machine.is_empty()) {
@@ -866,6 +898,8 @@ struct Daemon {
     remote: Option<Remote>,
     /// Who the daemon runs as, and where, as `user@MACHINE`, if it said.
     who: Option<String>,
+    /// What the daemon said it was built from.
+    build: Build,
     connection: Connection,
     /// The writer thread's queue; `None` once the connection is gone.
     outbox: Mutex<Option<mpsc::Sender<Out>>>,
@@ -1063,6 +1097,7 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
             machine,
             user,
             pid,
+            nterm,
             ..
         }) = Frame::read(&mut reader)?
         else {
@@ -1109,10 +1144,11 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
         let who = who(&user, &machine);
         log(format_args!(
             "connection {number} to {}: connected {how} after {}, daemon pid {pid}{}, \
-             protocol {protocol}, snapshot format {snapshot}, ghostty {ghostty}",
+             protocol {protocol}, snapshot format {snapshot}, ghostty {ghostty}, nterm {}",
             place_logged(&client.place),
             nterm_session::log::duration(began.elapsed()),
             who.as_deref().map(|who| format!(" as {who}")).unwrap_or_default(),
+            if nterm.is_empty() { "unknown" } else { &nterm },
         ));
         let (outbox, queued) = mpsc::channel();
         let daemon = Arc::new(Daemon {
@@ -1134,6 +1170,7 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
             folder_searches: Mutex::default(),
             files,
             who,
+            build: Build { nterm, ghostty, pid },
             kept: Mutex::default(),
             sessions: Mutex::new(Arc::new(Listing { sessions, daemon: number, place: client.place.clone() })),
             prompts: Mutex::new(Arc::new(crate::config::prompts::Patterns::none())),
