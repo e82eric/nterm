@@ -3081,6 +3081,55 @@ fn a_picker_of_rows_its_program_gives_shows_them_in_the_columns_its_file_names()
     ui.shutdown();
 }
 
+/// Rows in columns that come while something is typed are looked for in as
+/// they come, from where the search had got to, and those found before
+/// are lined up with those found after.
+#[test]
+fn rows_in_columns_given_while_something_is_typed_are_found_as_they_come() {
+    let session = session("pick-given-columns-typed");
+    let folder = Tree(std::env::temp_dir().join(format!("nterm-pickers-{session}")));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let text = r#"return { pickers = { Symbols = { type = "Items", columns = { "Kind", "Name" } } } }"#;
+    let _daemon = daemon_with_file(&session, &folder.0, text);
+    let mut ui = Ui::connect(&session);
+    let pane = ui.shell();
+    let (mut asker, picker) = ui.picker(&session, pane, "Symbols", serde_json::json!({}));
+    ui.send(Control::Picker { picker, said: PickerSaid::Query { revision: 1, query: "main".into(), rows: 200 } });
+    // What is found of `main` once `until` says it is all there.
+    let found = |ui: &mut Ui, until: &dyn Fn(u64, bool) -> bool| -> (Option<String>, Vec<String>) {
+        loop {
+            let Control::PickerRows { serial, revision, rows, matched, done, header, .. } =
+                ui.control(|c| matches!(c, Control::PickerRows { picker: of, .. } if *of == picker))
+            else {
+                unreachable!()
+            };
+            ui.send(Control::Picker { picker, said: PickerSaid::Seen { serial } });
+            if revision == 1 && until(matched, done) {
+                let mut texts: Vec<String> = rows.into_iter().map(|row| row.text.trim_end().to_owned()).collect();
+                texts.sort();
+                return (header, texts);
+            }
+        }
+    };
+    asker.say(serde_json::json!({"type": "items", "request_id": "r1", "sequence": 0, "items": [
+        {"text": "a", "columns": ["Fn", "main"]},
+        {"text": "b", "columns": ["Fn", "other"]},
+    ]}));
+    let (header, texts) = found(&mut ui, &|matched, _| matched == 1);
+    assert_eq!((header.as_deref(), texts), (Some("Kind  Name"), vec!["Fn    main".to_owned()]));
+    // A wider row comes: the one found before is under the same columns.
+    asker.say(serde_json::json!({"type": "items", "request_id": "r1", "sequence": 1, "items": [
+        {"text": "c", "columns": ["Function", "main_window"]},
+        {"text": "d", "columns": ["Struct", "Configuration"]},
+    ]}));
+    asker.say(serde_json::json!({"type": "end_items", "request_id": "r1"}));
+    let (header, texts) = found(&mut ui, &|_, done| done);
+    assert_eq!(header.as_deref(), Some("Kind      Name"));
+    assert_eq!(texts, ["Fn        main", "Function  main_window"]);
+    ui.shutdown();
+}
+
 /// Neovim, where there is one, opens a picker with the modules that come
 /// with nterm and says what shows for a row of it: `lua/nterm/pipe.lua`
 /// speaks to the pipe itself on Windows, which is where this is run.

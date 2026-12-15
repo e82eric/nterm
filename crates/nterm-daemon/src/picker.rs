@@ -1486,7 +1486,7 @@ impl Pickers {
                 }
                 Lists::Table { command, names, delimiter } => {
                     use nfm_picker_sources::structured::{StructuredSchema, StructuredStreamingStore};
-                    let store: Arc<SnapshotStore<Table>> = Arc::new(SnapshotStore::new());
+                    let store: Arc<SnapshotStore<Table>> = Arc::new(SnapshotStore::new_append_only());
                     let cancelled = Arc::new(AtomicBool::new(false));
                     let whole = StreamValues::default();
                     let (open, to, stop, lines) = (self.open.clone(), store.clone(), cancelled.clone(), whole.clone());
@@ -1582,7 +1582,7 @@ impl Pickers {
                     let (store, adding) = match schema {
                         Some((count, schema)) => {
                             let adding = Adding::Table(Box::new(StructuredStreamingStore::new(schema)), count);
-                            (Fed::Table(Arc::new(SnapshotStore::new())), adding)
+                            (Fed::Table(Arc::new(SnapshotStore::new_append_only())), adding)
                         }
                         None => {
                             let store = Arc::new(SnapshotStore::new_append_only());
