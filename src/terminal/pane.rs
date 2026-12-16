@@ -473,6 +473,13 @@ impl PaneController {
         self.later.ask(command, Some(self.terminal.session()), ctx)
     }
 
+    /// Whether the pane shows something that may be drawn beyond its
+    /// terminal: a picker, a quick select, a toast.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) fn covers(&self) -> bool {
+        !self.pages.is_empty() || self.quick_select.is_some() || self.terminal.has_toasts()
+    }
+
     /// Whether a picker or a page is open over the pane.
     pub(super) fn has_pages(&self) -> bool {
         !self.pages.is_empty()

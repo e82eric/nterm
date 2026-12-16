@@ -53,6 +53,9 @@ pub(crate) enum AppAction {
     RestoreFloatingPane(crate::terminal::workspace::FloatAt),
     CreateFloatingPane,
     ToggleFloatingPane,
+    /// The web pane spike: show its page over the active pane, or close
+    /// the one that shows. See `web_pane`.
+    ToggleWebPane,
     OpenPicker(String),
     /// Show again the picker the session daemon last showed over the pane,
     /// with the rows it had and what was typed.
@@ -265,6 +268,7 @@ impl AppAction {
             "OpenThemePicker" => Self::OpenThemePicker,
             "CreateFloatingPane" => Self::CreateFloatingPane,
             "ToggleFloatingPane" => Self::ToggleFloatingPane,
+            "ToggleWebPane" => Self::ToggleWebPane,
             "OpenSearch" => Self::OpenSearch,
             "ResumePicker" => Self::ResumePicker,
             "EnterCopyMode" => Self::EnterCopyMode,
@@ -310,6 +314,7 @@ impl AppAction {
             | Self::RestoreFloatingPane(_)
             | Self::CreateFloatingPane
             | Self::ToggleFloatingPane
+            | Self::ToggleWebPane
             | Self::OpenPicker(_)
             | Self::ResumePicker
             | Self::OpenSearch
@@ -353,6 +358,7 @@ impl AppAction {
                 | Self::RestoreFloatingPane(_)
                 | Self::CreateFloatingPane
                 | Self::ToggleFloatingPane
+                | Self::ToggleWebPane
                 | Self::EnterKeyTable(_)
                 | Self::ExitKeyTable
         )
@@ -516,6 +522,12 @@ pub(crate) fn catalog(bindings: &Bindings, copying: bool) -> Vec<Entry> {
             "floating.create",
             "Create floating pane",
             AppAction::CreateFloatingPane,
+            true,
+        ),
+        (
+            "web.toggle",
+            "Toggle web pane (spike)",
+            AppAction::ToggleWebPane,
             true,
         ),
         (

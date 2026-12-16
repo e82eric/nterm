@@ -20,6 +20,7 @@ mod surface;
 pub(crate) use surface::wake_from_session as wake_pane_from_session;
 mod move_keys;
 mod shown;
+mod web;
 pub(crate) mod workspace;
 pub(crate) mod workspace_picker;
 pub(crate) mod workspace_ui;
@@ -67,6 +68,8 @@ pub(crate) struct TerminalView {
     /// What Lua functions that ran for no pane asked for that answers
     /// later: a pane keeps its own.
     later: later::Laters,
+    /// The web pane spike: the page shown over one of the window's panes.
+    web: Option<web::Web>,
 }
 
 /// Which of the window's pages a page is, kept with it: what its answer
@@ -201,6 +204,7 @@ impl TerminalView {
             key_table: None,
             pages: Default::default(),
             later: Default::default(),
+            web: None,
             picker_bindings,
             floating_padding,
             new_windows: 0,
@@ -538,6 +542,7 @@ impl TerminalView {
                     );
                 }
             }
+            AppAction::ToggleWebPane => self.toggle_web_pane(ctx),
             AppAction::CreateFloatingPane | AppAction::ToggleFloatingPane => {
                 let request = if action == AppAction::CreateFloatingPane {
                     floating::Request::Create(Default::default())
@@ -691,6 +696,7 @@ impl TerminalView {
         panes: &[(nterm_session::protocol::PaneId, egui::Rect)],
         focus: Option<nterm_session::protocol::PaneId>,
         marked: bool,
+        web: Option<&web::WebShown>,
     ) {
         let Some(floating) = self.workspaces.visible_float() else {
             return;
@@ -739,6 +745,9 @@ impl TerminalView {
                             rect: style.content_rect(*pane_rect),
                             callback: terminal.terminal().paint_callback(),
                         });
+                    }
+                    if let Some(web) = web.filter(|web| web.at == (workspace::PaneAt { workspace, pane: *id })) {
+                        web.paint(painter);
                     }
                     // Where the pane sits among those the layout hides.
                     if hides_panes && focus == Some(*id) {
@@ -1163,6 +1172,7 @@ impl TerminalView {
     /// usual; the ones still open keep theirs when the session daemon runs
     /// them.
     pub(crate) fn destroy(&mut self) {
+        self.web = None;
         self.miniature.close(&mut self.workspaces);
         self.workspaces.destroy();
     }

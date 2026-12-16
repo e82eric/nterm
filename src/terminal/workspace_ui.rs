@@ -1409,6 +1409,7 @@ impl TerminalView {
         // in some themes and would compete with them. A window without focus
         // highlights no pane.
         let marked = focused_window && overlay.is_none();
+        let web = self.place_web(&ctx, shown_id, &rects, &float_rects, &style, &floating_style, picker_active);
         for (id, r) in &rects {
             if r.width() < 1.0 || r.height() < 1.0 {
                 continue;
@@ -1433,6 +1434,9 @@ impl TerminalView {
                     rect: inner,
                     callback: p.terminal().paint_callback(),
                 });
+            }
+            if let Some(web) = web.as_ref().filter(|web| web.at == (PaneAt { workspace: shown_id, pane: *id })) {
+                web.paint(ui.painter());
             }
         }
         if !overlay.is_none()
@@ -1570,6 +1574,7 @@ impl TerminalView {
             &float_rects,
             float_focus,
             marked,
+            web.as_ref(),
         );
         for p in self.workspaces.terminals_mut() {
             p.terminal().drain_clipboard(&ctx);

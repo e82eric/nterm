@@ -1,0 +1,27 @@
+:root { color-scheme: dark; }
+body {
+  margin: 0;
+  padding: 16px 24px;
+  background: #16181d;
+  color: #d8dce4;
+  font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+}
+h1 { font-size: 18px; margin: 0 0 4px; }
+h2 { font-size: 14px; margin: 20px 0 6px; color: #9aa3b2; text-transform: uppercase; letter-spacing: 0.04em; }
+#clock { color: #9aa3b2; font-weight: normal; font-size: 13px; margin-left: 8px; }
+svg { width: 100%; max-width: 560px; color: #7aa2f7; }
+.box rect { fill: #1f2330; stroke: currentColor; stroke-width: 1.5; }
+.box text { fill: #d8dce4; text-anchor: middle; font-size: 13px; }
+.edge { stroke: currentColor; stroke-width: 1.5; fill: none; }
+.note { fill: #9aa3b2; font-size: 11px; text-anchor: middle; }
+#dot { fill: #e0af68; }
+table { border-collapse: collapse; }
+td { padding: 2px 14px 2px 0; vertical-align: top; }
+td.mark { font-weight: 600; white-space: nowrap; }
+td.good { color: #9ece6a; }
+td.bad { color: #f7768e; }
+td.wait { color: #9aa3b2; }
+td.detail { color: #9aa3b2; }
+input, button { font: inherit; padding: 4px 8px; background: #1f2330; color: inherit; border: 1px solid #3b4261; border-radius: 4px; }
+code { background: #1f2330; padding: 1px 5px; border-radius: 3px; }
+.filler { height: 900px; border-left: 2px dashed #3b4261; padding-left: 12px; margin-top: 16px; }
