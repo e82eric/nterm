@@ -546,11 +546,14 @@ fn define(lua: &Lua, value: mlua::Value) -> Result<Defined, String> {
                 let named = |field: &str| -> Result<Option<String>, String> {
                     key.raw_get::<_, Option<String>>(field).map_err(|_| format!("{place}.{field} is not text"))
                 };
-                read.push(PickerBinding {
-                    key: named("key")?.filter(|key| !key.is_empty()).ok_or(format!("{place} has no key"))?,
-                    mods: named("mods")?.unwrap_or_default(),
-                    description: named("description")?.unwrap_or_default(),
-                });
+                // One with no key is in the picker's list of what can be
+                // done with a row, by what it says it does, and has no key.
+                let (pressed, mods) = (named("key")?.unwrap_or_default(), named("mods")?.unwrap_or_default());
+                let description = named("description")?.unwrap_or_default();
+                if pressed.is_empty() && (description.is_empty() || !mods.is_empty()) {
+                    return Err(format!("{place} has no key: without one it has a description, and no mods"));
+                }
+                read.push(PickerBinding { key: pressed, mods, description });
             }
             if read.len() > MOST_KEYS {
                 return Err(format!("it has more than {MOST_KEYS} keys"));
@@ -731,7 +734,7 @@ mod tests {
         }
         // PowerShell's history and completions are Windows's alone, and so are
         // the sessions SWM's hook notes.
-        for name in ["History", "Completions", "Claude sessions", "Claude session"] {
+        for name in ["History", "Completions", "Claude sessions"] {
             assert_eq!(configured.picker(name).unwrap().is_some(), cfg!(windows), "{name}");
         }
         assert!(matches!(
@@ -851,7 +854,7 @@ mod tests {
         let configured = Configured::new(Some(path.clone()));
         for name in [
             "Files", "FilesHere", "Directories", "SourceDirectories", "Ripgrep", "History",
-            "CompletionsHelp", "Completions", "Git commits", "Git reflog", "Claude sessions", "Claude session",
+            "CompletionsHelp", "Completions", "Git commits", "Git reflog", "Claude sessions",
         ] {
             assert!(configured.picker(name).unwrap().is_some(), "{name}");
         }

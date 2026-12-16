@@ -114,6 +114,9 @@ pub struct SessionInfo {
 
 /// A key a picker's own machine does something for: as it is written in a
 /// Lua file (`key = "d", mods = "CTRL"`), and what it is for.
+/// One with no `key` has no key: it is among what the picker lists as what
+/// can be done with a row, by its `description`. A UI that knows nothing of
+/// those reads no key in it, and leaves it out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PickerBinding {
     pub key: String,

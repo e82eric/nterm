@@ -79,10 +79,9 @@ return {
     ["Git tags"] = git.tags(),
 
     -- The Claude Code sessions SimpleWindowManager's hook has noted on this
-    -- machine: Enter goes on with one in this pane, and Ctrl+Enter opens the
-    -- second picker, of the ways to open it: resumed or forked, here, in a
-    -- pane beside this one, or in a floating pane.
+    -- machine: Enter goes on with one in this pane, and Ctrl+Enter lists the
+    -- other ways to open it: resumed or forked, here, in a pane beside this
+    -- one, or in a floating pane.
     ["Claude sessions"] = require("nterm.claude_sessions").picker(),
-    ["Claude session"] = require("nterm.claude_sessions").ways(),
   },
 }

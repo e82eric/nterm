@@ -441,7 +441,9 @@ tells the daemon when one is pressed on a row; the daemon runs that key's
 `action` on its own machine, and what it asks of `app` is done to the pane as
 above. A key leaves the picker open, so it can be pressed on row after row.
 The picker closes only when the function calls `app:close_picker()` or opens
-another picker. A key's function that fails shows why, and the picker stays.
+another picker. A key with no `key` has none: it is one of what the picker
+lists as what can be done with the selected row (Ctrl+Enter), by its
+`description`, which it has to have, and is chosen there. A key's function that fails shows why, and the picker stays.
 The rows are not read again after a key. Keys work however the picker was
 opened, by a window or by a program in a shell.
 
@@ -500,16 +502,13 @@ defaults have it on Windows as `Claude sessions`, and a window opens it with
 - **Enter** goes on with the session in the pane the picker is over: what
   goes to its folder and starts Claude (`claude --resume <session>`) is typed
   at that pane's shell, so it is for a pane at its prompt.
-- **Ctrl+Enter** opens a second picker, of the ways to open that session:
-  resumed, or forked (`--fork-session`, which leaves the session itself as it
-  was), each here, in a pane beside this one, or in a floating pane. A new
+- **Ctrl+Enter**, the picker's list of what can be done with the selected
+  row, has the other ways to open it: resumed in a pane beside this one or
+  in a floating pane, or forked (`--fork-session`, which leaves the session
+  itself as it was) here or in either. They have no keys of their own. A new
   pane runs Claude alone, in the session's folder.
 
-The second picker is `require("nterm.claude_sessions").ways()`, which the
-defaults have as `Claude session`. A file of your own has both, and says the
-second's name to the first (`ways = "..."`) when it is another.
-
-A session that still runs is not resumed, by Enter or from the second picker,
+A session that still runs is not resumed, by Enter or from that list,
 and a note says so: two Claudes would write the one session. It can be
 forked. A session runs while the process the hook noted for it does, which
 the daemon looks for: the hook's note alone outlasts a Claude that was ended
@@ -523,7 +522,7 @@ Nothing a file says is run: the session's name is the file's, checked to be
 one, and the folder is read out of the line the hook writes for copying, only
 when that line is exactly what the hook writes for that session.
 
-Options, of both: `mailbox` (the folder the files are in), `command` (what
+Options: `mailbox` (the folder the files are in), `command` (what
 starts Claude, `claude`), `quote` (how a folder is quoted where it is typed,
 `nterm.git`'s for the machine without one), and `position`, `preview_visible` and `initial_query` as
 of any picker.

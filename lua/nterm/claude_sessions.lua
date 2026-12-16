@@ -1,24 +1,24 @@
 -- A picker of the Claude Code sessions of this machine, for nterm: Enter
--- goes on with the one chosen in the pane the picker is over, and
--- Ctrl+Enter asks where to open it and whether as itself or as a fork.
+-- goes on with the one chosen in the pane the picker is over, and the
+-- picker's list of what can be done with a row (Ctrl+Enter) has the other
+-- ways to open it.
 --
 --   -- nterm-daemon.lua, on the machine the sessions are on
 --   local sessions = require("nterm.claude_sessions")
 --   return {
 --     pickers = {
 --       ["Claude sessions"] = sessions.picker(),
---       ["Claude session"] = sessions.ways(),
 --     },
 --   }
 --
 --   -- nterm.lua
 --   ["Claude sessions"] = { type = "Daemon", picker = "Claude sessions" },
 --
--- `ways` is the second picker, which Ctrl+Enter opens for the session it
--- was pressed on: to resume it or fork it, each here, in a pane beside this
--- one, or in a floating pane. A session that still runs is forked and not
--- resumed: two Claudes would write the one session. One runs while the
--- process the hook noted for it does.
+-- The other ways are to resume it in a pane beside this one or in a
+-- floating pane, and to fork it, here or in either. They have no keys of
+-- their own. A session that still runs is forked and not resumed: two
+-- Claudes would write the one session. One runs while the process the hook
+-- noted for it does.
 --
 -- Here is the pane the picker is over: what goes to its folder and starts
 -- Claude is typed at its shell, so it is for a pane at its prompt. A new
@@ -34,7 +34,7 @@
 -- daemon looks for before it starts anything in it, quoted for the shell
 -- where it is typed.
 --
--- Options, of both:
+-- Options:
 --   mailbox   the folder the files are in, in place of SWM's
 --   command   what starts Claude, "claude": it is given `--resume <session>`,
 --             and `--fork-session` to fork. A new pane runs it as a
@@ -43,8 +43,6 @@
 --   quote     how a folder is quoted for the shell: nterm.git's for this
 --             machine, without one
 --   position, preview_visible, initial_query   as any picker has
--- And of `picker`:
---   ways      the name the second picker has in the file, "Claude session"
 local git = require("nterm.git")
 
 local M = {}
@@ -242,10 +240,30 @@ local function opens(options)
   return made
 end
 
+-- The ways a session is opened that the picker lists as what can be done
+-- with a row, in their order. Going on with it here is Enter.
+local WAYS = {
+  { says = "Resume in a pane beside", where = "beside" },
+  { says = "Resume in a floating pane", where = "float" },
+  { says = "Fork here", where = "here", fork = true },
+  { says = "Fork in a pane beside", where = "beside", fork = true },
+  { says = "Fork in a floating pane", where = "float", fork = true },
+}
+
 function M.picker(options)
   options = options or {}
   local does = opens(options)
-  local ways = options.ways or "Claude session"
+  -- Open the session of the row `item` at `where`: see `opens`. False,
+  -- and a note saying why, of one that still runs and is not to be forked.
+  local function open(app, item, where, fork)
+    local session, folder = chosen(nterm.json_parse(item.value))
+    if not fork and does.running(session) then
+      app:show_toast("Claude sessions", "That session is still running: it can be forked (Ctrl+Enter lists how)")
+      return false
+    end
+    does.open(app, session, folder, where, fork)
+    return true
+  end
   local made = {
     type = "Items",
     columns = { "Session", "Folder", "When" },
@@ -257,72 +275,24 @@ function M.picker(options)
       end
     end,
     action = function(app, item)
-      local session, folder = chosen(nterm.json_parse(item.value))
-      if does.running(session) then
-        app:show_toast("Claude sessions", "That session is still running: Ctrl+Enter has ways to fork it")
-        return
-      end
-      does.open(app, session, folder, "here", false)
+      open(app, item, "here", false)
     end,
-    keys = {
-      {
-        key = "Enter",
-        mods = "CTRL",
-        description = "Choose how to open it",
-        action = function(app, item)
-          local session, folder = chosen(nterm.json_parse(item.value))
-          app:push_picker(ways, { session = session, folder = folder })
-        end,
-      },
-    },
+    keys = {},
   }
+  for index, way in ipairs(WAYS) do
+    made.keys[index] = {
+      description = way.says,
+      action = function(app, item)
+        -- What a key does leaves the picker open: this is to open the
+        -- session and be done.
+        if open(app, item, way.where, way.fork) then
+          app:close_picker()
+        end
+      end,
+    }
+  end
   for _, name in ipairs(passed) do
     made[name] = options[name]
-  end
-  return made
-end
-
--- The ways a session is opened, in the order the second picker lists them.
-local WAYS = {
-  { text = "Resume here", where = "here" },
-  { text = "Resume in a pane beside", where = "beside" },
-  { text = "Resume in a floating pane", where = "float" },
-  { text = "Fork here", where = "here", fork = true },
-  { text = "Fork in a pane beside", where = "beside", fork = true },
-  { text = "Fork in a floating pane", where = "float", fork = true },
-}
-
--- The second picker: the ways to open the session it is opened with, as
--- `session` and `folder`.
-function M.ways(options)
-  options = options or {}
-  local does = opens(options)
-  local rows = {}
-  for index, way in ipairs(WAYS) do
-    rows[index] = { text = way.text, value = tostring(index) }
-  end
-  local made = {
-    type = "Items",
-    items = rows,
-    sort = "SourceOrder",
-    preview_visible = false,
-    action = function(app, item, params)
-      local way = WAYS[tonumber(item.value)]
-      if not way then
-        error("that is not a way to open a session", 0)
-      end
-      local session, folder = chosen(params)
-      if not way.fork and does.running(session) then
-        app:show_toast("Claude sessions", "That session is still running: fork it")
-        return
-      end
-      does.open(app, session, folder, way.where, way.fork)
-    end,
-  }
-  for _, name in ipairs(passed) do
-    if options[name] ~= nil then
-      made[name] = options[name]
-    end
   end
   return made
 end

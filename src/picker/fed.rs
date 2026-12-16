@@ -91,7 +91,17 @@ impl Fed {
         let mut shared = shared;
         // The picker's own keys, as its machine's file writes them. One is
         // known to the daemon by its place among them; one this window
-        // cannot read is left unbound.
+        // cannot read is left unbound. One with no key is in the list of
+        // what can be done with the selected row, by what it says it does.
+        shared.set_commands(
+            shown
+                .keys
+                .iter()
+                .enumerate()
+                .filter(|(_, binding)| binding.key.is_empty() && !binding.description.is_empty())
+                .map(|(at, binding)| nfm_egui::PickerCommand::custom(at, binding.description.clone()))
+                .collect(),
+        );
         shared.set_bindings(
             shown
                 .keys

@@ -100,8 +100,7 @@ end
 --   Commits, Git ...    the repository the shell is in: see nterm.git.
 --   History,            PowerShell's history and completions, on Windows:
 --   Completions         see profile.example.ps1.
---   Claude sessions,    the Claude Code sessions SWM's hook has noted, and the
---   Claude session      ways to open one, on
+--   Claude sessions     the Claude Code sessions SWM's hook has noted, on
 --                       Windows: see nterm.claude_sessions.
 function M.defaults(options)
   options = options or {}
@@ -138,7 +137,6 @@ function M.defaults(options)
     pickers.History = history.powershell { position = "Cursor", preview = history.preview() }
     pickers.Completions = completions.powershell()
     pickers["Claude sessions"] = claude_sessions.picker()
-    pickers["Claude session"] = claude_sessions.ways()
   end
   return { pickers = pickers }
 end
