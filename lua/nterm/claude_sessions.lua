@@ -17,7 +17,8 @@
 -- `ways` is the second picker, which Ctrl+Enter opens for the session it
 -- was pressed on: to resume it or fork it, each here, in a pane beside this
 -- one, or in a floating pane. A session that still runs is forked and not
--- resumed: two Claudes would write the one session.
+-- resumed: two Claudes would write the one session. One runs while the
+-- process the hook noted for it does.
 --
 -- Here is the pane the picker is over: what goes to its folder and starts
 -- Claude is typed at its shell, so it is for a pane at its prompt. A new
@@ -125,7 +126,10 @@ function M.entry(mailbox, name)
     cwd = cwd,
     title = title,
     time = type(said.time) == "number" and said.time or 0,
-    attached = type(said.attached) == "string" and said.attached ~= "",
+    -- The hook leaves its note of Claude's process when Claude is ended
+    -- without saying so, as when its window is closed: so the process is
+    -- looked for.
+    attached = type(said.attached) == "string" and nterm.process_running(said.attached),
   }
 end
 

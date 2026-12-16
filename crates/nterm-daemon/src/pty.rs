@@ -341,6 +341,15 @@ pub fn spawn(
     })
 }
 
+/// Whether the process `pid` that started at `creation_time`, as
+/// `Process::creation_time` counts it, still runs: there is one of that
+/// number and it started then. A number is given to another process once
+/// its own has gone, which the time tells apart.
+pub fn running(pid: u32, creation_time: u64) -> bool {
+    let at = started(pid);
+    at != 0 && at == creation_time
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

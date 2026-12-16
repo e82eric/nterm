@@ -610,6 +610,18 @@ pub(crate) fn helpers(lua: &Lua) -> mlua::Result<()> {
             serde_json::to_string_pretty(&value).map_err(mlua::Error::external)
         })?,
     )?;
+    // Whether a process still runs, said as `pid:when it started`, the
+    // time as this machine counts a process's (see `PaneInfo`): a pid alone
+    // is another's once its own has gone. False of what is not said so.
+    nterm.set(
+        "process_running",
+        lua.create_function(|_, process: mlua::Value| {
+            let mlua::Value::String(process) = process else { return Ok(false) };
+            let Ok(process) = process.to_str() else { return Ok(false) };
+            let said = process.split_once(':').and_then(|(pid, started)| Some((pid.parse().ok()?, started.parse().ok()?)));
+            Ok(said.is_some_and(|(pid, started)| crate::conpty::running(pid, started)))
+        })?,
+    )?;
     lua.globals().set("nterm", nterm)
 }
 

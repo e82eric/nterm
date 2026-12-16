@@ -422,3 +422,23 @@ pub fn spawn(
         host,
     })
 }
+
+/// Whether the process `pid` that started at `creation_time`, as
+/// `Process::creation_time` counts it, still runs: there is one of that
+/// number, it started then, and it has not ended. A number is given to
+/// another process once its own has gone, which the time tells apart.
+pub fn running(pid: u32, creation_time: u64) -> bool {
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let handle = Handle(handle);
+    let (mut start, mut end, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) =
+        unsafe { (zeroed(), zeroed(), zeroed(), zeroed()) };
+    if unsafe { GetProcessTimes(handle.0, &mut start, &mut end, &mut kernel, &mut user) } == 0 {
+        return false;
+    }
+    let started = (start.dwHighDateTime as u64) << 32 | start.dwLowDateTime as u64;
+    // Ended, it is still there for as long as something holds it open.
+    started == creation_time && unsafe { WaitForSingleObject(handle.0, 0) } == WAIT_TIMEOUT
+}

@@ -3410,9 +3410,11 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     let write = |name: &str, said: serde_json::Value| std::fs::write(mailbox.join(name), said.to_string()).unwrap();
     let entry = |id: &str| format!("claude-{id}.json");
     write(&entry(running), serde_json::json!({ "title": "Port the parser", "time": 1_700_000_000, "kind": "claude",
-        "resume": resume(&there, running), "attached": "4242:134412640965715858" }));
+        "resume": resume(&there, running) }));
+    // A process the hook noted that is gone, as of a Claude whose window
+    // was closed: the session does not run.
     write(&entry(newest), serde_json::json!({ "title": "Fix the picker", "time": 1_700_090_000,
-        "resume": resume(&here, newest) }));
+        "resume": resume(&here, newest), "attached": "4242:134412640965715858" }));
     write(&entry(unnamed), serde_json::json!({ "time": 1_600_000_000, "resume": resume(&here, unnamed) }));
     // A name is what the session was last asked, which may be long and of
     // more than one line.
@@ -3449,6 +3451,14 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     let _daemon = daemon_with_file(&session, &folder.0, &text);
     let mut ui = Ui::connect(&session);
     let pane = ui.shell();
+    // One runs while the process the hook noted for it does: here a shell
+    // of the daemon's, which says when it started.
+    let runs_as = ui.spawn(SHELL, size(80, 24));
+    write(&entry(running), serde_json::json!({ "title": "Port the parser", "time": 1_700_000_000, "kind": "claude",
+        "resume": resume(&there, running), "attached": format!("{}:{}", runs_as.pid, runs_as.creation_time) }));
+    // And not when that number is another process's, started at another time.
+    write(&entry(unnamed), serde_json::json!({ "time": 1_600_000_000, "resume": resume(&here, unnamed),
+        "attached": format!("{}:{}", runs_as.pid, runs_as.creation_time + 1) }));
     let open = |ui: &mut Ui, ask: u64, name: &str| -> (u32, Vec<nterm_session::protocol::PickerBinding>) {
         ui.send(Control::PickerAsk { ask, pane, picker: name.into(), params: Default::default() });
         let opened = ui.control(|c| matches!(c, Control::PickerOpen { .. } | Control::PickerRefused { .. }));
@@ -3488,6 +3498,9 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     // What the daemon is asked to add to the workspace, once the picker
     // that asked is over.
     let ends = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Note { .. } | Control::PickerClosed { .. } | Control::PickerOpen { .. });
+    // What is said of a picker. A pane added earlier goes when what it ran
+    // has ended, which may be said at any time and is not looked for.
+    let says = |c: &Control| matches!(c, Control::Note { .. } | Control::PickerClosed { .. } | Control::PickerOpen { .. });
     let added = |ui: &mut Ui| -> Change {
         loop {
             match ui.control(ends) {
@@ -3504,8 +3517,8 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
         let (picker, _) = open(ui, ask, "Sessions");
         let found = ui.query(picker, 0, of);
         ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: found.rows[0].0, key: 0 } });
-        assert_eq!(ui.control(ends), Control::PickerClosed { picker, message: None });
-        let opened = ui.control(ends);
+        assert_eq!(ui.control(says), Control::PickerClosed { picker, message: None });
+        let opened = ui.control(says);
         let Control::PickerOpen { picker: ways, follows: true, .. } = opened else { panic!("{opened:?}") };
         let found = ui.query(ways, 0, "");
         let listed: Vec<&str> = found.rows.iter().map(|(_, text)| text.as_str()).collect();
@@ -3518,10 +3531,10 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
         );
         let row = found.rows.iter().find(|(_, text)| text == way).expect("the way").0;
         ui.send(Control::Picker { picker: ways, said: PickerSaid::Accept { serial: found.serial, row } });
-        assert_eq!(ui.control(ends), Control::PickerClosed { picker: ways, message: None });
+        assert_eq!(ui.control(says), Control::PickerClosed { picker: ways, message: None });
     };
     let still_runs = |ui: &mut Ui| {
-        let said = ui.control(ends);
+        let said = ui.control(says);
         let Control::Note { title, message, error: false, .. } = &said else { panic!("{said:?}") };
         assert_eq!(title.as_deref(), Some("Claude sessions"));
         assert!(message.contains("still running"), "{message}");
@@ -3531,7 +3544,7 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     // goes to its folder and starts Claude is typed at the shell.
     let found = ui.query(picker, 4, "fixpick");
     ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
-    assert_eq!(ui.control(ends), Control::PickerClosed { picker, message: None });
+    assert_eq!(ui.control(says), Control::PickerClosed { picker, message: None });
     let typed = format!("{runs} --resume {newest}");
     let goes = os!("Set-Location -LiteralPath ", "cd -- ");
     ui.until_text("what was typed", |text| {
@@ -3542,7 +3555,7 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     let (picker, _) = open(&mut ui, 2, "Sessions");
     let found = ui.query(picker, 0, "parser");
     ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
-    assert_eq!(ui.control(ends), Control::PickerClosed { picker, message: None });
+    assert_eq!(ui.control(says), Control::PickerClosed { picker, message: None });
     still_runs(&mut ui);
 
     // Ctrl+Enter opens the ways to open it. A fork in a pane beside this
@@ -3575,6 +3588,12 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     choose(&mut ui, 8, "fixpick", "Fork here");
     let typed = format!("{runs} --resume {newest} --fork-session");
     ui.until_text("what was typed", |text| text.split(['\r', '\n']).collect::<String>().contains(&typed));
+    // A session whose noted process is another's by now does not run.
+    choose(&mut ui, 10, "33333333", "Resume in a floating pane");
+    assert_eq!(
+        added(&mut ui),
+        Change::AddFloat { command: Some(format!("{runs} --resume {unnamed}")), cwd: Some(here.clone()), beside: Some(pane) }
+    );
 
     // A machine with no mailbox has no sessions, and its picker is empty.
     let (picker, _) = open(&mut ui, 9, "Nowhere");

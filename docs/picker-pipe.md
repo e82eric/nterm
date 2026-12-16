@@ -402,7 +402,11 @@ preview opens showing it unless `preview_visible = false`.
 A `resolve` still running when another row is rested on, or when the picker
 closes, is stopped, and so is the program it waits for. One row may take 12
 seconds and show 10 MiB. `nterm.json_parse` and `nterm.json_encode_pretty`
-are there as in `nterm.lua`.
+are there as in `nterm.lua`. The daemon's file has
+`nterm.process_running("<pid>:<when it started>")` besides, which says
+whether that process of its machine still runs: the time is the machine's
+own count of when a process started (a FILETIME on Windows), and tells the
+process from a later one given its number.
 
 What is done with the row chosen is the file's to say too: `action =
 function(app, item, params) ... end`. When a window opened the picker, the
@@ -507,7 +511,9 @@ second's name to the first (`ways = "..."`) when it is another.
 
 A session that still runs is not resumed, by Enter or from the second picker,
 and a note says so: two Claudes would write the one session. It can be
-forked.
+forked. A session runs while the process the hook noted for it does, which
+the daemon looks for: the hook's note alone outlasts a Claude that was ended
+without saying so, as when its window is closed.
 
 The sessions are those SimpleWindowManager's hook for Claude Code notes, a
 file each in `%LOCALAPPDATA%\swm\mailbox\Agents`. A machine without the hook
