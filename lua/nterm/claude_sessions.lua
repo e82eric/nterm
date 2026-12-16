@@ -20,6 +20,9 @@
 -- Claudes would write the one session. One runs while the process the hook
 -- noted for it does.
 --
+-- What shows for a row is the end of the session's transcript: what was
+-- asked and answered, with the tools an answer used named.
+--
 -- Here is the pane the picker is over: what goes to its folder and starts
 -- Claude is typed at its shell, so it is for a pane at its prompt. A new
 -- pane, beside or floating, runs Claude alone, in the session's folder.
@@ -42,6 +45,8 @@
 --             (claude.cmd), say what runs it, as "cmd.exe /c claude"
 --   quote     how a folder is quoted for the shell: nterm.git's for this
 --             machine, without one
+--   preview   what shows for a row, in place of the end of the session's
+--             transcript (M.preview); false for nothing
 --   position, preview_visible, initial_query   as any picker has
 local git = require("nterm.git")
 
@@ -124,6 +129,8 @@ function M.entry(mailbox, name)
     cwd = cwd,
     title = title,
     time = type(said.time) == "number" and said.time or 0,
+    -- Where the transcript is, as the file says: see `M.preview`.
+    log = type(said.log) == "string" and said.log or nil,
     -- The hook leaves its note of Claude's process when Claude is ended
     -- without saying so, as when its window is closed: so the process is
     -- looked for.
@@ -187,10 +194,173 @@ function M.rows(mailbox)
       id = session.session,
       text = title .. " " .. session.cwd,
       columns = { title, session.cwd, when(session.time) },
-      value = { session = session.session, cwd = session.cwd },
+      value = { session = session.session, cwd = session.cwd, log = session.log },
     }
   end
   return rows
+end
+
+-- How much of the end of a transcript is read, and the most of it that is
+-- shown: a session's may be hundreds of megabytes, and what shows for a
+-- row is read as the row is rested on.
+local TAIL = 2 * 1024 * 1024
+local SHOWN = 512 * 1024
+
+-- The text of what was said in a message of a transcript, and the tools
+-- it used: its `content` is the text itself, or a list of parts, of which
+-- the text and the tools' names are taken, and not what was thought or
+-- what a tool gave back.
+local function said_in(content)
+  if type(content) == "string" then
+    return content, {}
+  end
+  local texts, tools = {}, {}
+  if type(content) == "table" then
+    for _, part in ipairs(content) do
+      if type(part) == "table" then
+        if part.type == "text" and type(part.text) == "string" then
+          texts[#texts + 1] = part.text
+        elseif part.type == "tool_use" and type(part.name) == "string" then
+          tools[#tools + 1] = part.name
+        end
+      end
+    end
+  end
+  return table.concat(texts, "\n\n"), tools
+end
+
+-- The end of the transcript `path`, a file Claude Code keeps of a session
+-- with a line of JSON for each thing that happened, as Markdown: what was
+-- asked and what was answered, in turn, with the tools an answer used
+-- named. Returns its lines. Lines this does not know are passed over, so
+-- a transcript written another way shows less, or nothing.
+function M.transcript(path)
+  local file = io.open(path, "rb")
+  if not file then
+    return { "The transcript is not there:", "", path }
+  end
+  local size = file:seek("end") or 0
+  local from = math.max(0, size - TAIL)
+  file:seek("set", from)
+  local read = file:read(TAIL) or ""
+  file:close()
+  -- From the middle of the file the first line is part of one.
+  if from > 0 then
+    read = read:match("^[^\n]*\n(.*)$") or ""
+  end
+
+  local lines = {}
+  local who, tools = nil, {}
+  -- The tools used since the last text, on a line: each once, counted.
+  local function used()
+    if #tools == 0 then
+      return
+    end
+    local counted, order = {}, {}
+    for _, tool in ipairs(tools) do
+      if not counted[tool] then
+        order[#order + 1] = tool
+      end
+      counted[tool] = (counted[tool] or 0) + 1
+    end
+    for index, tool in ipairs(order) do
+      order[index] = "`" .. tool .. "`" .. (counted[tool] > 1 and (" ×" .. counted[tool]) or "")
+    end
+    lines[#lines + 1] = "> " .. table.concat(order, " ")
+    lines[#lines + 1] = ""
+    tools = {}
+  end
+  local function say(role, text)
+    if role ~= who then
+      used()
+      lines[#lines + 1] = role == "user" and "## You" or "## Claude"
+      lines[#lines + 1] = ""
+      who = role
+    end
+    if text ~= "" then
+      used()
+      for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+        lines[#lines + 1] = (line:gsub("\r$", ""))
+      end
+      lines[#lines + 1] = ""
+    end
+  end
+
+  for line in read:gmatch("[^\n]+") do
+    -- Most lines are neither, and are not read as JSON to find that out.
+    local asked = line:find('"type":"user"', 1, true)
+    local answered = line:find('"type":"assistant"', 1, true)
+    if asked or answered then
+      local parsed, entry = pcall(nterm.json_parse, line)
+      local message = parsed and type(entry) == "table" and entry.message
+      -- An agent Claude started has turns of its own, which are not these.
+      if type(message) == "table" and entry.isSidechain ~= true and entry.isMeta ~= true then
+        local text, with = said_in(message.content)
+        text = text:gsub("^%s+", ""):gsub("%s+$", "")
+        if entry.type == "user" and message.role == "user" then
+          -- What Claude Code puts in itself is marked up, and is not what
+          -- was asked.
+          if text ~= "" and text:sub(1, 1) ~= "<" then
+            say("user", text)
+          end
+        elseif entry.type == "assistant" and message.role == "assistant" then
+          if text ~= "" or #with > 0 then
+            say("assistant", text)
+            for _, tool in ipairs(with) do
+              tools[#tools + 1] = tool
+            end
+          end
+        end
+      end
+    end
+  end
+  used()
+
+  -- No more than is shown: the end of it.
+  local kept, first = 0, 1
+  for index = #lines, 1, -1 do
+    kept = kept + #lines[index] + 1
+    if kept > SHOWN then
+      first = index + 1
+      break
+    end
+  end
+  local shown = {}
+  if from > 0 or first > 1 then
+    shown[1] = "*What came before this is not shown.*"
+    shown[2] = ""
+  end
+  for index = first, #lines do
+    shown[#shown + 1] = lines[index]
+  end
+  if #lines == 0 then
+    shown[#shown + 1] = "Nothing was asked in the part of the transcript that was read."
+  end
+  -- It ends without the blank line each part is followed by.
+  while #shown > 1 and shown[#shown] == "" do
+    shown[#shown] = nil
+  end
+  return shown
+end
+
+-- What shows for a row: the end of the session's transcript, where its
+-- file says one is. The path is the file's own word, so it is read only
+-- when it is a transcript of that session by its name, and it is only read.
+function M.preview()
+  return {
+    type = "Dynamic",
+    resolve = function(item)
+      local parsed, said = pcall(nterm.json_parse, item.value)
+      local session = parsed and type(said) == "table" and M.session_of("claude-" .. tostring(said.session) .. ".json")
+      local log = session and said.log
+      if type(log) ~= "string" or log:find("%c") or log:match("([^/\\]+)$") ~= session .. ".jsonl" then
+        return { type = "Text", text = "This session's file names no transcript.", syntax = "PlainText" }
+      end
+      local lines = M.transcript(log)
+      -- Shown from its end, which is what was last said.
+      return { type = "Text", lines = lines, name = "transcript.md", extension = "md", syntax = "Markdown", center_line = #lines }
+    end,
+  }
 end
 
 local passed = { "position", "preview_visible", "initial_query" }
@@ -279,6 +449,10 @@ function M.picker(options)
     end,
     keys = {},
   }
+  -- What shows for a row is its transcript, unless told otherwise.
+  if options.preview ~= false then
+    made.preview = options.preview or M.preview()
+  end
   for index, way in ipairs(WAYS) do
     made.keys[index] = {
       description = way.says,

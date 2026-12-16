@@ -3414,7 +3414,32 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     // A process the hook noted that is gone, as of a Claude whose window
     // was closed: the session does not run.
     write(&entry(newest), serde_json::json!({ "title": "Fix the picker", "time": 1_700_090_000,
-        "resume": resume(&here, newest), "attached": "4242:134412640965715858" }));
+        "resume": resume(&here, newest), "attached": "4242:134412640965715858",
+        "log": folder.0.join(format!("{newest}.jsonl")).to_string_lossy() }));
+    // Its transcript, as Claude Code keeps one: a line for each thing that
+    // happened, of which what was asked and answered is what shows. Not
+    // what was thought, what a tool gave back, what Claude Code put in
+    // itself, what an agent it started said, a line that is no JSON, or
+    // one of a kind not known.
+    let said = |kind: &str, content: serde_json::Value| {
+        serde_json::json!({ "type": kind, "isSidechain": false, "message": { "role": kind, "content": content } }).to_string()
+    };
+    let transcript = [
+        serde_json::json!({ "type": "mode", "mode": "normal" }).to_string(),
+        said("user", serde_json::json!("why does the picker flicker?")),
+        said("assistant", serde_json::json!([{ "type": "thinking", "thinking": "hidden thought" }])),
+        said("assistant", serde_json::json!([{ "type": "text", "text": "Looking at it." }])),
+        said("assistant", serde_json::json!([{ "type": "tool_use", "name": "Read", "input": {} }])),
+        said("user", serde_json::json!([{ "type": "tool_result", "content": "what the tool gave back" }])),
+        said("assistant", serde_json::json!([{ "type": "tool_use", "name": "Read", "input": {} }, { "type": "tool_use", "name": "Grep", "input": {} }])),
+        said("assistant", serde_json::json!([{ "type": "text", "text": "It redraws **twice**.\n\n```rust\nfn draw() {}\n```" }])),
+        said("user", serde_json::json!("<system-reminder>put in by Claude Code</system-reminder>")),
+        serde_json::json!({ "type": "user", "isSidechain": true, "message": { "role": "user", "content": "an agent's own turn" } }).to_string(),
+        "{ \"type\":\"user\", not json".to_owned(),
+        said("user", serde_json::json!([{ "type": "text", "text": "fix it" }])),
+        said("assistant", serde_json::json!([{ "type": "tool_use", "name": "Edit", "input": {} }])),
+    ];
+    std::fs::write(folder.0.join(format!("{newest}.jsonl")), transcript.join("\n") + "\n").unwrap();
     write(&entry(unnamed), serde_json::json!({ "time": 1_600_000_000, "resume": resume(&here, unnamed) }));
     // A name is what the session was last asked, which may be long and of
     // more than one line.
@@ -3454,7 +3479,7 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     // of the daemon's, which says when it started.
     let runs_as = ui.spawn(SHELL, size(80, 24));
     write(&entry(running), serde_json::json!({ "title": "Port the parser", "time": 1_700_000_000, "kind": "claude",
-        "resume": resume(&there, running), "attached": format!("{}:{}", runs_as.pid, runs_as.creation_time) }));
+        "resume": resume(&there, running), "log": folder.0.join(format!("{newest}.jsonl")).to_string_lossy(), "attached": format!("{}:{}", runs_as.pid, runs_as.creation_time) }));
     // And not when that number is another process's, started at another time.
     write(&entry(unnamed), serde_json::json!({ "time": 1_600_000_000, "resume": resume(&here, unnamed),
         "attached": format!("{}:{}", runs_as.pid, runs_as.creation_time + 1) }));
@@ -3500,6 +3525,28 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     assert_eq!(named(&ui.query(picker, 1, "p"))[..3], ["Fix the picker", "Port the parser", "33333333"][..]);
     assert_eq!(named(&ui.query(picker, 3, "fixpick")), ["Fix the picker"]);
 
+    // What shows for a row is the end of the session's transcript, as
+    // Markdown, shown from its last line.
+    let found = ui.query(picker, 5, "fixpick");
+    let Control::PickerPreviewed { text, line, syntax, extension, error, .. } = ui.preview(picker, 1, found.serial, found.rows[0].0) else {
+        unreachable!()
+    };
+    assert_eq!(error, None);
+    let expected = [
+        "## You", "", "why does the picker flicker?", "",
+        "## Claude", "", "Looking at it.", "", "> `Read` ×2 `Grep`", "",
+        "It redraws **twice**.", "", "```rust", "fn draw() {}", "```", "",
+        "## You", "", "fix it", "",
+        "## Claude", "", "> `Edit`",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+    assert_eq!((syntax.as_deref(), extension.as_deref(), line), (Some("Markdown"), Some("md"), Some(expected.len() as u64)));
+    // A session whose file names no transcript, or one that is not its own
+    // by its name, says so and reads nothing.
+    let found = ui.query(picker, 6, "parser");
+    let Control::PickerPreviewed { text, error, .. } = ui.preview(picker, 2, found.serial, found.rows[0].0) else { unreachable!() };
+    assert_eq!((text.as_str(), error), ("This session's file names no transcript.", None));
+
     // What the daemon is asked to add to the workspace, once the picker
     // that asked is over.
     let ends = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Note { .. } | Control::PickerClosed { .. } | Control::PickerOpen { .. });
@@ -3538,7 +3585,7 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
 
     // Enter goes on with the session in the pane the picker is over: what
     // goes to its folder and starts Claude is typed at the shell.
-    let found = ui.query(picker, 4, "fixpick");
+    let found = ui.query(picker, 7, "fixpick");
     ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
     assert_eq!(ui.control(says), Control::PickerClosed { picker, message: None });
     let typed = format!("{runs} --resume {newest}");

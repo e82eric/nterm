@@ -508,6 +508,16 @@ defaults have it on Windows as `Claude sessions`, and a window opens it with
   itself as it was) here or in either. They have no keys of their own. A new
   pane runs Claude alone, in the session's folder.
 
+What shows for a row is the end of the session's transcript, as Markdown:
+what was asked and what was answered, in turn, with the tools an answer used
+named, and shown from its last line. What Claude thought, what the tools gave
+back and the turns of agents it started are left out. Only the end of the
+file is read, its last two megabytes, since a transcript may be hundreds, so
+a note says when more came before. The file is Claude Code's own, written its
+own way: lines this does not know are passed over, and a transcript written
+another way shows less. `preview = false` shows nothing, and `preview` may
+be a preview of your own.
+
 A session that still runs is not resumed, by Enter or from that list,
 and a note says so: two Claudes would write the one session. It can be
 forked. A session runs while the process the hook noted for it does, which
@@ -522,7 +532,7 @@ Nothing a file says is run: the session's name is the file's, checked to be
 one, and the folder is read out of the line the hook writes for copying, only
 when that line is exactly what the hook writes for that session.
 
-Options: `mailbox` (the folder the files are in), `command` (what
+Options: `mailbox` (the folder the files are in), `preview` (above), `command` (what
 starts Claude, `claude`), `quote` (how a folder is quoted where it is typed,
 `nterm.git`'s for the machine without one), and `position`, `preview_visible` and `initial_query` as
 of any picker.
