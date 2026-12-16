@@ -3389,6 +3389,145 @@ fn daemon_with_file(session: &str, folder: &std::path::Path, text: &str) -> std:
 }
 
 #[test]
+fn the_claude_sessions_of_a_mailbox_are_a_picker_that_forks_one_or_goes_on_with_it_in_a_float() {
+    use nterm_session::layout::Change;
+    let session = session("pick-claude");
+    let folder = Tree(std::env::temp_dir().join(format!("nterm-pickers-{session}")));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    let mailbox = folder.0.join("mailbox");
+    // A folder with a ' in its name, which the hook writes twice.
+    let quoted = folder.0.join("it's here");
+    std::fs::create_dir_all(&mailbox).unwrap();
+    std::fs::create_dir_all(&quoted).unwrap();
+    let (here, there) = (folder.path(), quoted.to_string_lossy().into_owned());
+    let resume = |cwd: &str, id: &str| format!("Set-Location -LiteralPath '{}'; claude --resume {id}", cwd.replace('\'', "''"));
+    let (newest, running, unnamed) = (
+        "11111111-aaaa-bbbb-cccc-000000000001",
+        "22222222-aaaa-bbbb-cccc-000000000002",
+        "33333333-aaaa-bbbb-cccc-000000000003",
+    );
+    let (other, large) = ("44444444-aaaa-bbbb-cccc-000000000004", "66666666-aaaa-bbbb-cccc-000000000006");
+    let write = |name: &str, said: serde_json::Value| std::fs::write(mailbox.join(name), said.to_string()).unwrap();
+    let entry = |id: &str| format!("claude-{id}.json");
+    write(&entry(running), serde_json::json!({ "title": "Port the parser", "time": 1_700_000_000, "kind": "claude",
+        "resume": resume(&there, running), "attached": "4242:134412640965715858" }));
+    write(&entry(newest), serde_json::json!({ "title": "Fix the picker", "time": 1_700_090_000,
+        "resume": resume(&here, newest) }));
+    write(&entry(unnamed), serde_json::json!({ "time": 1_600_000_000, "resume": resume(&here, unnamed) }));
+    // A name is what the session was last asked, which may be long and of
+    // more than one line.
+    let long = "bbbbbbbb-aaaa-bbbb-cccc-00000000000b";
+    write(&entry(long), serde_json::json!({ "title": format!("é\nx{}", "é".repeat(100)), "time": 1_500_000_000,
+        "resume": resume(&here, long) }));
+    // Those that are not listed: a file not named as a session's, one whose
+    // line is another session's, one with more on its line than there is to
+    // be, one with a ' that ends the folder early, one that says no folder,
+    // one that is not JSON, one larger than the hook writes, and a folder.
+    write("claude-not-a-session.json", serde_json::json!({ "title": "Bad name", "time": 1_800_000_000, "resume": resume(&here, newest) }));
+    write("notes.json", serde_json::json!({ "title": "Not Claude's", "time": 1_800_000_000, "resume": resume(&here, newest) }));
+    write(&entry(other), serde_json::json!({ "title": "Another's line", "time": 1_800_000_000, "resume": resume(&here, newest) }));
+    write(&entry("55555555-aaaa-bbbb-cccc-000000000005"), serde_json::json!({ "title": "More on its line", "time": 1_800_000_000,
+        "resume": format!("{}; calc.exe", resume(&here, "55555555-aaaa-bbbb-cccc-000000000005")) }));
+    write(&entry("77777777-aaaa-bbbb-cccc-000000000007"), serde_json::json!({ "title": "Ends early", "time": 1_800_000_000,
+        "resume": "Set-Location -LiteralPath 'C:\\a'; calc.exe; echo 'b'; claude --resume 77777777-aaaa-bbbb-cccc-000000000007" }));
+    write(&entry("88888888-aaaa-bbbb-cccc-000000000008"), serde_json::json!({ "title": "No folder", "time": 1_800_000_000 }));
+    std::fs::write(mailbox.join(entry("99999999-aaaa-bbbb-cccc-000000000009")), "{ not json").unwrap();
+    write(&entry(large), serde_json::json!({ "title": "Too large", "time": 1_800_000_000, "resume": resume(&here, large),
+        "detail": "x".repeat(70_000) }));
+    std::fs::create_dir_all(mailbox.join(entry("aaaaaaaa-aaaa-bbbb-cccc-00000000000a"))).unwrap();
+
+    // What is run in place of Claude says what it was started with, and ends.
+    let runs = os!("cmd.exe /d /q /c echo", "echo");
+    let text = r#"local sessions = require("nterm.claude_sessions")
+        return { pickers = {
+          Sessions = sessions.picker { mailbox = [[MAILBOX]], command = "RUNS" },
+          Nowhere = sessions.picker { mailbox = [[MAILBOX/none]] },
+        } }"#
+        .replace("MAILBOX", &mailbox.to_string_lossy())
+        .replace("RUNS", runs);
+    let _daemon = daemon_with_file(&session, &folder.0, &text);
+    let mut ui = Ui::connect(&session);
+    let pane = ui.shell();
+    let open = |ui: &mut Ui, ask: u64, name: &str| -> (u32, Vec<nterm_session::protocol::PickerBinding>) {
+        ui.send(Control::PickerAsk { ask, pane, picker: name.into(), params: Default::default() });
+        let opened = ui.control(|c| matches!(c, Control::PickerOpen { .. } | Control::PickerRefused { .. }));
+        let Control::PickerOpen { picker, keys, .. } = opened else { panic!("{name}: {opened:?}") };
+        (picker, keys)
+    };
+    // What a row shows, a column at a time.
+    let shown = |rows: &Rows| -> Vec<Vec<String>> {
+        rows.rows
+            .iter()
+            .map(|(_, text)| text.split("  ").map(str::trim).filter(|part| !part.is_empty()).map(str::to_owned).collect())
+            .collect()
+    };
+
+    // The sessions that say where they were, the last heard of first: one
+    // that was never named shows as the start of its name.
+    let (picker, keys) = open(&mut ui, 1, "Sessions");
+    assert_eq!(keys, [nterm_session::protocol::PickerBinding { key: "Enter".into(), mods: "CTRL".into(), description: "Resume the session itself".into() }]);
+    let found = ui.query(picker, 0, "");
+    let rows = shown(&found);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!((rows[0][0].as_str(), rows[0][1].as_str()), ("Fix the picker", here.as_str()));
+    assert_eq!((rows[1][0].as_str(), rows[1][1].as_str()), ("Port the parser", there.as_str()));
+    assert_eq!((rows[2][0].as_str(), rows[2][1].as_str()), ("33333333", here.as_str()));
+    assert_eq!(rows[3][0], format!("é x{}…", "é".repeat(56)));
+    // When, to the minute, in this machine's time.
+    for row in &rows {
+        let when = row[2].as_bytes();
+        assert!(when.len() == 16 && when[4] == b'-' && when[10] == b' ' && when[13] == b':', "{row:?}");
+    }
+    // What is typed is looked for in the name and the folder, which here
+    // is in all three, and what is found stays in that order.
+    let named = |rows: &Rows| shown(rows).iter().map(|row| row[0].clone()).collect::<Vec<_>>();
+    assert_eq!(named(&ui.query(picker, 1, "p"))[..3], ["Fix the picker", "Port the parser", "33333333"][..]);
+    assert_eq!(named(&ui.query(picker, 3, "fixpick")), ["Fix the picker"]);
+
+    // Enter forks the session in a float, in its folder: the picker is
+    // over, and the daemon adds the float.
+    let adds = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Note { .. } | Control::PickerClosed { .. });
+    let float = |ui: &mut Ui| -> (Option<String>, Option<String>) {
+        loop {
+            match ui.control(adds) {
+                Control::LayoutChanged { change: Some(Change::AddFloat { command, cwd, beside }), .. } => {
+                    assert_eq!(beside, Some(pane));
+                    return (command, cwd);
+                }
+                Control::LayoutChanged { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    let found = ui.query(picker, 2, "parser");
+    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
+    assert_eq!(ui.control(adds), Control::PickerClosed { picker, message: None });
+    assert_eq!(float(&mut ui), (Some(format!("{runs} --resume {running} --fork-session")), Some(there.clone())));
+
+    // Ctrl+Enter goes on with the session itself, which is refused of one
+    // that still runs: the picker stays.
+    let (picker, _) = open(&mut ui, 2, "Sessions");
+    let found = ui.query(picker, 0, "parser");
+    ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: found.rows[0].0, key: 0 } });
+    let noted = |c: &Control| matches!(c, Control::Note { .. } | Control::PickerClosed { .. });
+    let said = ui.control(noted);
+    let Control::Note { title, message, error: false, .. } = &said else { panic!("{said:?}") };
+    assert_eq!(title.as_deref(), Some("Claude sessions"));
+    assert!(message.contains("still running"), "{message}");
+    // It has ended since the picker opened, as its file says now.
+    write(&entry(running), serde_json::json!({ "title": "Port the parser", "time": 1_700_000_000, "resume": resume(&there, running) }));
+    ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: found.rows[0].0, key: 0 } });
+    assert_eq!(ui.control(noted), Control::PickerClosed { picker, message: None });
+    assert_eq!(float(&mut ui), (Some(format!("{runs} --resume {running}")), Some(there.clone())));
+
+    // A machine with no mailbox has no sessions, and its picker is empty.
+    let (picker, _) = open(&mut ui, 3, "Nowhere");
+    assert_eq!(ui.query(picker, 0, "").matched, 0);
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
+    ui.shutdown();
+}
+
+#[test]
 fn a_window_is_told_the_prompts_of_the_machines_file_and_told_again_when_it_changes() {
     let session = session("prompts");
     let folder = Tree::new("prompts");

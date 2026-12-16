@@ -288,7 +288,8 @@ patterns, and each window shows a note saying why.
 
 The default is `require("nterm.daemon").defaults()`: `Files`, `Directories`,
 `Near`, `Ripgrep`, `Places`, `Symbols`, `Locations`, `Project files`, `Folders`, `Commits` and the `Git ...` pickers of `nterm.git` on every
-machine, and `History` and `Completions` of PowerShell on Windows. They work
+machine, and `History` and `Completions` of PowerShell and `Claude sessions`
+(below) on Windows. They work
 the same on Windows and Linux, so one file serves every machine: what they
 type at the prompt (going to a folder, opening a match in nvim, the names the
 git pickers put in) is quoted for PowerShell on Windows and for bash on
@@ -477,11 +478,37 @@ Whether a picker of the file opens showing its preview is the file's to say
 (`preview_visible`), whatever opened it.
 
 Not yet: previews of types
-other than `Dynamic` and `items` that is a
-function are refused. A picker that cannot be one is refused
+other than `Dynamic` are refused, and so is `items` that is a function in a
+picker of a type other than `Items`. A picker that cannot be one is refused
 when it is opened, saying why, and the file's other pickers still open. The
 names `items` and `prompt` are the daemon's own and cannot be given to a
 picker of the file.
+
+### Claude sessions
+
+`require("nterm.claude_sessions").picker()` lists the Claude Code sessions of
+the machine, the last heard of first, with the folder each was in. The
+defaults have it on Windows as `Claude sessions`, and a window opens it with
+`["Claude sessions"] = { type = "Daemon", picker = "Claude sessions" }`.
+
+- **Enter** forks the session in a new floating pane, in its folder
+  (`claude --resume <session> --fork-session`): the session itself is left
+  as it was, so this is safe of one that is still running.
+- **Ctrl+Enter** goes on with the session itself there (`claude --resume
+  <session>`). It is refused, with a note, of a session that still runs: two
+  Claudes would write the one session.
+
+The sessions are those SimpleWindowManager's hook for Claude Code notes, a
+file each in `%LOCALAPPDATA%\swm\mailbox\Agents`. A machine without the hook
+has none and the picker is empty. A session shows once it has been asked
+something, and one whose file does not say what folder it was in is left out.
+Nothing a file says is run: the session's name is the file's, checked to be
+one, and the folder is read out of the line the hook writes for copying, only
+when that line is exactly what the hook writes for that session.
+
+Options: `mailbox` (the folder the files are in), `command` (what starts
+Claude, `claude`), and `position`, `preview_visible` and `initial_query` as
+of any picker.
 
 ## Rows piped in
 

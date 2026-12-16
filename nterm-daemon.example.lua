@@ -77,5 +77,10 @@ return {
     ["Git file history commits"] = git.file_history_commits(),
     ["Git fixup"] = git.fixups(),
     ["Git tags"] = git.tags(),
+
+    -- The Claude Code sessions SimpleWindowManager's hook has noted on this
+    -- machine: Enter forks one in a new floating pane, and Ctrl+Enter goes on
+    -- with it there.
+    ["Claude sessions"] = require("nterm.claude_sessions").picker(),
   },
 }

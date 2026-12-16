@@ -16,6 +16,7 @@
 -- A window opens one as { type = "Daemon", picker = "Files" } in nterm.lua,
 -- and a shell with `npick Files` or
 -- `Invoke-NtermPicker -DaemonPicker Files`.
+local claude_sessions = require("nterm.claude_sessions")
 local completions = require("nterm.completions")
 local files = require("nterm.files")
 local git = require("nterm.git")
@@ -99,6 +100,8 @@ end
 --   Commits, Git ...    the repository the shell is in: see nterm.git.
 --   History,            PowerShell's history and completions, on Windows:
 --   Completions         see profile.example.ps1.
+--   Claude sessions     the Claude Code sessions SWM's hook has noted, on
+--                       Windows: see nterm.claude_sessions.
 function M.defaults(options)
   options = options or {}
   -- The git pickers of nterm.git, by their names there.
@@ -133,6 +136,7 @@ function M.defaults(options)
   if M.windows then
     pickers.History = history.powershell { position = "Cursor", preview = history.preview() }
     pickers.Completions = completions.powershell()
+    pickers["Claude sessions"] = claude_sessions.picker()
   end
   return { pickers = pickers }
 end

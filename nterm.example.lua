@@ -161,6 +161,10 @@ local config = {
     -- Enter types one at the shell's cursor.
     Suggest = claude.suggest { page = "Suggestions", position = "Cursor" },
     Suggestions = claude.suggestions(),
+    -- The Claude Code sessions of the machine the pane's shell is on: Enter
+    -- forks one in a new floating pane, and Ctrl+Enter goes on with it there.
+    -- See lua/nterm/claude_sessions.lua.
+    ["Claude sessions"] = { type = "Daemon", picker = "Claude sessions" },
     command_history = {
       type = "Scrollback",
       preview = { type = "Scrollback", rows = 12 },
