@@ -32,6 +32,10 @@ pub(crate) enum PaneStep {
     /// A floating pane beside the pane: one that runs `command`, in `cwd`,
     /// or the shell in the pane's folder without them.
     FloatingPane { command: Option<String>, cwd: Option<String> },
+    /// A pane beside the pane, among the panes it is among: the tiled
+    /// panes, or those of its float. What it runs and where are as of a
+    /// floating pane.
+    Pane { command: Option<String>, cwd: Option<String> },
 }
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -186,27 +190,32 @@ fn app(lua: &Lua) -> mlua::Result<mlua::Table<'_>> {
     )?;
     // A floating pane of the window's, on the pane's machine. A window's answers
     // with the pane it made; this one is made once the function is over.
-    app.set(
-        "create_floating_pane",
-        lua.create_function(|lua, (_, options): (mlua::Value, Option<mlua::Value>)| {
-            #[derive(Default, Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Options {
-                #[serde(default)]
-                command: Option<String>,
-                #[serde(default)]
-                cwd: Option<String>,
-            }
-            let Options { command, cwd } = match options {
-                Some(options) => lua.from_value(options)?,
-                None => Options::default(),
-            };
-            if [&command, &cwd].into_iter().flatten().any(|given| given.is_empty()) {
-                return Err(mlua::Error::RuntimeError("a pane's command and cwd are not empty".into()));
-            }
-            step(lua, PaneStep::FloatingPane { command: command.map(text).transpose()?, cwd: cwd.map(text).transpose()? })
-        })?,
-    )?;
+    // And a pane beside the pane, which shares its space: `create_pane`,
+    // with the same options.
+    for (method, float) in [("create_floating_pane", true), ("create_pane", false)] {
+        app.set(
+            method,
+            lua.create_function(move |lua, (_, options): (mlua::Value, Option<mlua::Value>)| {
+                #[derive(Default, Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Options {
+                    #[serde(default)]
+                    command: Option<String>,
+                    #[serde(default)]
+                    cwd: Option<String>,
+                }
+                let Options { command, cwd } = match options {
+                    Some(options) => lua.from_value(options)?,
+                    None => Options::default(),
+                };
+                if [&command, &cwd].into_iter().flatten().any(|given| given.is_empty()) {
+                    return Err(mlua::Error::RuntimeError("a pane's command and cwd are not empty".into()));
+                }
+                let (command, cwd) = (command.map(text).transpose()?, cwd.map(text).transpose()?);
+                step(lua, if float { PaneStep::FloatingPane { command, cwd } } else { PaneStep::Pane { command, cwd } })
+            })?,
+        )?;
+    }
     // Another picker of this machine, in place of this one. A window's
     // `push_picker` keeps the first under the second; here the first is over.
     for method in ["push_picker", "replace_picker"] {
@@ -1072,6 +1081,8 @@ mod acting_tests {
               elseif item.value == "float" then
                 app:create_floating_pane({ command = 'yazi "' .. item.text .. '"', cwd = params.cwd })
                 app:create_floating_pane()
+                app:create_pane({ command = "nvim", cwd = params.cwd })
+                app:create_pane()
               elseif item.value == "empty" then
                 app:create_floating_pane({ command = "" })
               elseif item.value == "more" then
@@ -1107,6 +1118,8 @@ mod acting_tests {
             [
                 PaneStep::FloatingPane { command: Some("yazi \"the folder\"".into()), cwd: Some(cwd.clone()) },
                 PaneStep::FloatingPane { command: None, cwd: None },
+                PaneStep::Pane { command: Some("nvim".into()), cwd: Some(cwd.clone()) },
+                PaneStep::Pane { command: None, cwd: None },
             ]
         );
         assert!(previewer.act("t", "empty", None, None).unwrap_err().contains("are not empty"));

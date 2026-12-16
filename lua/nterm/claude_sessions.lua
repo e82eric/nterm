@@ -1,17 +1,27 @@
 -- A picker of the Claude Code sessions of this machine, for nterm: Enter
--- forks the one chosen in a new floating pane, and Ctrl+Enter goes on with
--- it there.
+-- goes on with the one chosen in the pane the picker is over, and
+-- Ctrl+Enter asks where to open it and whether as itself or as a fork.
 --
 --   -- nterm-daemon.lua, on the machine the sessions are on
 --   local sessions = require("nterm.claude_sessions")
 --   return {
 --     pickers = {
 --       ["Claude sessions"] = sessions.picker(),
+--       ["Claude session"] = sessions.ways(),
 --     },
 --   }
 --
 --   -- nterm.lua
 --   ["Claude sessions"] = { type = "Daemon", picker = "Claude sessions" },
+--
+-- `ways` is the second picker, which Ctrl+Enter opens for the session it
+-- was pressed on: to resume it or fork it, each here, in a pane beside this
+-- one, or in a floating pane. A session that still runs is forked and not
+-- resumed: two Claudes would write the one session.
+--
+-- Here is the pane the picker is over: what goes to its folder and starts
+-- Claude is typed at its shell, so it is for a pane at its prompt. A new
+-- pane, beside or floating, runs Claude alone, in the session's folder.
 --
 -- The sessions are those SimpleWindowManager's hook for Claude Code notes
 -- in its mailbox, a file each (%LOCALAPPDATA%\swm\mailbox\Agents): a
@@ -20,15 +30,22 @@
 --
 -- Nothing a file says is run. What Claude is started with is the session's
 -- name, which is the file's and is looked at, and the folder is one the
--- daemon looks for before it starts anything in it.
+-- daemon looks for before it starts anything in it, quoted for the shell
+-- where it is typed.
 --
--- Options:
+-- Options, of both:
 --   mailbox   the folder the files are in, in place of SWM's
 --   command   what starts Claude, "claude": it is given `--resume <session>`,
---             and `--fork-session` to fork. The daemon starts it as a
+--             and `--fork-session` to fork. A new pane runs it as a
 --             program, not through a shell: where Claude is a script
 --             (claude.cmd), say what runs it, as "cmd.exe /c claude"
+--   quote     how a folder is quoted for the shell: nterm.git's for this
+--             machine, without one
 --   position, preview_visible, initial_query   as any picker has
+-- And of `picker`:
+--   ways      the name the second picker has in the file, "Claude session"
+local git = require("nterm.git")
+
 local M = {}
 
 local windows = package.config:sub(1, 1) == "\\"
@@ -176,62 +193,132 @@ end
 
 local passed = { "position", "preview_visible", "initial_query" }
 
-function M.picker(options)
+-- The session and the folder a row or what a picker was opened with says,
+-- looked at again: they go into a command.
+local function chosen(said)
+  local session = type(said) == "table" and M.session_of("claude-" .. tostring(said.session) .. ".json")
+  local folder = session and (said.folder or said.cwd)
+  if not session or type(folder) ~= "string" or folder == "" or folder:find("%c") then
+    error("that is not a Claude session", 0)
+  end
+  return session, folder
+end
+
+-- What both pickers do with a session, as `options` have it.
+local function opens(options)
   options = options or {}
   local command = options.command or "claude"
-  local mailbox = options.mailbox
+  local quote = options.quote or git.quote.default
+  local made = {}
 
-  -- A floating pane that Claude runs in, in the session's folder: with the
-  -- session itself, or a fork of it.
-  local function open(app, item, fork)
-    local chosen = nterm.json_parse(item.value)
-    -- The name is given to a command, so it is looked at again here.
-    local session = M.session_of("claude-" .. tostring(chosen.session) .. ".json")
-    if not session or type(chosen.cwd) ~= "string" then
-      error("that row is not a Claude session", 0)
-    end
-    app:create_floating_pane {
-      command = command .. " --resume " .. session .. (fork and " --fork-session" or ""),
-      cwd = chosen.cwd,
-    }
+  -- Whether the session still runs, as its file says now: it may have
+  -- ended, or begun, since the picker listed it.
+  function made.running(session)
+    local folder = options.mailbox or M.mailbox()
+    local now = folder and M.entry(folder, "claude-" .. session .. ".json")
+    return now ~= nil and now.attached
   end
 
+  -- Open `session`, which was in `folder`, at `where`: "here", "beside" or
+  -- "float". As a fork of it when `fork`.
+  function made.open(app, session, folder, where, fork)
+    local runs = command .. " --resume " .. session .. (fork and " --fork-session" or "")
+    if where == "here" then
+      -- Typed at the pane's shell: to the folder, and Claude there.
+      local go = windows and ("Set-Location -LiteralPath " .. quote(folder) .. "; ")
+        or ("cd -- " .. quote(folder) .. " && ")
+      app:send_text(go .. runs .. "\r")
+    elseif where == "beside" then
+      app:create_pane { command = runs, cwd = folder }
+    else
+      app:create_floating_pane { command = runs, cwd = folder }
+    end
+  end
+
+  return made
+end
+
+function M.picker(options)
+  options = options or {}
+  local does = opens(options)
+  local ways = options.ways or "Claude session"
   local made = {
     type = "Items",
     columns = { "Session", "Folder", "When" },
     sort = "SourceOrder",
     items = function(_, emit)
-      local folder = mailbox or M.mailbox()
+      local folder = options.mailbox or M.mailbox()
       if folder then
         emit(M.rows(folder))
       end
     end,
     action = function(app, item)
-      open(app, item, true)
+      local session, folder = chosen(nterm.json_parse(item.value))
+      if does.running(session) then
+        app:show_toast("Claude sessions", "That session is still running: Ctrl+Enter has ways to fork it")
+        return
+      end
+      does.open(app, session, folder, "here", false)
     end,
     keys = {
       {
         key = "Enter",
         mods = "CTRL",
-        description = "Resume the session itself",
+        description = "Choose how to open it",
         action = function(app, item)
-          -- Two Claudes writing one session is worse than being refused
-          -- one that has in truth ended: the file is read again for it.
-          local chosen = nterm.json_parse(item.value)
-          local folder = mailbox or M.mailbox()
-          local now = folder and M.entry(folder, "claude-" .. tostring(chosen.session) .. ".json")
-          if now and now.attached then
-            app:show_toast("Claude sessions", "That session is still running: Enter forks it")
-            return
-          end
-          open(app, item, false)
-          app:close_picker()
+          local session, folder = chosen(nterm.json_parse(item.value))
+          app:push_picker(ways, { session = session, folder = folder })
         end,
       },
     },
   }
   for _, name in ipairs(passed) do
     made[name] = options[name]
+  end
+  return made
+end
+
+-- The ways a session is opened, in the order the second picker lists them.
+local WAYS = {
+  { text = "Resume here", where = "here" },
+  { text = "Resume in a pane beside", where = "beside" },
+  { text = "Resume in a floating pane", where = "float" },
+  { text = "Fork here", where = "here", fork = true },
+  { text = "Fork in a pane beside", where = "beside", fork = true },
+  { text = "Fork in a floating pane", where = "float", fork = true },
+}
+
+-- The second picker: the ways to open the session it is opened with, as
+-- `session` and `folder`.
+function M.ways(options)
+  options = options or {}
+  local does = opens(options)
+  local rows = {}
+  for index, way in ipairs(WAYS) do
+    rows[index] = { text = way.text, value = tostring(index) }
+  end
+  local made = {
+    type = "Items",
+    items = rows,
+    sort = "SourceOrder",
+    preview_visible = false,
+    action = function(app, item, params)
+      local way = WAYS[tonumber(item.value)]
+      if not way then
+        error("that is not a way to open a session", 0)
+      end
+      local session, folder = chosen(params)
+      if not way.fork and does.running(session) then
+        app:show_toast("Claude sessions", "That session is still running: fork it")
+        return
+      end
+      does.open(app, session, folder, way.where, way.fork)
+    end,
+  }
+  for _, name in ipairs(passed) do
+    if options[name] ~= nil then
+      made[name] = options[name]
+    end
   end
   return made
 end

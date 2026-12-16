@@ -141,7 +141,8 @@ return {
     Suggest = claude.suggest { page = "Suggestions" },
     Suggestions = claude.suggestions(),
     -- The Claude Code sessions of the machine the pane's shell is on: Enter
-    -- forks one in a new floating pane, and Ctrl+Enter goes on with it there.
+    -- goes on with one in this pane, and Ctrl+Enter asks where to open it and
+    -- whether as a fork.
     -- See lua/nterm/claude_sessions.lua.
     ["Claude sessions"] = { type = "Daemon", picker = "Claude sessions" },
     -- The snippets SaveSnippet keeps, filtered by the word before the cursor;

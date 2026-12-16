@@ -719,6 +719,11 @@ impl Session {
                         failed("Could not open floating pane", error);
                     }
                 }
+                PaneStep::Pane { command, cwd } => {
+                    if let Err(error) = self.add_pane_beside(client, over, command, cwd) {
+                        failed("Could not open pane", error);
+                    }
+                }
                 // Text for the pane's shell, which is the daemon's own.
                 PaneStep::SendText { text } => {
                     self.write_as(over, |terminal| terminal.typed(&text));
@@ -782,10 +787,54 @@ impl Session {
         command: Option<String>,
         cwd: Option<String>,
     ) -> Result<PaneId, String> {
+        let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
+        self.add_beside(client, beside, true, |_| Ok(change))
+    }
+
+    /// Add a pane to the workspace pane `beside` is in, for a picker over
+    /// that pane which client `client` shows: among the panes `beside` is
+    /// among, the tiled panes or those of a float, after it, and with
+    /// focus there. The client is told as of a float: see
+    /// `add_float_beside`, which says too why it may not be added.
+    fn add_pane_beside(
+        self: &Arc<Self>,
+        client: u64,
+        beside: PaneId,
+        command: Option<String>,
+        cwd: Option<String>,
+    ) -> Result<PaneId, String> {
+        self.add_beside(Some(client), beside, false, |layout| {
+            let group = std::iter::once(&layout.tiled)
+                .chain(&layout.floats)
+                .find(|group| group.arranged.panes.contains(&beside))
+                .ok_or("the pane is among no panes of its workspace")?;
+            Ok(nterm_session::layout::Change::AddPane {
+                // With none it runs what a new pane of the window's does.
+                command: command.unwrap_or_default(),
+                cwd,
+                beside: Some(beside),
+                group: group.id,
+                after: Some(beside),
+                focus: true,
+            })
+        })
+    }
+
+    /// Make the change `change` gives for the workspace pane `beside` is
+    /// in, as it is laid out, which adds one pane: a float, when `float`.
+    /// See `add_float_beside`.
+    fn add_beside(
+        self: &Arc<Self>,
+        client: Option<u64>,
+        beside: PaneId,
+        float: bool,
+        change: impl FnOnce(&nterm_session::layout::Workspace) -> Result<nterm_session::layout::Change, String>,
+    ) -> Result<PaneId, String> {
+        let what = if float { "float" } else { "pane" };
         let _in_order = self.news.lock().unwrap();
         // For the window that shows the pane's workspace, which the
         // picker is in: one of this client's.
-        let (who, name, none_showed) = {
+        let (who, name, none_showed, change) = {
             let sessions = self.sessions.lock().unwrap();
             let name = holding(&sessions, beside).cloned().ok_or("the pane is in no workspace")?;
             let who = sessions[&name].shows().ok_or("no window shows the pane's workspace")?;
@@ -793,13 +842,16 @@ impl Session {
                 return Err("the pane's workspace is shown over another connection".into());
             }
             let none_showed = sessions[&name].layout.visible.is_none();
-            (who, name, none_showed)
+            let change = change(&sessions[&name].layout);
+            (who, name, none_showed, change)
         };
-        let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
+        let change = change.inspect_err(|error| {
+            log(format_args!("workspace {name}: the {what} was not added: {error}"));
+        })?;
         let asks = if client.is_some() { "a picker over" } else { "a program in" };
         log(format_args!("workspace {name}: {asks} pane {beside} asks for {change:?}"));
         let (changes, layout, panes) = self.change_layout(who, &name, change.clone()).inspect_err(|error| {
-            log(format_args!("workspace {name}: the float was not added: {error}"));
+            log(format_args!("workspace {name}: the {what} was not added: {error}"));
         })?;
         let told = Control::LayoutChanged {
             session: name.clone(),
@@ -810,8 +862,8 @@ impl Session {
             change: Some(change),
             panes,
         };
-        let added = told_pane(&told).ok_or("the float has no pane")?;
-        if none_showed {
+        let added = told_pane(&told).ok_or_else(|| format!("the {what} has no pane"))?;
+        if float && none_showed {
             self.over_none.lock().unwrap().insert(added);
         }
         self.tell_layout(Some(who), &name, told);

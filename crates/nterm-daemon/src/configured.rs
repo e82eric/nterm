@@ -731,7 +731,7 @@ mod tests {
         }
         // PowerShell's history and completions are Windows's alone, and so are
         // the sessions SWM's hook notes.
-        for name in ["History", "Completions", "Claude sessions"] {
+        for name in ["History", "Completions", "Claude sessions", "Claude session"] {
             assert_eq!(configured.picker(name).unwrap().is_some(), cfg!(windows), "{name}");
         }
         assert!(matches!(
@@ -851,7 +851,7 @@ mod tests {
         let configured = Configured::new(Some(path.clone()));
         for name in [
             "Files", "FilesHere", "Directories", "SourceDirectories", "Ripgrep", "History",
-            "CompletionsHelp", "Completions", "Git commits", "Git reflog", "Claude sessions",
+            "CompletionsHelp", "Completions", "Git commits", "Git reflog", "Claude sessions", "Claude session",
         ] {
             assert!(configured.picker(name).unwrap().is_some(), "{name}");
         }

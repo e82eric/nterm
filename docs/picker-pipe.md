@@ -412,12 +412,14 @@ machine's files and run its programs with `preview.run`. What it asks of
 function has returned: `app:send_text(text)`, `app:paste(text)`,
 `app:replace_prompt(text, before, after)`, `app:show_toast(title, message,
 duration_ms)` or `app:show_toast { header, message, duration_ms }`,
-`app:create_floating_pane { command, cwd }`, and
+`app:create_floating_pane { command, cwd }`, `app:create_pane { command, cwd }`, and
 `app:push_picker(name, params)` (or `app:replace_picker`), which opens another
 of the daemon's pickers in place of this one. The floating pane is added by
 the daemon to the workspace the pane is in, and shown there: it runs
 `command` in `cwd`, or what the pane runs, in the folder the pane's shell is
-in, without them. As a window's, it gives nothing back, being made after
+in, without them. `app:create_pane` adds a pane beside the one the
+picker is over instead, among the panes that one is among (the tiled panes,
+or those of its float), after it and with focus there. As a window's, it gives nothing back, being made after
 the function has returned. The picker is over when a row
 is chosen, so `app:close_picker()` changes nothing. Anything else a window's
 `app` has is refused, saying so. An `action` that fails does nothing to the
@@ -491,12 +493,21 @@ the machine, the last heard of first, with the folder each was in. The
 defaults have it on Windows as `Claude sessions`, and a window opens it with
 `["Claude sessions"] = { type = "Daemon", picker = "Claude sessions" }`.
 
-- **Enter** forks the session in a new floating pane, in its folder
-  (`claude --resume <session> --fork-session`): the session itself is left
-  as it was, so this is safe of one that is still running.
-- **Ctrl+Enter** goes on with the session itself there (`claude --resume
-  <session>`). It is refused, with a note, of a session that still runs: two
-  Claudes would write the one session.
+- **Enter** goes on with the session in the pane the picker is over: what
+  goes to its folder and starts Claude (`claude --resume <session>`) is typed
+  at that pane's shell, so it is for a pane at its prompt.
+- **Ctrl+Enter** opens a second picker, of the ways to open that session:
+  resumed, or forked (`--fork-session`, which leaves the session itself as it
+  was), each here, in a pane beside this one, or in a floating pane. A new
+  pane runs Claude alone, in the session's folder.
+
+The second picker is `require("nterm.claude_sessions").ways()`, which the
+defaults have as `Claude session`. A file of your own has both, and says the
+second's name to the first (`ways = "..."`) when it is another.
+
+A session that still runs is not resumed, by Enter or from the second picker,
+and a note says so: two Claudes would write the one session. It can be
+forked.
 
 The sessions are those SimpleWindowManager's hook for Claude Code notes, a
 file each in `%LOCALAPPDATA%\swm\mailbox\Agents`. A machine without the hook
@@ -506,8 +517,9 @@ Nothing a file says is run: the session's name is the file's, checked to be
 one, and the folder is read out of the line the hook writes for copying, only
 when that line is exactly what the hook writes for that session.
 
-Options: `mailbox` (the folder the files are in), `command` (what starts
-Claude, `claude`), and `position`, `preview_visible` and `initial_query` as
+Options, of both: `mailbox` (the folder the files are in), `command` (what
+starts Claude, `claude`), `quote` (how a folder is quoted where it is typed,
+`nterm.git`'s for the machine without one), and `position`, `preview_visible` and `initial_query` as
 of any picker.
 
 ## Rows piped in

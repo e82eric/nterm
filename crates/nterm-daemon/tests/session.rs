@@ -3389,7 +3389,7 @@ fn daemon_with_file(session: &str, folder: &std::path::Path, text: &str) -> std:
 }
 
 #[test]
-fn the_claude_sessions_of_a_mailbox_are_a_picker_that_forks_one_or_goes_on_with_it_in_a_float() {
+fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how() {
     use nterm_session::layout::Change;
     let session = session("pick-claude");
     let folder = Tree(std::env::temp_dir().join(format!("nterm-pickers-{session}")));
@@ -3440,7 +3440,8 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_forks_one_or_goes_on_with_
     let runs = os!("cmd.exe /d /q /c echo", "echo");
     let text = r#"local sessions = require("nterm.claude_sessions")
         return { pickers = {
-          Sessions = sessions.picker { mailbox = [[MAILBOX]], command = "RUNS" },
+          Sessions = sessions.picker { mailbox = [[MAILBOX]], command = "RUNS", ways = "Ways" },
+          Ways = sessions.ways { mailbox = [[MAILBOX]], command = "RUNS" },
           Nowhere = sessions.picker { mailbox = [[MAILBOX/none]] },
         } }"#
         .replace("MAILBOX", &mailbox.to_string_lossy())
@@ -3465,7 +3466,7 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_forks_one_or_goes_on_with_
     // The sessions that say where they were, the last heard of first: one
     // that was never named shows as the start of its name.
     let (picker, keys) = open(&mut ui, 1, "Sessions");
-    assert_eq!(keys, [nterm_session::protocol::PickerBinding { key: "Enter".into(), mods: "CTRL".into(), description: "Resume the session itself".into() }]);
+    assert_eq!(keys, [nterm_session::protocol::PickerBinding { key: "Enter".into(), mods: "CTRL".into(), description: "Choose how to open it".into() }]);
     let found = ui.query(picker, 0, "");
     let rows = shown(&found);
     assert_eq!(rows.len(), 4, "{rows:?}");
@@ -3484,44 +3485,99 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_forks_one_or_goes_on_with_
     assert_eq!(named(&ui.query(picker, 1, "p"))[..3], ["Fix the picker", "Port the parser", "33333333"][..]);
     assert_eq!(named(&ui.query(picker, 3, "fixpick")), ["Fix the picker"]);
 
-    // Enter forks the session in a float, in its folder: the picker is
-    // over, and the daemon adds the float.
-    let adds = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Note { .. } | Control::PickerClosed { .. });
-    let float = |ui: &mut Ui| -> (Option<String>, Option<String>) {
+    // What the daemon is asked to add to the workspace, once the picker
+    // that asked is over.
+    let ends = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Note { .. } | Control::PickerClosed { .. } | Control::PickerOpen { .. });
+    let added = |ui: &mut Ui| -> Change {
         loop {
-            match ui.control(adds) {
-                Control::LayoutChanged { change: Some(Change::AddFloat { command, cwd, beside }), .. } => {
-                    assert_eq!(beside, Some(pane));
-                    return (command, cwd);
-                }
+            match ui.control(ends) {
+                Control::LayoutChanged { change: Some(change @ (Change::AddFloat { .. } | Change::AddPane { .. })), .. } => return change,
                 Control::LayoutChanged { .. } => {}
                 other => panic!("{other:?}"),
             }
         }
     };
-    let found = ui.query(picker, 2, "parser");
-    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
-    assert_eq!(ui.control(adds), Control::PickerClosed { picker, message: None });
-    assert_eq!(float(&mut ui), (Some(format!("{runs} --resume {running} --fork-session")), Some(there.clone())));
+    // The second picker, which a key of the first opens in its place for
+    // the session it was pressed on, and the row of it that says `way`
+    // chosen.
+    let choose = |ui: &mut Ui, ask: u64, of: &str, way: &str| {
+        let (picker, _) = open(ui, ask, "Sessions");
+        let found = ui.query(picker, 0, of);
+        ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: found.rows[0].0, key: 0 } });
+        assert_eq!(ui.control(ends), Control::PickerClosed { picker, message: None });
+        let opened = ui.control(ends);
+        let Control::PickerOpen { picker: ways, follows: true, .. } = opened else { panic!("{opened:?}") };
+        let found = ui.query(ways, 0, "");
+        let listed: Vec<&str> = found.rows.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(
+            listed,
+            [
+                "Resume here", "Resume in a pane beside", "Resume in a floating pane",
+                "Fork here", "Fork in a pane beside", "Fork in a floating pane",
+            ]
+        );
+        let row = found.rows.iter().find(|(_, text)| text == way).expect("the way").0;
+        ui.send(Control::Picker { picker: ways, said: PickerSaid::Accept { serial: found.serial, row } });
+        assert_eq!(ui.control(ends), Control::PickerClosed { picker: ways, message: None });
+    };
+    let still_runs = |ui: &mut Ui| {
+        let said = ui.control(ends);
+        let Control::Note { title, message, error: false, .. } = &said else { panic!("{said:?}") };
+        assert_eq!(title.as_deref(), Some("Claude sessions"));
+        assert!(message.contains("still running"), "{message}");
+    };
 
-    // Ctrl+Enter goes on with the session itself, which is refused of one
-    // that still runs: the picker stays.
+    // Enter goes on with the session in the pane the picker is over: what
+    // goes to its folder and starts Claude is typed at the shell.
+    let found = ui.query(picker, 4, "fixpick");
+    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
+    assert_eq!(ui.control(ends), Control::PickerClosed { picker, message: None });
+    let typed = format!("{runs} --resume {newest}");
+    let goes = os!("Set-Location -LiteralPath ", "cd -- ");
+    ui.until_text("what was typed", |text| {
+        let text: String = text.split(['\r', '\n']).collect();
+        text.contains(goes) && text.contains(&typed) && !text.contains("--fork-session")
+    });
+    // One that still runs is not gone on with: two would write it.
     let (picker, _) = open(&mut ui, 2, "Sessions");
     let found = ui.query(picker, 0, "parser");
-    ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: found.rows[0].0, key: 0 } });
-    let noted = |c: &Control| matches!(c, Control::Note { .. } | Control::PickerClosed { .. });
-    let said = ui.control(noted);
-    let Control::Note { title, message, error: false, .. } = &said else { panic!("{said:?}") };
-    assert_eq!(title.as_deref(), Some("Claude sessions"));
-    assert!(message.contains("still running"), "{message}");
-    // It has ended since the picker opened, as its file says now.
+    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial: found.serial, row: found.rows[0].0 } });
+    assert_eq!(ui.control(ends), Control::PickerClosed { picker, message: None });
+    still_runs(&mut ui);
+
+    // Ctrl+Enter opens the ways to open it. A fork in a pane beside this
+    // one: it is among the panes this one is among, after it, in the
+    // session's folder, which has a ' in its name.
+    choose(&mut ui, 3, "parser", "Fork in a pane beside");
+    let Change::AddPane { command, cwd, beside, after, focus, .. } = added(&mut ui) else { panic!("not a pane") };
+    assert_eq!((command, cwd), (format!("{runs} --resume {running} --fork-session"), Some(there.clone())));
+    assert_eq!((beside, after, focus), (Some(pane), Some(pane), true));
+    // And in a floating pane.
+    choose(&mut ui, 4, "parser", "Fork in a floating pane");
+    assert_eq!(
+        added(&mut ui),
+        Change::AddFloat { command: Some(format!("{runs} --resume {running} --fork-session")), cwd: Some(there.clone()), beside: Some(pane) }
+    );
+    // The session itself is not opened while it runs, wherever.
+    choose(&mut ui, 5, "parser", "Resume in a floating pane");
+    still_runs(&mut ui);
+    // It has ended since, as its file says now.
     write(&entry(running), serde_json::json!({ "title": "Port the parser", "time": 1_700_000_000, "resume": resume(&there, running) }));
-    ui.send(Control::Picker { picker, said: PickerSaid::Key { serial: found.serial, row: found.rows[0].0, key: 0 } });
-    assert_eq!(ui.control(noted), Control::PickerClosed { picker, message: None });
-    assert_eq!(float(&mut ui), (Some(format!("{runs} --resume {running}")), Some(there.clone())));
+    choose(&mut ui, 6, "parser", "Resume in a floating pane");
+    assert_eq!(
+        added(&mut ui),
+        Change::AddFloat { command: Some(format!("{runs} --resume {running}")), cwd: Some(there.clone()), beside: Some(pane) }
+    );
+    choose(&mut ui, 7, "parser", "Resume in a pane beside");
+    let Change::AddPane { command, cwd, .. } = added(&mut ui) else { panic!("not a pane") };
+    assert_eq!((command, cwd), (format!("{runs} --resume {running}"), Some(there.clone())));
+    // A fork here is typed, as going on with it here is.
+    choose(&mut ui, 8, "fixpick", "Fork here");
+    let typed = format!("{runs} --resume {newest} --fork-session");
+    ui.until_text("what was typed", |text| text.split(['\r', '\n']).collect::<String>().contains(&typed));
 
     // A machine with no mailbox has no sessions, and its picker is empty.
-    let (picker, _) = open(&mut ui, 3, "Nowhere");
+    let (picker, _) = open(&mut ui, 9, "Nowhere");
     assert_eq!(ui.query(picker, 0, "").matched, 0);
     ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
     ui.shutdown();
