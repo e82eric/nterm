@@ -6,7 +6,6 @@ use nfm_picker_sources::structured::{
     StructuredSchema, StructuredStreamingSnapshot, StructuredStreamingStore,
 };
 use nfm_search_core::fuzzy_search_session::SearchSnapshotProvider;
-use nfm_search_core::search::SearchResult;
 use nfm_search_core::snapshot_store::SnapshotStore;
 use nfm_search_core::store::ItemsSource;
 use nfm_search_core::store::PublishingStreamingItemStoreWithPayload;
@@ -808,30 +807,32 @@ impl PickerSource {
     /// The row a result is of, in a picker whose rows run actions.
     pub(super) fn entry(
         &self,
-        result: &SearchResult,
+        row: usize,
     ) -> Option<std::borrow::Cow<'_, crate::actions::Entry>> {
         use std::borrow::Cow;
         let Self::CommandPalette { runtime, entries, .. } = self else { return None };
-        if let Some(entry) = entries.get(result.node_index) {
+        if let Some(entry) = entries.get(row) {
             return Some(Cow::Borrowed(entry));
         }
         // A folder the picker lists after its rows, by where it is among
         // those found.
         let Session::Folders { store, place, .. } = &runtime.session else { return None };
-        let folder = store.folder(result.node_index.checked_sub(FOLDER_ROWS)?)?;
+        let folder = store.folder(row.checked_sub(FOLDER_ROWS)?)?;
         Some(Cow::Owned(folder_entry(place.clone()?, folder)))
     }
-    pub(super) fn accepted_value(&self, result: &SearchResult) -> String {
+    /// What the row `row` is, which is given when it is chosen: `shown`, what
+    /// it shows, where the source keeps nothing else for it.
+    pub(super) fn accepted_value(&self, row: usize, shown: &str) -> String {
         let value = match self {
-            Self::CommandPalette { .. } => self.entry(result).map(|entry| entry.id.clone()),
-            Self::Items { values, .. } => values.get(result.node_index as usize).cloned(),
+            Self::CommandPalette { .. } => self.entry(row).map(|entry| entry.id.clone()),
+            Self::Items { values, .. } => values.get(row).cloned(),
             Self::Command {
                 values: Some(values),
                 ..
-            } => values.lock().unwrap().get(&result.node_index).cloned(),
+            } => values.lock().unwrap().get(&row).cloned(),
             _ => None,
         };
-        value.unwrap_or_else(|| result.path.clone())
+        value.unwrap_or_else(|| shown.to_owned())
     }
 
     pub(super) fn preview_value_resolver(
@@ -867,9 +868,9 @@ impl PickerSource {
 
     pub(super) fn application_action(
         &self,
-        result: &SearchResult,
+        row: usize,
     ) -> Option<crate::actions::AppAction> {
-        self.entry(result).map(|entry| entry.action.clone())
+        self.entry(row).map(|entry| entry.action.clone())
     }
     /// What else the selected row can be asked to do, in a picker with
     /// rows for workspaces or sessions; see `RowCommand`.
@@ -1519,8 +1520,7 @@ mod grouped_rows_tests {
         assert_eq!(source.members().unwrap().len(), 2);
         // Those it is given are folders of the place it was told.
         folders.set(&["/home/me/src".into()], true);
-        let row = SearchResult { node_index: FOLDER_ROWS, score: 0, path: String::new() };
-        let entry = source.entry(&row).expect("a folder's row");
+        let entry = source.entry(FOLDER_ROWS).expect("a folder's row");
         assert!(
             matches!(&entry.action, AppAction::CreateWorkspaceIn(at, path)
                 if *at == place && path == "/home/me/src"),
@@ -1590,7 +1590,7 @@ mod grouped_rows_tests {
         // They were found for what is typed, by the daemon. They stay as it
         // gave them, in its order, whatever is typed until it gives others.
         let output = nfm_search_core::search::search(folders.clone(), "gam", || false).unwrap();
-        let found: Vec<_> = output.results.iter().map(|result| result.path.clone()).collect();
+        let found: Vec<_> = output.results.iter().map(|result| folders.row_text(result.node_index, "gam")).collect();
         assert_eq!(found, ["C:/src/one/beta/inner", "C:/src/one/beta", "C:/src/two/gamma"]);
         // They are a group of their own, with its title.
         assert_eq!(folders.group(1), Some(0));

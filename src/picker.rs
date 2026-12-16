@@ -14,7 +14,6 @@ pub(crate) mod wire;
 
 use crate::ghostty_ffi::{self, SnapshotCell, SnapshotCellRange};
 use crate::terminal::HeldCopies;
-use nfm_search_core::search::SearchResult;
 pub(crate) use fed::{Accept, Fed};
 pub(crate) use output::Output;
 pub(crate) use page::Page;
@@ -667,11 +666,7 @@ impl Picker {
         self.previewed = match (output.preview_rect, &selection) {
             (Some(rect), Some(selection)) if !self.shared.is_closed() => self
                 .source
-                .application_action(&SearchResult {
-                    node_index: selection.item.node_index,
-                    score: 0,
-                    path: selection.text.clone(),
-                })
+                .application_action(selection.item.node_index)
                 .map(|action| (action, rect)),
             // While a new query runs the picker keeps the old rows painted
             // but names no selection. Keep what was drawn for the old one
@@ -684,11 +679,7 @@ impl Picker {
         if let Some(preview) = &mut self.resolved_preview {
             if output.preview_rect.is_some() && !self.shared.is_closed() {
                 if let Some(selection) = selection {
-                    let value = self.source.accepted_value(&SearchResult {
-                        node_index: selection.item.node_index,
-                        score: 0,
-                        path: selection.text.clone(),
-                    });
+                    let value = self.source.accepted_value(selection.item.node_index, &selection.text);
                     preview.prepare(
                         ctx,
                         &mut self.shared,
@@ -703,11 +694,7 @@ impl Picker {
         if let Some(preview) = &mut self.command_preview {
             if output.preview_rect.is_some() && !self.shared.is_closed() {
                 if let Some(selection) = selection {
-                    let value = self.source.accepted_value(&SearchResult {
-                        node_index: selection.item.node_index,
-                        score: 0,
-                        path: selection.text.clone(),
-                    });
+                    let value = self.source.accepted_value(selection.item.node_index, &selection.text);
                     preview.prepare(
                         ctx,
                         &mut self.shared,
@@ -744,13 +731,9 @@ impl Picker {
         text: String,
         selection: nfm_egui::Selection<source::Candidate>,
     ) -> Option<Action> {
-        let result = SearchResult {
-            node_index: selection.item.node_index,
-            score: 0,
-            path: selection.text,
-        };
+        let found = selection.item.node_index;
         let command = *self.source.row_commands().iter().filter(|command| command.asks().is_some()).nth(ask)?;
-        let row = self.source.entry(&result)?;
+        let row = self.source.entry(found)?;
         Some(Action::Execute(command.answered(&row, text)?))
     }
     /// One of the source's row commands, chosen for the selected row. One
@@ -760,13 +743,9 @@ impl Picker {
         at: usize,
         selection: nfm_egui::Selection<source::Candidate>,
     ) -> Option<Action> {
-        let result = SearchResult {
-            node_index: selection.item.node_index,
-            score: 0,
-            path: selection.text,
-        };
+        let found = selection.item.node_index;
         let command = *self.source.row_commands().get(at)?;
-        let row = self.source.entry(&result)?;
+        let row = self.source.entry(found)?;
         let action = command.of(&row)?;
         Some(match command.keeps_picker() {
             true => Action::Stay { action, said: command.done(&row) },
@@ -786,17 +765,13 @@ impl Picker {
         if self.source.is_scrollback() && range.is_none() {
             return None;
         }
-        let result = SearchResult {
-            node_index: selection.item.node_index,
-            score: 0,
-            path: selection.text.clone(),
-        };
+        let value = self.source.accepted_value(selection.item.node_index, &selection.text);
         Some(Action::Custom(CustomAction {
             callback,
             text: selection.text,
             filesystem: self.source.is_filesystem(),
             range,
-            value: self.source.accepted_value(&result),
+            value,
             params: self.request_params.clone(),
             // A key's action leaves the picker as it is.
             accepted: false,
@@ -804,15 +779,11 @@ impl Picker {
     }
     fn accept(&self, selection: nfm_egui::Selection<source::Candidate>) -> Option<Action> {
         let unmoved = selection.index == 0 && selection.member == 0;
-        let result = SearchResult {
-            node_index: selection.item.node_index,
-            score: 0,
-            path: selection.text,
-        };
-        if let Some(action) = self.source.application_action(&result) {
+        let found = selection.item.node_index;
+        if let Some(action) = self.source.application_action(found) {
             return Some(Action::Execute(action));
         }
-        let value = self.source.accepted_value(&result);
+        let value = self.source.accepted_value(found, &selection.text);
         if let Some(make) = &self.app_accept {
             // Enter before anything is typed or selected takes what is
             // offered, which is no row.
@@ -834,7 +805,7 @@ impl Picker {
         {
             return Some(Action::Custom(CustomAction {
                 callback: callback.clone(),
-                text: result.path,
+                text: selection.text,
                 filesystem: self.source.is_filesystem(),
                 range,
                 value,

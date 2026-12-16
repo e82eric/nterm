@@ -2159,7 +2159,7 @@ impl Listing {
             .take(state.rows)
             .map(|result| PickerRow {
                 index: result.node_index as u64,
-                text: source.display_text(result.node_index, &update.query).unwrap_or_else(|| result.path.clone()),
+                text: source.row_text(result.node_index, &update.query),
             })
             .collect();
         state.sent.push_back((serial, source.clone()));

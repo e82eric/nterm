@@ -1246,11 +1246,7 @@ fn structured_command_palette_returns_typed_action() {
     );
     let selection = wait_selection(&ctx, &mut picker);
     assert_eq!(
-        picker.source.accepted_value(&SearchResult {
-            node_index: selection.item.node_index,
-            score: 0,
-            path: selection.text
-        }),
+        picker.source.accepted_value(selection.item.node_index, &selection.text),
         "picker.files"
     );
     let (action, _) = frame(
