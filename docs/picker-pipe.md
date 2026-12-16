@@ -324,7 +324,7 @@ So far it runs these types, with the fields they have in `nterm.lua`:
 | --- | --- |
 | `Command` | `args`, `cwd`, `success_exit_codes`, `line_continuation`, `unique` |
 | `File` | `path`, `reverse`, `line_continuation`, `unique` |
-| `Items` | `items`, a list of `{ text, value }`; with none, the rows the program that opens it pipes in, and `columns` for those |
+| `Items` | `items`, a list of `{ text, value }` or a function that gives the rows (below); with none, the rows the program that opens it pipes in. `columns` for rows a function gives or a program pipes in |
 | `FileSystem` | `roots`, `max_depth`, `files_only`, `directories_only`, `relative` |
 
 and of the fields every picker has: `position` (`Cursor` shows it at the
@@ -340,6 +340,42 @@ with no `roots` are under; a window gives the directory the shell reported.
 The program a `Command` runs is always the one the file names: `args[1]`
 cannot be `"{name}"`. Nothing a window or a program in a shell sends can make
 the daemon run a program the file does not name.
+
+The rows of an `Items` picker can come from a function of the file, `items =
+function(params, emit) ... end`, which the daemon runs on its own machine each
+time the picker opens. It calls `emit` with a row or a list of rows, as often
+as it likes, and the picker shows and searches them as they come, so a large
+file or something slow to read holds nothing up:
+
+```lua
+Log = { type = "Items",
+        items = function(params, emit)
+          local batch = {}
+          for line in io.lines(params.path) do
+            batch[#batch + 1] = { text = line }
+            if #batch == 10000 then emit(batch) batch = {} end
+          end
+          emit(batch)
+        end },
+```
+
+A row is `{ text, value, columns, description, id }`, as a program gives
+them: `value` is what the row is, `text` where it has none, and may be a
+table, which `action` and `resolve` are then given as JSON text for
+`nterm.json_parse`; `columns` is what it shows under each of the picker's
+`columns`. Rows the function returns are taken as those it emits are, so one
+written for a window's picker, which returns its list, works here. `params` is
+what the picker was opened with, and `preview.run` and
+`preview.directory_items` are there as in `resolve`.
+
+The function runs for as long as it takes, on a thread of its own. It is
+stopped when the picker closes, between any two steps of Lua and while it
+waits for a program `preview.run` runs, though not while Lua itself waits to
+read; `emit` raises an error once the picker has closed. It is stopped too
+once it has given 1,000,000 rows, and the picker says that some were left out.
+One that fails having given no rows ends the picker with why; with some
+given, the picker goes on with those. Such a picker is not kept to be shown
+again as it was left: its function is run afresh each time.
 
 What shows for a row is the file's to say, as in `nterm.lua`: `preview = {
 type = "Dynamic", resolve = function(item, params) ... end }`. The daemon runs
@@ -731,7 +767,7 @@ from or closed: the rows it listed, what was typed, and the row it was left
 on, which is the one chosen if one was. It is kept only if it
 had listed all its rows when it ended, so a search of files still walking is
 not, and only if its rows take no more than about a gigabyte. One that is not
-kept leaves the one before it kept. A picker that asks for text is not kept.
+kept leaves the one before it kept. A picker that asks for text is not kept, and nor is one whose rows a function of the file gives.
 The one kept goes with its pane.
 
 It is shown again for whoever asked for it first, as only they know what is

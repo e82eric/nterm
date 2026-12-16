@@ -37,7 +37,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The most that shows for a row, in bytes, and that a program run for it
@@ -75,13 +75,20 @@ pub(crate) enum Shows {
 struct Asked {
     request: u64,
     wanted: Arc<AtomicU64>,
-    until: Instant,
+    /// When it has taken too long: never, for the function that gives a
+    /// picker its rows.
+    until: Option<Instant>,
+    /// Set when the picker has ended, for that function: nothing is
+    /// wanted in its place, so `wanted` does not say.
+    stopped: Option<Arc<AtomicBool>>,
 }
 impl Asked {
     /// Another row is wanted in its place, the picker has ended, or it has
     /// taken too long.
     fn over(&self) -> bool {
-        self.wanted.load(Ordering::Acquire) != self.request || Instant::now() > self.until
+        self.wanted.load(Ordering::Acquire) != self.request
+            || self.until.is_some_and(|until| Instant::now() > until)
+            || self.stopped.as_ref().is_some_and(|stopped| stopped.load(Ordering::Acquire))
     }
 }
 
@@ -286,7 +293,7 @@ impl Previewer {
         let lua = &self.lua;
         let failed = |error: mlua::Error| short(&error);
         // Nothing stops it but how long it takes.
-        let asked = Asked { request: 0, wanted: Arc::default(), until: Instant::now() + MOST_TIME };
+        let asked = Asked { request: 0, wanted: Arc::default(), until: Some(Instant::now() + MOST_TIME), stopped: None };
         lua.set_app_data(asked.clone());
         lua.set_app_data(Acted::default());
         let stop = asked.clone();
@@ -342,7 +349,7 @@ impl Previewer {
     /// its program said `description`, asked for with `request`. None when
     /// it was stopped for another.
     pub(crate) fn resolve(&self, request: u64, text: &str, value: &str, description: Option<&str>) -> Option<Result<Shows, String>> {
-        let asked = Asked { request, wanted: self.wanted.clone(), until: Instant::now() + MOST_TIME };
+        let asked = Asked { request, wanted: self.wanted.clone(), until: Some(Instant::now() + MOST_TIME), stopped: None };
         self.lua.set_app_data(asked.clone());
         let stop = asked.clone();
         self.lua.set_hook(mlua::HookTriggers::new().every_nth_instruction(10_000), move |_, _| {
@@ -358,7 +365,7 @@ impl Previewer {
             return None;
         }
         Some(match shows {
-            Err(_) if Instant::now() > asked.until => Err("The preview took too long".into()),
+            Err(_) if asked.until.is_some_and(|until| Instant::now() > until) => Err("The preview took too long".into()),
             shows => shows,
         })
     }
@@ -595,6 +602,61 @@ pub(crate) fn helpers(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     lua.globals().set("nterm", nterm)
+}
+
+/// Run the `items` of the picker `name` of `file`, a function that gives
+/// the picker its rows: it is called with what the picker was opened with
+/// and with `emit`, which it calls with a row or a list of rows, as often
+/// as it likes. Each is handed to `take` as Lua has it. What it returns,
+/// if that is a list of rows, is handed to `take` the same, so a function
+/// written for a window's picker, which returns its rows, gives them here.
+///
+/// It runs for as long as it takes, on the thread this is called on, in a
+/// Lua of its own. It is stopped once `stopped` is set: between any two
+/// steps of Lua, and while it waits for a program `preview.run` runs. It
+/// is not stopped while Lua itself waits, to read a file that is slow. An
+/// error of `take` stops it as one of its own would.
+///
+/// A picker that is a function is called with `context` first, as it was
+/// to open. `preview.run` and `preview.directory_items` are there to use.
+pub(crate) fn produce(
+    file: &Path,
+    name: &str,
+    params: &BTreeMap<String, String>,
+    context: Option<&serde_json::Value>,
+    stopped: Arc<AtomicBool>,
+    take: impl Fn(&Lua, mlua::Value) -> mlua::Result<()> + 'static,
+) -> Result<(), String> {
+    let lua = crate::configured::open(file)?;
+    let failed = |error: mlua::Error| short(&error);
+    let picker = crate::configured::table_of(&lua, name, context)?;
+    let items: mlua::Function =
+        picker.get("items").map_err(|_| "the file no longer has a function that gives this picker's rows".to_owned())?;
+    let given = lua.create_table().map_err(failed)?;
+    for (name, value) in params {
+        given.set(name.as_str(), value.as_str()).map_err(failed)?;
+    }
+    let asked = Asked { request: 0, wanted: Arc::default(), until: None, stopped: Some(stopped) };
+    lua.set_app_data(asked.clone());
+    lua.set_hook(mlua::HookTriggers::new().every_nth_instruction(10_000), move |_, _| {
+        if asked.over() {
+            return Err(mlua::Error::RuntimeError("it was stopped".into()));
+        }
+        Ok(())
+    });
+    let take = std::rc::Rc::new(take);
+    let emit = {
+        let take = take.clone();
+        lua.create_function(move |lua, rows: mlua::Value| take(lua, rows)).map_err(failed)?
+    };
+    // What it returns is rows too, as of a window's picker: a list of them.
+    let ran = items.call::<_, mlua::Value>((given, emit)).and_then(|returned| match returned {
+        mlua::Value::Table(_) => take(&lua, returned),
+        _ => Ok(()),
+    });
+    let ran = ran.map_err(failed);
+    lua.remove_hook();
+    ran
 }
 
 /// The programs a test's Lua runs, written for `cmd.exe`, as they are

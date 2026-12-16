@@ -3130,6 +3130,103 @@ fn rows_in_columns_given_while_something_is_typed_are_found_as_they_come() {
     ui.shutdown();
 }
 
+/// A function of the machine's file gives a picker its rows, which show
+/// as they come: the picker is open and searched while it goes on, it is
+/// stopped when the picker ends, and it is run each time the picker opens.
+#[test]
+fn a_function_of_the_machines_file_gives_a_picker_its_rows_as_it_goes() {
+    let session = session("pick-produced");
+    let folder = Tree(std::env::temp_dir().join(format!("nterm-pickers-{session}")));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let text = r#"return { pickers = {
+          Places = { type = "Items", columns = { "Name", "Where" }, sort = "Source",
+            items = function(params, emit)
+              emit({ { text = "one", columns = { "one", "here" }, value = { name = "one" } },
+                     { text = "two", columns = { "two", "there" }, value = { name = "two" } } })
+              -- The rest once the test says.
+              local go repeat go = io.open(params.cwd .. "/go") until go
+              go:close()
+              emit({ text = "three", columns = { "three", "elsewhere" }, value = { name = "three" } })
+            end,
+            action = function(app, item) app:send_text("echo chose " .. nterm.json_parse(item.value).name) end },
+          Fails = { type = "Items", items = function() error("no such thing", 0) end },
+          Endless = { type = "Items", items = function(params, emit) emit({ text = "first" }) while true do end end },
+        } }"#;
+    let _daemon = daemon_with_file(&session, &folder.0, text);
+    let mut ui = Ui::connect(&session);
+    let pane = ui.shell();
+    let cwd = folder.path();
+    let open = |ui: &mut Ui, ask: u64, name: &str| -> u32 {
+        let given = [("cwd".to_owned(), cwd.clone())].into_iter().collect();
+        ui.send(Control::PickerAsk { ask, pane, picker: name.into(), params: given });
+        let opened = ui.control(|c| matches!(c, Control::PickerOpen { .. } | Control::PickerRefused { .. }));
+        let Control::PickerOpen { picker, .. } = opened else { panic!("{name}: {opened:?}") };
+        picker
+    };
+    // What a picker lists, asked for once, when `until` says of how many
+    // are found and whether they are all it will have.
+    let found = |ui: &mut Ui, picker: u32, until: &dyn Fn(u64, bool) -> bool| -> (u64, Vec<(u64, String)>) {
+        ui.send(Control::Picker { picker, said: PickerSaid::Query { revision: 1, query: String::new(), rows: 200 } });
+        loop {
+            let Control::PickerRows { serial, revision, rows, matched, done, .. } =
+                ui.control(|c| matches!(c, Control::PickerRows { picker: of, .. } if *of == picker))
+            else {
+                unreachable!()
+            };
+            ui.send(Control::Picker { picker, said: PickerSaid::Seen { serial } });
+            if revision == 1 && until(matched, done) {
+                return (serial, rows.into_iter().map(|row| (row.index, row.text.trim_end().to_owned())).collect());
+            }
+        }
+    };
+    let texts = |rows: &[(u64, String)]| -> Vec<String> { rows.iter().map(|(_, text)| text.clone()).collect() };
+
+    // The first rows show while the function waits to give the rest.
+    let picker = open(&mut ui, 1, "Places");
+    let (_, rows) = found(&mut ui, picker, &|matched, done| matched == 2 && !done);
+    assert_eq!(texts(&rows), ["one   here", "two   there"]);
+    std::fs::write(folder.0.join("go"), "").unwrap();
+    let (serial, rows) = found(&mut ui, picker, &|_, done| done);
+    assert_eq!(texts(&rows), ["one    here", "two    there", "three  elsewhere"]);
+    // A row is what the function said it is, which the file's action is given.
+    ui.send(Control::Picker { picker, said: PickerSaid::Accept { serial, row: rows[2].0 } });
+    ui.control(|c| matches!(c, Control::PickerClosed { picker: of, .. } if *of == picker));
+    ui.until_text("what the action typed", |text| text.contains("echo chose three"));
+    // It is not kept to be shown again: its function is run each time.
+    ui.send(Control::PickerResume { ask: 2, pane });
+    let Control::PickerRefused { message, .. } = ui.control(|c| matches!(c, Control::PickerRefused { .. })) else {
+        unreachable!()
+    };
+    assert!(message.contains("no picker to bring back"), "{message}");
+
+    // A program that asks for it gives it no rows: the function does.
+    let asker = Asker::ask(&session, pane, "Places", serde_json::json!({"cwd": cwd}));
+    let Control::PickerOpen { picker, .. } = ui.control(|c| matches!(c, Control::PickerOpen { .. })) else {
+        unreachable!()
+    };
+    assert_eq!(asker.told()["rows"], false);
+    let (_, rows) = found(&mut ui, picker, &|_, done| done);
+    assert_eq!(rows.len(), 3);
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
+    assert_eq!(asker.result().0, "cancelled");
+
+    // A function that fails with nothing given ends its picker, saying why.
+    let picker = open(&mut ui, 3, "Fails");
+    let closed = ui.control(|c| matches!(c, Control::PickerClosed { picker: of, .. } if *of == picker));
+    let Control::PickerClosed { message: Some(message), .. } = closed else { panic!("{closed:?}") };
+    assert!(message.contains("no such thing"), "{message}");
+
+    // One that never ends is stopped when its picker is closed.
+    let picker = open(&mut ui, 4, "Endless");
+    let (_, rows) = found(&mut ui, picker, &|matched, _| matched == 1);
+    assert_eq!(texts(&rows), ["first"]);
+    ui.send(Control::Picker { picker, said: PickerSaid::Close { refused: None, row: None } });
+    let stopped = format!("picker {picker}: the function that gives its rows was stopped, with 1 given");
+    logged(&session, "that the function was stopped", |log| log.contains(&stopped));
+    ui.shutdown();
+}
+
 /// Neovim, where there is one, opens a picker with the modules that come
 /// with nterm and says what shows for a row of it: `lua/nterm/pipe.lua`
 /// speaks to the pipe itself on Windows, which is where this is run.

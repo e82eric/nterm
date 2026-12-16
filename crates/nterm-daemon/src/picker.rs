@@ -227,6 +227,15 @@ struct Definition {
     /// What says what shows for a row, for a picker of the machine's file.
     resolves: Option<Resolves>,
 }
+/// The function of the machine's file that gives a picker its rows: where
+/// it is, and what the picker was opened with. See `previewing::produce`.
+struct Produces {
+    file: PathBuf,
+    name: String,
+    params: BTreeMap<String, String>,
+    /// What a picker that is a function was called with.
+    context: Option<serde_json::Value>,
+}
 /// What a picker's rows are.
 enum Lists {
     /// The files or the folders a walk finds.
@@ -243,6 +252,8 @@ enum Lists {
     /// What the program that asked gives, as `items`: in columns of these
     /// names, where the picker's file names some.
     Given(Option<Vec<String>>),
+    /// What a function of the picker's file gives, in such columns.
+    Produced { columns: Option<Vec<String>>, by: Produces },
     /// Nothing: the picker asks for a line of text, and what is typed is
     /// what is chosen.
     Typed(PickerPrompt),
@@ -537,9 +548,10 @@ fn configured(
             Lists::File(options)
         }
         Of::Items { items: Some(items), .. } => Lists::Fixed(items),
-        // None written: the program that opens it gives them, in the
-        // columns the file names, if it names any.
-        Of::Items { items: None, columns, .. } => {
+        // None written: a function of the file gives them, or the program
+        // that opens it does, in the columns the file names, if it names
+        // any.
+        Of::Items { items: None, columns, produced, .. } => {
             if let Some(names) = &columns {
                 if names.is_empty() || names.len() > 32 {
                     return Err("it has from 1 to 32 columns".into());
@@ -547,7 +559,14 @@ fn configured(
                 nfm_picker_sources::structured::StructuredSchema::new(names.clone())
                     .map_err(|error| format!("columns: {error}"))?;
             }
-            Lists::Given(columns)
+            match produced {
+                false => Lists::Given(columns),
+                true => {
+                    let file = file.clone().ok_or("the file its function is in is not known")?;
+                    let by = Produces { file, name: name.to_owned(), params: params.clone(), context: context.clone() };
+                    Lists::Produced { columns, by }
+                }
+            }
         }
         Of::FileSystem { roots, max_depth, files_only, directories_only, relative, .. } => {
             let mut roots: Vec<PathBuf> = match params.get("roots") {
@@ -853,16 +872,47 @@ struct Feed {
     /// rows no program gives. Another's when the picker is brought back
     /// for it: see `Kept`.
     program: Mutex<Option<(Outbox, Value)>>,
+    /// The most rows it takes: more are left out and counted.
+    most: usize,
+    /// Set to stop the function that gives the rows, where one does: see
+    /// `Lists::Produced`. None for rows no function gives.
+    producing: Option<Arc<AtomicBool>>,
 }
 impl Feed {
-    /// The program gives rows. They are not taken once it has said it has
-    /// no more, or its picker has ended.
-    fn add(&self, items: Vec<Item>) {
+    /// Where rows that are given are put and searched: in columns of the
+    /// names `columns`, or as lines with none. The names were looked at
+    /// when the picker was defined: were they no columns after all, the
+    /// rows are lines.
+    fn stores(columns: Option<Vec<String>>) -> (Fed, Adding) {
+        use nfm_picker_sources::structured::{StructuredSchema, StructuredStreamingStore};
+        let schema = columns.and_then(|names| Some((names.len(), StructuredSchema::new(names).ok()?)));
+        match schema {
+            Some((count, schema)) => {
+                let adding = Adding::Table(Box::new(StructuredStreamingStore::new(schema)), count);
+                (Fed::Table(Arc::new(SnapshotStore::new_append_only())), adding)
+            }
+            None => {
+                let store = Arc::new(SnapshotStore::new_append_only());
+                let adding = Adding::Lines(PublishingStreamingItemStoreWithPayload::new(store.clone()));
+                (Fed::Lines(store), adding)
+            }
+        }
+    }
+
+    /// How many rows it has.
+    fn len(&self) -> usize {
+        self.given.lock().unwrap().rows.len()
+    }
+
+    /// Rows are given. They are not taken once all are said to have been,
+    /// or the picker has ended. False when they were not all taken: for
+    /// that, or because there are more than it takes.
+    fn add(&self, items: Vec<Item>) -> bool {
         let mut given = self.given.lock().unwrap();
-        let Given { adding: Some(adding), rows } = &mut *given else { return };
+        let Given { adding: Some(adding), rows } = &mut *given else { return false };
         let mut left_out = 0;
         for item in items {
-            if rows.len() >= MOST_GIVEN {
+            if rows.len() >= self.most {
                 left_out += 1;
                 continue;
             }
@@ -902,6 +952,7 @@ impl Feed {
                 Fed::Table(store) => store.add_skipped(left_out),
             }
         }
+        left_out == 0
     }
 
     /// The program has given all its rows.
@@ -995,8 +1046,18 @@ impl Source {
         match self {
             Self::Walk { scan, .. } => scan.cancel(),
             Self::Read { cancelled, .. } | Self::Table { cancelled, .. } => cancelled.store(true, Ordering::Release),
-            Self::Given(feed) => feed.given.lock().unwrap().adding = None,
+            Self::Given(feed) => {
+                feed.given.lock().unwrap().adding = None;
+                if let Some(stopped) = &feed.producing {
+                    stopped.store(true, Ordering::Release);
+                }
+            }
         }
+    }
+    /// Whether a function of the machine's file gave its rows: such a
+    /// picker is not kept, so that the function is run each time.
+    fn produced(&self) -> bool {
+        matches!(self, Self::Given(feed) if feed.producing.is_some())
     }
 }
 
@@ -1441,6 +1502,7 @@ impl Pickers {
                 command.command.working_directory.as_deref().unwrap_or(Path::new(".")).display()
             ),
             Lists::Given(_) => "of what its program gives".to_owned(),
+            Lists::Produced { by, .. } => format!("of what a function of {} gives", by.file.display()),
             Lists::Typed(_) => "of no rows, asking for text".to_owned(),
             Lists::Fixed(rows) => format!("of {} rows", rows.len()),
         };
@@ -1572,32 +1634,35 @@ impl Pickers {
                     adding.publish();
                     adding.complete();
                     let store = Fed::Lines(store);
-                    Source::Given(Arc::new(Feed { store, given: Mutex::new(Given { adding: None, rows }), program: Mutex::new(None) }))
+                    let given = Mutex::new(Given { adding: None, rows });
+                    Source::Given(Arc::new(Feed { store, given, program: Mutex::new(None), most: MOST_GIVEN, producing: None }))
                 }
                 Lists::Given(columns) => {
-                    use nfm_picker_sources::structured::{StructuredSchema, StructuredStreamingStore};
-                    // The names were looked at when the picker was defined:
-                    // were they no columns after all, the rows are lines.
-                    let schema = columns.and_then(|names| Some((names.len(), StructuredSchema::new(names).ok()?)));
-                    let (store, adding) = match schema {
-                        Some((count, schema)) => {
-                            let adding = Adding::Table(Box::new(StructuredStreamingStore::new(schema)), count);
-                            (Fed::Table(Arc::new(SnapshotStore::new_append_only())), adding)
-                        }
-                        None => {
-                            let store = Arc::new(SnapshotStore::new_append_only());
-                            let adding = Adding::Lines(PublishingStreamingItemStoreWithPayload::new(store.clone()));
-                            (Fed::Lines(store), adding)
-                        }
-                    };
-                    let adding = Some(adding);
+                    let (store, adding) = Feed::stores(columns);
                     let program = match &asker {
                         Asker::Program { to, request_id } => Some((to.clone(), request_id.clone())),
                         _ => None,
                     };
                     let program = Mutex::new(program);
-                    let given = Arc::new(Feed { store, given: Mutex::new(Given { adding, rows: Vec::new() }), program });
+                    let given = Mutex::new(Given { adding: Some(adding), rows: Vec::new() });
+                    let given = Arc::new(Feed { store, given, program, most: MOST_GIVEN, producing: None });
                     feed = Some(given.clone());
+                    Source::Given(given)
+                }
+                // As rows a program gives, but no program is handed where
+                // they are put: the file's function is, on its own thread.
+                Lists::Produced { columns, by } => {
+                    let (store, adding) = Feed::stores(columns);
+                    let stopped = Arc::new(AtomicBool::new(false));
+                    let given = Mutex::new(Given { adding: Some(adding), rows: Vec::new() });
+                    let program = Mutex::new(None);
+                    let given = Arc::new(Feed { store, given, program, most: MOST_LINES, producing: Some(stopped.clone()) });
+                    let (open, to) = (self.open.clone(), given.clone());
+                    begin = Some(Box::new(move || {
+                        let _ = std::thread::Builder::new()
+                            .name(format!("picker {number} items"))
+                            .spawn(move || produce(&open, number, &to, &by, stopped));
+                    }));
                     Source::Given(given)
                 }
             })
@@ -1940,6 +2005,89 @@ impl Pickers {
     }
 }
 
+/// How many rows a function has given before they are put with its
+/// picker's, and how long any waits to be: a picker is told of its rows
+/// each time some are put, which is not to be once a row.
+const PRODUCED_AT_ONCE: usize = 1000;
+const PRODUCED_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Run the function `by` that gives picker `number` its rows, which are
+/// put in `feed`: to its end, on the thread this is called on. It is over
+/// when the function is, when the picker has ended, which sets `stopped`,
+/// or when it has given more rows than a picker takes. A function that
+/// fails having given no rows ends the picker, as a command that does.
+fn produce(open: &Open, number: u32, feed: &Arc<Feed>, by: &Produces, stopped: Arc<AtomicBool>) {
+    use mlua::LuaSerdeExt;
+    let waiting: Arc<Mutex<Vec<Item>>> = Arc::default();
+    // Put those waiting with the picker's rows, in the order they were
+    // given. When they are not all taken there is no use in more.
+    let put: Arc<dyn Fn() -> bool + Send + Sync> = {
+        let (waiting, feed, stopped) = (waiting.clone(), feed.clone(), stopped.clone());
+        Arc::new(move || {
+            let mut waiting = waiting.lock().unwrap();
+            if waiting.is_empty() {
+                return true;
+            }
+            let all = feed.add(std::mem::take(&mut *waiting));
+            if !all {
+                stopped.store(true, Ordering::Release);
+            }
+            all
+        })
+    };
+    // What the function calls with a row, which has `text`, or a list of rows.
+    let take = {
+        let (waiting, put) = (waiting.clone(), put.clone());
+        move |lua: &mlua::Lua, given: mlua::Value| -> mlua::Result<()> {
+            let one = match &given {
+                mlua::Value::Table(row) => row.contains_key("text")?,
+                _ => return Err(mlua::Error::RuntimeError("emit takes a row, or a list of rows".into())),
+            };
+            let rows: Vec<Item> = if one { vec![lua.from_value(given)?] } else { lua.from_value(given)? };
+            // No program is there to be asked what shows for a row.
+            let rows = rows.into_iter().map(|row| Item { asks: false, ..row });
+            let full = {
+                let mut waiting = waiting.lock().unwrap();
+                waiting.extend(rows);
+                waiting.len() >= PRODUCED_AT_ONCE
+            };
+            if full && !put() {
+                return Err(mlua::Error::RuntimeError("the picker takes no more rows".into()));
+            }
+            Ok(())
+        }
+    };
+    // The few that wait are put while the function is busy with the next.
+    let over = AtomicBool::new(false);
+    let ran = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !over.load(Ordering::Acquire) {
+                std::thread::sleep(PRODUCED_EVERY);
+                put();
+            }
+        });
+        let ran = crate::previewing::produce(&by.file, &by.name, &by.params, by.context.as_ref(), stopped.clone(), take);
+        over.store(true, Ordering::Release);
+        ran
+    });
+    put();
+    let rows = feed.len();
+    match ran {
+        // Stopped, which is how it was to end: it has what it was given.
+        Err(_) if stopped.load(Ordering::Acquire) => {
+            log(format_args!("picker {number}: the function that gives its rows was stopped, with {rows} given"));
+        }
+        Err(message) => {
+            log(format_args!("picker {number}: the function that gives its rows failed, with {rows} given: {message}"));
+            if rows == 0 {
+                return end(open, number, Outcome::Error { code: "source_failed", message }, true);
+            }
+        }
+        Ok(()) => log(format_args!("picker {number}: the function that gives its rows is over, with {rows} given")),
+    }
+    feed.complete();
+}
+
 /// End picker `number` of those `open`, if it is still one of them: its
 /// program is told how, and its UI unless that is what ended it.
 fn end(open: &Open, number: u32, outcome: Outcome, tell_ui: bool) {
@@ -1971,6 +2119,7 @@ fn end(open: &Open, number: u32, outcome: Outcome, tell_ui: bool) {
             if let Some(pane) = picker.pane
                 && ended
                 && done
+                && !listing.source.produced()
                 && listing.source.size() <= MOST_KEPT
             {
                 let whose = match &picker.asker {
@@ -2606,5 +2755,120 @@ mod tests {
         let missing = Shown::of(&root.join("none.txt"));
         assert!(missing.error.is_some() && missing.text.is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What the function that is the `items` of picker `P`, of a file of
+    /// `text`, gives a picker that takes `most` rows: where they were put,
+    /// once the function is over. With `stop`, the picker ends that long
+    /// after the function is begun.
+    fn produced(test: &str, text: &str, most: usize, columns: Option<Vec<String>>, stop: Option<u64>) -> Source {
+        let folder = std::env::temp_dir().join(format!("nterm-produced-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("inner")).unwrap();
+        let file = folder.join(crate::configured::FILE);
+        std::fs::write(&file, text).unwrap();
+        let params = [("word".to_owned(), "given".to_owned()), ("cwd".to_owned(), folder.to_string_lossy().into_owned())];
+        let by = Produces { file, name: "P".into(), params: params.into_iter().collect(), context: None };
+        let (store, adding) = Feed::stores(columns);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let given = Mutex::new(Given { adding: Some(adding), rows: Vec::new() });
+        let feed = Feed { store, given, program: Mutex::new(None), most, producing: Some(stopped.clone()) };
+        let source = Arc::new(Source::Given(Arc::new(feed)));
+        let Source::Given(feed) = &*source else { unreachable!() };
+        std::thread::scope(|scope| {
+            if let Some(after) = stop {
+                let source = source.clone();
+                scope.spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(after));
+                    source.stop();
+                });
+            }
+            produce(&Open::default(), 1, feed, &by, stopped.clone());
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+        Arc::try_unwrap(source).ok().expect("nothing else has it once the function is over")
+    }
+    /// What the rows of such a picker show, and what each is.
+    fn rows(source: &Source) -> Vec<(String, Value)> {
+        let Source::Given(feed) = source else { unreachable!() };
+        let shown = source.found().snapshot();
+        let given = feed.given.lock().unwrap();
+        let row = |(index, (_, value, _, asks)): (usize, &(String, Value, Option<String>, bool))| {
+            assert!(!asks, "no program is there to ask");
+            (shown.as_ref().unwrap().get_string_lossy(index, &mut Vec::new()), value.clone())
+        };
+        given.rows.iter().enumerate().map(row).collect()
+    }
+    fn picker(items: &str) -> String {
+        format!(r#"return {{ pickers = {{ P = {{ type = "Items", items = function(params, emit) {items} end }} }} }}"#)
+    }
+
+    #[test]
+    fn a_function_of_the_file_gives_a_picker_its_rows_a_row_or_a_list_at_a_time() {
+        let text = picker(
+            r#"emit({ { text = "first" }, { text = "second", value = { n = 2 } } })
+               emit({ text = params.word, asks = true })
+               emit({})
+               for _, entry in ipairs(preview.directory_items(params.cwd)) do
+                 if entry.is_directory then emit({ text = entry.name, value = "a folder" }) end
+               end"#,
+        );
+        let source = produced("rows", &text, 100, None, None);
+        assert!(source.done() && source.skipped() == 0);
+        let wanted: Vec<(String, Value)> = vec![
+            ("first".into(), "first".into()),
+            ("second".into(), json!({"n": 2})),
+            ("given".into(), "given".into()),
+            ("inner".into(), "a folder".into()),
+        ];
+        assert_eq!(rows(&source), wanted);
+
+        // In the columns the picker names, lined up.
+        let text = picker(r#"emit({ { text = "a", columns = { "Function", "main" } }, { text = "plain" } })"#);
+        let source = produced("columns", &text, 100, Some(vec!["Kind".into(), "Name".into()]), None);
+        assert!(source.done());
+        let shown: Vec<String> = rows(&source).into_iter().map(|(shown, _)| shown).collect();
+        assert_eq!(shown, ["Function,main", "plain,"]);
+
+        // Rows it returns are rows too, as a function of a window's picker gives them.
+        let text = picker(r#"emit({ text = "given" }) return { { text = "returned" }, { text = "too" } }"#);
+        let source = produced("returned", &text, 100, None, None);
+        assert!(source.done());
+        assert_eq!(rows(&source).len(), 3);
+    }
+
+    #[test]
+    fn a_function_that_gives_rows_runs_for_as_long_as_it_takes_and_is_stopped_with_its_picker() {
+        // Longer than the file may take to say what its pickers are.
+        let text = picker(r#"local began = os.clock() while os.clock() - began < 0.6 do end emit({ text = "late" })"#);
+        let source = produced("long", &text, 100, None, None);
+        assert!(source.done());
+        assert_eq!(rows(&source).len(), 1);
+
+        // One that never ends, and gives nothing, ends when its picker does:
+        // as does one that goes on giving, whatever it does with being told.
+        let source = produced("endless", &picker("while true do end"), 100, None, Some(100));
+        assert!(!source.done() && rows(&source).is_empty());
+        let text = picker(r#"while true do pcall(emit, { text = "more" }) end"#);
+        let source = produced("giving", &text, usize::MAX, None, Some(100));
+        assert!(!source.done());
+
+        // More rows than a picker takes stop it too: the picker has those
+        // it takes, and says that there were more.
+        let source = produced("full", &text, 2500, None, None);
+        assert!(source.done() && source.skipped() > 0, "{} left out", source.skipped());
+        assert_eq!(rows(&source).len(), 2500);
+    }
+
+    #[test]
+    fn a_function_that_fails_leaves_the_rows_it_gave() {
+        // With none given the picker is ended, and is not one that lists nothing.
+        let source = produced("fails", &picker(r#"error("no such thing", 0)"#), 100, None, None);
+        assert!(!source.done());
+        let source = produced("wrong", &picker(r#"emit("text")"#), 100, None, None);
+        assert!(!source.done());
+        let source = produced("after", &picker(r#"emit({ text = "one" }) error("no more", 0)"#), 100, None, None);
+        assert!(source.done());
+        assert_eq!(rows(&source).len(), 1);
     }
 }

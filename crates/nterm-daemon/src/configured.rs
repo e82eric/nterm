@@ -130,8 +130,9 @@ pub(crate) enum Lists {
         #[serde(default)]
         enter_action: Option<String>,
     },
-    /// The rows written in the file, or with none written, those the
-    /// program that opens it gives, as to the daemon's own `items`.
+    /// The rows written in the file, those a function of the file gives,
+    /// or with neither, those the program that opens it gives, as to the
+    /// daemon's own `items`.
     Items {
         #[serde(default)]
         items: Option<Vec<Item>>,
@@ -139,9 +140,14 @@ pub(crate) enum Lists {
         enter_action: Option<String>,
         /// The names of the columns its program's rows are given in, which
         /// then show under those names, lined up. For rows a program
-        /// gives: not with `items`.
+        /// gives or a function does: not with rows written in the file.
         #[serde(default)]
         columns: Option<Vec<String>>,
+        /// Whether `items` is a function of the file, which gives the
+        /// rows when the picker opens: see `previewing::produce`. It is
+        /// not something the file says in so many words.
+        #[serde(skip)]
+        produced: bool,
     },
     /// The files and folders under `roots`, or under the folder the picker
     /// was opened in with none.
@@ -563,8 +569,11 @@ fn define(lua: &Lua, value: mlua::Value) -> Result<Defined, String> {
             copy.raw_set(key, value).map_err(|error| short(&error))?;
         }
     }
-    if matches!(copy.raw_get::<_, mlua::Value>("items"), Ok(mlua::Value::Function(_))) {
-        return Err("rows that a function gives are not ones the daemon runs yet".into());
+    // Rows a function gives are given when the picker opens, by the
+    // function run then: here it is only known that there is one.
+    let produced = matches!(copy.raw_get::<_, mlua::Value>("items"), Ok(mlua::Value::Function(_)));
+    if produced {
+        copy.raw_remove("items").map_err(|error| short(&error))?;
     }
     let read: serde_json::Value = lua.from_value(mlua::Value::Table(copy)).map_err(|error| short(&error))?;
     let serde_json::Value::Object(mut fields) = read else {
@@ -600,7 +609,12 @@ fn define(lua: &Lua, value: mlua::Value) -> Result<Defined, String> {
     };
     let mut presentation: Presentation = serde_json::from_value(common.into()).map_err(|error| error.to_string())?;
     presentation.layout = layout;
-    let lists: Lists = serde_json::from_value(fields.into()).map_err(|error| error.to_string())?;
+    let mut lists: Lists = serde_json::from_value(fields.into()).map_err(|error| error.to_string())?;
+    match &mut lists {
+        Lists::Items { produced: gives, .. } => *gives = produced,
+        _ if produced => return Err("rows that a function gives are for a picker of type Items".into()),
+        _ => {}
+    }
     match &lists {
         Lists::Command { args, .. } if args.first().is_none_or(String::is_empty) => {
             return Err("args names no program to run".into());
@@ -766,12 +780,16 @@ mod tests {
               None = { type = "Command", args = {} },
               Typo = { type = "Command", args = {"git"}, cwdd = "x" },
               Window = { type = "Scrollback" },
-              Rows = { type = "Items", items = function() return {} end },
+              Rows = { type = "Command", args = {"git"}, items = function() end },
+              Gives = { type = "Items", items = function() end, columns = {"A"} },
               Both = { type = "FileSystem", files_only = true, directories_only = true },
             } }"#,
         );
         let configured = Configured::new(Some(path.clone()));
         assert!(configured.picker("Good").unwrap().is_some());
+        // Rows a function gives, which it is asked for when the picker opens.
+        let gives = configured.picker("Gives").unwrap().unwrap().lists;
+        assert!(matches!(gives, Lists::Items { items: None, columns: Some(_), produced: true, .. }), "{gives:?}");
         for (name, why) in [
             ("items", "of its own"),
             ("Made", "type Scrollback"),
