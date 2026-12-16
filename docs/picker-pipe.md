@@ -344,8 +344,13 @@ the daemon run a program the file does not name.
 The rows of an `Items` picker can come from a function of the file, `items =
 function(params, emit) ... end`, which the daemon runs on its own machine each
 time the picker opens. It calls `emit` with a row or a list of rows, as often
-as it likes, and the picker shows and searches them as they come, so a large
-file or something slow to read holds nothing up:
+as it likes, and the picker shows and searches them as each call gives them,
+so a large file or something slow to read holds nothing up. Each call tells
+the picker of its rows, which costs the same for one row as for thousands:
+what gives many rows gives them a list at a time, as here, or all at once,
+and a row at a time is for what is slow to find each. A million rows given
+one to a call take minutes where a list of ten thousand at a time takes
+seconds:
 
 ```lua
 Log = { type = "Items",

@@ -2005,72 +2005,41 @@ impl Pickers {
     }
 }
 
-/// How many rows a function has given before they are put with its
-/// picker's, and how long any waits to be: a picker is told of its rows
-/// each time some are put, which is not to be once a row.
-const PRODUCED_AT_ONCE: usize = 1000;
-const PRODUCED_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// Run the function `by` that gives picker `number` its rows, which are
-/// put in `feed`: to its end, on the thread this is called on. It is over
-/// when the function is, when the picker has ended, which sets `stopped`,
-/// or when it has given more rows than a picker takes. A function that
-/// fails having given no rows ends the picker, as a command that does.
+/// put in `feed` as it gives them: to its end, on the thread this is
+/// called on. It is over when the function is, when the picker has ended,
+/// which sets `stopped`, or when it has given more rows than a picker
+/// takes. A function that fails having given no rows ends the picker, as a
+/// command that does.
+///
+/// The picker is told of its rows each time the function gives some, so
+/// one that gives many gives them a list at a time.
 fn produce(open: &Open, number: u32, feed: &Arc<Feed>, by: &Produces, stopped: Arc<AtomicBool>) {
     use mlua::LuaSerdeExt;
-    let waiting: Arc<Mutex<Vec<Item>>> = Arc::default();
-    // Put those waiting with the picker's rows, in the order they were
-    // given. When they are not all taken there is no use in more.
-    let put: Arc<dyn Fn() -> bool + Send + Sync> = {
-        let (waiting, feed, stopped) = (waiting.clone(), feed.clone(), stopped.clone());
-        Arc::new(move || {
-            let mut waiting = waiting.lock().unwrap();
-            if waiting.is_empty() {
-                return true;
-            }
-            let all = feed.add(std::mem::take(&mut *waiting));
-            if !all {
-                stopped.store(true, Ordering::Release);
-            }
-            all
-        })
-    };
     // What the function calls with a row, which has `text`, or a list of rows.
     let take = {
-        let (waiting, put) = (waiting.clone(), put.clone());
+        let (feed, stopped) = (feed.clone(), stopped.clone());
         move |lua: &mlua::Lua, given: mlua::Value| -> mlua::Result<()> {
             let one = match &given {
                 mlua::Value::Table(row) => row.contains_key("text")?,
                 _ => return Err(mlua::Error::RuntimeError("emit takes a row, or a list of rows".into())),
             };
             let rows: Vec<Item> = if one { vec![lua.from_value(given)?] } else { lua.from_value(given)? };
+            if rows.is_empty() {
+                return Ok(());
+            }
             // No program is there to be asked what shows for a row.
-            let rows = rows.into_iter().map(|row| Item { asks: false, ..row });
-            let full = {
-                let mut waiting = waiting.lock().unwrap();
-                waiting.extend(rows);
-                waiting.len() >= PRODUCED_AT_ONCE
-            };
-            if full && !put() {
+            let rows = rows.into_iter().map(|row| Item { asks: false, ..row }).collect();
+            // Not all taken: the picker has ended, or has all it takes.
+            // There is no use in more.
+            if !feed.add(rows) {
+                stopped.store(true, Ordering::Release);
                 return Err(mlua::Error::RuntimeError("the picker takes no more rows".into()));
             }
             Ok(())
         }
     };
-    // The few that wait are put while the function is busy with the next.
-    let over = AtomicBool::new(false);
-    let ran = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !over.load(Ordering::Acquire) {
-                std::thread::sleep(PRODUCED_EVERY);
-                put();
-            }
-        });
-        let ran = crate::previewing::produce(&by.file, &by.name, &by.params, by.context.as_ref(), stopped.clone(), take);
-        over.store(true, Ordering::Release);
-        ran
-    });
-    put();
+    let ran = crate::previewing::produce(&by.file, &by.name, &by.params, by.context.as_ref(), stopped.clone(), take);
     let rows = feed.len();
     match ran {
         // Stopped, which is how it was to end: it has what it was given.
