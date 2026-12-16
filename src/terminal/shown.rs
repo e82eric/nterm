@@ -193,6 +193,7 @@ impl ShownWorkspaces {
             for (_, pane) in std::mem::take(&mut workspace.terminals) {
                 pane.close().destroy();
             }
+            workspace.webs.clear();
         }
     }
 
@@ -496,7 +497,7 @@ impl ShownWorkspaces {
     /// more to show, and is known to no connection its place has next. No
     /// daemon is told. True when a workspace went.
     fn close_lost(&mut self) -> bool {
-        let lost = |w: &&Workspace| w.terminals.iter().any(|(_, pane)| pane.terminal().lost());
+        let lost = |w: &&Workspace| w.lost();
         let gone: Vec<u64> = self.workspaces.iter().filter(lost).map(|w| w.id).collect();
         for id in &gone {
             self.leave(*id, false);
@@ -562,6 +563,9 @@ impl ShownWorkspaces {
             crate::session::change_layout(&workspace.place, self.asks_as, workspace.session.clone(), Change::Leave);
         }
         self.closed.extend(workspace.terminals.into_values().map(PaneController::close));
+        for (pane, web) in workspace.webs {
+            web.close(&workspace.place, pane);
+        }
     }
 
     /// Workspaces whose daemon says they have no tiled pane go: one with
@@ -819,6 +823,12 @@ impl ShownWorkspaces {
         for adopt in described {
             let number = adopt.info.pane;
             debug_assert!(members.contains(&number) && !self.workspaces[at].terminals.contains_key(&number));
+            // One with no shell has no terminal: it is a web pane, and
+            // its page is asked for.
+            if adopt.info.web.is_some() {
+                self.workspaces[at].webs.insert(number, super::web::Web::adopt(&adopt, &place));
+                continue;
+            }
             match make(&crate::session::Start::Adopt(Box::new(adopt)), &place) {
                 Ok(terminal) => {
                     // The number it is kept by is the one its link has.
@@ -842,7 +852,8 @@ impl ShownWorkspaces {
                 }
             }
         }
-        let shown: Vec<PaneId> = self.workspaces[at].terminals.keys().copied().collect();
+        let workspace = &self.workspaces[at];
+        let shown: Vec<PaneId> = workspace.terminals.keys().chain(workspace.webs.keys()).copied().collect();
         if whole && let Some(pane) = members.iter().find(|pane| !shown.contains(pane)) {
             return Err(format!("its daemon told nothing of pane {pane}"));
         }
@@ -852,9 +863,13 @@ impl ShownWorkspaces {
 
         // The terminals of the workspace that are a pane of it no more
         // are destroyed: its panes are those its groups have.
-        let terminals = &mut self.workspaces[at].terminals;
+        // And so with its web panes, which have none.
         for gone in shown.iter().filter(|pane| !members.contains(pane)) {
-            self.closed.extend(terminals.remove(gone).map(PaneController::close));
+            let terminal = self.workspaces[at].terminals.remove(gone);
+            self.closed.extend(terminal.map(PaneController::close));
+            if let Some(web) = self.workspaces[at].webs.remove(gone) {
+                web.close(&place, *gone);
+            }
         }
         Ok(())
     }

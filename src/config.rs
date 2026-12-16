@@ -408,6 +408,11 @@ struct TerminalConfig {
     /// (`nterm-daemon clipboard paste`). Without it, allowed. A remote's
     /// shells have their own: `remotes.NAME.clipboard_read`.
     clipboard_read: Option<Access>,
+    /// Whether a web pane of this machine's daemon is shown: a page a
+    /// program in a shell had the daemon show (`nterm-daemon show`).
+    /// Without it, shown. A remote's have their own:
+    /// `remotes.NAME.web_panes`.
+    web_panes: Option<bool>,
 }
 
 /// What a setting that lets something be done, or not, says.
@@ -463,6 +468,9 @@ struct RemoteConfig {
     /// Whether a program in a shell there may read this machine's
     /// clipboard. Without it, denied.
     clipboard_read: Option<Access>,
+    /// Whether a web pane of a workspace there is shown here. Without it,
+    /// not: its place says why.
+    web_panes: Option<bool>,
 }
 
 impl RemoteConfig {
@@ -482,6 +490,7 @@ impl RemoteConfig {
             new_roots: self.new_roots.unwrap_or_else(|| vec![crate::session::HOME_ROOT.into()]),
             new_depth: self.new_depth,
             clipboard_read: self.clipboard_read == Some(Access::Allow),
+            web_panes: self.web_panes == Some(true),
         };
         if remote.new_roots.iter().any(|root| root.trim().is_empty() || root.contains('\0')) {
             return Err(format!("remotes.{name}.new_roots must contain nonempty paths"));
@@ -560,6 +569,14 @@ impl AppConfig {
     fn clipboard_reads(&self) -> (bool, std::collections::BTreeMap<String, bool>) {
         let here = self.terminal.clipboard_read != Some(Access::Deny);
         let remotes = self.remotes.iter().map(|(name, remote)| (name.clone(), remote.clipboard_read == Some(Access::Allow)));
+        (here, remotes.collect())
+    }
+
+    /// Whether a web pane is shown: one of this machine's daemon, and one
+    /// of each remote's, by its name.
+    fn web_panes(&self) -> (bool, std::collections::BTreeMap<String, bool>) {
+        let here = self.terminal.web_panes != Some(false);
+        let remotes = self.remotes.iter().map(|(name, remote)| (name.clone(), remote.web_panes == Some(true)));
         (here, remotes.collect())
     }
 
@@ -936,6 +953,8 @@ impl ReloadSource {
             let (here, remotes) = config.clipboard_reads();
             // From the next request on, as the rest takes effect now.
             crate::session::reload_clipboard_read(here, &remotes);
+            let (here, remotes) = config.web_panes();
+            crate::session::set_web_panes(here, &remotes);
             Ok(ReloadedConfig {
                 font_family: if self.cli_font_family {
                     None
@@ -1084,11 +1103,13 @@ pub(crate) fn prepare_with_reload(
                             "terminal.session_daemon is no longer used: every pane's shell runs in the session daemon. Remove it from the configuration.".into(),
                         );
                     }
+                    let web_panes = config.web_panes();
                     let mut remotes = Vec::new();
                     for (name, known) in std::mem::take(&mut config.remotes) {
                         remotes.push(known.named(&name)?);
                     }
                     crate::session::set_remotes(remotes);
+                    crate::session::set_web_panes(web_panes.0, &web_panes.1);
                     crate::session::set_clipboard_read(config.terminal.clipboard_read != Some(Access::Deny));
                     lua_command = config.terminal.command.clone();
                     Ok((
@@ -1527,6 +1548,17 @@ mod tests {
             let error = read(bad).err().unwrap_or_else(|| panic!("{bad} was taken"));
             assert!(error.contains(r#"clipboard_read to be "allow" or "deny""#), "{bad}: {error}");
         }
+    }
+
+    #[test]
+    fn web_panes_are_shown_here_and_not_of_a_remote_unless_said() {
+        let shown = |source: &str| parse(source).unwrap().web_panes();
+        assert_eq!(shown("return {}"), (true, Default::default()));
+        let (here, remotes) =
+            shown("return { terminal = { web_panes = false }, remotes = { a = { web_panes = true }, b = {}, c = { web_panes = false } } }");
+        assert!(!here);
+        assert_eq!(remotes, [("a".into(), true), ("b".into(), false), ("c".into(), false)].into());
+        assert!(parse("return { terminal = { web_panes = 'allow' } }").is_err());
     }
 
     #[test]

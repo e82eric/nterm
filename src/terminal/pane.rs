@@ -474,10 +474,10 @@ impl PaneController {
     }
 
     /// Whether the pane shows something that may be drawn beyond its
-    /// terminal: a picker, a quick select, a toast.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// terminal, over another pane: a picker, or quick select. Its toasts
+    /// are drawn within it.
     pub(super) fn covers(&self) -> bool {
-        !self.pages.is_empty() || self.quick_select.is_some() || self.terminal.has_toasts()
+        !self.pages.is_empty() || self.quick_select.is_some()
     }
 
     /// Whether a picker or a page is open over the pane.

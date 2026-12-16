@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 49;
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -96,6 +96,54 @@ pub struct PaneInfo {
     /// The directory the shell last reported, as it reported it.
     #[serde(default)]
     pub pwd: Option<String>,
+    /// With this the pane has no shell: it is a web pane, which shows the
+    /// page a program gave the daemon. Of the rest only `pane` and `title`
+    /// say anything of it: there is no process, no command and no grid.
+    /// The window that shows its workspace takes it with `Ready` as it
+    /// does a shell's pane, and is sent its files in `Frame::Web`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<WebInfo>,
+}
+
+/// What is said of a web pane's page: see `PaneInfo::web`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebInfo {
+    /// How many files the page is, and how many bytes they are together.
+    pub files: u32,
+    pub bytes: u64,
+    /// Counts the pages the pane has shown, from one: it has another
+    /// when a program gives it other files.
+    #[serde(default)]
+    pub version: u64,
+}
+
+/// What a program in a pane's shell asks of web panes: see `Control::Web`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "asks", rename_all = "snake_case")]
+pub enum WebAsk {
+    /// A new web pane in the workspace the program's pane is in, showing
+    /// the files that follow in `Frame::Web`: a float of its own, which
+    /// shows, or with `float` false a pane after the program's among the
+    /// panes that one is among, which does not take focus. `title` is
+    /// what the pane is called; without one, what the page calls itself.
+    Show {
+        #[serde(default)]
+        float: bool,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    /// Web pane `web` shows the files that follow in `Frame::Web` in
+    /// place of those it has, where it is.
+    Replace {
+        web: PaneId,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    /// Web pane `web` goes from its workspace.
+    Close { web: PaneId },
+    /// An ask from a newer version.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A session and its shells that are running. One none of whose shells
@@ -319,6 +367,17 @@ pub enum Control {
     /// shows the pane shows them; see `PickerOpen`. Refused with `Error` as
     /// `Shell` is.
     Pick { pane: PaneId },
+    /// The first message of a program running in pane `pane`'s shell that
+    /// asks something of web panes, in place of `Hello`: see `WebAsk`.
+    /// An ask that comes with files is followed by them, in one
+    /// `Frame::Web`. Answered `WebShown` with the web pane it was done to,
+    /// or `Error`, and the connection is over. Refused as `Shell` is, and
+    /// when the files are not a page: see `web::Bundle`. The page is shown
+    /// by the window that shows the workspace, if that window shows web
+    /// panes of this daemon's at all, which is its own to say.
+    Web { pane: PaneId, ask: WebAsk },
+    /// To a program that sent `Web`: it is done, to web pane `pane`.
+    WebShown { pane: PaneId },
     /// From a UI showing picker `picker`: what it says of it. Nothing is
     /// done with it for a picker that has ended, or that another UI shows.
     Picker { picker: u32, said: PickerSaid },
@@ -657,6 +716,13 @@ pub enum Frame {
     /// `line` is the line of what a program printed, from one, to show in
     /// the middle.
     Previewed { picker: u32, request: u64, kind: PreviewKind, line: Option<u32>, bytes: Vec<u8> },
+    /// The files of a web pane's page, as `web::Bundle` encodes them. To
+    /// the UI that shows web pane `pane`: answering its `Control::Ready`,
+    /// and again whenever a program gives the pane other files. It is
+    /// content for the page, which the UI shows reaching nothing else, and
+    /// nothing for the UI to open or run. From a program that sent
+    /// `Control::Web`, with pane 0: the files its ask comes with.
+    Web { pane: PaneId, bytes: Vec<u8> },
     /// From a UI: keep these bytes as a file on the daemon's machine, whose
     /// name ends `.extension`. The daemon chooses the folder and the name,
     /// and answers `Control::FileKept` with the same `request`, or `Error`.
@@ -694,6 +760,7 @@ const KIND_SHELL: u8 = 5;
 const KIND_PREVIEWED: u8 = 7;
 const KIND_FILE: u8 = 8;
 const KIND_LOOKED: u8 = 9;
+const KIND_WEB: u8 = 10;
 
 impl Frame {
     /// The frame as it travels, length first.
@@ -726,6 +793,7 @@ impl Frame {
                 (KIND_SNAPSHOT, Some(*request), bytes.as_slice().into())
             }
             Self::Looked { look, bytes } => (KIND_LOOKED, Some(*look), bytes.as_slice().into()),
+            Self::Web { pane, bytes } => (KIND_WEB, Some(*pane), bytes.as_slice().into()),
             Self::File { request, extension, bytes } => {
                 // The extension's length, the extension, the bytes. One
                 // longer than a byte can say is cut: the daemon refuses it.
@@ -758,6 +826,17 @@ impl Frame {
         out
     }
 
+    /// A web frame without building a `Frame` first: a page's files are
+    /// large, and are kept as they travel.
+    pub fn encode_web(pane: PaneId, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(9 + bytes.len());
+        out.extend_from_slice(&((5 + bytes.len()) as u32).to_le_bytes());
+        out.push(KIND_WEB);
+        out.extend_from_slice(&pane.to_le_bytes());
+        out.extend_from_slice(bytes);
+        out
+    }
+
     /// Decode the part of a frame after its length.
     pub fn decode(body: &[u8]) -> io::Result<Self> {
         let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
@@ -777,6 +856,7 @@ impl Frame {
             KIND_SCREEN => Ok(Self::Screen { pane: id, bytes }),
             KIND_SNAPSHOT => Ok(Self::Snapshot { request: id, bytes }),
             KIND_LOOKED => Ok(Self::Looked { look: id, bytes }),
+            KIND_WEB => Ok(Self::Web { pane: id, bytes }),
             KIND_RESIZED => match bytes.as_slice() {
                 [c0, c1, r0, r1] => Ok(Self::Resized {
                     pane: id,
@@ -851,6 +931,12 @@ mod tests {
         round_trip(Frame::Input { pane: 7, bytes: vec![] });
         round_trip(Frame::Screen { pane: 1, bytes: vec![0, 1, 2] });
         round_trip(Frame::Looked { look: 7, bytes: vec![0, 1, 2] });
+        round_trip(Frame::Web { pane: 7, bytes: vec![0, 1, 2] });
+        assert_eq!(Frame::encode_web(7, &[0, 1, 2]), Frame::Web { pane: 7, bytes: vec![0, 1, 2] }.encode());
+        round_trip(Control::Web { pane: 2, ask: WebAsk::Show { float: true, title: Some("A design".into()) } }.into());
+        round_trip(Control::Web { pane: 2, ask: WebAsk::Replace { web: 5, title: None } }.into());
+        round_trip(Control::Web { pane: 2, ask: WebAsk::Close { web: 5 } }.into());
+        round_trip(Control::WebShown { pane: 5 }.into());
         round_trip(Frame::Snapshot { request: 9, bytes: vec![255; 300] });
         round_trip(Frame::Previewed { picker: 4, request: u64::MAX - 1, kind: PreviewKind::Image, line: None, bytes: vec![0, 137, 80] });
         round_trip(Frame::Previewed { picker: 4, request: 2, kind: PreviewKind::Ansi, line: Some(70_000), bytes: vec![] });
@@ -899,6 +985,7 @@ mod tests {
                 exited: None,
                 title: Some("t".into()),
                 pwd: None,
+                web: Some(WebInfo { files: 3, bytes: 1 << 20, version: 2 }),
             }],
         };
         round_trip(changed.into());

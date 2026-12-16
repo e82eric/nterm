@@ -113,6 +113,8 @@ stay, and its row offers to connect again: its shells are still there.
 - `clipboard_read` is `"allow"` or `"deny"`: whether a program in a shell
   there may read this machine's clipboard, as an editor's paste does (see
   [Pasting the clipboard](#pasting-the-clipboard)). Without it, `"deny"`.
+- `web_panes` is `true` or `false`: whether a page a program there asks for
+  is shown (see [Web panes](#web-panes)). Without it, `false`.
 
 A remote cannot be called `local`: that is this machine's name in the
 workspace picker.
@@ -495,6 +497,49 @@ end
 ```
 
 Copying still goes by OSC 52, which the window takes from any program.
+
+## Web panes
+
+A program in a shell may ask for a pane that shows a page instead of a
+shell: a design, a diagram, a report, as a folder of HTML, CSS and
+JavaScript with an `index.html`, or one HTML file.
+
+```
+nterm-daemon show PATH [--float] [--title TEXT]   a pane beside the asking one, or a float
+nterm-daemon show PATH --replace PANE             other files in a web pane there is
+nterm-daemon show --close PANE                    close one
+```
+
+It prints the number of the pane, which `--replace` and `--close` take. The
+pane is one of the workspace of the shell that asked (`NTERM_PANE`), in its
+layout as any other pane is, closed with the same key, and there when the
+workspace is attached again, as its daemon holds the files: 32 MiB and 4096
+files at most. A split does not take the focus from the shell that asked; a
+float does, as any float. The shell is told the daemon's program as
+`NTERM_DAEMON_PROGRAM`, for when `nterm-daemon` is not on its `PATH`. Try it
+with `docs/web-pane-demo`.
+
+The page is shown on Windows, in a WebView2; elsewhere the pane says that it
+is not. It reaches its own files and nothing else: no network, no other
+site, no files of the machine, no storage kept, no downloads, no new
+windows, and it cannot leave its page. Scripts run. Keys go to the page
+while its pane is the active one, but for chords with Ctrl or Alt, which are
+nterm's as anywhere; a press on the page makes its pane the active one. What
+the page was doing is not kept when the workspace is attached again: it
+loads anew.
+
+Whether a page is shown is the window's configuration's, by where the shell
+runs. Reloading the configuration applies it to panes not yet shown:
+
+```lua
+return {
+  terminal = { web_panes = false },             -- not those of this machine's shells
+  remotes = { vm = { web_panes = true } },      -- those of the shells on vm
+}
+```
+
+`terminal.web_panes` is `true` without it, and each remote's `false`: a page
+is a program of another machine's running in this window.
 
 ## Messages and error history
 

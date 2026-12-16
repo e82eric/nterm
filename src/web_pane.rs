@@ -1,7 +1,8 @@
-//! A spike: a web page shown over a pane, in a WebView2 that is a child
+//! What a web pane shows on Windows: its page, in a WebView2 that is a child
 //! window of the nterm window.
 //!
-//! The page is a bundle of files held in memory. Every request the browser
+//! The page is a bundle of files held in memory, which the pane's daemon
+//! sent: see `nterm_session::web`. Every request the browser
 //! makes comes here first: one for a file of the bundle is answered with
 //! it, and any other is refused, so the page reaches nothing but itself.
 //! The page has an origin of its own that it shares with no other page
@@ -14,8 +15,10 @@
 //! stands in for it: see `WebPane::place`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use nterm_session::web::Bundle;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -28,13 +31,10 @@ use webview2_com::{
 };
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_RMENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_RMENU, VK_SHIFT};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_SYSKEYDOWN};
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
-
-/// No bundle is larger than this, all its files together.
-const LARGEST_BUNDLE: u64 = 32 << 20;
 
 /// What the browser is started with, so that it has no network of its
 /// own to fall back on if a request were ever to get past
@@ -70,107 +70,10 @@ const CONTENT_SECURITY_POLICY: &str = concat!(
 const FIRST_SCRIPT: &str = "for (const name of Object.getOwnPropertyNames(globalThis)) \
     if (/^(webkit)?RTC|^WebTransport/.test(name)) delete globalThis[name];";
 
-/// The files of a page, by their path from its folder, with `/` between
-/// folders.
-pub(crate) struct Bundle {
-    files: HashMap<String, Vec<u8>>,
-}
-
-impl Bundle {
-    /// The page the spike shows when it is given none: it tries what a
-    /// page should not be able to do and says what came of it.
-    pub(crate) fn demo() -> Self {
-        let files: [(&str, &[u8]); 6] = [
-            ("index.html", include_bytes!("web_pane/demo/index.html")),
-            ("style.css", include_bytes!("web_pane/demo/style.css")),
-            ("app.js", include_bytes!("web_pane/demo/app.js")),
-            ("mod.js", include_bytes!("web_pane/demo/mod.js")),
-            ("lib/said.js", include_bytes!("web_pane/demo/lib/said.js")),
-            ("data.json", include_bytes!("web_pane/demo/data.json")),
-        ];
-        Self { files: files.into_iter().map(|(path, bytes)| (path.to_owned(), bytes.to_vec())).collect() }
-    }
-
-    /// Every file under `folder`, which has an `index.html`.
-    pub(crate) fn read(folder: &std::path::Path) -> Result<Self, String> {
-        let mut files = HashMap::new();
-        let mut size = 0u64;
-        let mut folders = vec![(folder.to_owned(), String::new())];
-        while let Some((at, prefix)) = folders.pop() {
-            let entries = std::fs::read_dir(&at).map_err(|error| format!("{}: {error}", at.display()))?;
-            for entry in entries {
-                let entry = entry.map_err(|error| format!("{}: {error}", at.display()))?;
-                let Ok(name) = entry.file_name().into_string() else { continue };
-                let kind = entry.file_type().map_err(|error| format!("{name}: {error}"))?;
-                let path = format!("{prefix}{name}");
-                if kind.is_dir() {
-                    folders.push((entry.path(), format!("{path}/")));
-                } else if kind.is_file() {
-                    let bytes = std::fs::read(entry.path()).map_err(|error| format!("{path}: {error}"))?;
-                    size += bytes.len() as u64;
-                    if size > LARGEST_BUNDLE {
-                        return Err(format!("{} holds more than {} MiB", folder.display(), LARGEST_BUNDLE >> 20));
-                    }
-                    files.insert(path, bytes);
-                }
-            }
-        }
-        if !files.contains_key("index.html") {
-            return Err(format!("{} has no index.html", folder.display()));
-        }
-        Ok(Self { files })
-    }
-
-    /// The file a URL's path names, and what kind of file it is.
-    fn file(&self, path: &str) -> Option<(&[u8], &'static str)> {
-        let path = path.split(['?', '#']).next().unwrap_or("");
-        let path = unescaped(path.trim_start_matches('/'));
-        let path = if path.is_empty() || path.ends_with('/') { format!("{path}index.html") } else { path };
-        let bytes = self.files.get(&path)?;
-        let kind = match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-            "html" | "htm" => "text/html; charset=utf-8",
-            "css" => "text/css; charset=utf-8",
-            "js" | "mjs" => "text/javascript; charset=utf-8",
-            "json" | "map" => "application/json",
-            "svg" => "image/svg+xml",
-            "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            "ico" => "image/x-icon",
-            "woff" => "font/woff",
-            "woff2" => "font/woff2",
-            "ttf" => "font/ttf",
-            "wasm" => "application/wasm",
-            "txt" | "md" => "text/plain; charset=utf-8",
-            _ => "application/octet-stream",
-        };
-        Some((bytes, kind))
-    }
-}
-
-/// `path` with what a URL escaped put back.
-fn unescaped(path: &str) -> String {
-    let mut bytes = Vec::with_capacity(path.len());
-    let mut rest = path.as_bytes();
-    while let [first, after @ ..] = rest {
-        let escaped = (*first == b'%')
-            .then(|| after.get(..2))
-            .flatten()
-            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
-        match escaped {
-            Some(byte) => {
-                bytes.push(byte);
-                rest = &after[2..];
-            }
-            None => {
-                bytes.push(*first);
-                rest = after;
-            }
-        }
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
+/// How long nterm keeps the keyboard after the page gave it a key of
+/// nterm's, whatever pane the keys go to: the key is acted on a frame
+/// later, and may open what takes the keys.
+const YIELDED: Duration = Duration::from_millis(400);
 
 /// Where a page is in its window, in pixels from the window's corner:
 /// left, top, right, bottom.
@@ -198,7 +101,10 @@ struct State {
     /// Where the page's files are, as the page sees it: a host that is no
     /// machine's. Each page has its own.
     origin: String,
-    bundle: Bundle,
+    bundle: RefCell<Bundle>,
+    /// The page has been loaded once: other files in its place are loaded
+    /// as they come. Before, they are what is loaded first.
+    loaded: Cell<bool>,
     ctx: egui::Context,
     controller: RefCell<Option<ICoreWebView2Controller>>,
     /// Where the page is to show once the browser is ready, or as soon
@@ -215,10 +121,16 @@ struct State {
     pictures: Cell<u64>,
     /// Whether the page has the keyboard, and not nterm.
     focused: Cell<bool>,
+    /// The page was given the keyboard by a press on it, which nterm did
+    /// not see: until `WebPane::pressed` takes it.
+    pressed: Cell<bool>,
+    /// nterm is giving the page the keyboard, and no press is.
+    giving: Cell<bool>,
+    /// When the page last gave nterm a key that is nterm's, and with it
+    /// the keyboard: it is not given back at once.
+    yielded: Cell<Option<Instant>>,
     /// What went wrong, once something has: the pane is then of no use.
     failed: RefCell<Option<String>>,
-    /// How many requests for something outside the bundle were refused.
-    refused: Cell<u64>,
 }
 
 /// Counts the pages of this process, so that each has an origin of its own.
@@ -236,7 +148,8 @@ impl WebPane {
         let state = Rc::new(State {
             parent: HWND(parent),
             origin: format!("https://nterm-page-{}-{page}.invalid", std::process::id()),
-            bundle,
+            bundle: RefCell::new(bundle),
+            loaded: Cell::new(false),
             ctx: ctx.clone(),
             controller: RefCell::new(None),
             wanted: Cell::new(None),
@@ -246,8 +159,10 @@ impl WebPane {
             picture: RefCell::new(None),
             pictures: Cell::new(0),
             focused: Cell::new(false),
+            pressed: Cell::new(false),
+            giving: Cell::new(false),
+            yielded: Cell::new(None),
             failed: RefCell::new(None),
-            refused: Cell::new(0),
         });
         let folder = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
@@ -295,9 +210,49 @@ impl WebPane {
         self.state.focused.get()
     }
 
-    /// How many requests for something outside the bundle were refused.
-    pub(crate) fn refused(&self) -> u64 {
-        self.state.refused.get()
+    /// Whether the page was given the keyboard by a press on it since
+    /// this was last asked: nterm sees no press on a page.
+    pub(crate) fn pressed(&self) -> bool {
+        self.state.pressed.replace(false)
+    }
+
+    /// Show `bundle` in place of the files the page has.
+    pub(crate) fn load(&mut self, bundle: Bundle) {
+        let state = &self.state;
+        *state.bundle.borrow_mut() = bundle;
+        // The picture is of the page that was.
+        *state.picture.borrow_mut() = None;
+        state.pictures.set(state.pictures.get() + 1);
+        if !state.loaded.get() {
+            return;
+        }
+        let Some(controller) = state.controller.borrow().clone() else { return };
+        let loaded = unsafe {
+            controller.CoreWebView2().and_then(|view| view.Navigate(&HSTRING::from(format!("{}/index.html", state.origin))))
+        };
+        if let Err(error) = loaded {
+            state.fail(format!("the page could not be loaded: {error}"));
+        }
+    }
+
+    /// Give the page the keyboard, if nterm's window has it and the page
+    /// shows: the pane it is in is the one the keys go to. Not just after
+    /// the page gave nterm a key of nterm's, which nterm has yet to act
+    /// on. Called every frame that is so.
+    pub(crate) fn take_focus(&self) {
+        let state = &self.state;
+        if state.focused.get() || !state.visible.get() || state.yielded.get().is_some_and(|at| at.elapsed() < YIELDED) {
+            return;
+        }
+        let Some(controller) = state.controller.borrow().clone() else { return };
+        unsafe {
+            if GetFocus() != state.parent {
+                return;
+            }
+            state.giving.set(true);
+            let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            state.giving.set(false);
+        }
     }
 
     /// Give the keyboard back to nterm.
@@ -465,7 +420,7 @@ impl State {
         environment: &ICoreWebView2Environment,
         controller: ICoreWebView2Controller,
     ) -> windows::core::Result<()> {
-        let devtools = std::env::var_os("NTERM_WEB_SPIKE_DEVTOOLS").is_some();
+        let devtools = std::env::var_os("NTERM_WEB_DEVTOOLS").is_some();
         let mut token = 0i64;
         unsafe {
             controller.SetIsVisible(false)?;
@@ -529,18 +484,13 @@ impl State {
                 args.Uri(&mut uri)?;
                 let uri = take_pwstr(uri);
                 if !state.own(&uri) && !["about:blank", "about:srcdoc"].contains(&uri.as_str()) {
-                    state.refuse();
                     args.SetCancel(true)?;
                 }
                 Ok(())
             }));
             view.add_NavigationStarting(&navigating, &mut token)?;
             view.add_FrameNavigationStarting(&navigating, &mut token)?;
-            let weak = Rc::downgrade(state);
             let opening = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
-                if let Some(state) = weak.upgrade() {
-                    state.refuse();
-                }
                 args.map_or(Ok(()), |args| args.SetHandled(true))
             }));
             view.add_NewWindowRequested(&opening, &mut token)?;
@@ -575,6 +525,11 @@ impl State {
                 let weak = Rc::downgrade(state);
                 let changed = FocusChangedEventHandler::create(Box::new(move |_, _| {
                     if let Some(state) = weak.upgrade() {
+                        // The keyboard came by a press on the page unless
+                        // nterm gave it: see `WebPane::take_focus`.
+                        if has && !state.focused.get() && !state.giving.get() {
+                            state.pressed.set(true);
+                        }
                         state.focused.set(has);
                         crate::app::wake(&state.ctx);
                     }
@@ -586,7 +541,7 @@ impl State {
                     controller.add_LostFocus(&changed, &mut token)?;
                 }
             }
-            let parent = state.parent;
+            let (parent, weak) = (state.parent, Rc::downgrade(state));
             let pressed = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
@@ -599,6 +554,9 @@ impl State {
                     // nterm has the keyboard from here on, and the key
                     // that said so is its first.
                     args.SetHandled(true)?;
+                    if let Some(state) = weak.upgrade() {
+                        state.yielded.set(Some(Instant::now()));
+                    }
                     let _ = SetFocus(Some(parent));
                     let message = if system { WM_SYSKEYDOWN } else { WM_KEYDOWN };
                     let _ = PostMessageW(Some(parent), message, WPARAM(key as usize), LPARAM(lparam as isize));
@@ -614,6 +572,7 @@ impl State {
                 let Some(state) = weak.upgrade() else { return Ok(()) };
                 let loaded = result
                     .and_then(|()| loads.Navigate(&HSTRING::from(format!("{}/index.html", state.origin))));
+                state.loaded.set(loaded.is_ok());
                 if let Err(error) = loaded {
                     state.fail(format!("the page could not be loaded: {error}"));
                 }
@@ -634,10 +593,6 @@ impl State {
         uri.strip_prefix(self.origin.as_str()).is_some_and(|path| path.is_empty() || path.starts_with('/'))
     }
 
-    fn refuse(&self) {
-        self.refused.set(self.refused.get() + 1);
-    }
-
     /// The answer to a request for `uri`: the file of the bundle it names,
     /// or a refusal. No request is passed on.
     fn answer(
@@ -646,13 +601,11 @@ impl State {
         uri: &str,
     ) -> windows::core::Result<ICoreWebView2WebResourceResponse> {
         let path = uri.strip_prefix(self.origin.as_str()).filter(|path| path.is_empty() || path.starts_with('/'));
-        let (status, reason, body, kind): (i32, &str, &[u8], &str) = match path.map(|path| self.bundle.file(path)) {
+        let bundle = self.bundle.borrow();
+        let (status, reason, body, kind): (i32, &str, &[u8], &str) = match path.map(|path| bundle.file(path)) {
             Some(Some((bytes, kind))) => (200, "OK", bytes, kind),
             Some(None) => (404, "Not Found", b"not in the bundle", "text/plain"),
-            None => {
-                self.refuse();
-                (403, "Forbidden", b"a web pane reaches nothing but its own files", "text/plain")
-            }
+            None => (403, "Forbidden", b"a web pane reaches nothing but its own files", "text/plain"),
         };
         let headers = format!(
             "Content-Type: {kind}\nContent-Security-Policy: {CONTENT_SECURITY_POLICY}\n\
@@ -715,24 +668,5 @@ fn decoded(png: &[u8]) -> Option<egui::ColorImage> {
         (png::ColorType::Rgba, png::BitDepth::Eight) => Some(egui::ColorImage::from_rgba_unmultiplied(size, &pixels)),
         (png::ColorType::Rgb, png::BitDepth::Eight) => Some(egui::ColorImage::from_rgb(size, &pixels)),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Bundle;
-
-    #[test]
-    fn a_url_path_names_a_file_of_the_bundle() {
-        let bundle = Bundle::demo();
-        let kind = |path| bundle.file(path).map(|(_, kind)| kind);
-        assert_eq!(kind(""), Some("text/html; charset=utf-8"));
-        assert_eq!(kind("/"), Some("text/html; charset=utf-8"));
-        assert_eq!(kind("/index.html?x=1#top"), Some("text/html; charset=utf-8"));
-        assert_eq!(kind("/lib/said.js"), Some("text/javascript; charset=utf-8"));
-        assert_eq!(kind("/lib%2Fsaid.js"), Some("text/javascript; charset=utf-8"));
-        // Nothing above the bundle is in it, however it is asked for.
-        assert_eq!(kind("/../Cargo.toml"), None);
-        assert_eq!(kind("/missing.js"), None);
     }
 }

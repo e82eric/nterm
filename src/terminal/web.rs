@@ -1,19 +1,41 @@
-//! The web pane spike's place in a window: a page shown over one pane,
-//! which keeps its shell beneath it. See `crate::web_pane`.
+//! Web panes in a window: the panes of a workspace that have no shell and
+//! show a page, which a program had their daemon show. See
+//! `nterm_session::web`, and `crate::web_pane` for what shows the page.
+//!
+//! A web pane is a pane of its workspace's layout as any other is: it is
+//! tiled, floated, given focus and closed by the same changes, asked of
+//! its daemon. Here it has no terminal: it is kept beside the workspace's
+//! terminals, and what is done to a terminal is not done to it.
 
 use super::TerminalView;
 use super::workspace::{Appearance, PaneAt};
 use nterm_session::protocol::PaneId;
 
-/// The window's web pane, and the pane it is over.
-pub(super) struct Web {
-    at: PaneAt,
+/// How long a press on a page waits for its daemon to give the pane focus
+/// before the keyboard is taken back from the page.
+#[cfg(windows)]
+const FOCUS_ASKED: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A web pane of a workspace of this window.
+pub(crate) struct Web {
+    /// The connection to its daemon it was described over, by its number
+    /// here: its files come over that one.
+    daemon: u64,
+    /// What its daemon calls it.
+    title: String,
+    /// Why its page is not shown, where it is not: this window shows none
+    /// of that daemon's, or the page could not be shown.
+    note: Option<String>,
+    /// When a press on the page asked its daemon for the pane to have
+    /// focus, until it has.
     #[cfg(windows)]
-    pane: crate::web_pane::WebPane,
+    asked_focus: Option<std::time::Instant>,
+    /// What shows the page, once its files have come.
+    #[cfg(windows)]
+    page: Option<crate::web_pane::WebPane>,
 }
 
-/// What is at the web pane's place this frame, for the window to draw
-/// over the pane's terminal.
+/// What is at a web pane's place this frame, for the window to draw.
 pub(super) struct WebShown {
     pub(super) at: PaneAt,
     rect: egui::Rect,
@@ -21,69 +43,188 @@ pub(super) struct WebShown {
     picture: Option<egui::TextureId>,
     /// The page itself shows, which Windows draws over whatever is here.
     live: bool,
+    /// What to say where neither shows.
+    says: String,
 }
 
 impl WebShown {
     pub(super) fn paint(&self, painter: &egui::Painter) {
         let palette = crate::colors::palette();
-        match self.picture {
-            Some(picture) => {
-                let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                painter.image(picture, self.rect, whole, egui::Color32::WHITE);
-            }
-            None => {
-                painter.rect_filled(self.rect, 0.0, palette.background);
-                if !self.live {
-                    painter.text(
-                        self.rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "Web pane",
-                        egui::FontId::monospace(13.0),
-                        palette.muted_text,
-                    );
-                }
-            }
+        if let Some(picture) = self.picture {
+            let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            painter.image(picture, self.rect, whole, egui::Color32::WHITE);
+            return;
+        }
+        painter.rect_filled(self.rect, 0.0, palette.background);
+        if !self.live {
+            let font = egui::FontId::monospace(13.0);
+            let text = painter.layout(self.says.clone(), font, palette.muted_text, (self.rect.width() - 24.0).max(1.0));
+            let at = self.rect.center() - text.size() / 2.0;
+            painter.with_clip_rect(self.rect).galley(at, text, palette.muted_text);
         }
     }
 }
 
-impl TerminalView {
-    /// Show the spike's page over the active pane, or close the one that
-    /// shows. The page is the folder `NTERM_WEB_SPIKE` names, or the
-    /// spike's own.
-    pub(super) fn toggle_web_pane(&mut self, ctx: &egui::Context) {
-        if let Some(_web) = self.web.take() {
-            #[cfg(windows)]
-            self.show_notice(
-                "Web pane closed",
-                format!("{} requests for something outside its files were refused", _web.pane.refused()),
-            );
-            ctx.request_repaint();
-            return;
-        }
-        #[cfg(windows)]
-        {
-            use crate::web_pane::{Bundle, WebPane};
-            let Some(at) = self.workspaces.active_pane() else { return };
-            let bundle = match std::env::var_os("NTERM_WEB_SPIKE") {
-                Some(folder) => Bundle::read(std::path::Path::new(&folder)),
-                None => Ok(Bundle::demo()),
-            };
-            match bundle.and_then(|bundle| WebPane::open(self.window.native, bundle, ctx)) {
-                Ok(pane) => self.web = Some(Web { at, pane }),
-                Err(error) => self.show_error("Web pane could not be shown", error),
-            }
-        }
+impl Web {
+    /// The web pane its daemon described with `adopt`, of a workspace of
+    /// `place`. Its daemon is asked for its files if this window shows
+    /// that daemon's pages at all.
+    pub(super) fn adopt(adopt: &crate::session::Adopt, place: &crate::session::Place) -> Self {
+        let pane = adopt.info.pane;
+        let shown = crate::session::web_panes(place);
         #[cfg(not(windows))]
-        self.show_notice("Web pane", "A web pane is shown on Windows only".into());
+        let shown = shown.and(Err::<(), _>("a page is shown by a window on Windows".to_owned()));
+        let note = match shown {
+            Ok(()) => (!crate::session::web_ready(place, adopt.daemon(), pane)).then(|| "the connection to its daemon is lost".to_owned()),
+            Err(why) => Some(why),
+        };
+        Self {
+            daemon: adopt.daemon(),
+            title: adopt.info.title.clone().unwrap_or_default(),
+            note,
+            #[cfg(windows)]
+            asked_focus: None,
+            #[cfg(windows)]
+            page: None,
+        }
     }
 
-    /// Say where the web pane is this frame and whether it is covered,
-    /// and get what is to be drawn at its place. `rects` are the tiled
-    /// panes and `float_rects` those of the float that shows, as the
-    /// window lays them out.
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Whether the connection it was described over is lost: it is then
+    /// known to no connection its place has next.
+    pub(super) fn lost(&self, place: &crate::session::Place) -> bool {
+        crate::session::connection_lost(place, self.daemon)
+    }
+
+    /// It is shown here no more.
+    pub(super) fn close(self, place: &crate::session::Place, pane: PaneId) {
+        crate::session::web_gone(place, self.daemon, pane);
+    }
+
+    /// Whether its page has the keyboard, and not nterm.
+    pub(super) fn focused(&self) -> bool {
+        #[cfg(windows)]
+        return self.page.as_ref().is_some_and(|page| page.focused());
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// What it says where its page does not show.
+    fn says(&self) -> String {
+        let title = if self.title.is_empty() { "Web pane" } else { &self.title };
+        match &self.note {
+            Some(note) => format!("{title}\n\nNot shown: {note}"),
+            None => title.to_owned(),
+        }
+    }
+
+    /// One frame of the pane: take the files its daemon has sent, say
+    /// where the page is and whether something of nterm's is to show
+    /// there, and see to who has the keyboard. `rect` is where the pane
+    /// is drawn, or none when it is not; `active`, whether it is the pane
+    /// the keys go to. Gives what to draw at its place, and whether a
+    /// press on the page asks for the pane to have focus.
+    #[cfg_attr(not(windows), allow(unused_variables))]
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn place_web(
+    fn frame(
+        &mut self,
+        at: PaneAt,
+        place: &crate::session::Place,
+        parent: *mut std::ffi::c_void,
+        ctx: &egui::Context,
+        rect: Option<egui::Rect>,
+        covered: bool,
+        active: bool,
+    ) -> (Option<WebShown>, bool) {
+        let mut shown = rect.map(|rect| WebShown { at, rect, picture: None, live: false, says: String::new() });
+        let mut asks_focus = false;
+        #[cfg(windows)]
+        {
+            use crate::web_pane::{Shown, WebPane};
+            // The files, when they come, and again when others take
+            // their place.
+            if let Some(files) = crate::session::web_files(place, self.daemon, at.pane) {
+                let loaded = nterm_session::web::Bundle::decode(&files).and_then(|bundle| match &mut self.page {
+                    Some(page) => {
+                        page.load(bundle);
+                        Ok(())
+                    }
+                    None => WebPane::open(parent, bundle, ctx).map(|page| self.page = Some(page)),
+                });
+                self.note = loaded.err();
+                match &self.note {
+                    None => crate::session::window_log(format_args!("web pane {}: its page's {} bytes are loaded", at.pane, files.len())),
+                    Some(why) => {
+                        crate::session::window_log(format_args!("web pane {}: its page is not shown: {why}", at.pane));
+                        self.page = None;
+                    }
+                }
+            }
+            if let Some(error) = self.page.as_ref().and_then(|page| page.failed()) {
+                crate::session::window_log(format_args!("web pane {}: its page is not shown: {error}", at.pane));
+                (self.page, self.note) = (None, Some(error));
+            }
+            if let Some(page) = &mut self.page {
+                let scale = ctx.pixels_per_point();
+                let pixel = |point: f32| (point * scale).round() as i32;
+                let where_ = rect.map(|rect| [pixel(rect.left()), pixel(rect.top()), pixel(rect.right()), pixel(rect.bottom())]);
+                let now = page.place(where_, covered);
+                if let Some(shown) = &mut shown {
+                    match now {
+                        Shown::Live => shown.live = true,
+                        Shown::Picture(picture) => shown.picture = Some(picture),
+                        Shown::Nothing => {}
+                    }
+                }
+                // A press on the page gave it the keyboard, and nterm saw
+                // nothing of it: the pane is asked to have focus, as one
+                // nterm sees pressed is.
+                if page.pressed() && !active {
+                    asks_focus = true;
+                    self.asked_focus = Some(std::time::Instant::now());
+                }
+                if active {
+                    self.asked_focus = None;
+                    // The keys go to this pane, which is its page.
+                    if matches!(now, Shown::Live) {
+                        page.take_focus();
+                    }
+                } else if page.focused() && self.asked_focus.is_none_or(|asked| asked.elapsed() > FOCUS_ASKED) {
+                    // And to another: nterm has the keyboard.
+                    page.release_focus();
+                }
+            }
+        }
+        if let Some(shown) = &mut shown {
+            shown.says = self.says();
+        }
+        (shown, asks_focus)
+    }
+}
+
+impl TerminalView {
+    /// Whether a page of this window has the keyboard: the window has it
+    /// then as far as its user is concerned, though Windows says the
+    /// nterm window has not.
+    pub(super) fn web_focused(&self) -> bool {
+        self.workspaces.iter().any(|workspace| workspace.webs.values().any(Web::focused))
+    }
+
+    /// The web pane at `at`, if that is one.
+    pub(super) fn web(&self, at: PaneAt) -> Option<&Web> {
+        self.workspaces.by_id(at.workspace)?.webs.get(&at.pane)
+    }
+
+    /// One frame of every web pane of the window: see `Web::frame`. Those
+    /// of the workspace that shows, `shown`, are where the window lays
+    /// their panes out: `rects` are its tiled panes and `float_rects`
+    /// those of the float that shows. Every other is hidden. Gives what
+    /// to draw at the place of each that has one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn place_webs(
         &mut self,
         ctx: &egui::Context,
         shown: u64,
@@ -92,62 +233,67 @@ impl TerminalView {
         style: &Appearance,
         floating_style: &Appearance,
         picker_active: bool,
-    ) -> Option<WebShown> {
-        #[cfg(not(windows))]
-        {
-            let _ = (ctx, shown, rects, float_rects, style, floating_style, picker_active);
-            None
+    ) -> Vec<WebShown> {
+        if !self.workspaces.iter().any(|workspace| !workspace.webs.is_empty()) {
+            return Vec::new();
         }
-        #[cfg(windows)]
-        {
-            let at = self.web.as_ref()?.at;
-            if let Some(error) = self.web.as_ref()?.pane.failed() {
-                self.web = None;
-                self.show_error("Web pane closed", error);
-                return None;
-            }
-            // It goes with the pane it is over.
-            if self.workspaces.terminal(at).is_none() {
-                self.web = None;
-                return None;
-            }
-            let on = |rects: &[(PaneId, egui::Rect)]| {
-                rects.iter().find(|(id, _)| *id == at.pane && at.workspace == shown).map(|(_, rect)| *rect)
+        let on = |rects: &[(PaneId, egui::Rect)], pane: PaneId| rects.iter().find(|(id, _)| *id == pane).map(|(_, rect)| *rect);
+        let float_shows = self.workspaces.visible_float().is_some();
+        // Anything of nterm's that may be drawn where a page is: it is not
+        // asked where each of them is. A toast of another pane is drawn
+        // within that pane.
+        let covered = picker_active
+            || self.key_table.is_some()
+            || self.toasts.showing()
+            || egui::Popup::is_any_open(ctx)
+            || self.workspaces.current().is_some_and(|w| w.terminals.values().any(|pane| pane.covers()));
+        let active = self.workspaces.active_pane();
+        let parent = self.window.native;
+        let mut drawn = Vec::new();
+        let mut asks_focus = None;
+        for workspace in self.workspaces.iter_mut() {
+            let (id, place) = (workspace.id, workspace.place.clone());
+            // What each is called now, which a program may have changed.
+            let listed = crate::session::sessions(&place);
+            let called = |pane: PaneId| {
+                let mut panes = listed.as_ref()?.sessions.iter().flat_map(|session| &session.panes);
+                panes.find(|info| info.pane == pane && info.web.is_some())?.title.clone()
             };
-            let floating = on(float_rects);
-            let rect = match floating {
-                Some(rect) => Some(floating_style.content_rect(rect)),
-                None => on(rects).map(|rect| {
-                    rect.shrink(style.padding.min((rect.width().min(rect.height()) - 1.0).max(0.0) / 2.0))
-                }),
-            };
-            let rect = rect.filter(|rect| rect.width() >= 1.0 && rect.height() >= 1.0);
-            // Anything of nterm's that may be drawn where the page is: it
-            // is not asked where each of them is.
-            let covered = picker_active
-                || self.key_table.is_some()
-                || !self.toasts.is_empty()
-                || (floating.is_none() && self.workspaces.visible_float().is_some())
-                || egui::Popup::is_any_open(ctx)
-                || self.workspaces.current().is_some_and(|w| w.terminals.values().any(|pane| pane.covers()));
-            let web = self.web.as_mut()?;
-            // A press nterm sees was not on the page, which has the
-            // keyboard until it is taken back.
-            if web.pane.focused() && ctx.input(|i| i.pointer.any_pressed()) {
-                web.pane.release_focus();
+            for (pane, web) in &mut workspace.webs {
+                let at = PaneAt { workspace: id, pane: *pane };
+                if let Some(title) = called(*pane).filter(|title| *title != web.title) {
+                    web.title = title;
+                }
+                let floating = (id == shown).then(|| on(float_rects, *pane)).flatten();
+                let rect = match floating {
+                    Some(rect) => Some(floating_style.content_rect(rect)),
+                    None => (id == shown).then(|| on(rects, *pane)).flatten().map(|rect| {
+                        rect.shrink(style.padding.min((rect.width().min(rect.height()) - 1.0).max(0.0) / 2.0))
+                    }),
+                };
+                let rect = rect.filter(|rect| rect.width() >= 1.0 && rect.height() >= 1.0);
+                // A float that shows is over every tiled pane.
+                let covered = covered || (floating.is_none() && float_shows);
+                let (shown, asks) = web.frame(at, &place, parent, ctx, rect, covered, active == Some(at));
+                // What covers a page may go later in this frame, after this:
+                // the page is looked at again soon, and not left hidden.
+                if covered && rect.is_some() {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                }
+                drawn.extend(shown);
+                if asks {
+                    asks_focus = Some(at);
+                }
             }
-            let scale = ctx.pixels_per_point();
-            let place = rect.map(|rect| {
-                let pixel = |point: f32| (point * scale).round() as i32;
-                [pixel(rect.left()), pixel(rect.top()), pixel(rect.right()), pixel(rect.bottom())]
-            });
-            let shown = web.pane.place(place, covered);
-            let rect = rect?;
-            Some(match shown {
-                crate::web_pane::Shown::Live => WebShown { at, rect, picture: None, live: true },
-                crate::web_pane::Shown::Picture(picture) => WebShown { at, rect, picture: Some(picture), live: false },
-                crate::web_pane::Shown::Nothing => WebShown { at, rect, picture: None, live: false },
-            })
         }
+        // Only a pane the keys can reach: one of the float that shows, or
+        // a tiled one while none does.
+        if let Some(at) = asks_focus.filter(|at| at.workspace == shown) {
+            let reached = if float_shows { float_rects } else { rects };
+            if on(reached, at.pane).is_some() {
+                self.workspaces.give_focus(at.pane);
+            }
+        }
+        drawn
     }
 }

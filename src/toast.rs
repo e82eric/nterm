@@ -18,6 +18,13 @@ impl Toasts {
         self.entries.is_empty()
     }
 
+    /// Whether one shows now: one whose time is up is there until it is
+    /// next drawn, and shows no more.
+    pub(crate) fn showing(&self) -> bool {
+        let now = Instant::now();
+        self.entries.iter().any(|entry| entry.expires > now)
+    }
+
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
     }

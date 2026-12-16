@@ -68,8 +68,6 @@ pub(crate) struct TerminalView {
     /// What Lua functions that ran for no pane asked for that answers
     /// later: a pane keeps its own.
     later: later::Laters,
-    /// The web pane spike: the page shown over one of the window's panes.
-    web: Option<web::Web>,
 }
 
 /// Which of the window's pages a page is, kept with it: what its answer
@@ -204,7 +202,6 @@ impl TerminalView {
             key_table: None,
             pages: Default::default(),
             later: Default::default(),
-            web: None,
             picker_bindings,
             floating_padding,
             new_windows: 0,
@@ -542,7 +539,6 @@ impl TerminalView {
                     );
                 }
             }
-            AppAction::ToggleWebPane => self.toggle_web_pane(ctx),
             AppAction::CreateFloatingPane | AppAction::ToggleFloatingPane => {
                 let request = if action == AppAction::CreateFloatingPane {
                     floating::Request::Create(Default::default())
@@ -696,7 +692,7 @@ impl TerminalView {
         panes: &[(nterm_session::protocol::PaneId, egui::Rect)],
         focus: Option<nterm_session::protocol::PaneId>,
         marked: bool,
-        web: Option<&web::WebShown>,
+        webs: &[web::WebShown],
     ) {
         let Some(floating) = self.workspaces.visible_float() else {
             return;
@@ -746,7 +742,7 @@ impl TerminalView {
                             callback: terminal.terminal().paint_callback(),
                         });
                     }
-                    if let Some(web) = web.filter(|web| web.at == (workspace::PaneAt { workspace, pane: *id })) {
+                    if let Some(web) = webs.iter().find(|web| web.at == (workspace::PaneAt { workspace, pane: *id })) {
                         web.paint(painter);
                     }
                     // Where the pane sits among those the layout hides.
@@ -937,6 +933,13 @@ impl TerminalView {
             Some(pane) => pane.status(&self.command_label),
             None => self.empty_status(),
         };
+        // A web pane has no shell to say anything of: it is said to be
+        // one, and what it is called.
+        let web = self.workspaces.active_pane().and_then(|at| self.web(at)).map(|web| web.title().to_owned());
+        if let Some(title) = web {
+            status.label = "WEB";
+            status.detail = Some(title).filter(|title| !title.is_empty());
+        }
         if let Some(label) = self.pages.label() {
             status.label = label;
         }
@@ -1172,7 +1175,6 @@ impl TerminalView {
     /// usual; the ones still open keep theirs when the session daemon runs
     /// them.
     pub(crate) fn destroy(&mut self) {
-        self.web = None;
         self.miniature.close(&mut self.workspaces);
         self.workspaces.destroy();
     }

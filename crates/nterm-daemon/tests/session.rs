@@ -4933,3 +4933,104 @@ fn a_workspace_is_made_with_all_its_panes_or_not_at_all() {
     assert_eq!(names, ["three", "two"]);
     ui.shutdown();
 }
+
+#[test]
+fn a_web_pane_has_no_shell_and_shows_the_files_a_program_gave() {
+    use nterm_session::layout::Change;
+    use nterm_session::protocol::{WebAsk, WebInfo};
+    use nterm_session::web::{self, Bundle};
+    let session = session("web");
+    let mut ui = Ui::connect(&session);
+    let (a, tiled) = ui.workspace("w", size(60, 20));
+    let page = |title: &str| {
+        let index = format!("<!doctype html><title>{title}</title><script src=app.js></script>");
+        Bundle::of([("index.html".to_owned(), index.into_bytes()), ("app.js".to_owned(), b"1".to_vec())]).unwrap()
+    };
+    let layout_changed = |ui: &mut Ui| ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+    let files_of = |ui: &mut Ui, pane: PaneId| match ui.frame(|frame| matches!(frame, Frame::Web { .. })) {
+        Frame::Web { pane: of, bytes } if of == pane => Bundle::decode(&bytes).expect("a page's files"),
+        other => panic!("{other:?}"),
+    };
+
+    // A program in a pane's shell asks, as itself: no pane, no web pane.
+    let show = |float| WebAsk::Show { float, title: None };
+    let refused = web::ask(&session, a + 100, show(true), Some(&page("none"))).unwrap_err();
+    assert!(refused.contains("no pane"), "{refused}");
+
+    // A float of its own, which shows: a pane of the workspace that has
+    // no shell, told of as a pane that was added is.
+    let one = page("One page");
+    let float = web::ask(&session, a, show(true), Some(&one)).expect("a web pane");
+    let Control::LayoutChanged { layout, panes, request: None, .. } = layout_changed(&mut ui) else { panic!() };
+    let info = one_of(&panes);
+    assert_eq!((info.pane, info.pid, info.title.as_deref()), (float, 0, Some("One page")));
+    assert_eq!(info.web, Some(WebInfo { files: 2, bytes: one.size(), version: 1 }));
+    assert_eq!((layout.tiled.arranged.panes.clone(), layout.floats[0].arranged.panes.clone()), (vec![a], vec![float]));
+    assert_eq!(layout.visible, Some(layout.floats[0].id));
+    // Its screen is its files, for the window that shows its workspace.
+    ui.send(Control::Ready { pane: float });
+    assert_eq!(files_of(&mut ui, float), one);
+    // And it is listed with its session, as a shell that runs is.
+    let listed = |sessions: &[SessionInfo], pane: PaneId| {
+        sessions.iter().flat_map(|session| &session.panes).find(|info| info.pane == pane).cloned()
+    };
+    ui.sessions("the web pane", |sessions| listed(sessions, float).is_some());
+
+    // Other files in their place: the window that has the page is sent
+    // them, and the pane is where it was.
+    let two = page("Another");
+    let again = WebAsk::Replace { web: float, title: Some("Called this".into()) };
+    assert_eq!(web::ask(&session, a, again, Some(&two)), Ok(float));
+    assert_eq!(files_of(&mut ui, float), two);
+    let told = ui.sessions("its new page", |sessions| listed(sessions, float).is_some_and(|info| info.web.is_some_and(|web| web.version == 2)));
+    assert_eq!(listed(&told, float).unwrap().title.as_deref(), Some("Called this"));
+    // What is not a page is refused, and nothing changes: nor is a shell's
+    // pane given files.
+    assert!(web::ask(&session, a, WebAsk::Replace { web: a, title: None }, Some(&two)).is_err());
+    {
+        let connection = pipe::connect(&session).unwrap();
+        let mut writer = connection.writer().unwrap();
+        Frame::Control(Control::Web { pane: a, ask: show(true) }).write(&mut writer).unwrap();
+        Frame::Web { pane: 0, bytes: b"<html>not a bundle".to_vec() }.write(&mut writer).unwrap();
+        let mut reader = connection.reader().unwrap();
+        let answer = Frame::read(&mut reader).unwrap();
+        assert!(matches!(answer, Frame::Control(Control::Error { .. })), "{answer:?}");
+    }
+
+    // A pane beside the program's, after it and without its focus.
+    let split = web::ask(&session, a, show(false), Some(&one)).expect("a web pane");
+    let Control::LayoutChanged { layout, panes, .. } = layout_changed(&mut ui) else { panic!() };
+    assert_eq!(one_of(&panes).pane, split);
+    assert_eq!((layout.tiled.id, layout.tiled.arranged.panes.clone(), layout.tiled.arranged.focused), (tiled, vec![a, split], Some(a)));
+    // The shell beside it is the size it has with a pane beside it.
+    assert!(listed(&ui.sessions("the shell smaller", |sessions| listed(sessions, a).is_some_and(|info| info.size.cols < 60)), a).is_some());
+
+    // A window that takes the workspace is told of every pane of it, the
+    // web panes too, and has their files when it is ready for them.
+    ui.send(Control::LayoutChange { request: 7, session: "w".into(), change: Change::Leave, window: 0 });
+    let mut other = Ui::connect(&session);
+    other.sessions("the workspace waiting", |sessions| sessions.iter().any(|session| session.id == "w" && !session.shown));
+    let taken = other.asked("w", Change::Show { note: None, space: space(size(60, 20)) });
+    let Control::LayoutChanged { panes, .. } = taken else { panic!("{taken:?}") };
+    let webs: Vec<PaneId> = panes.iter().filter(|info| info.web.is_some()).map(|info| info.pane).collect();
+    assert_eq!((panes.len(), webs.len()), (3, 2));
+    assert!(webs.contains(&float) && webs.contains(&split));
+    other.send(Control::Ready { pane: split });
+    assert_eq!(files_of(&mut other, split), one);
+
+    // The window closes one as it closes any pane, and a program the other.
+    let closed = other.asked("w", Change::Close { pane: split });
+    let Control::LayoutChanged { layout, .. } = closed else { panic!("{closed:?}") };
+    assert_eq!(layout.tiled.arranged.panes, vec![a]);
+    assert_eq!(web::ask(&session, a, WebAsk::Close { web: float }, None), Ok(float));
+    let Control::LayoutChanged { layout, change, request: None, .. } = layout_changed(&mut other) else { panic!() };
+    assert_eq!((layout.floats.len(), layout.visible, change), (0, None, Some(Change::Close { pane: float })));
+    assert!(web::ask(&session, a, WebAsk::Close { web: float }, None).is_err());
+    other.sessions("the web panes gone", |sessions| listed(sessions, float).is_none() && listed(sessions, split).is_none());
+    other.shutdown();
+}
+
+/// The one pane a change's answer tells of.
+fn one_of(panes: &[PaneInfo]) -> PaneInfo {
+    one(panes).unwrap_or_else(|| panic!("not one pane: {panes:?}"))
+}

@@ -56,6 +56,10 @@ const MOST_MADE: usize = 32;
 struct Session {
     name: String,
     panes: Mutex<HashMap<PaneId, Arc<Pane>>>,
+    /// The web panes: panes of a workspace that have no shell, each
+    /// numbered as a shell's pane is, and none with the number of one.
+    /// See `Web`.
+    webs: Mutex<HashMap<PaneId, Arc<Web>>>,
     next_pane: AtomicU32,
     /// What the next group of a workspace is known by: see
     /// `layout::GroupId`.
@@ -178,6 +182,65 @@ struct State {
     silent: bool,
 }
 
+/// A web pane: a pane with no shell, which shows the page a program in
+/// another pane's shell gave the daemon. It is in a workspace as any pane
+/// is, and goes when it is closed: nothing of it ends by itself.
+struct Web {
+    id: PaneId,
+    state: Mutex<Page>,
+}
+
+/// What a web pane shows.
+struct Page {
+    title: String,
+    /// The page's files as they travel: see `nterm_session::web::Bundle`.
+    files: Arc<Vec<u8>>,
+    told: nterm_session::protocol::WebInfo,
+    /// The UI that has been sent the files, and is sent those that take
+    /// their place: the one that shows the pane's workspace, once it has
+    /// said it is ready for the pane.
+    fed: Option<(u64, Outbox)>,
+}
+
+/// What a web pane is made with, or shows from now on.
+struct Shows {
+    title: String,
+    files: Vec<u8>,
+    told: nterm_session::protocol::WebInfo,
+}
+
+impl Web {
+    fn info(&self) -> PaneInfo {
+        let page = self.state.lock().unwrap();
+        PaneInfo {
+            pane: self.id,
+            pid: 0,
+            creation_time: 0,
+            command: String::new(),
+            size: Size { cols: 0, rows: 0, cell_width: 0, cell_height: 0 },
+            exited: None,
+            title: Some(page.title.clone()),
+            pwd: None,
+            web: Some(page.told.clone()),
+        }
+    }
+}
+
+impl Page {
+    /// Send the files to `to`, who is the one sent them from now on if
+    /// they could be sent.
+    fn feed(&mut self, pane: PaneId, client: u64, to: &Outbox) {
+        self.fed = to.send(Frame::encode_web(pane, &self.files)).is_ok().then(|| (client, to.clone()));
+    }
+}
+
+/// What a pane the daemon adds to a workspace is: see `change_layout`.
+enum Runs {
+    /// A shell running this, started in this folder.
+    Shell(String, Option<String>),
+    Web(Shows),
+}
+
 impl Pane {
     fn info(&self) -> PaneInfo {
         self.info_of(&mut self.state.lock().unwrap())
@@ -194,6 +257,7 @@ impl Pane {
             command: self.command.clone(),
             size: state.size,
             exited: state.exited,
+            web: None,
         }
     }
 }
@@ -247,6 +311,16 @@ fn in_home(folder: String) -> String {
 impl Session {
     fn pane(&self, id: PaneId) -> Option<Arc<Pane>> {
         self.panes.lock().unwrap().get(&id).cloned()
+    }
+
+    /// Web pane `id`, if that is one.
+    fn web(&self, id: PaneId) -> Option<Arc<Web>> {
+        self.webs.lock().unwrap().get(&id).cloned()
+    }
+
+    /// Pane `id` as it is now, a shell's or a web pane.
+    fn described(&self, id: PaneId) -> Option<PaneInfo> {
+        self.pane(id).map(|pane| pane.info()).or_else(|| self.web(id).map(|web| web.info()))
     }
 
     /// The folder pane `id`'s shell last reported, if there is one on this
@@ -304,10 +378,14 @@ impl Session {
         let sessions = self.sessions.lock().unwrap();
         let mut panes: Vec<Arc<Pane>> = self.panes.lock().unwrap().values().cloned().collect();
         panes.sort_by_key(|pane| pane.id);
+        // A web pane is there until it is closed, and is listed as a shell
+        // that runs is: a session is kept for it.
+        let webs: Vec<Arc<Web>> = self.webs.lock().unwrap().values().cloned().collect();
         let running: BTreeMap<PaneId, PaneInfo> = panes
             .iter()
             .map(|pane| (pane.id, pane.info()))
             .filter(|(_, info)| info.exited.is_none())
+            .chain(webs.iter().map(|web| (web.id, web.info())))
             .collect();
         let mut listed = Vec::new();
         for (id, saved) in sessions.iter() {
@@ -386,6 +464,9 @@ impl Session {
     fn release(&self, client: u64, pane_id: PaneId) {
         if let Some(pane) = self.pane(pane_id) {
             pane.state.lock().unwrap().fed.take_if(|(shows, _)| *shows == client);
+        }
+        if let Some(web) = self.web(pane_id) {
+            web.state.lock().unwrap().fed.take_if(|(shows, _)| *shows == client);
         }
         // After it has left the pane, so no program finds it there.
         self.end_channels(|_, c| c.pane == pane_id && c.ui == client, false);
@@ -485,6 +566,16 @@ impl Session {
         Ok(self.start(pane, command, cwd, size)?.info())
     }
 
+    /// Web pane `pane` is there from now on, showing `shows`: it is in a
+    /// workspace's layout already.
+    fn show(&self, pane: PaneId, shows: Shows) -> PaneInfo {
+        let Shows { title, files, told } = shows;
+        log(format_args!("pane {pane}: a web pane, {:?}, {} files of {} bytes", title, told.files, told.bytes));
+        let web = Arc::new(Web { id: pane, state: Mutex::new(Page { title, files: Arc::new(files), told, fed: None }) });
+        self.webs.lock().unwrap().insert(pane, web.clone());
+        web.info()
+    }
+
     /// Change the layout of session `name` for the window `who`. It is
     /// done only for the window that shows the session: see
     /// `Control::LayoutChange`. Returns how many changes the daemon has made to it, its
@@ -493,15 +584,21 @@ impl Session {
     /// of a session it is let show (see `Control::LayoutChanged`). A
     /// change that adds a pane is made once the
     /// pane's shell has started: one that does not start changes nothing.
+    /// With `web`, the pane the change adds is a web pane showing that,
+    /// and has no shell: only the daemon asks for one, for a program.
     fn change_layout(
         self: &Arc<Self>,
         who: Who,
         name: &str,
         change: nterm_session::layout::Change,
+        web: Option<Shows>,
     ) -> Result<(u64, nterm_session::layout::Workspace, Vec<PaneInfo>), String> {
         use nterm_session::layout::Change;
         let client = who.client;
         let unknown = || format!("there is no workspace {name:?} here");
+        if web.is_some() && !matches!(change, Change::AddFloat { .. } | Change::AddPane { .. }) {
+            return Err("a web pane is a pane that is added".into());
+        }
         // A workspace is made around its panes, whole or not at all.
         if let Change::Make { panes, note: _, mode, name: called, appearance, space } = change {
             if name.is_empty() {
@@ -583,7 +680,7 @@ impl Session {
                     // before it is in a layout and until after it has left
                     // one. One that is not is refused, with nothing changed.
                     let described = |pane: PaneId| {
-                        let info = self.pane(pane).map(|pane| pane.info());
+                        let info = self.described(pane);
                         info.ok_or_else(|| format!("pane {pane} of workspace {name:?} has no shell here"))
                     };
                     let panes = saved.layout.members().into_iter().map(described).collect::<Result<Vec<_>, _>>()?;
@@ -607,16 +704,18 @@ impl Session {
         }
         // What is asked of the panes, before the sessions are held: the
         // shell of a pane the change adds, and where it starts.
-        let (shell, change) = match change {
-            Change::AddFloat { command, cwd, beside } => {
-                let shell = (self.runs(client, command), self.starts_in(client, cwd.clone(), beside)?);
+        let (shell, change) = match (change, web) {
+            // A web pane runs nothing, and starts nowhere.
+            (change, Some(web)) => (Some(Runs::Web(web)), change),
+            (Change::AddFloat { command, cwd, beside }, None) => {
+                let shell = Runs::Shell(self.runs(client, command), self.starts_in(client, cwd.clone(), beside)?);
                 (Some(shell), Change::AddFloat { command: None, cwd, beside })
             }
-            Change::AddPane { command, cwd, beside, group, after, focus } => {
-                let shell = (self.runs(client, Some(command.clone())), self.starts_in(client, cwd.clone(), beside)?);
+            (Change::AddPane { command, cwd, beside, group, after, focus }, None) => {
+                let shell = Runs::Shell(self.runs(client, Some(command.clone())), self.starts_in(client, cwd.clone(), beside)?);
                 (Some(shell), Change::AddPane { command, cwd, beside, group, after, focus })
             }
-            change => (None, change),
+            (change, None) => (None, change),
         };
         let mut sessions = self.sessions.lock().unwrap();
         // A pane has the size it has where its workspace is shown: by the
@@ -626,7 +725,7 @@ impl Session {
         let made = match (sessions.get_mut(name), shell) {
             (None, _) => Err(unknown()),
             (Some(_), _) if space.is_none() => Err(format!("workspace {name:?} is not shown by the window that asks")),
-            (Some(saved), Some((command, cwd))) => {
+            (Some(saved), Some(runs)) => {
                 let space = space.expect("it is shown");
                 // The layout as it is with the pane, which is the
                 // workspace's once the pane's shell runs.
@@ -639,7 +738,11 @@ impl Session {
                         Ok(())
                     }
                 };
-                placed.and_then(|()| self.start_in(&layout, pane, &space, command, cwd)).map(|info| {
+                let started = placed.and_then(|()| match runs {
+                    Runs::Shell(command, cwd) => self.start_in(&layout, pane, &space, command, cwd),
+                    Runs::Web(shows) => Ok(self.show(pane, shows)),
+                });
+                started.map(|info| {
                     saved.layout = layout;
                     (saved, vec![info])
                 })
@@ -788,7 +891,58 @@ impl Session {
         cwd: Option<String>,
     ) -> Result<PaneId, String> {
         let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
-        self.add_beside(client, beside, true, |_| Ok(change))
+        self.add_beside(client, beside, true, None, |_| Ok(change))
+    }
+
+    /// Add a web pane showing `shows` to the workspace pane `beside` is
+    /// in, for a program in that pane's shell: a float of its own, which
+    /// shows, or a pane after `beside` among the panes that is among,
+    /// which does not take focus from where its user types. The window
+    /// that shows the workspace is told as of any pane added: see
+    /// `add_float_beside`, which says too why it may not be added.
+    fn add_web_beside(self: &Arc<Self>, beside: PaneId, float: bool, shows: Shows) -> Result<PaneId, String> {
+        use nterm_session::layout::Change;
+        self.add_beside(None, beside, float, Some(shows), |layout| {
+            if float {
+                return Ok(Change::AddFloat { command: None, cwd: None, beside: Some(beside) });
+            }
+            let group = std::iter::once(&layout.tiled)
+                .chain(&layout.floats)
+                .find(|group| group.arranged.panes.contains(&beside))
+                .ok_or("the pane is among no panes of its workspace")?;
+            Ok(Change::AddPane { command: String::new(), cwd: None, beside: Some(beside), group: group.id, after: Some(beside), focus: false })
+        })
+    }
+
+    /// Web pane `pane` shows `shows` from now on, where it is: the UI
+    /// that has its page is sent the files.
+    fn show_instead(&self, pane: PaneId, shows: Shows) -> Result<(), String> {
+        let web = self.web(pane).ok_or_else(|| format!("there is no web pane {pane}"))?;
+        let Shows { title, files, mut told } = shows;
+        let mut page = web.state.lock().unwrap();
+        told.version = page.told.version + 1;
+        log(format_args!("pane {pane}: its page is now {:?}, {} files of {} bytes", title, told.files, told.bytes));
+        (page.title, page.files, page.told) = (title, Arc::new(files), told);
+        if let Some((client, outbox)) = page.fed.clone() {
+            page.feed(pane, client, &outbox);
+        }
+        drop(page);
+        self.sessions_changed();
+        Ok(())
+    }
+
+    /// Web pane `pane` goes, with nobody that shows it having asked: a
+    /// program did. It goes from its workspace as a pane whose shell has
+    /// ended does.
+    fn unshow(&self, pane: PaneId) -> Result<(), String> {
+        if self.webs.lock().unwrap().remove(&pane).is_none() {
+            return Err(format!("there is no web pane {pane}"));
+        }
+        log(format_args!("pane {pane}: a program asks to close it"));
+        self.left(pane);
+        self.over_none.lock().unwrap().remove(&pane);
+        self.sessions_changed();
+        Ok(())
     }
 
     /// Add a pane to the workspace pane `beside` is in, for a picker over
@@ -803,7 +957,7 @@ impl Session {
         command: Option<String>,
         cwd: Option<String>,
     ) -> Result<PaneId, String> {
-        self.add_beside(Some(client), beside, false, |layout| {
+        self.add_beside(Some(client), beside, false, None, |layout| {
             let group = std::iter::once(&layout.tiled)
                 .chain(&layout.floats)
                 .find(|group| group.arranged.panes.contains(&beside))
@@ -828,6 +982,7 @@ impl Session {
         client: Option<u64>,
         beside: PaneId,
         float: bool,
+        web: Option<Shows>,
         change: impl FnOnce(&nterm_session::layout::Workspace) -> Result<nterm_session::layout::Change, String>,
     ) -> Result<PaneId, String> {
         let what = if float { "float" } else { "pane" };
@@ -850,7 +1005,7 @@ impl Session {
         })?;
         let asks = if client.is_some() { "a picker over" } else { "a program in" };
         log(format_args!("workspace {name}: {asks} pane {beside} asks for {change:?}"));
-        let (changes, layout, panes) = self.change_layout(who, &name, change.clone()).inspect_err(|error| {
+        let (changes, layout, panes) = self.change_layout(who, &name, change.clone(), web).inspect_err(|error| {
             log(format_args!("workspace {name}: the {what} was not added: {error}"));
         })?;
         let told = Control::LayoutChanged {
@@ -997,11 +1152,18 @@ impl Session {
     /// End the shell of pane `pane_id` for client `client`: not one of a
     /// workspace another client shows.
     fn close(&self, client: u64, pane_id: PaneId) {
-        let Some(pane) = self.pane(pane_id) else { return };
         if self.shown_by(pane_id).is_some_and(|shows| shows != client) {
             log(format_args!("pane {pane_id}: client {client} asks to close it, and does not show its workspace"));
             return;
         }
+        // A web pane has nothing to end: it is there no more.
+        if self.webs.lock().unwrap().remove(&pane_id).is_some() {
+            log(format_args!("pane {pane_id}: client {client} asks to close it"));
+            self.over_none.lock().unwrap().remove(&pane_id);
+            self.sessions_changed();
+            return;
+        }
+        let Some(pane) = self.pane(pane_id) else { return };
         // An exit that follows is this client's doing, and the log of a
         // lost shell says so.
         log(format_args!("pane {pane_id}: client {client} asks to close it"));
@@ -1288,6 +1450,7 @@ pub fn run(options: Options) -> io::Result<()> {
         sessions_changed,
         name: options.session,
         panes: Mutex::default(),
+        webs: Mutex::default(),
 
         defaults: Mutex::default(),
         next_pane: AtomicU32::new(1),
@@ -1324,6 +1487,7 @@ pub fn run(options: Options) -> io::Result<()> {
             loop {
                 std::thread::sleep(Duration::from_millis(200));
                 let busy = !session.panes.lock().unwrap().is_empty()
+                    || !session.webs.lock().unwrap().is_empty()
                     || !session.clients.lock().unwrap().is_empty();
                 if busy {
                     since = Instant::now();
@@ -1448,6 +1612,10 @@ fn serve(session: &Arc<Session>, connection: Connection) {
     for pane in panes {
         pane.state.lock().unwrap().fed.take_if(|(client, _)| *client == id);
     }
+    let webs: Vec<_> = session.webs.lock().unwrap().values().cloned().collect();
+    for web in webs {
+        web.state.lock().unwrap().fed.take_if(|(client, _)| *client == id);
+    }
     // After it has left every pane, so no program finds it there.
     session.end_channels(|_, channel| channel.ui == id, false);
     session.pickers.end_where(|_, ui| ui == id, false);
@@ -1506,6 +1674,9 @@ fn converse(
     }
     if let Frame::Control(Control::Pick { pane }) = first {
         return pick(session, connection, &mut reader, pane, outbox);
+    }
+    if let Frame::Control(Control::Web { pane, ask }) = first {
+        return web(session, connection, &mut reader, pane, ask, outbox);
     }
     let Frame::Control(Control::Hello { protocol, ghostty, snapshot, command, directory }) = first else {
         fail(None, "expected hello".into());
@@ -1602,6 +1773,7 @@ fn converse(
             | Frame::Looked { .. }
             | Frame::Resized { .. }
             | Frame::Previewed { .. }
+            | Frame::Web { .. }
             | Frame::Snapshot { .. } => continue,
         };
         let missing = |request: Option<u32>, pane: PaneId| {
@@ -1658,6 +1830,17 @@ fn converse(
                 }
             }
             Control::Ready { pane: pane_id } => {
+                // A web pane's screen is its page's files, and what
+                // follows them is the files that take their place.
+                if let Some(web) = session.web(pane_id) {
+                    if session.shown_by(pane_id) == Some(id) {
+                        log(format_args!("pane {pane_id}: client {id} is ready for its page"));
+                        web.state.lock().unwrap().feed(pane_id, id, outbox);
+                    } else {
+                        log(format_args!("pane {pane_id}: client {id} is ready for its page, and does not show its workspace"));
+                    }
+                    continue;
+                }
                 // Nothing is answered but the screen. One that is not
                 // sent it has been told its workspace is not its, or that
                 // the pane has gone, or is about to be: said here, where
@@ -1702,7 +1885,7 @@ fn converse(
                 let who = Who { client: id, window };
                 log(format_args!("workspace {name}: window {window} of client {id} asks for {change:?}"));
                 let _in_order = session.news.lock().unwrap();
-                match session.change_layout(who, &name, change.clone()) {
+                match session.change_layout(who, &name, change.clone(), None) {
                     Ok((changes, layout, panes)) => {
                         let told = Control::LayoutChanged {
                             session: name.clone(),
@@ -1825,6 +2008,50 @@ fn relay(
     if session.channels.lock().unwrap().remove(&number).is_some() {
         let _ = ui.send(Frame::Control(Control::ShellClosed { channel: number }).encode());
     }
+    Ok(())
+}
+
+/// A program in a pane's shell that asks something of web panes: see
+/// `Control::Web`. It is answered once, and the conversation is over.
+fn web(
+    session: &Arc<Session>,
+    connection: &Connection,
+    reader: &mut impl io::Read,
+    pane_id: PaneId,
+    ask: nterm_session::protocol::WebAsk,
+    outbox: &Outbox,
+) -> io::Result<()> {
+    use nterm_session::protocol::{WebAsk, WebInfo};
+    // The files an ask comes with, which are a page or are refused.
+    let mut files = |title: Option<String>| -> Result<Shows, String> {
+        let files = loop {
+            match Frame::read(&mut *reader) {
+                Ok(Frame::Web { bytes, .. }) => break bytes,
+                Ok(_) => {}
+                Err(error) => return Err(format!("the page's files did not come: {error}")),
+            }
+        };
+        let bundle = nterm_session::web::Bundle::decode(&files)?;
+        let title = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty());
+        let title = title.or_else(|| bundle.title()).unwrap_or_else(|| "Web page".to_owned());
+        let told = WebInfo { files: bundle.files() as u32, bytes: bundle.size(), version: 1 };
+        Ok(Shows { title, files, told })
+    };
+    let done = match ask {
+        _ if session.pane(pane_id).is_none() => Err(format!("no pane {pane_id}")),
+        WebAsk::Show { float, title } => files(title).and_then(|shows| session.add_web_beside(pane_id, float, shows)),
+        WebAsk::Replace { web, title } => files(title).and_then(|shows| session.show_instead(web, shows)).map(|()| web),
+        WebAsk::Close { web } => session.unshow(web).map(|()| web),
+        WebAsk::Unknown => Err("this daemon does not know what was asked of web panes".into()),
+    };
+    let answer = match done {
+        Ok(pane) => Control::WebShown { pane },
+        Err(message) => {
+            log(format_args!("program {} in pane {pane_id} is refused of web panes: {message}", connection.peer_pid()));
+            Control::Error { request: None, message, session: None, note: None, window: None }
+        }
+    };
+    let _ = outbox.send(Frame::Control(answer).encode());
     Ok(())
 }
 

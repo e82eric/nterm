@@ -227,6 +227,9 @@ pub(crate) struct Workspace {
     /// leave the window with it, through `ShownWorkspaces::release`, which
     /// destroys them; a terminal is not destroyed by being dropped.
     pub(super) terminals: std::collections::BTreeMap<PaneId, super::PaneController>,
+    /// Its web panes, which have no terminal: each pane of it is in one
+    /// of the two. They leave the window with it too.
+    pub(super) webs: std::collections::BTreeMap<PaneId, super::web::Web>,
     /// How its daemon last said the workspace is laid out: its tiled
     /// panes, its floats and which of them shows, what it is called and
     /// how it is drawn are read from this, and nothing of them is kept
@@ -318,6 +321,7 @@ impl Workspace {
             id,
             index,
             terminals: Default::default(),
+            webs: Default::default(),
             layout,
             session: session.into(),
             place: Default::default(),
@@ -474,6 +478,12 @@ fn place(workspace: &Workspace) -> (usize, u64) {
 }
 
 impl Workspace {
+    /// Whether the connection to its daemon that a pane of it was taken
+    /// over is lost: see `ShownWorkspaces::close_lost`.
+    pub(super) fn lost(&self) -> bool {
+        self.terminals.values().any(|pane| pane.terminal().lost()) || self.webs.values().any(|web| web.lost(&self.place))
+    }
+
     /// Whether it has no tiled pane.
     pub(super) fn gone(&self) -> bool {
         self.tiled().panes.is_empty()
@@ -560,7 +570,7 @@ impl Workspaces {
     /// nothing of them, and the workspace goes from here before the next
     /// frame: see `ShownWorkspaces::before_frame`.
     pub(super) fn to_ask(&self, id: u64) -> Option<&Workspace> {
-        self.by_id(id).filter(|w| !w.terminals.values().any(|pane| pane.terminal().lost()))
+        self.by_id(id).filter(|w| !w.lost())
     }
     /// The terminal of a pane of this window.
     pub(super) fn terminal(&self, at: PaneAt) -> Option<&super::PaneController> {

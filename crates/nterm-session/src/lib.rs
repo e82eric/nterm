@@ -15,6 +15,7 @@ pub mod pipe;
 pub mod prompts;
 pub mod relay;
 pub mod shell;
+pub mod web;
 
 /// The ghostty revision this build was made from.
 pub const GHOSTTY_REVISION: &str = env!("NTERM_GHOSTTY_REVISION");

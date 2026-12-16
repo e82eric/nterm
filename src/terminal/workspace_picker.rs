@@ -327,6 +327,7 @@ pub(super) mod tests {
             exited: None,
             title: title.map(str::to_owned),
             pwd: None,
+            web: None,
         }
     }
 

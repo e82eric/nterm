@@ -10,6 +10,11 @@
 //! program for a pane's shell: it prints the text on the clipboard of the
 //! window showing the pane. See `clipboard`.
 //!
+//! `nterm-daemon show PATH [--float] [--title TEXT] [--replace PANE]` and
+//! `nterm-daemon show --close PANE` are another: a web pane beside the pane
+//! it is run in, showing a page of this machine's files. See
+//! `nterm_session::web`.
+//!
 //! `nterm-daemon --version` prints the commit it was built from, its
 //! ghostty's, and the protocol it speaks.
 
@@ -23,6 +28,9 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("clipboard") {
         clipboard(std::env::args().skip(2).collect());
+    }
+    if std::env::args().nth(1).as_deref() == Some("show") {
+        show(std::env::args().skip(2).collect());
     }
 
     let mut session = nterm_session::DEFAULT_SESSION.to_owned();
@@ -106,11 +114,60 @@ fn clipboard(args: Vec<String>) -> ! {
     }
 }
 
+/// `show PATH [--float] [--title TEXT] [--replace PANE]`, or `show --close
+/// PANE`: a web pane beside the pane this was run in, showing the folder
+/// `PATH`, which has an `index.html`, or the one file `PATH`. Prints the
+/// web pane's number, which `--replace` and `--close` take. Exits 1,
+/// saying why, when it is not done.
+fn show(args: Vec<String>) -> ! {
+    use nterm_session::{protocol::WebAsk, shell, web};
+    let (mut path, mut float, mut title, mut replace, mut close) = (None, false, None, None, None);
+    let mut args = args.into_iter();
+    let pane = |value: Option<String>| value.and_then(|value| value.parse::<u32>().ok()).unwrap_or_else(|| usage());
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--float" => float = true,
+            "--title" => title = Some(args.next().unwrap_or_else(|| usage())),
+            "--replace" => replace = Some(pane(args.next())),
+            "--close" => close = Some(pane(args.next())),
+            _ if arg.starts_with("--") || path.is_some() => usage(),
+            _ => path = Some(std::path::PathBuf::from(arg)),
+        }
+    }
+    let done = (|| {
+        let session = std::env::var(shell::DAEMON_VARIABLE).ok().filter(|session| !session.is_empty());
+        let here = std::env::var(shell::PANE_VARIABLE).ok().and_then(|pane| pane.parse().ok());
+        let (Some(session), Some(here)) = (session, here) else {
+            return Err("not running in an nterm pane whose shell a session daemon runs (NTERM_DAEMON is not set)".to_owned());
+        };
+        let (ask, path) = match (close, replace, path) {
+            (Some(web), None, None) if !float && title.is_none() => (WebAsk::Close { web }, None),
+            (None, Some(web), Some(path)) if !float => (WebAsk::Replace { web, title }, Some(path)),
+            (None, None, Some(path)) => (WebAsk::Show { float, title }, Some(path)),
+            _ => usage(),
+        };
+        let bundle = path.map(|path| web::Bundle::read(&path)).transpose()?;
+        web::ask(&session, here, ask, bundle.as_ref())
+    })();
+    match done {
+        Ok(pane) => {
+            println!("{pane}");
+            std::process::exit(0);
+        }
+        Err(error) => {
+            eprintln!("nterm-daemon show: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn usage() -> ! {
     eprintln!(
         "usage: nterm-daemon [--session NAME] [--idle-seconds N] [--lua-config FILE]\n       \
          nterm-daemon --relay [--session NAME]\n       \
          nterm-daemon clipboard paste [--lf]\n       \
+         nterm-daemon show PATH [--float] [--title TEXT] [--replace PANE]\n       \
+         nterm-daemon show --close PANE\n       \
          nterm-daemon --version"
     );
     std::process::exit(2);

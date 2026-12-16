@@ -1302,7 +1302,9 @@ impl TerminalView {
         }
         // Leaving the window leaves a key table, so returning to it does not
         // swallow typing unexpectedly.
-        if ui.input(|i| i.viewport().focused == Some(false)) {
+        // A page that has the keyboard has it within this window.
+        let web_focused = self.web_focused();
+        if !web_focused && ui.input(|i| i.viewport().focused == Some(false)) {
             self.key_table = None;
         }
         let (shortcut, consumed) = if let Some(table) = self.key_table.clone() {
@@ -1348,7 +1350,7 @@ impl TerminalView {
         let style = floating_style.tiled(shown.tiled().panes.len());
         let scale = ctx.pixels_per_point();
         let floating_active = self.workspaces.visible_float().is_some();
-        let focused_window = ui.input(|i| i.viewport().focused.unwrap_or(false));
+        let focused_window = web_focused || ui.input(|i| i.viewport().focused.unwrap_or(false));
         let picker_active = !self.pages.is_empty();
         let rects = shown.tiled().rectangles(content, false, &style);
         let framed = shown.tiled().spaced(content, false, &style);
@@ -1409,7 +1411,7 @@ impl TerminalView {
         // in some themes and would compete with them. A window without focus
         // highlights no pane.
         let marked = focused_window && overlay.is_none();
-        let web = self.place_web(&ctx, shown_id, &rects, &float_rects, &style, &floating_style, picker_active);
+        let webs = self.place_webs(&ctx, shown_id, &rects, &float_rects, &style, &floating_style, picker_active);
         for (id, r) in &rects {
             if r.width() < 1.0 || r.height() < 1.0 {
                 continue;
@@ -1435,7 +1437,7 @@ impl TerminalView {
                     callback: p.terminal().paint_callback(),
                 });
             }
-            if let Some(web) = web.as_ref().filter(|web| web.at == (PaneAt { workspace: shown_id, pane: *id })) {
+            if let Some(web) = webs.iter().find(|web| web.at == (PaneAt { workspace: shown_id, pane: *id })) {
                 web.paint(ui.painter());
             }
         }
@@ -1574,7 +1576,7 @@ impl TerminalView {
             &float_rects,
             float_focus,
             marked,
-            web.as_ref(),
+            &webs,
         );
         for p in self.workspaces.terminals_mut() {
             p.terminal().drain_clipboard(&ctx);

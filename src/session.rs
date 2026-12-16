@@ -129,6 +129,9 @@ pub(crate) struct Remote {
     /// Whether a program in a shell there may read this machine's clipboard:
     /// see `read_clipboard`. Not without the configuration saying so.
     pub(crate) clipboard_read: bool,
+    /// Whether a web pane of a workspace there is shown here: see
+    /// `web_panes`. Not without the configuration saying so.
+    pub(crate) web_panes: bool,
 }
 
 /// What a new shell on another machine is started with when its remote
@@ -283,6 +286,41 @@ fn clipboard_read_of(place: &Place, here: bool, remote: Option<Remote>) -> Resul
     }
 }
 
+/// Whether a web pane of this machine's daemon is shown: `terminal.web_panes`.
+/// A remote's says it for the workspaces there.
+static WEB_PANES: AtomicBool = AtomicBool::new(true);
+
+/// Called with what the configuration says of web panes, when it is read
+/// and when it is read again: here (`here`), and on each remote (`remotes`,
+/// by name; a remote it does not name shows none). A page that shows
+/// already stays as it is.
+pub(crate) fn set_web_panes(here: bool, remotes: &std::collections::BTreeMap<String, bool>) {
+    WEB_PANES.store(here, Ordering::Relaxed);
+    let allowed = |remote: &mut Remote| remote.web_panes = remotes.get(&remote.name).copied().unwrap_or(false);
+    REMOTES.lock().unwrap().iter_mut().for_each(allowed);
+}
+
+/// Whether a web pane of a workspace of `place` is shown here, and if not,
+/// the setting that would have it shown. A page is what a program on the
+/// daemon's machine chose to show: this machine's are shown unless the
+/// configuration says not, and another machine's only when it says so.
+pub(crate) fn web_panes(place: &Place) -> Result<(), String> {
+    web_panes_of(place, WEB_PANES.load(Ordering::Relaxed), place.remote())
+}
+
+/// As `web_panes`, with this machine's setting `here`, and what is known of
+/// the remote `place` is, if it is one.
+fn web_panes_of(place: &Place, here: bool, remote: Option<Remote>) -> Result<(), String> {
+    match place {
+        Place::Here if here => Ok(()),
+        Place::Here => Err("terminal.web_panes is false".into()),
+        Place::Remote(name) => match remote {
+            Some(remote) if remote.web_panes => Ok(()),
+            _ => Err(format!("remotes.{name}.web_panes is not true")),
+        },
+    }
+}
+
 /// The remotes the configuration names.
 static REMOTES: Mutex<Vec<Remote>> = Mutex::new(Vec::new());
 
@@ -333,6 +371,13 @@ pub(crate) struct Adopt {
     daemon: u64,
 }
 
+impl Adopt {
+    /// The connection it was described over, by its number here.
+    pub(crate) fn daemon(&self) -> u64 {
+        self.daemon
+    }
+}
+
 /// The sessions the daemon holds, as it gave them once. The daemon gives
 /// them again whenever one changes, and `sessions` has the last.
 #[derive(Clone, Debug, Default)]
@@ -356,7 +401,8 @@ impl Listing {
     /// answer.
     pub(crate) fn look(&self, pane: PaneId) -> Option<Look> {
         let mut panes = self.sessions.iter().flat_map(|session| &session.panes);
-        let info = panes.find(|info| info.pane == pane)?.clone();
+        // A web pane has no terminal to look at.
+        let info = panes.find(|info| info.pane == pane).filter(|info| info.web.is_none())?.clone();
         Some(Look(Adopt { info, daemon: self.daemon }))
     }
 }
@@ -414,6 +460,42 @@ pub(crate) fn show_space(
     let daemon = daemon(place)?;
     daemon.control(Control::Space { session, space, window });
     Some(daemon.number)
+}
+
+/// The connection `number` to a place's daemon, if that is the one the place
+/// has now.
+fn daemon_numbered(place: &Place, number: u64) -> Option<Arc<Daemon>> {
+    daemon(place).filter(|daemon| daemon.number == number && !daemon.gone.load(Ordering::Acquire))
+}
+
+/// This window has a place for web pane `pane`, which was described over
+/// connection `daemon` to the daemon of `place`: its daemon sends the
+/// page's files, and those that take their place. See `web_files`. False
+/// when that connection is lost.
+pub(crate) fn web_ready(place: &Place, daemon: u64, pane: PaneId) -> bool {
+    let Some(daemon) = daemon_numbered(place, daemon) else { return false };
+    daemon.control(Control::Ready { pane });
+    true
+}
+
+/// The files its daemon has sent for web pane `pane` since this was last
+/// asked, for the window to show in place of any it has: none when it has
+/// sent none since. See `web_ready`.
+pub(crate) fn web_files(place: &Place, daemon: u64, pane: PaneId) -> Option<Vec<u8>> {
+    daemon_numbered(place, daemon)?.webs.lock().unwrap().remove(&pane)
+}
+
+/// Web pane `pane` is shown here no more: files sent for it are not kept.
+pub(crate) fn web_gone(place: &Place, daemon: u64, pane: PaneId) {
+    if let Some(daemon) = daemon_numbered(place, daemon) {
+        daemon.webs.lock().unwrap().remove(&pane);
+    }
+}
+
+/// Whether connection `daemon` to the daemon of `place` is lost: what was
+/// described over it is known to no connection the place has next.
+pub(crate) fn connection_lost(place: &Place, daemon: u64) -> bool {
+    daemon_numbered(place, daemon).is_none()
 }
 
 /// The number here of the daemon a place has now, if it has one.
@@ -966,6 +1048,9 @@ struct Daemon {
     /// The writer thread's queue; `None` once the connection is gone.
     outbox: Mutex<Option<mpsc::Sender<Out>>>,
     panes: Mutex<HashMap<PaneId, Arc<Link>>>,
+    /// The files the daemon has sent for web panes shown here, until the
+    /// window that shows each takes them: see `web_files`.
+    webs: Mutex<HashMap<PaneId, Vec<u8>>>,
     /// Links that only look at a pane, each by the number it asks for the
     /// pane's screen as: several may look at one pane, a window each.
     looking: Mutex<HashMap<u32, Arc<Link>>>,
@@ -1227,6 +1312,7 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
             programs: Mutex::default(),
             snapshots: Mutex::default(),
             pickers: Mutex::default(),
+            webs: Mutex::default(),
             asks: Mutex::default(),
             folders: Mutex::default(),
             folder_searches: Mutex::default(),
@@ -1714,6 +1800,12 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                         ghostty_ffi::nterm_host_resync(host, bytes.as_ptr(), bytes.len());
                     });
                 }
+            }
+            // A web pane's files, for the window that shows it to take:
+            // those it asked for, or those that take their place.
+            Frame::Web { pane, bytes } => {
+                daemon.webs.lock().unwrap().insert(pane, bytes);
+                wake_ui();
             }
             Frame::Snapshot { request, bytes } => {
                 let ask = daemon.snapshots.lock().unwrap().remove(&request);
@@ -2773,6 +2865,7 @@ mod tests {
             new_roots: Vec::new(),
             new_depth: None,
             clipboard_read: false,
+            web_panes: false,
         };
         assert_eq!(spawn_spec(Some(remote.clone()), None, None, None, usual.clone()), line("bash -l", None));
         // With nothing said, none: the machine's own shell.
