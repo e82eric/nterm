@@ -1,5 +1,5 @@
-//! What a web pane shows on Windows: its page, in a WebView2 that is a child
-//! window of the nterm window.
+//! What a web pane shows on Windows: its page, drawn by a WebView2 under
+//! what nterm draws of the window.
 //!
 //! The page is a bundle of files held in memory, which the pane's daemon
 //! sent: see `nterm_session::web`. Every request the browser
@@ -9,10 +9,11 @@
 //! and no storage, cannot open windows, start downloads or be granted a
 //! permission, and has no way to call into nterm.
 //!
-//! A child window is drawn by Windows over whatever nterm draws, so nterm
-//! cannot draw over the page. While something of nterm's is to show over
-//! it, the page is hidden and a picture of it, taken as it is hidden,
-//! stands in for it: see `WebPane::place`.
+//! The page has no window of its own: Windows composes it under the image
+//! nterm draws, which is left clear where the page is, so whatever nterm
+//! draws there is over the page. See `crate::composition`. The mouse is
+//! the nterm window's, which passes on to the page what is the page's; the
+//! keyboard is the page's own while it has it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -23,14 +24,13 @@ use nterm_session::web::Bundle;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CapturePreviewCompletedHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
     DownloadStartingEventHandler, FocusChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
     ProcessFailedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_RMENU, VK_SHIFT};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_SYSKEYDOWN};
@@ -79,24 +79,23 @@ const YIELDED: Duration = Duration::from_millis(400);
 /// left, top, right, bottom.
 pub(crate) type Place = [i32; 4];
 
-/// What is at a web pane's place this frame, for the window to draw.
-pub(crate) enum Shown {
-    /// The page itself, which Windows draws.
-    Live,
-    /// A picture of the page as it was when it was hidden.
-    Picture(egui::TextureId),
-    /// Nothing yet: the browser is starting, or there is no picture.
-    Nothing,
+/// What the mouse does over a page, for the page to be told.
+pub(crate) enum Mouse {
+    Move,
+    /// A button goes down, for the `clicks`th time in a row, or up.
+    Button { button: egui::PointerButton, pressed: bool, clicks: u32 },
+    /// The wheel turns by so many notches: up, or to the right.
+    Wheel { notches: f32, sideways: bool },
+    /// The mouse is over the page no more.
+    Leave,
 }
 
 pub(crate) struct WebPane {
     state: Rc<State>,
-    /// The picture last taken, as a texture, and which picture it is.
-    texture: Option<(u64, egui::TextureHandle)>,
 }
 
 struct State {
-    /// The nterm window, which the page's window is a child of.
+    /// The nterm window, which the page is drawn in.
     parent: HWND,
     /// Where the page's files are, as the page sees it: a host that is no
     /// machine's. Each page has its own.
@@ -106,26 +105,22 @@ struct State {
     /// as they come. Before, they are what is loaded first.
     loaded: Cell<bool>,
     ctx: egui::Context,
+    /// Where Windows composes what the browser draws of the page.
+    visual: crate::composition::PageVisual,
     controller: RefCell<Option<ICoreWebView2Controller>>,
-    /// Where the page is to show once the browser is ready, or as soon
-    /// as it is uncovered: none while it is to be hidden.
+    /// The same, as what is told of the mouse.
+    composed: RefCell<Option<ICoreWebView2CompositionController>>,
+    /// Where the page is to show once the browser is ready: none while
+    /// it is to be hidden.
     wanted: Cell<Option<Place>>,
-    /// Where its window is, and whether it shows.
+    /// Where it is, and whether it shows.
     placed: Cell<Option<Place>>,
     visible: Cell<bool>,
-    /// A picture is being taken, after which the page is hidden unless
-    /// it is wanted again by then.
-    picturing: Cell<bool>,
-    /// The last picture, as a PNG, and how many have been taken.
-    picture: RefCell<Option<Vec<u8>>>,
-    pictures: Cell<u64>,
+    /// The pointer the page asks for where the mouse is, as Windows
+    /// numbers its own: none for one of the page's making.
+    cursor: Cell<u32>,
     /// Whether the page has the keyboard, and not nterm.
     focused: Cell<bool>,
-    /// The page was given the keyboard by a press on it, which nterm did
-    /// not see: until `WebPane::pressed` takes it.
-    pressed: Cell<bool>,
-    /// nterm is giving the page the keyboard, and no press is.
-    giving: Cell<bool>,
     /// When the page last gave nterm a key that is nterm's, and with it
     /// the keyboard: it is not given back at once.
     yielded: Cell<Option<Instant>>,
@@ -137,13 +132,15 @@ struct State {
 static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl WebPane {
-    /// Start a browser for `bundle` as a child of the window `parent`. It
+    /// Start a browser for `bundle` that draws under the window `parent`. It
     /// shows nothing until `place` says where; what goes wrong while it
     /// starts is in `failed`.
     pub(crate) fn open(parent: *mut std::ffi::c_void, bundle: Bundle, ctx: &egui::Context) -> Result<Self, String> {
         if parent.is_null() {
             return Err("the window has no native handle".into());
         }
+        let composition = crate::composition::of(parent).ok_or("this window is not composed, and shows no page")?;
+        let visual = composition.page().map_err(|error| format!("the window has no place for the page: {error}"))?;
         let page = PAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let state = Rc::new(State {
             parent: HWND(parent),
@@ -151,16 +148,14 @@ impl WebPane {
             bundle: RefCell::new(bundle),
             loaded: Cell::new(false),
             ctx: ctx.clone(),
+            visual,
             controller: RefCell::new(None),
+            composed: RefCell::new(None),
             wanted: Cell::new(None),
             placed: Cell::new(None),
             visible: Cell::new(false),
-            picturing: Cell::new(false),
-            picture: RefCell::new(None),
-            pictures: Cell::new(0),
+            cursor: Cell::new(0),
             focused: Cell::new(false),
-            pressed: Cell::new(false),
-            giving: Cell::new(false),
             yielded: Cell::new(None),
             failed: RefCell::new(None),
         });
@@ -197,7 +192,7 @@ impl WebPane {
             )
         }
         .map_err(|error| format!("WebView2 is not available: {error}"))?;
-        Ok(Self { state, texture: None })
+        Ok(Self { state })
     }
 
     /// What went wrong, if the pane is of no use any more.
@@ -210,19 +205,10 @@ impl WebPane {
         self.state.focused.get()
     }
 
-    /// Whether the page was given the keyboard by a press on it since
-    /// this was last asked: nterm sees no press on a page.
-    pub(crate) fn pressed(&self) -> bool {
-        self.state.pressed.replace(false)
-    }
-
     /// Show `bundle` in place of the files the page has.
     pub(crate) fn load(&mut self, bundle: Bundle) {
         let state = &self.state;
         *state.bundle.borrow_mut() = bundle;
-        // The picture is of the page that was.
-        *state.picture.borrow_mut() = None;
-        state.pictures.set(state.pictures.get() + 1);
         if !state.loaded.get() {
             return;
         }
@@ -249,9 +235,7 @@ impl WebPane {
             if GetFocus() != state.parent {
                 return;
             }
-            state.giving.set(true);
             let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-            state.giving.set(false);
         }
     }
 
@@ -264,44 +248,92 @@ impl WebPane {
         }
     }
 
-    /// Say where the page is this frame, and whether something of nterm's
-    /// is to show over that place; called every frame. With no place, the
-    /// pane it is over is not on screen, and the page is hidden.
-    ///
-    /// A page that is covered is not hidden at once: a picture of it is
-    /// asked for first, and it is hidden when that arrives, a few
-    /// milliseconds later. Until then it is still what shows.
-    pub(crate) fn place(&mut self, place: Option<Place>, covered: bool) -> Shown {
+    /// Say where the page is this frame, and whether it is a float's;
+    /// called every frame. With no place, the pane it is in is not on
+    /// screen, and the page is hidden. True once the page is there to
+    /// show through what nterm leaves clear.
+    pub(crate) fn place(&mut self, place: Option<Place>, floating: bool) -> bool {
         let state = &self.state;
-        let live = place.filter(|_| !covered);
-        state.wanted.set(live);
-        let Some(controller) = state.controller.borrow().clone() else {
-            return Shown::Nothing;
-        };
-        if let Some(live) = live {
-            state.show(&controller, live);
-            return Shown::Live;
+        state.wanted.set(place);
+        let Some(controller) = state.controller.borrow().clone() else { return false };
+        match place {
+            Some(place) => state.show(&controller, place, floating),
+            None => state.hide(&controller),
         }
-        if state.visible.get() {
-            if place.is_some() {
-                State::picture_then_hide(state, &controller);
-                return Shown::Live;
+        place.is_some()
+    }
+
+    /// Tell the page what the mouse does, `at` pixels from the window's
+    /// corner, with `buttons` held and `modifiers`.
+    pub(crate) fn mouse(&self, mouse: Mouse, at: [i32; 2], buttons: [bool; 3], modifiers: egui::Modifiers) {
+        let state = &self.state;
+        let (Some(composed), Some([left, top, ..])) = (state.composed.borrow().clone(), state.placed.get()) else { return };
+        use egui::PointerButton::{Middle, Primary, Secondary};
+        let (kind, data) = match mouse {
+            Mouse::Move => (COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE, 0),
+            Mouse::Leave => (COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE, 0),
+            Mouse::Wheel { notches, sideways } => {
+                let kind = if sideways { COREWEBVIEW2_MOUSE_EVENT_KIND_HORIZONTAL_WHEEL } else { COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL };
+                (kind, ((notches * 120.0).round() as i32) as u32)
             }
-            state.hide(&controller);
+            Mouse::Button { button, pressed, clicks } => {
+                let again = pressed && clicks % 2 == 0;
+                let kind = match (button, pressed, again) {
+                    (Primary, true, false) => COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN,
+                    (Primary, true, true) => COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOUBLE_CLICK,
+                    (Primary, false, _) => COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP,
+                    (Secondary, true, false) => COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOWN,
+                    (Secondary, true, true) => COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOUBLE_CLICK,
+                    (Secondary, false, _) => COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP,
+                    (Middle, true, false) => COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_DOWN,
+                    (Middle, true, true) => COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_DOUBLE_CLICK,
+                    (Middle, false, _) => COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_UP,
+                    // The buttons at the side go back and forward, and a
+                    // page stays where it is.
+                    _ => return,
+                };
+                (kind, 0)
+            }
+        };
+        let mut keys = COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE;
+        let held = [
+            (buttons[0], COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON),
+            (buttons[1], COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_RIGHT_BUTTON),
+            (buttons[2], COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_MIDDLE_BUTTON),
+            (modifiers.shift, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_SHIFT),
+            (modifiers.ctrl, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL),
+        ];
+        for (_, key) in held.iter().filter(|(held, _)| *held) {
+            keys.0 |= key.0;
         }
-        if place.is_none() {
-            return Shown::Nothing;
+        // A leave is told with nothing else.
+        let (keys, point) = match kind {
+            COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE => (COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE, POINT::default()),
+            _ => (keys, POINT { x: at[0] - left, y: at[1] - top }),
+        };
+        unsafe {
+            let _ = composed.SendMouseInput(kind, keys, data, point);
         }
-        let taken = state.pictures.get();
-        if self.texture.as_ref().is_none_or(|(of, _)| *of != taken) {
-            let image = state.picture.borrow().as_deref().and_then(decoded);
-            self.texture = image.map(|image| {
-                (taken, state.ctx.load_texture("web-pane-picture", image, egui::TextureOptions::LINEAR))
-            });
-        }
-        match &self.texture {
-            Some((_, texture)) => Shown::Picture(texture.id()),
-            None => Shown::Nothing,
+    }
+
+    /// The pointer the page asks for where the mouse is.
+    pub(crate) fn cursor(&self) -> egui::CursorIcon {
+        use egui::CursorIcon::*;
+        // As Windows numbers its pointers: IDC_ARROW and the rest.
+        match self.state.cursor.get() {
+            32513 => Text,
+            32514 => Wait,
+            32515 => Crosshair,
+            32642 => ResizeNwSe,
+            32643 => ResizeNeSw,
+            32644 => ResizeHorizontal,
+            32645 => ResizeVertical,
+            32646 => Move,
+            32648 => NotAllowed,
+            32649 => PointingHand,
+            32650 => Progress,
+            32651 => Help,
+            _ => Default,
         }
     }
 }
@@ -323,10 +355,11 @@ impl State {
         crate::app::wake(&self.ctx);
     }
 
-    fn show(&self, controller: &ICoreWebView2Controller, place: Place) {
+    fn show(&self, controller: &ICoreWebView2Controller, place: Place, floating: bool) {
+        let [left, top, right, bottom] = place;
+        self.visual.place([left, top], floating);
         unsafe {
             if self.placed.get() != Some(place) {
-                let [left, top, right, bottom] = place;
                 let _ = controller.SetBounds(RECT { left, top, right, bottom });
                 self.placed.set(Some(place));
             }
@@ -342,7 +375,7 @@ impl State {
             return;
         }
         unsafe {
-            // A window that is hidden while it has the keyboard leaves it
+            // A page that is hidden while it has the keyboard leaves it
             // with nothing.
             if self.focused.get() {
                 let _ = SetFocus(Some(self.parent));
@@ -352,47 +385,12 @@ impl State {
         self.visible.set(false);
     }
 
-    /// Take a picture of the page as it is, then hide it unless it is
-    /// wanted again by then.
-    fn picture_then_hide(state: &Rc<Self>, controller: &ICoreWebView2Controller) {
-        if state.picturing.get() {
-            return;
-        }
-        let taken = (|| unsafe {
-            let view = controller.CoreWebView2()?;
-            let stream = SHCreateMemStream(None).ok_or_else(windows::core::Error::empty)?;
-            let weak = Rc::downgrade(state);
-            let into = stream.clone();
-            let done = CapturePreviewCompletedHandler::create(Box::new(move |result| {
-                let Some(state) = weak.upgrade() else { return Ok(()) };
-                state.picturing.set(false);
-                if let Some(png) = result.ok().and_then(|()| contents(&into)) {
-                    *state.picture.borrow_mut() = Some(png);
-                    state.pictures.set(state.pictures.get() + 1);
-                }
-                if state.wanted.get().is_none()
-                    && let Some(controller) = state.controller.borrow().clone()
-                {
-                    state.hide(&controller);
-                }
-                crate::app::wake(&state.ctx);
-                Ok(())
-            }));
-            view.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &done)
-        })();
-        match taken {
-            Ok(()) => state.picturing.set(true),
-            // With no picture to wait for it is hidden now.
-            Err(_) => state.hide(controller),
-        }
-    }
-
     /// Make the page's window in the browser `environment` started, which
     /// answers later: see `started`.
     fn start_controller(state: &Rc<Self>, environment: ICoreWebView2Environment) -> windows::core::Result<()> {
         let weak = Rc::downgrade(state);
         let serves = environment.clone();
-        let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
+        let made = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(move |result, controller| {
             let Some(state) = weak.upgrade() else { return Ok(()) };
             let started = result.and_then(|()| {
                 let controller = controller.ok_or_else(windows::core::Error::empty)?;
@@ -409,7 +407,7 @@ impl State {
             options.SetIsInPrivateModeEnabled(true)?;
             environment
                 .cast::<ICoreWebView2Environment10>()?
-                .CreateCoreWebView2ControllerWithOptions(state.parent, &options, &made)
+                .CreateCoreWebView2CompositionControllerWithOptions(state.parent, &options, &made)
         }
     }
 
@@ -418,12 +416,27 @@ impl State {
     fn started(
         state: &Rc<Self>,
         environment: &ICoreWebView2Environment,
-        controller: ICoreWebView2Controller,
+        composed: ICoreWebView2CompositionController,
     ) -> windows::core::Result<()> {
+        let controller = composed.cast::<ICoreWebView2Controller>()?;
         let devtools = std::env::var_os("NTERM_WEB_DEVTOOLS").is_some();
         let mut token = 0i64;
         unsafe {
             controller.SetIsVisible(false)?;
+            // What the browser draws of the page goes where Windows
+            // composes it under what nterm draws.
+            composed.SetRootVisualTarget(state.visual.target())?;
+            state.visual.commit();
+            let weak = Rc::downgrade(state);
+            let pointing = CursorChangedEventHandler::create(Box::new(move |composed, _| {
+                let (Some(state), Some(composed)) = (weak.upgrade(), composed) else { return Ok(()) };
+                let mut cursor = 0u32;
+                composed.SystemCursorId(&mut cursor)?;
+                state.cursor.set(cursor);
+                crate::app::wake(&state.ctx);
+                Ok(())
+            }));
+            composed.add_CursorChanged(&pointing, &mut token)?;
             let view = controller.CoreWebView2()?;
             let settings = view.Settings()?;
             settings.SetAreHostObjectsAllowed(false)?;
@@ -525,11 +538,6 @@ impl State {
                 let weak = Rc::downgrade(state);
                 let changed = FocusChangedEventHandler::create(Box::new(move |_, _| {
                     if let Some(state) = weak.upgrade() {
-                        // The keyboard came by a press on the page unless
-                        // nterm gave it: see `WebPane::take_focus`.
-                        if has && !state.focused.get() && !state.giving.get() {
-                            state.pressed.set(true);
-                        }
                         state.focused.set(has);
                         crate::app::wake(&state.ctx);
                     }
@@ -580,10 +588,8 @@ impl State {
             }));
             view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(FIRST_SCRIPT), &ready)?;
         }
-        *state.controller.borrow_mut() = Some(controller.clone());
-        if let Some(place) = state.wanted.get() {
-            state.show(&controller, place);
-        }
+        *state.controller.borrow_mut() = Some(controller);
+        *state.composed.borrow_mut() = Some(composed);
         crate::app::wake(&state.ctx);
         Ok(())
     }
@@ -642,31 +648,3 @@ fn is_nterms(key: u32) -> bool {
     (ctrl || alt) && !edits
 }
 
-/// Everything written to `stream`.
-fn contents(stream: &IStream) -> Option<Vec<u8>> {
-    unsafe {
-        let mut stat = STATSTG::default();
-        stream.Stat(&mut stat, STATFLAG_NONAME).ok()?;
-        let size = usize::try_from(stat.cbSize).ok()?;
-        stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
-        let mut bytes = vec![0u8; size];
-        let mut read = 0u32;
-        stream.Read(bytes.as_mut_ptr().cast(), u32::try_from(size).ok()?, Some(&mut read)).ok().ok()?;
-        bytes.truncate(read as usize);
-        Some(bytes)
-    }
-}
-
-/// A PNG as a picture egui draws.
-fn decoded(png: &[u8]) -> Option<egui::ColorImage> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().ok()?;
-    let mut pixels = vec![0; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut pixels).ok()?;
-    pixels.truncate(info.buffer_size());
-    let size = [info.width as usize, info.height as usize];
-    match (info.color_type, info.bit_depth) {
-        (png::ColorType::Rgba, png::BitDepth::Eight) => Some(egui::ColorImage::from_rgba_unmultiplied(size, &pixels)),
-        (png::ColorType::Rgb, png::BitDepth::Eight) => Some(egui::ColorImage::from_rgb(size, &pixels)),
-        _ => None,
-    }
-}

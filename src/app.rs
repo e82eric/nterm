@@ -622,6 +622,13 @@ fn prefer_rounded_corners(hwnd: *mut std::ffi::c_void) {
     }
 }
 
+#[cfg(windows)]
+impl Drop for WindowSurface {
+    fn drop(&mut self) {
+        crate::composition::forget(native_window(&self.window));
+    }
+}
+
 /// A native window and its wgpu swapchain on the shared device.
 pub(super) struct WindowSurface {
     // The surface presents to the window, so it is dropped first.
@@ -641,6 +648,13 @@ impl WindowSurface {
             .with_inner_size(winit::dpi::LogicalSize::new(1000.0, 700.0))
             .with_decorations(false)
             .with_visible(false);
+        // The window is what Windows composes of what nterm draws and the
+        // pages under it: it has no picture of its own.
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::WindowAttributesExtWindows as _;
+            attributes.with_no_redirection_bitmap(true)
+        };
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -651,10 +665,33 @@ impl WindowSurface {
         if !native.is_null() {
             prefer_rounded_corners(native);
         }
-        let surface = gpu
-            .instance
-            .create_surface(window.clone())
-            .fatal("create the window surface")?;
+        // On Windows nterm draws over the pages of the window's web panes,
+        // which show where it leaves its image clear: see
+        // `crate::composition`. Where the window cannot be composed it is
+        // drawn to as anywhere, and shows no page.
+        #[cfg(windows)]
+        let composition = match crate::composition::Composition::new(native) {
+            Ok(composition) => Some(composition),
+            Err(error) => {
+                crate::error_log::warning("window.composition", "Web panes show no page in this window", &error.to_string());
+                None
+            }
+        };
+        #[cfg(windows)]
+        let composed = composition.as_ref().and_then(|composition| {
+            let over = wgpu::SurfaceTargetUnsafe::CompositionVisual(composition.ui());
+            unsafe { gpu.instance.create_surface_unsafe(over) }.ok()
+        });
+        #[cfg(windows)]
+        if composed.is_none() {
+            crate::composition::forget(native);
+        }
+        #[cfg(not(windows))]
+        let composed = None;
+        let surface = match composed {
+            Some(surface) => surface,
+            None => gpu.instance.create_surface(window.clone()).fatal("create the window surface")?,
+        };
         let capabilities = surface.get_capabilities(&gpu.adapter);
         if !capabilities.formats.contains(&shared_ui::SURFACE_FORMAT) {
             return Err(FatalError::new(
@@ -683,7 +720,13 @@ impl WindowSurface {
                 wgpu::PresentMode::AutoNoVsync
             },
             desired_maximum_frame_latency: 2,
-            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            // Clear where a page is to show through, where the window is
+            // composed; nothing is clear elsewhere.
+            alpha_mode: if capabilities.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+                wgpu::CompositeAlphaMode::PreMultiplied
+            } else {
+                wgpu::CompositeAlphaMode::Auto
+            },
             color_space: wgpu::SurfaceColorSpace::Auto,
             view_formats: Vec::new(),
         };
@@ -723,6 +766,11 @@ impl WindowSurface {
             .unwrap_or_else(|e| e.into_inner());
         self.surface
             .configure(&self.gpu.device, &self.config.borrow());
+        // The image nterm draws to is a new one when the first is made.
+        #[cfg(windows)]
+        if let Some(composition) = crate::composition::of(native_window(&self.window)) {
+            composition.commit();
+        }
     }
 
     fn resize(&self, size: winit::dpi::PhysicalSize<u32>) {

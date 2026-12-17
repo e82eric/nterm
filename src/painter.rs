@@ -355,3 +355,74 @@ mod tests {
         assert_eq!(std::mem::size_of::<super::PaneImmediates>() % 4, 0);
     }
 }
+
+/// What leaves the window's image clear where a page is to show through
+/// it: see `crate::composition`. What was drawn there before is gone, and
+/// what is drawn there after is over the page.
+#[cfg(windows)]
+pub(crate) struct Hole {
+    pipeline: wgpu::RenderPipeline,
+}
+
+#[cfg(windows)]
+impl Hole {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Web pane"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                    let p = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0))[i];
+                    return vec4(p, 0.0, 1.0);
+                }
+                @fragment fn fs() -> @location(0) vec4<f32> { return vec4(0.0); }"
+                    .into(),
+            ),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Web pane"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                // Not blended with what is there: in its place.
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { pipeline }
+    }
+}
+
+#[cfg(windows)]
+struct HoleCallback;
+
+#[cfg(windows)]
+impl egui_wgpu::CallbackTrait for HoleCallback {
+    fn paint(&self, _: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
+        if let Some(hole) = resources.get::<Hole>() {
+            pass.set_pipeline(&hole.pipeline);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
+
+/// Leave the window's image clear at `rect`, for a page to show there.
+#[cfg(windows)]
+pub(crate) fn hole(rect: egui::Rect) -> egui::Shape {
+    egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(rect, HoleCallback))
+}

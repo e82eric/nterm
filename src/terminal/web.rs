@@ -11,11 +11,6 @@ use super::TerminalView;
 use super::workspace::{Appearance, PaneAt};
 use nterm_session::protocol::PaneId;
 
-/// How long a press on a page waits for its daemon to give the pane focus
-/// before the keyboard is taken back from the page.
-#[cfg(windows)]
-const FOCUS_ASKED: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// A web pane of a workspace of this window.
 pub(crate) struct Web {
     /// The connection to its daemon it was described over, by its number
@@ -26,22 +21,34 @@ pub(crate) struct Web {
     /// Why its page is not shown, where it is not: this window shows none
     /// of that daemon's, or the page could not be shown.
     note: Option<String>,
-    /// When a press on the page asked its daemon for the pane to have
-    /// focus, until it has.
+    /// What the mouse last did over the page, as the page is told it.
     #[cfg(windows)]
-    asked_focus: Option<std::time::Instant>,
+    mouse: Mouse,
     /// What shows the page, once its files have come.
     #[cfg(windows)]
     page: Option<crate::web_pane::WebPane>,
+}
+
+/// What the mouse last did over a page.
+#[cfg(windows)]
+#[derive(Default)]
+struct Mouse {
+    /// It is over the page, which has been told so.
+    over: bool,
+    /// A button that went down on the page is still held: the page is
+    /// told of the mouse wherever it goes.
+    held: bool,
+    /// The last press: when, where, of which button, and how many times
+    /// in a row it has been pressed there.
+    pressed: Option<(std::time::Instant, egui::Pos2, egui::PointerButton, u32)>,
 }
 
 /// What is at a web pane's place this frame, for the window to draw.
 pub(super) struct WebShown {
     pub(super) at: PaneAt,
     rect: egui::Rect,
-    /// A picture of the page, where that stands in for it.
-    picture: Option<egui::TextureId>,
-    /// The page itself shows, which Windows draws over whatever is here.
+    /// The page itself shows, under what nterm draws: nterm draws
+    /// nothing here, and takes away what it has.
     live: bool,
     /// What to say where neither shows.
     says: String,
@@ -50,9 +57,9 @@ pub(super) struct WebShown {
 impl WebShown {
     pub(super) fn paint(&self, painter: &egui::Painter) {
         let palette = crate::colors::palette();
-        if let Some(picture) = self.picture {
-            let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            painter.image(picture, self.rect, whole, egui::Color32::WHITE);
+        #[cfg(windows)]
+        if self.live {
+            painter.add(crate::painter::hole(self.rect));
             return;
         }
         painter.rect_filled(self.rect, 0.0, palette.background);
@@ -83,7 +90,7 @@ impl Web {
             title: adopt.info.title.clone().unwrap_or_default(),
             note,
             #[cfg(windows)]
-            asked_focus: None,
+            mouse: Mouse::default(),
             #[cfg(windows)]
             page: None,
         }
@@ -122,8 +129,9 @@ impl Web {
     }
 
     /// One frame of the pane: take the files its daemon has sent, say
-    /// where the page is and whether something of nterm's is to show
-    /// there, and see to who has the keyboard. `rect` is where the pane
+    /// where the page is, tell it of the mouse if `reached` says nothing
+    /// of nterm's takes that, and see to who has the keyboard. `floating`
+    /// is whether the pane is a float's. `rect` is where the pane
     /// is drawn, or none when it is not; `active`, whether it is the pane
     /// the keys go to. Gives what to draw at its place, and whether a
     /// press on the page asks for the pane to have focus.
@@ -136,14 +144,15 @@ impl Web {
         parent: *mut std::ffi::c_void,
         ctx: &egui::Context,
         rect: Option<egui::Rect>,
-        covered: bool,
+        floating: bool,
+        reached: bool,
         active: bool,
     ) -> (Option<WebShown>, bool) {
-        let mut shown = rect.map(|rect| WebShown { at, rect, picture: None, live: false, says: String::new() });
+        let mut shown = rect.map(|rect| WebShown { at, rect, live: false, says: String::new() });
         let mut asks_focus = false;
         #[cfg(windows)]
         {
-            use crate::web_pane::{Shown, WebPane};
+            use crate::web_pane::WebPane;
             // The files, when they come, and again when others take
             // their place.
             if let Some(files) = crate::session::web_files(place, self.daemon, at.pane) {
@@ -171,28 +180,20 @@ impl Web {
                 let scale = ctx.pixels_per_point();
                 let pixel = |point: f32| (point * scale).round() as i32;
                 let where_ = rect.map(|rect| [pixel(rect.left()), pixel(rect.top()), pixel(rect.right()), pixel(rect.bottom())]);
-                let now = page.place(where_, covered);
+                let live = page.place(where_, floating);
                 if let Some(shown) = &mut shown {
-                    match now {
-                        Shown::Live => shown.live = true,
-                        Shown::Picture(picture) => shown.picture = Some(picture),
-                        Shown::Nothing => {}
-                    }
+                    shown.live = live;
                 }
-                // A press on the page gave it the keyboard, and nterm saw
-                // nothing of it: the pane is asked to have focus, as one
-                // nterm sees pressed is.
-                if page.pressed() && !active {
-                    asks_focus = true;
-                    self.asked_focus = Some(std::time::Instant::now());
-                }
+                // A press on the page asks for the pane to have focus, as
+                // one on any pane does.
+                let over = rect.filter(|_| live && reached);
+                asks_focus = self.mouse.tell(page, ctx, over) && !active;
                 if active {
-                    self.asked_focus = None;
                     // The keys go to this pane, which is its page.
-                    if matches!(now, Shown::Live) {
+                    if live {
                         page.take_focus();
                     }
-                } else if page.focused() && self.asked_focus.is_none_or(|asked| asked.elapsed() > FOCUS_ASKED) {
+                } else if page.focused() {
                     // And to another: nterm has the keyboard.
                     page.release_focus();
                 }
@@ -202,6 +203,77 @@ impl Web {
             shown.says = self.says();
         }
         (shown, asks_focus)
+    }
+}
+
+#[cfg(windows)]
+impl Mouse {
+    /// Tell `page` what the mouse did this frame, if it is the page's:
+    /// `over` is where the page is, if the mouse reaches it there. True
+    /// if a button went down on the page.
+    fn tell(&mut self, page: &crate::web_pane::WebPane, ctx: &egui::Context, over: Option<egui::Rect>) -> bool {
+        use crate::web_pane::Mouse as Told;
+        let scale = ctx.pixels_per_point();
+        let pixels = |at: egui::Pos2| [(at.x * scale).round() as i32, (at.y * scale).round() as i32];
+        let on = |at: egui::Pos2| over.is_some_and(|rect| rect.contains(at));
+        let (events, at, buttons, modifiers) = ctx.input(|input| {
+            let mine = |event: &&egui::Event| {
+                use egui::Event::*;
+                matches!(event, PointerMoved(_) | PointerButton { .. } | MouseWheel { .. } | PointerGone)
+            };
+            let pointer = &input.pointer;
+            let buttons = [pointer.primary_down(), pointer.secondary_down(), pointer.middle_down()];
+            (input.events.iter().filter(mine).cloned().collect::<Vec<_>>(), pointer.latest_pos(), buttons, input.modifiers)
+        });
+        let mut pressed_here = false;
+        for event in events {
+            match event {
+                egui::Event::PointerMoved(to) if self.held || on(to) => {
+                    self.over = true;
+                    page.mouse(Told::Move, pixels(to), buttons, modifiers);
+                }
+                egui::Event::PointerButton { pos, button, pressed: true, .. } if on(pos) => {
+                    let now = std::time::Instant::now();
+                    let again = self.pressed.filter(|(when, at, last, _)| {
+                        *last == button && now.duration_since(*when).as_millis() < 500 && at.distance(pos) < 4.0
+                    });
+                    let clicks = again.map_or(1, |(.., clicks)| clicks + 1);
+                    self.pressed = Some((now, pos, button, clicks));
+                    (self.held, self.over, pressed_here) = (true, true, true);
+                    page.mouse(Told::Button { button, pressed: true, clicks }, pixels(pos), buttons, modifiers);
+                }
+                egui::Event::PointerButton { pos, button, pressed: false, .. } if self.held => {
+                    page.mouse(Told::Button { button, pressed: false, clicks: 1 }, pixels(pos), buttons, modifiers);
+                    self.held = buttons.iter().any(|down| *down);
+                }
+                egui::Event::MouseWheel { unit, delta, .. } => {
+                    let Some(at) = at.filter(|at| on(*at)) else { continue };
+                    // A notch of the wheel is three lines, as Windows has it.
+                    let notches = match unit {
+                        egui::MouseWheelUnit::Point => delta / 50.0,
+                        egui::MouseWheelUnit::Line => delta / 3.0,
+                        egui::MouseWheelUnit::Page => delta * 3.0,
+                    };
+                    if notches.y != 0.0 {
+                        page.mouse(Told::Wheel { notches: notches.y, sideways: false }, pixels(at), buttons, modifiers);
+                    }
+                    if notches.x != 0.0 {
+                        page.mouse(Told::Wheel { notches: -notches.x, sideways: true }, pixels(at), buttons, modifiers);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Gone from the page, which is told so once.
+        let still = self.held || at.is_some_and(on);
+        if self.over && !still {
+            page.mouse(Told::Leave, [0, 0], buttons, modifiers);
+        }
+        self.over = still;
+        if still {
+            ctx.set_cursor_icon(page.cursor());
+        }
+        pressed_here
     }
 }
 
@@ -239,9 +311,8 @@ impl TerminalView {
         }
         let on = |rects: &[(PaneId, egui::Rect)], pane: PaneId| rects.iter().find(|(id, _)| *id == pane).map(|(_, rect)| *rect);
         let float_shows = self.workspaces.visible_float().is_some();
-        // Anything of nterm's that may be drawn where a page is: it is not
-        // asked where each of them is. A toast of another pane is drawn
-        // within that pane.
+        // Anything of nterm's that may be drawn where a page is, and takes
+        // the mouse there: it is not asked where each of them is.
         let covered = picker_active
             || self.key_table.is_some()
             || self.toasts.showing()
@@ -273,13 +344,8 @@ impl TerminalView {
                 };
                 let rect = rect.filter(|rect| rect.width() >= 1.0 && rect.height() >= 1.0);
                 // A float that shows is over every tiled pane.
-                let covered = covered || (floating.is_none() && float_shows);
-                let (shown, asks) = web.frame(at, &place, parent, ctx, rect, covered, active == Some(at));
-                // What covers a page may go later in this frame, after this:
-                // the page is looked at again soon, and not left hidden.
-                if covered && rect.is_some() {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
-                }
+                let reached = !covered && (floating.is_some() || !float_shows);
+                let (shown, asks) = web.frame(at, &place, parent, ctx, rect, floating.is_some(), reached, active == Some(at));
                 drawn.extend(shown);
                 if asks {
                     asks_focus = Some(at);
