@@ -188,13 +188,15 @@ impl Web {
                 // one on any pane does.
                 let over = rect.filter(|_| live && reached);
                 asks_focus = self.mouse.tell(page, ctx, over) && !active;
-                if active {
+                if active && reached {
                     // The keys go to this pane, which is its page.
                     if live {
                         page.take_focus();
                     }
                 } else if page.focused() {
-                    // And to another: nterm has the keyboard.
+                    // And to another, or to something of nterm's that shows
+                    // over the page, a picker or a key table: nterm has
+                    // the keyboard.
                     page.release_focus();
                 }
             }
