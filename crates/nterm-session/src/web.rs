@@ -87,6 +87,19 @@ impl Bundle {
         Self::of(files).map_err(|error| format!("{}: {error}", path.display()))
     }
 
+    /// The one file read from `from`, which is then the page: no file of
+    /// the page is one of this machine's. No more is read than a page
+    /// may be, and nothing read is no page.
+    pub fn page(from: impl std::io::Read) -> Result<Self, String> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        from.take(LARGEST + 1).read_to_end(&mut bytes).map_err(|error| format!("the page could not be read: {error}"))?;
+        if bytes.is_empty() {
+            return Err("nothing was given to read a page from".into());
+        }
+        Self::of([("index.html".to_owned(), bytes)])
+    }
+
     /// How many files it has, and how many bytes they are together.
     pub fn files(&self) -> usize {
         self.files.len()
@@ -251,6 +264,16 @@ mod tests {
             ("a b.css", "p{}"),
         ];
         Bundle::of(files.map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))).unwrap()
+    }
+
+    /// What is read is the page, whole, and no more of it than a page may be.
+    #[test]
+    fn a_page_is_read_from_what_is_given_and_not_past_the_largest() {
+        let page = Bundle::page(&b"<p>hi"[..]).unwrap();
+        assert_eq!(page.file("/index.html").map(|(bytes, _)| bytes), Some(&b"<p>hi"[..]));
+        assert_eq!(page.files(), 1);
+        assert!(Bundle::page(std::io::repeat(b' ')).is_err());
+        assert!(Bundle::page(std::io::empty()).is_err());
     }
 
     #[test]

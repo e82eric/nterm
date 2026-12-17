@@ -510,6 +510,10 @@ nterm-daemon show PATH --replace PANE             other files in a web pane ther
 nterm-daemon show --close PANE                    close one
 ```
 
+With `-` for `PATH` the page is the one HTML file read from the program's
+input, and no file of it is saved anywhere:
+`echo '<h1>Hello</h1>' | nterm-daemon show -`.
+
 It prints the number of the pane, which `--replace` and `--close` take. The
 pane is one of the workspace of the shell that asked (`NTERM_PANE`), in its
 layout as any other pane is, closed with the same key, and there when the

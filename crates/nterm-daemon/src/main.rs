@@ -12,8 +12,8 @@
 //!
 //! `nterm-daemon show PATH [--float] [--title TEXT] [--replace PANE]` and
 //! `nterm-daemon show --close PANE` are another: a web pane beside the pane
-//! it is run in, showing a page of this machine's files. See
-//! `nterm_session::web`.
+//! it is run in, showing a page of this machine's files, or with `-` for
+//! `PATH` the one read from its input. See `nterm_session::web`.
 //!
 //! `nterm-daemon --version` prints the commit it was built from, its
 //! ghostty's, and the protocol it speaks.
@@ -116,7 +116,8 @@ fn clipboard(args: Vec<String>) -> ! {
 
 /// `show PATH [--float] [--title TEXT] [--replace PANE]`, or `show --close
 /// PANE`: a web pane beside the pane this was run in, showing the folder
-/// `PATH`, which has an `index.html`, or the one file `PATH`. Prints the
+/// `PATH`, which has an `index.html`, or the one file `PATH`, or with `-`
+/// for `PATH` the one file read from its input. Prints the
 /// web pane's number, which `--replace` and `--close` take. Exits 1,
 /// saying why, when it is not done.
 fn show(args: Vec<String>) -> ! {
@@ -146,7 +147,11 @@ fn show(args: Vec<String>) -> ! {
             (None, None, Some(path)) => (WebAsk::Show { float, title }, Some(path)),
             _ => usage(),
         };
-        let bundle = path.map(|path| web::Bundle::read(&path)).transpose()?;
+        let read = |path: std::path::PathBuf| match path.to_str() {
+            Some("-") => web::Bundle::page(std::io::stdin().lock()),
+            _ => web::Bundle::read(&path),
+        };
+        let bundle = path.map(read).transpose()?;
         web::ask(&session, here, ask, bundle.as_ref())
     })();
     match done {
@@ -166,7 +171,7 @@ fn usage() -> ! {
         "usage: nterm-daemon [--session NAME] [--idle-seconds N] [--lua-config FILE]\n       \
          nterm-daemon --relay [--session NAME]\n       \
          nterm-daemon clipboard paste [--lf]\n       \
-         nterm-daemon show PATH [--float] [--title TEXT] [--replace PANE]\n       \
+         nterm-daemon show PATH|- [--float] [--title TEXT] [--replace PANE]\n       \
          nterm-daemon show --close PANE\n       \
          nterm-daemon --version"
     );
