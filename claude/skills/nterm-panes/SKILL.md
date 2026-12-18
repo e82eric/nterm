@@ -64,34 +64,52 @@ PAGE
 
 ## Drawing a diagram
 
-Start from `diagram.html`, which is beside this file: read it, copy it to
-where the page is to be written (or straight into `show -`), keep its
-`<style>` and replace its body. It is dark, loads nothing, reflows, and has
-one worked example of each figure with the spacing to follow in comments:
+`diagram.html`, beside this file, is a page to start from: read it before
+writing one. It is there for its look, not its layout. Take its `<style>`,
+so that pages are of a piece, and design the figure the subject needs.
 
-- a **flow**, boxes joined by arrows, for what passes between parts;
-- a **stack**, layers one over another, for what rests on what. It is HTML,
-  not SVG, so it reflows in a narrow pane: use it when order is all there
-  is to show;
-- a **sequence**, columns and numbered arrows, for who says what to whom
-  and when.
+### What a page must do
 
-Keep the figures the subject needs and delete the others. Then:
+These hold whatever is drawn, because of where it is shown:
 
-- One idea to a figure. More than about seven boxes is two figures, each
-  under its own heading, not one larger one.
-- A box says what the thing is in two or three words, and under that, in
-  the smaller text, the one thing about it that matters here. Use the names
-  the code or the user uses.
-- Every arrow says what goes along it. Flow runs left to right, then down.
-  What comes back is dashed.
-- Draw SVG in a `viewBox` no wider than 720 so text is readable in a narrow
-  pane, and go down, not across, for more room. Text in SVG does not wrap:
-  keep a label shorter than its box.
-- A colour means one thing, the same everywhere on the page, and the legend
-  says what. Three at most. Do not use colour alone to say something a
-  label could.
-- Give each `<svg>` an `aria-label` that says in a sentence what it shows.
+- Load nothing: see above. No diagram library from the web.
+- Be readable in a narrow pane. Draw SVG in a `viewBox` no wider than about
+  720 and go down, not across, for more room; text in SVG does not wrap, so
+  keep a label shorter than what it sits in. What is only a list or a stack
+  is better as HTML, which reflows.
+- Be dark, unless asked otherwise.
+- Say in words what each figure shows: an `aria-label` on the `<svg>`, and
+  a sentence above it.
+
+### What is yours to decide
+
+The shape of the figure. The template works three through, a flow, a stack
+and a sequence, as examples of the style and not as the kinds there are. A
+state machine, a tree, a dependency graph, a timeline, a grid of regions as
+they are on screen, a data structure, a before and after: draw the one that
+is the subject's own shape, and do not press a subject into one of the
+three because they are there. The spacing in the template's comments is for
+its own rows of boxes; a graph that branches or comes back on itself wants
+its own geometry.
+
+Whether it moves. Scripts run in the pane, so a figure can answer the
+mouse: a part that lights up what it is joined to, a section that opens, a
+sequence stepped through one message at a time. Use it where it shows
+something a still picture cannot, such as which of many edges belong to one
+node, and not for ornament. The page must still read without it.
+
+How much goes in one figure, which way it runs, and how many colours. What
+usually reads best, to depart from when the subject says so:
+
+- One idea to a figure. Past about seven parts, ask whether it is two
+  figures; a graph that is one idea stays one.
+- A part says what it is in two or three words, in the names the code or
+  the user uses, and under that the one thing about it that matters here.
+- An arrow says what goes along it. Flow runs the way the subject does:
+  across for a pipeline, down for a tree or a call stack. What comes back
+  is dashed.
+- A colour means one thing, the same everywhere on the page, and a legend
+  says what. Few of them, and never colour alone for what a label could say.
 - Under the figures, a short list of what the picture leaves out.
 
 A diagram is for structure and flow. For values to compare use a table, and
