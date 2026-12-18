@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TITLE: what the diagram shows</title>
+<!--
+  A page to start a diagram from, for `nterm-daemon show`. Copy it, keep the
+  <style>, and replace the body. It loads nothing: the pane has no network.
+
+  Three kinds of figure are below. Keep the ones the subject needs and
+  delete the rest:
+    1. a flow      boxes joined by arrows, in SVG
+    2. a stack     layers one over another, in HTML, which reflows
+    3. a sequence  who says what to whom, in order, in SVG
+-->
+<style>
+  :root {
+    --bg: #1e1f22; --panel: #2a2c30; --line: #4a4d55; --text: #e4e4e7; --muted: #9a9ca5;
+    /* One meaning each, said in the legend. Use at most three in a figure. */
+    --a: #7aa7e0; --b: #8cc084; --c: #e0b060; --warn: #e07a7a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px 22px 40px; background: var(--bg); color: var(--text);
+         font: 14px/1.5 "Segoe UI", system-ui, sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+       margin: 30px 0 10px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  p, ul { max-width: 72ch; margin: 6px 0; }
+  .lead { color: var(--muted); }
+  ul { padding-left: 20px; }
+  code { font: 12.5px Consolas, "Cascadia Mono", monospace; color: var(--c); }
+
+  /* A figure is as wide as the pane, to a limit, and scales as one. Draw it
+     in a viewBox 720 wide or less, so its text stays readable in a narrow pane. */
+  svg { display: block; width: 100%; max-width: 760px; height: auto; margin: 6px 0; }
+  svg text { font-family: "Segoe UI", system-ui, sans-serif; fill: var(--text); }
+  .box { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+  .box.a { stroke: var(--a); } .box.b { stroke: var(--b); } .box.c { stroke: var(--c); }
+  .name { font-size: 14px; font-weight: 600; text-anchor: middle; }
+  .note { font-size: 11.5px; fill: var(--muted); text-anchor: middle; }
+  .edge { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+  .edge.a { stroke: var(--a); } .edge.b { stroke: var(--b); } .edge.c { stroke: var(--c); }
+  .edge.back { stroke-dasharray: 5 4; }
+  .on-edge { font-size: 11.5px; fill: var(--muted); text-anchor: middle; }
+  .life { stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 3 5; }
+
+  /* A stack: the first is on top. */
+  .stack { display: flex; flex-direction: column; gap: 6px; max-width: 760px; }
+  .layer { background: var(--panel); border: 1.5px solid var(--line); border-left-width: 5px;
+           border-radius: 6px; padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 2px 16px; }
+  .layer.a { border-left-color: var(--a); } .layer.b { border-left-color: var(--b); }
+  .layer.c { border-left-color: var(--c); }
+  .layer b { flex: 0 0 180px; }
+  .layer span { flex: 1 1 260px; color: var(--muted); }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--muted); font-size: 12.5px; margin-top: 8px; }
+  .key { display: inline-block; width: 20px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+</style>
+</head>
+<body>
+
+<h1>TITLE: what the diagram shows</h1>
+<p class="lead">One or two sentences: what this is a picture of, and the one thing to take from it.</p>
+
+<h2>1 · A flow</h2>
+<!-- Boxes 160 by 64 on a row, 100 apart: x = 10, 270, 530. An arrow ends 2
+     short of the box it points at. A second row is 110 lower. -->
+<svg viewBox="0 0 720 160" role="img" aria-label="SAY THE FLOW IN WORDS: A sends X to B, which sends Y to C">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="context-stroke"/>
+    </marker>
+  </defs>
+  <rect class="box a" x="10" y="20" width="160" height="64" rx="7"/>
+  <text class="name" x="90" y="48">First thing</text>
+  <text class="note" x="90" y="67">what it is, in a few words</text>
+
+  <rect class="box" x="270" y="20" width="160" height="64" rx="7"/>
+  <text class="name" x="350" y="48">Second thing</text>
+  <text class="note" x="350" y="67">what it does</text>
+
+  <rect class="box b" x="530" y="20" width="160" height="64" rx="7"/>
+  <text class="name" x="610" y="48">Third thing</text>
+  <text class="note" x="610" y="67">what it keeps</text>
+
+  <path class="edge a" d="M170 52H268" marker-end="url(#arrow)"/>
+  <text class="on-edge" x="219" y="44">what goes</text>
+  <path class="edge" d="M430 52H528" marker-end="url(#arrow)"/>
+  <text class="on-edge" x="479" y="44">what goes</text>
+  <!-- An answer, back the other way: dashed, and under the row. -->
+  <path class="edge back" d="M610 84V130H90V86" marker-end="url(#arrow)"/>
+  <text class="on-edge" x="350" y="148">what comes back</text>
+</svg>
+<div class="legend">
+  <span><i class="key" style="background:var(--a)"></i>what blue means</span>
+  <span><i class="key" style="background:var(--b)"></i>what green means</span>
+</div>
+
+<h2>2 · A stack</h2>
+<div class="stack">
+  <div class="layer a"><b>Top layer</b><span>what it is, and what it needs of the one below</span></div>
+  <div class="layer"><b>Middle layer</b><span>what it is</span></div>
+  <div class="layer c"><b>Bottom layer</b><span>what everything rests on</span></div>
+</div>
+
+<h2>3 · A sequence</h2>
+<!-- A column each, 230 apart: x = 110, 340, 570. A step each 44 down. -->
+<svg viewBox="0 0 720 230" role="img" aria-label="SAY THE SEQUENCE IN WORDS">
+  <text class="name" x="110" y="20">One</text>
+  <text class="name" x="340" y="20">Two</text>
+  <text class="name" x="570" y="20">Three</text>
+  <path class="life" d="M110 30V220M340 30V220M570 30V220"/>
+
+  <path class="edge" d="M110 66H338" marker-end="url(#arrow)"/>
+  <text class="on-edge" x="225" y="58">1 · asks for something</text>
+  <path class="edge" d="M340 110H568" marker-end="url(#arrow)"/>
+  <text class="on-edge" x="455" y="102">2 · passes it on</text>
+  <path class="edge back" d="M570 154H342" marker-end="url(#arrow)"/>
+  <text class="on-edge" x="455" y="146">3 · answers</text>
+  <path class="edge back" d="M340 198H112" marker-end="url(#arrow)"/>
+  <text class="on-edge" x="225" y="190">4 · answers</text>
+</svg>
+
+<h2>Notes</h2>
+<ul>
+  <li>What the picture leaves out, or where it simplifies.</li>
+  <li>Names as they are in the code, in <code>code</code>, so they can be searched for.</li>
+</ul>
+
+</body>
+</html>

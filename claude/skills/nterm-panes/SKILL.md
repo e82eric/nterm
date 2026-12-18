@@ -62,6 +62,41 @@ PAGE
   machine. Tell the user that setting, which is in their nterm
   configuration; nothing in this session can change it.
 
+## Drawing a diagram
+
+Start from `diagram.html`, which is beside this file: read it, copy it to
+where the page is to be written (or straight into `show -`), keep its
+`<style>` and replace its body. It is dark, loads nothing, reflows, and has
+one worked example of each figure with the spacing to follow in comments:
+
+- a **flow**, boxes joined by arrows, for what passes between parts;
+- a **stack**, layers one over another, for what rests on what. It is HTML,
+  not SVG, so it reflows in a narrow pane: use it when order is all there
+  is to show;
+- a **sequence**, columns and numbered arrows, for who says what to whom
+  and when.
+
+Keep the figures the subject needs and delete the others. Then:
+
+- One idea to a figure. More than about seven boxes is two figures, each
+  under its own heading, not one larger one.
+- A box says what the thing is in two or three words, and under that, in
+  the smaller text, the one thing about it that matters here. Use the names
+  the code or the user uses.
+- Every arrow says what goes along it. Flow runs left to right, then down.
+  What comes back is dashed.
+- Draw SVG in a `viewBox` no wider than 720 so text is readable in a narrow
+  pane, and go down, not across, for more room. Text in SVG does not wrap:
+  keep a label shorter than its box.
+- A colour means one thing, the same everywhere on the page, and the legend
+  says what. Three at most. Do not use colour alone to say something a
+  label could.
+- Give each `<svg>` an `aria-label` that says in a sentence what it shows.
+- Under the figures, a short list of what the picture leaves out.
+
+A diagram is for structure and flow. For values to compare use a table, and
+for one fact a sentence in the conversation: do not open a pane for it.
+
 ## A command: `split`
 
 ```
