@@ -64,7 +64,7 @@ cp "$output/$icon" "$stage/$icon"
 # completion picker). The picker is also kept where it used to be, for a
 # ~/.bashrc that sources it from there.
 mkdir -p "$stage/share/nterm"
-cp -R "$output/share/nterm/lua" "$output/share/nterm/bash" "$stage/share/nterm/"
+cp -R "$output/share/nterm/lua" "$output/share/nterm/bash" "$output/share/nterm/claude" "$stage/share/nterm/"
 cp "$root/npick-completion.bash" "$stage/share/nterm/"
 
 if [[ -e $destination ]]; then

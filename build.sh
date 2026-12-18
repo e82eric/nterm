@@ -30,6 +30,9 @@ install -m 755 "$root/target/release/nterm" "$root/target/release/nterm-daemon" 
 mkdir -p "$prefix/share/nterm"
 rm -rf "$prefix/share/nterm/lua"
 cp -R "$root/lua" "$prefix/share/nterm/"
+# The plugin for Claude Code: `nterm-daemon install claude` has it loaded.
+rm -rf "$prefix/share/nterm/claude"
+cp -R "$root/claude" "$prefix/share/nterm/"
 # What a bash shell in a pane sources from ~/.bashrc: see bash/nterm.bash.
 mkdir -p "$prefix/share/nterm/bash"
 install -m 644 "$root/bash/nterm.bash" "$root/npick-completion.bash" "$prefix/share/nterm/bash/"

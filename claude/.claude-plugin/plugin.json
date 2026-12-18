@@ -1,0 +1,5 @@
+{
+  "name": "nterm",
+  "version": "0.1.0",
+  "description": "nterm in Claude Code: /fork-pane forks the session into a pane beside it, /sid shows the session's id, and Claude is told how to show a page or open a pane beside its own"
+}

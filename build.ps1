@@ -80,7 +80,7 @@ if ($aside) {
 # shells as NTERM_SHARE.
 $share = Join-Path $prefix 'share\nterm'
 New-Item -ItemType Directory -Path $share -Force | Out-Null
-foreach ($folder in @('lua', 'powershell')) {
+foreach ($folder in @('lua', 'powershell', 'claude')) {
     $installed = Join-Path $share $folder
     if (Test-Path -LiteralPath $installed) {
         Remove-Item -LiteralPath $installed -Recurse -Force

@@ -15,6 +15,7 @@ use pty as conpty;
 pub mod clipboard;
 mod configured;
 mod files;
+pub mod install;
 pub mod log;
 mod picker;
 mod previewing;

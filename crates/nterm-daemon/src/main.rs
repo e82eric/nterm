@@ -19,6 +19,10 @@
 //! is another: a pane beside the one it is run in, running the command.
 //! See `nterm_session::split`.
 //!
+//! `nterm-daemon install [claude [--remove]]` has Claude Code load the
+//! plugin installed with the daemon, or says whether it does. See
+//! `nterm_daemon::install`.
+//!
 //! `nterm-daemon --version` prints the commit it was built from, its
 //! ghostty's, and the protocol it speaks.
 
@@ -38,6 +42,18 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("split") {
         split(std::env::args().skip(2).collect());
+    }
+    if std::env::args().nth(1).as_deref() == Some("install") {
+        match nterm_daemon::install::run(&std::env::args().skip(2).collect::<Vec<_>>()) {
+            Ok(done) => {
+                println!("{done}");
+                return;
+            }
+            Err(error) => {
+                eprintln!("nterm-daemon install: {error}");
+                std::process::exit(1);
+            }
+        }
     }
 
     let mut session = nterm_session::DEFAULT_SESSION.to_owned();
@@ -219,6 +235,7 @@ fn usage() -> ! {
          nterm-daemon show PATH|- [--float] [--title TEXT] [--replace PANE]\n       \
          nterm-daemon show --close PANE\n       \
          nterm-daemon split [--float] [--focus] [--cwd DIR] [-- COMMAND ARG...]\n       \
+         nterm-daemon install [claude [--remove]]\n       \
          nterm-daemon --version"
     );
     std::process::exit(2);

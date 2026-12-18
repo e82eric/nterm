@@ -570,6 +570,34 @@ nterm-daemon split --focus -- claude --resume 4982cf05 --fork-session
 The command runs where the shell that asked does, as that shell could run
 it itself, so nothing of the configuration says whether it may.
 
+## Claude Code
+
+A plugin for Claude Code is installed with the daemon, in `share\nterm\claude`
+(`NTERM_SHARE`). With it, a Claude Code session in a pane has:
+
+- `/fork-pane`, which forks the session into a pane after its own, and
+  `/fork-pane float`, into a float. The fork is told that it is one, and
+  not to go on with what the session was doing, which a session forked in
+  the middle of a turn would otherwise take up.
+- `/sid`, which shows the session's id.
+- What Claude needs to know to show a page (`nterm-daemon show`) or open a
+  pane (`nterm-daemon split`) beside the conversation when asked to.
+
+Claude Code is told of it once on each machine a daemon runs on, by the
+daemon's own program:
+
+```
+nterm-daemon install claude            have Claude Code load the plugin
+nterm-daemon install claude --remove   and no more
+nterm-daemon install                   whether it does
+```
+
+This names the plugin's folder in `env.CLAUDE_CODE_PLUGIN_DIRS` of Claude
+Code's settings (`~/.claude/settings.json`), beside any folders named there
+already, and changes nothing else of them. Claude Code reads it when it
+starts. A daemon installed somewhere else is told of the same way, and its
+folder takes the place of the other.
+
 ## Messages and error history
 
 Recoverable errors and fallback warnings are retained in a session history

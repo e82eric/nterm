@@ -10,6 +10,8 @@
 #     share/nterm/lua      the modules nterm-daemon.lua can require, and the
 #                          default nterm-daemon.lua, used without one of yours
 #     share/nterm/bash     nterm.bash, for ~/.bashrc (see there)
+#     share/nterm/claude   the plugin for Claude Code, which
+#                          `nterm-daemon install claude` has it load
 #     share/terminfo       xterm-ghostty, which the daemon's shells are given
 #
 # The build is build.sh's: libghostty from the ghostty submodule (zig), then
@@ -65,6 +67,8 @@ mkdir -p "$prefix/bin" "$prefix/share/nterm/bash" "$prefix/share/terminfo"
 install -m 755 "$release/nterm-daemon" "$release/npick" "$prefix/bin/"
 rm -rf "$prefix/share/nterm/lua"
 cp -R "$root/lua" "$prefix/share/nterm/lua"
+rm -rf "$prefix/share/nterm/claude"
+cp -R "$root/claude" "$prefix/share/nterm/claude"
 install -m 644 "$root/bash/nterm.bash" "$root/npick-completion.bash" "$prefix/share/nterm/bash/"
 cp -R "$output/share/terminfo/." "$prefix/share/terminfo/"
 
