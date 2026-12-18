@@ -5066,6 +5066,19 @@ fn a_program_in_a_shell_has_a_pane_added_beside_its_own() {
     let Control::LayoutChanged { layout, panes, .. } = layout_changed(&mut ui) else { panic!() };
     assert_eq!(one_of(&panes).pane, float);
     assert_eq!((layout.floats[0].arranged.panes.clone(), layout.visible), (vec![float], Some(layout.floats[0].id)));
+
+    // What the daemon runs is told to whoever asks as a window does, and
+    // nothing changes for the window that shows it.
+    let listing = nterm_daemon::list::ask(&session).expect("what the daemon runs");
+    assert_eq!((listing.daemon.as_str(), listing.pid != 0, listing.workspaces.len()), (session.as_str(), true, 1));
+    let workspace = &listing.workspaces[0];
+    let mut panes: Vec<PaneId> = workspace.panes.iter().map(|info| info.pane).collect();
+    panes.sort();
+    assert_eq!((workspace.id.as_str(), workspace.shown, panes), ("w", true, vec![a, beside, focused, float]));
+    let text = nterm_daemon::list::text(&listing);
+    assert!(text.contains("workspace w  shown") && text.contains("(float, showing)"), "{text}");
+    assert!(text.lines().any(|line| line.starts_with(&format!("*{focused:>4}  pid "))), "{text}");
+    assert!(nterm_daemon::list::ask("no-such-daemon-as-this").unwrap_err().contains("no daemon serves"));
     ui.shutdown();
 }
 

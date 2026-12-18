@@ -570,6 +570,31 @@ nterm-daemon split --focus -- claude --resume 4982cf05 --fork-session
 The command runs where the shell that asked does, as that shell could run
 it itself, so nothing of the configuration says whether it may.
 
+## What a daemon runs
+
+```
+nterm-daemon list [--session NAME] [--json]
+```
+
+prints the workspaces a daemon keeps and the panes of each: the daemon that
+runs the shell it is typed in, or `default` outside a pane, or the one
+named.
+
+```
+daemon default  pid 11716  me@HOME  c2dcbed 2026-12-17  protocol 50
+workspace 18f2429e6b95cc00-6360-1 "nterm"  shown
+*   3  pid 1176  316x78  pwsh -nologo  in E:/src/nterm  "pwsh"
+    5  web  "A design"  2 files, 41 KB, version 3
+*   4  pid 9380  252x62  claude  in E:/src/nterm  (float, showing)
+```
+
+A pane is its number, its shell's process and grid, what it runs, the folder
+and title its shell last reported, or for a web pane its page; `*` marks the
+pane its group has the focus on, and a float's panes say so. `--json` prints
+all that the daemon says of them, the layout of each workspace too. It asks
+as a window does when it connects, and shows nothing, so nothing changes for
+the windows that do.
+
 ## Claude Code
 
 A plugin for Claude Code is installed with the daemon, in `share\nterm\claude`

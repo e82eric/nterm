@@ -16,6 +16,7 @@ pub mod clipboard;
 mod configured;
 mod files;
 pub mod install;
+pub mod list;
 pub mod log;
 mod picker;
 mod previewing;

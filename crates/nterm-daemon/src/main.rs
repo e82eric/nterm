@@ -23,6 +23,9 @@
 //! plugin installed with the daemon, or says whether it does. See
 //! `nterm_daemon::install`.
 //!
+//! `nterm-daemon list [--session NAME] [--json]` prints what a daemon runs:
+//! its workspaces and their panes. See `nterm_daemon::list`.
+//!
 //! `nterm-daemon --version` prints the commit it was built from, its
 //! ghostty's, and the protocol it speaks.
 
@@ -42,6 +45,9 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("split") {
         split(std::env::args().skip(2).collect());
+    }
+    if std::env::args().nth(1).as_deref() == Some("list") {
+        list(std::env::args().skip(2).collect());
     }
     if std::env::args().nth(1).as_deref() == Some("install") {
         match nterm_daemon::install::run(&std::env::args().skip(2).collect::<Vec<_>>()) {
@@ -227,6 +233,39 @@ fn split(args: Vec<String>) -> ! {
     }
 }
 
+/// `list [--session NAME] [--json]`: the workspaces the daemon keeps and
+/// the panes of each, for the daemon that runs this shell, or `default`
+/// outside a pane, or the one named. With `--json`, all that the daemon
+/// says of them. Exits 1, saying why, when no daemon answers.
+fn list(args: Vec<String>) -> ! {
+    use nterm_daemon::list;
+    let (mut session, mut json) = (None, false);
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" => json = true,
+            "--session" => session = Some(args.next().unwrap_or_else(|| usage())),
+            _ => usage(),
+        }
+    }
+    let here = || std::env::var(nterm_session::shell::DAEMON_VARIABLE).ok().filter(|session| !session.is_empty());
+    let session = session.or_else(here).unwrap_or_else(|| nterm_session::DEFAULT_SESSION.to_owned());
+    let listed = list::ask(&session).and_then(|listing| match json {
+        true => serde_json::to_string_pretty(&listing).map_err(|error| error.to_string()),
+        false => Ok(list::text(&listing)),
+    });
+    match listed {
+        Ok(listed) => {
+            println!("{listed}");
+            std::process::exit(0);
+        }
+        Err(error) => {
+            eprintln!("nterm-daemon list: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn usage() -> ! {
     eprintln!(
         "usage: nterm-daemon [--session NAME] [--idle-seconds N] [--lua-config FILE]\n       \
@@ -236,6 +275,7 @@ fn usage() -> ! {
          nterm-daemon show --close PANE\n       \
          nterm-daemon split [--float] [--focus] [--cwd DIR] [-- COMMAND ARG...]\n       \
          nterm-daemon install [claude [--remove]]\n       \
+         nterm-daemon list [--session NAME] [--json]\n       \
          nterm-daemon --version"
     );
     std::process::exit(2);

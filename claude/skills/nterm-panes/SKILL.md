@@ -13,6 +13,17 @@ through its own program, whose path is in `NTERM_DAEMON_PROGRAM`. Without
 Both commands print the number of the pane they made. Keep it: it is how the
 pane is changed or closed later.
 
+## What there is: `list`
+
+```
+"$NTERM_DAEMON_PROGRAM" list [--json]
+```
+
+The workspaces of this daemon and the panes of each: number, what it runs,
+its folder and title, and for a web pane its title and version. Use it to
+find a pane's number that this conversation no longer has, such as a web
+pane to `--replace`, before opening another. This pane is `NTERM_PANE`.
+
 ## A page: `show`
 
 ```
