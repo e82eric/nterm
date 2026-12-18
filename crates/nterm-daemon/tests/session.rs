@@ -5030,6 +5030,45 @@ fn a_web_pane_has_no_shell_and_shows_the_files_a_program_gave() {
     other.shutdown();
 }
 
+#[test]
+fn a_program_in_a_shell_has_a_pane_added_beside_its_own() {
+    use nterm_session::split::{self, Split};
+    let session = session("split");
+    let mut ui = Ui::connect(&session);
+    let (a, tiled) = ui.workspace("w", size(60, 20));
+    let layout_changed = |ui: &mut Ui| ui.control(|c| matches!(c, Control::LayoutChanged { .. }));
+
+    // A program in a pane's shell asks, as itself: no pane, no pane beside.
+    let refused = split::ask(&session, a + 100, Split::default()).unwrap_err();
+    assert!(refused.contains("no pane"), "{refused}");
+    // Nor in a folder that is not there.
+    let nowhere = Split { cwd: Some(r"C:\no\such\folder\as\this".into()), ..Split::default() };
+    assert!(split::ask(&session, a, nowhere).is_err());
+
+    // After the program's pane among the panes that is among, running the
+    // usual shell, and without the focus.
+    let beside = split::ask(&session, a, Split::default()).expect("a pane");
+    let Control::LayoutChanged { layout, panes, request: None, .. } = layout_changed(&mut ui) else { panic!() };
+    let info = one_of(&panes);
+    assert_eq!((info.pane, info.web.is_none(), info.pid != 0), (beside, true, true));
+    assert_eq!((layout.tiled.id, layout.tiled.arranged.panes.clone(), layout.tiled.arranged.focused), (tiled, vec![a, beside], Some(a)));
+
+    // With the focus when that is asked for, running what was said.
+    let runs = split::command_line(&["cmd.exe".to_owned(), "/k".to_owned(), "rem a b".to_owned()]);
+    assert_eq!(runs.as_deref(), Some(r#"cmd.exe /k "rem a b""#));
+    let focused = split::ask(&session, a, Split { focus: true, command: runs.clone(), ..Split::default() }).expect("a pane");
+    let Control::LayoutChanged { layout, panes, .. } = layout_changed(&mut ui) else { panic!() };
+    assert_eq!((one_of(&panes).pane, one_of(&panes).command), (focused, runs.clone().unwrap()));
+    assert_eq!((layout.tiled.arranged.panes.clone(), layout.tiled.arranged.focused), (vec![a, focused, beside], Some(focused)));
+
+    // Or a float of its own, which shows.
+    let float = split::ask(&session, a, Split { float: true, command: runs, ..Split::default() }).expect("a float");
+    let Control::LayoutChanged { layout, panes, .. } = layout_changed(&mut ui) else { panic!() };
+    assert_eq!(one_of(&panes).pane, float);
+    assert_eq!((layout.floats[0].arranged.panes.clone(), layout.visible), (vec![float], Some(layout.floats[0].id)));
+    ui.shutdown();
+}
+
 /// The one pane a change's answer tells of.
 fn one_of(panes: &[PaneInfo]) -> PaneInfo {
     one(panes).unwrap_or_else(|| panic!("not one pane: {panes:?}"))

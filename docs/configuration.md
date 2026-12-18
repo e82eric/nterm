@@ -545,6 +545,31 @@ return {
 `terminal.web_panes` is `true` without it, and each remote's `false`: a page
 is a program of another machine's running in this window.
 
+## A pane beside a program's
+
+A program in a shell may ask for another pane beside its own, running a
+command:
+
+```
+nterm-daemon split [--float] [--focus] [--cwd DIR] [-- COMMAND ARG...]
+```
+
+It prints the number of the pane. The pane is after the asking one among the
+panes that one is among, and does not take the focus unless `--focus` says
+so; with `--float` it is a float of its own, which shows. It runs the
+command with its arguments as they are given, as a program and not through a
+shell, or the usual shell without one, and starts in `DIR`, a whole path, or
+where the asking pane's shell last said it is, as a pane a window adds
+beside another does. It is the workspace's from then on, as a pane its
+window added: it stays when the program that asked has gone.
+
+```
+nterm-daemon split --focus -- claude --resume 4982cf05 --fork-session
+```
+
+The command runs where the shell that asked does, as that shell could run
+it itself, so nothing of the configuration says whether it may.
+
 ## Messages and error history
 
 Recoverable errors and fallback warnings are retained in a session history

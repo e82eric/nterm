@@ -378,6 +378,28 @@ pub enum Control {
     Web { pane: PaneId, ask: WebAsk },
     /// To a program that sent `Web`: it is done, to web pane `pane`.
     WebShown { pane: PaneId },
+    /// The first message of a program running in pane `pane`'s shell that
+    /// asks for a pane beside its own, in place of `Hello`: a float of
+    /// its own, which shows, or a pane after the program's among the
+    /// panes that one is among, which takes focus only with `focus`. It
+    /// runs `command` as a window's new pane would, the usual shell
+    /// without one, and starts in `cwd`, or without one where the
+    /// program's pane is. Answered `SplitAdded` with the pane, or `Error`,
+    /// and the connection is over. Refused as `Shell` is. Nothing ends
+    /// what the pane runs when the program that asked has gone.
+    Split {
+        pane: PaneId,
+        #[serde(default)]
+        float: bool,
+        #[serde(default)]
+        focus: bool,
+        #[serde(default)]
+        command: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+    },
+    /// To a program that sent `Split`: `pane` was added.
+    SplitAdded { pane: PaneId },
     /// From a UI showing picker `picker`: what it says of it. Nothing is
     /// done with it for a picker that has ended, or that another UI shows.
     Picker { picker: u32, said: PickerSaid },
@@ -937,6 +959,9 @@ mod tests {
         round_trip(Control::Web { pane: 2, ask: WebAsk::Replace { web: 5, title: None } }.into());
         round_trip(Control::Web { pane: 2, ask: WebAsk::Close { web: 5 } }.into());
         round_trip(Control::WebShown { pane: 5 }.into());
+        let runs = Some("claude --resume a".to_owned());
+        round_trip(Control::Split { pane: 2, float: false, focus: true, command: runs, cwd: Some(r"C:\a".into()) }.into());
+        round_trip(Control::SplitAdded { pane: 6 }.into());
         round_trip(Frame::Snapshot { request: 9, bytes: vec![255; 300] });
         round_trip(Frame::Previewed { picker: 4, request: u64::MAX - 1, kind: PreviewKind::Image, line: None, bytes: vec![0, 137, 80] });
         round_trip(Frame::Previewed { picker: 4, request: 2, kind: PreviewKind::Ansi, line: Some(70_000), bytes: vec![] });

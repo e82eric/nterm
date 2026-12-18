@@ -15,6 +15,10 @@
 //! it is run in, showing a page of this machine's files, or with `-` for
 //! `PATH` the one read from its input. See `nterm_session::web`.
 //!
+//! `nterm-daemon split [--float] [--focus] [--cwd DIR] [-- COMMAND ARG...]`
+//! is another: a pane beside the one it is run in, running the command.
+//! See `nterm_session::split`.
+//!
 //! `nterm-daemon --version` prints the commit it was built from, its
 //! ghostty's, and the protocol it speaks.
 
@@ -31,6 +35,9 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("show") {
         show(std::env::args().skip(2).collect());
+    }
+    if std::env::args().nth(1).as_deref() == Some("split") {
+        split(std::env::args().skip(2).collect());
     }
 
     let mut session = nterm_session::DEFAULT_SESSION.to_owned();
@@ -166,6 +173,44 @@ fn show(args: Vec<String>) -> ! {
     }
 }
 
+/// `split [--float] [--focus] [--cwd DIR] [-- COMMAND ARG...]`: a pane
+/// beside the pane this was run in, running the command with its
+/// arguments as they are, or the usual shell without one. It is after this
+/// pane among the panes this one is among, with focus only with `--focus`,
+/// or with `--float` a float of its own, which shows. It starts in `DIR`,
+/// a whole path, or without one where this pane is. Prints the pane's
+/// number. Exits 1, saying why, when it is not done.
+fn split(args: Vec<String>) -> ! {
+    use nterm_session::{shell, split};
+    let mut asked = split::Split::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--float" => asked.float = true,
+            "--focus" => asked.focus = true,
+            "--cwd" => asked.cwd = Some(args.next().unwrap_or_else(|| usage())),
+            "--" => asked.command = split::command_line(&args.by_ref().collect::<Vec<_>>()),
+            _ => usage(),
+        }
+    }
+    let session = std::env::var(shell::DAEMON_VARIABLE).ok().filter(|session| !session.is_empty());
+    let here = std::env::var(shell::PANE_VARIABLE).ok().and_then(|pane| pane.parse().ok());
+    let done = match (session, here) {
+        (Some(session), Some(here)) => split::ask(&session, here, asked),
+        _ => Err("not running in an nterm pane whose shell a session daemon runs (NTERM_DAEMON is not set)".to_owned()),
+    };
+    match done {
+        Ok(pane) => {
+            println!("{pane}");
+            std::process::exit(0);
+        }
+        Err(error) => {
+            eprintln!("nterm-daemon split: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn usage() -> ! {
     eprintln!(
         "usage: nterm-daemon [--session NAME] [--idle-seconds N] [--lua-config FILE]\n       \
@@ -173,6 +218,7 @@ fn usage() -> ! {
          nterm-daemon clipboard paste [--lf]\n       \
          nterm-daemon show PATH|- [--float] [--title TEXT] [--replace PANE]\n       \
          nterm-daemon show --close PANE\n       \
+         nterm-daemon split [--float] [--focus] [--cwd DIR] [-- COMMAND ARG...]\n       \
          nterm-daemon --version"
     );
     std::process::exit(2);

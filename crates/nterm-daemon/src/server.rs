@@ -823,7 +823,7 @@ impl Session {
                     }
                 }
                 PaneStep::Pane { command, cwd } => {
-                    if let Err(error) = self.add_pane_beside(client, over, command, cwd) {
+                    if let Err(error) = self.add_pane_beside(Some(client), over, command, cwd, true) {
                         failed("Could not open pane", error);
                     }
                 }
@@ -946,18 +946,20 @@ impl Session {
     }
 
     /// Add a pane to the workspace pane `beside` is in, for a picker over
-    /// that pane which client `client` shows: among the panes `beside` is
-    /// among, the tiled panes or those of a float, after it, and with
-    /// focus there. The client is told as of a float: see
+    /// that pane which client `client` shows, or, with none, for a
+    /// program in the pane's shell: among the panes `beside` is among,
+    /// the tiled panes or those of a float, after it, and with focus
+    /// there when `focus`. The client is told as of a float: see
     /// `add_float_beside`, which says too why it may not be added.
     fn add_pane_beside(
         self: &Arc<Self>,
-        client: u64,
+        client: Option<u64>,
         beside: PaneId,
         command: Option<String>,
         cwd: Option<String>,
+        focus: bool,
     ) -> Result<PaneId, String> {
-        self.add_beside(Some(client), beside, false, None, |layout| {
+        self.add_beside(client, beside, false, None, |layout| {
             let group = std::iter::once(&layout.tiled)
                 .chain(&layout.floats)
                 .find(|group| group.arranged.panes.contains(&beside))
@@ -969,7 +971,7 @@ impl Session {
                 beside: Some(beside),
                 group: group.id,
                 after: Some(beside),
-                focus: true,
+                focus,
             })
         })
     }
@@ -1678,6 +1680,9 @@ fn converse(
     if let Frame::Control(Control::Web { pane, ask }) = first {
         return web(session, connection, &mut reader, pane, ask, outbox);
     }
+    if let Frame::Control(Control::Split { pane, float, focus, command, cwd }) = first {
+        return split(session, connection, pane, nterm_session::split::Split { float, focus, command, cwd }, outbox);
+    }
     let Frame::Control(Control::Hello { protocol, ghostty, snapshot, command, directory }) = first else {
         fail(None, "expected hello".into());
         return Err(io::Error::new(io::ErrorKind::InvalidData, "no hello"));
@@ -2048,6 +2053,33 @@ fn web(
         Ok(pane) => Control::WebShown { pane },
         Err(message) => {
             log(format_args!("program {} in pane {pane_id} is refused of web panes: {message}", connection.peer_pid()));
+            Control::Error { request: None, message, session: None, note: None, window: None }
+        }
+    };
+    let _ = outbox.send(Frame::Control(answer).encode());
+    Ok(())
+}
+
+/// A program in a pane's shell that asks for a pane beside its own: see
+/// `Control::Split`. It is answered once, and the conversation is over.
+/// The pane is the workspace's from then on, as one its window added.
+fn split(
+    session: &Arc<Session>,
+    connection: &Connection,
+    pane_id: PaneId,
+    split: nterm_session::split::Split,
+    outbox: &Outbox,
+) -> io::Result<()> {
+    let nterm_session::split::Split { float, focus, command, cwd } = split;
+    let done = match session.pane(pane_id) {
+        None => Err(format!("no pane {pane_id}")),
+        Some(_) if float => session.add_float_beside(None, pane_id, command, cwd),
+        Some(_) => session.add_pane_beside(None, pane_id, command, cwd, focus),
+    };
+    let answer = match done {
+        Ok(pane) => Control::SplitAdded { pane },
+        Err(message) => {
+            log(format_args!("program {} in pane {pane_id} is refused a pane beside it: {message}", connection.peer_pid()));
             Control::Error { request: None, message, session: None, note: None, window: None }
         }
     };
