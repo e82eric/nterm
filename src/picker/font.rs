@@ -69,17 +69,30 @@ impl PickerFont {
         {
             return typography.clone();
         }
-        let mut font = egui::FontId::new(14.0, self.family.clone());
+        // The terminal's fonts are the context's from the frame after
+        // they were given to it (`new`), and a family it has not yet is
+        // not asked of it, which it would not survive: a pane made
+        // during a frame is sized to in that frame, when its shell has
+        // started in a workspace that shows. The usual font does for
+        // that frame, and is not kept.
+        let bound = |family: &egui::FontFamily| ctx.fonts(|fonts| fonts.families().contains(family));
+        let ready = bound(&self.family) && bound(&self.bold_family);
+        let family = |family: &egui::FontFamily| if ready { family.clone() } else { egui::FontFamily::Monospace };
+        let mut font = egui::FontId::new(14.0, family(&self.family));
         let advance = ctx.fonts_mut(|fonts| fonts.glyph_width(&font, 'M'));
         if advance > 0.0 && width > 0 {
             font.size *= width as f32 / scale / advance;
         }
         let typography = Typography {
-            matched_font: egui::FontId::new(font.size, self.bold_family.clone()),
+            matched_font: egui::FontId::new(font.size, family(&self.bold_family)),
             font,
             row_height: (height as f32 / scale).max(1.0),
         };
-        self.cached = Some((key, typography.clone()));
+        if ready {
+            self.cached = Some((key, typography.clone()));
+        } else {
+            ctx.request_repaint();
+        }
         typography
     }
 }
