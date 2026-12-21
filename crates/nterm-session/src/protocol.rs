@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 51;
+pub const PROTOCOL_VERSION: u32 = 52;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -107,8 +107,8 @@ pub struct PaneInfo {
     /// layout from when it was asked for, and its shell is being started.
     /// There is no process: `command` is what it is to run, `pwd` the
     /// folder that was named for it to start in, if one was, and `size`
-    /// the size it is to have. Its window is told of it again, in
-    /// `LayoutChanged`, once the shell runs, or when it could not be
+    /// the size it is to have. Its window is told of its session again,
+    /// in `LayoutChanged`, once the shell runs, or when it could not be
     /// started. It is not taken with `Ready`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub starting: bool,
@@ -508,11 +508,17 @@ pub enum Control {
     /// and again whenever the file changes. None when it lists none, or
     /// cannot be read.
     Prompts { patterns: Vec<String> },
-    /// The daemon changed the layout of session `session`: this is how it
-    /// is laid out now, after `changes` changes of the daemon's.
-    /// `request` and `change` when a UI's `LayoutChange` asked for it:
-    /// what it asked. `window` is the window of the UI it is for: the one
+    /// The daemon changed session `session`: this is how it was laid out
+    /// after `changes` changes of the daemon's, to how it is laid out,
+    /// who shows it, or what a pane of it has of its shell.
+    /// `request` when a UI's `LayoutChange` asked for it: the number it
+    /// asked with. `window` is the window of the UI it is for: the one
     /// that asked, or the one that shows the session when nobody asked.
+    ///
+    /// Each is the whole of the session, and a window is sent them in
+    /// the order the daemon made the changes: the last it has heard is
+    /// how the session is. What the change was is not said: a window
+    /// goes by how the session is, and by nothing of how it came to be.
     LayoutChanged {
         session: String,
         #[serde(default)]
@@ -521,20 +527,30 @@ pub enum Control {
         layout: crate::layout::Workspace,
         #[serde(default)]
         request: Option<u32>,
+        /// The note the window put on the `Make` or the `Show` this
+        /// answers: how it knows a session it does not show yet for one
+        /// it asked for.
         #[serde(default)]
-        change: Option<crate::layout::Change>,
-        /// The panes of `layout` this tells the window of, each as it is
-        /// now. Those a `Make`, `AddPane` or `AddFloat` added, which are
-        /// starting: each is in the layout already, and has no shell yet
-        /// (see `PaneInfo::starting`). For `Show`, every pane of the
-        /// session, tiled and its floats', in the order of `members`: one
-        /// whose shell has ended is among them, and news that it has gone
-        /// from the layout follows. And, with no `request` and no
-        /// `change`, a pane the window was told was starting: its shell
-        /// runs now, started at the size the pane has where the UI shows
-        /// the session (see `Space`), or could not be started (see
-        /// `PaneInfo::failed`). None for any other change. The window
-        /// takes each that has a shell or a page with `Ready`.
+        note: Option<String>,
+        /// This answers a `Show`: the window took a session that was
+        /// there, and did not make one.
+        #[serde(default)]
+        taken: bool,
+        /// Every pane of `layout`, tiled and its floats', in the order
+        /// of `members`, each as it is now: whatever changed, this and
+        /// `layout` are the whole of the session, and a window need know
+        /// nothing it was told of it before. One a `Make`, `AddPane` or
+        /// `AddFloat` has just added is starting, and has no shell yet
+        /// (see `PaneInfo::starting`). The session is told of again, with
+        /// no `request`, when something of a pane
+        /// changes and nothing of the layout: its shell runs now, started
+        /// at the size the pane has where the UI shows the session (see
+        /// `Space`), or could not be started (see `PaneInfo::failed`).
+        /// One whose shell has ended is among them, and news that it has
+        /// gone from the layout follows. A web pane that has gone since
+        /// the change is not among them, though `layout` has it, and
+        /// what says it has gone follows. The window takes each that has
+        /// a shell or a page, and that it has not taken, with `Ready`.
         panes: Vec<PaneInfo>,
     },
     /// From the UI whose window `window` shows session `session`: where
@@ -1019,7 +1035,8 @@ mod tests {
             changes: 3,
             layout,
             request: Some(3),
-            change: Some(change),
+            note: Some("1:0".into()),
+            taken: true,
             panes: vec![PaneInfo {
                 pane: 4,
                 pid: 10,

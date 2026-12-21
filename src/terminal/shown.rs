@@ -108,6 +108,7 @@ pub(super) struct ShownWorkspaces {
     /// What `change_layout` gave for each close a daemon has been asked
     /// for and has not answered: one it refuses is logged and not said.
     closing: std::collections::HashSet<Ticket>,
+
     /// Where the window last drew a workspace. Where any workspace would
     /// be shown is worked out from it: see `space_of`.
     drawn: Option<workspace::Drawn>,
@@ -146,6 +147,7 @@ impl ShownWorkspaces {
             asks_as: crate::session::window_opened(),
             asked: Vec::new(),
             closing: Default::default(),
+
             drawn: None,
             drawn_as: Default::default(),
             cells_differ: None,
@@ -734,6 +736,7 @@ impl ShownWorkspaces {
                 if shown(&self.workspaces).is_none()
                     && let Some(asked) = news.note.as_deref().and_then(Asked::of)
                 {
+
                     // A new one, with the number asked for it or the
                     // lowest the window has free now.
                     let workspace = self.workspaces.insert(place.clone(), news.session.clone(), news.layout.clone(), asked.slot);
@@ -742,6 +745,9 @@ impl ShownWorkspaces {
                     made = !news.taken;
                 }
                 // A session that is not shown here is not taken up here.
+                // What its daemon says of it is the whole of it each
+                // time, and comes in the order its daemon changed it:
+                // the workspace is as this says.
                 let Some(at) = shown(&self.workspaces) else { continue };
                 // A session taken is kept only if every pane of it has a
                 // terminal here. One not all of whose shells could be
@@ -797,12 +803,12 @@ impl ShownWorkspaces {
     }
 
     /// Make the workspace at `at` what its daemon says it is: `layout`,
-    /// of which `described` are the panes its daemon tells this window of
-    /// first: one whose shell it has just started, or every pane of a
-    /// workspace shown `whole`, one that waited or one just made. Each of
-    /// them the layout has and this window does
-    /// not is made here, and a pane of the workspace that the layout does
-    /// not have is closed here: a group is what its daemon says it is.
+    /// of which `described` is every pane, as it is now: what its daemon
+    /// says of it is the whole of it each time. Each of them that this
+    /// window has not, or has only as one whose shell was starting, is
+    /// made here as it is now, and a pane of the workspace that the
+    /// layout does not have is closed here: a group is what its daemon
+    /// says it is. `whole` for a workspace that waited or one just made.
     ///
     /// A pane just added that cannot be shown is closed, by its daemon.
     /// For one shown whole, why a pane of it has no terminal here, if one
@@ -824,10 +830,14 @@ impl ShownWorkspaces {
         // its daemon knows it by.
         for adopt in described {
             let number = adopt.info.pane;
-            // None with a terminal is described again: one that is, is one
-            // that had none, and is told of now that its shell runs or
-            // could not be started.
-            debug_assert!(members.contains(&number) && self.workspaces[at].terminal(number).is_none());
+            debug_assert!(members.contains(&number));
+            // One this window has a terminal or a page for is taken
+            // already: every pane is described each time, and nothing of
+            // what is said of one that runs is news to its terminal.
+            let workspace = &self.workspaces[at];
+            if workspace.terminal(number).is_some() || workspace.webs.contains_key(&number) {
+                continue;
+            }
             // One whose shell is being started, or could not be, has no
             // terminal: it says so where one would be. Its daemon
             // describes it again once its shell runs, and its terminal
@@ -871,9 +881,9 @@ impl ShownWorkspaces {
         }
         let workspace = &self.workspaces[at];
         let shown: Vec<PaneId> = workspace.terminals.keys().chain(workspace.webs.keys()).copied().collect();
-        if whole && let Some(pane) = members.iter().find(|pane| !shown.contains(pane)) {
-            return Err(format!("its daemon told nothing of pane {pane}"));
-        }
+        // A pane of the layout its daemon described nothing of is a web
+        // pane that went as this was said: it has nothing here, and what
+        // says it has gone follows and takes it from the layout.
         // Its tiled panes and its floats, which of them shows, what it is
         // called and how it is drawn: what its daemon says, whole.
         self.workspaces[at].layout = layout.clone();

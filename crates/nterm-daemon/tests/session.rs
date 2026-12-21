@@ -29,10 +29,9 @@ fn size(cols: u16, rows: u16) -> Size {
 
 /// The one pane a change's answer tells of, if it tells of one.
 fn one(panes: &[PaneInfo]) -> Option<PaneInfo> {
-    match panes {
-        [info] => Some(info.clone()),
-        _ => None,
-    }
+    // Every pane of the session is told of each time, and a pane is
+    // numbered after every pane there was before it.
+    panes.iter().max_by_key(|info| info.pane).cloned()
 }
 
 /// Where a UI shows a workspace whose one pane is `size`, and a float of
@@ -191,6 +190,12 @@ struct Ui {
     sessions: Option<Vec<SessionInfo>>,
     /// The workspace `started` had each pane made in.
     own: std::collections::HashMap<PaneId, String>,
+    /// The number this UI was last told of each session with: see
+    /// `absorb`.
+    told: std::collections::HashMap<String, u64>,
+    /// What this UI was first told with each pane no longer starting:
+    /// the layout and its panes. See `ran`.
+    run: std::collections::HashMap<PaneId, (nterm_session::layout::Workspace, Vec<PaneInfo>)>,
 }
 
 impl Ui {
@@ -233,6 +238,8 @@ impl Ui {
             mirror: None,
             sessions: None,
             own: Default::default(),
+            told: Default::default(),
+            run: Default::default(),
         };
         ui.send(Control::Hello {
             protocol: PROTOCOL_VERSION,
@@ -269,6 +276,24 @@ impl Ui {
             }
             Frame::Control(Control::Sessions { sessions }) => {
                 self.sessions = Some(sessions.clone());
+            }
+            // What is said of a session comes in the order it was
+            // changed, each change counted: the count goes up. And each
+            // is the whole of it: every pane told of is one of the
+            // layout it is told with.
+            Frame::Control(Control::LayoutChanged { session, changes, layout, panes, .. }) => {
+                // One made by a name a workspace that has gone had is
+                // another, counted from nothing: a test makes such, and a
+                // window names each as no other was named.
+                if *changes == 0 {
+                    self.told.remove(session);
+                }
+                let last = self.told.insert(session.clone(), *changes);
+                assert!(last.is_none_or(|last| last < *changes), "{session} was told of with {changes} after {last:?}");
+                assert!(panes.iter().all(|info| layout.contains(info.pane)), "{panes:?} of {layout:?}");
+                for info in panes.iter().filter(|info| !info.starting) {
+                    self.run.entry(info.pane).or_insert_with(|| (layout.clone(), panes.clone()));
+                }
             }
             _ => {}
         }
@@ -466,13 +491,13 @@ impl Ui {
         let answer = self.asked(name, change);
         let Control::LayoutChanged { panes, .. } = answer else { panic!("no pane was added: {answer:?}") };
         // Whichever of the panes it added: the others' shells run.
-        assert!(panes.iter().all(|info| info.starting), "{panes:?}");
+        assert!(panes.iter().any(|info| info.starting), "{panes:?}");
         let news = self.control(|c| match c {
-            Control::LayoutChanged { request: None, change: None, panes, .. } => panes.iter().any(|info| info.failed.is_some()),
+            Control::LayoutChanged { request: None, panes, .. } => panes.iter().any(|info| info.failed.is_some()),
             _ => false,
         });
         let Control::LayoutChanged { panes: said, .. } = news else { unreachable!() };
-        let info = one_of(&said);
+        let info = said.into_iter().find(|info| info.failed.is_some()).expect("the pane that says why");
         assert!(panes.iter().any(|added| added.pane == info.pane) && !info.starting && info.pid == 0, "{info:?}");
         let why = info.failed.clone().expect("why");
         // It is listed with its workspace, as it says it is.
@@ -494,14 +519,20 @@ impl Ui {
             return Ok(told);
         }
         let pane = told.pane;
-        let news = self.control(|c| match c {
-            Control::LayoutChanged { request: None, change: None, panes, .. } => panes.iter().any(|info| info.pane == pane && !info.starting),
-            _ => false,
-        });
-        let Control::LayoutChanged { panes, layout, .. } = news else { unreachable!() };
-        // It is a pane of the layout it is told of with.
+        // Told already, with another pane's news, or yet to be: the
+        // shells of panes asked for together start together, and each
+        // time a workspace is told of it is the whole of it.
+        if !self.run.contains_key(&pane) {
+            self.control(|c| match c {
+                Control::LayoutChanged { panes, .. } => panes.iter().any(|info| info.pane == pane && !info.starting),
+                _ => false,
+            });
+        }
+        let (layout, panes) = self.run[&pane].clone();
+        // It is a pane of the layout it is told of with, among the rest.
         assert!(layout.contains(pane), "{layout:?}");
-        let info = one(&panes).expect("the one pane");
+        assert_eq!(panes.iter().map(|info| info.pane).collect::<Vec<_>>(), layout.members());
+        let info = panes.into_iter().find(|info| info.pane == pane).expect("the pane");
         assert!(info.web.is_none());
         match info.failed.clone() {
             Some(why) => {
@@ -1019,7 +1050,7 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     // What a UI asked for, and what the daemon did unasked: not what is
     // said of a pane whose shell has started.
     let asked = |c: &Control| matches!(c, Control::LayoutChanged { request: Some(_), .. });
-    let unasked = |c: &Control| matches!(c, Control::LayoutChanged { request: None, change: Some(_), .. });
+    let unasked = |floats: usize| move |c: &Control| matches!(c, Control::LayoutChanged { request: None, layout, .. } if layout.floats.len() == floats);
     let float = |command: Option<&str>| Change::AddFloat { command: command.map(Into::into), cwd: None, beside: Some(a) };
 
     // A workspace the daemon does not keep has nothing to add to.
@@ -1034,7 +1065,7 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     ui.send(Control::LayoutChange { request: 21, session: "w".into(), change: float(Some(says)), window: 0 });
     let changed = ui.control(asked);
     let Control::LayoutChanged { session: of, changes, layout, request, panes: added, .. } = changed else { unreachable!() };
-    assert_eq!((of.as_str(), changes, request), ("w", 1, Some(21)));
+    assert_eq!((of.as_str(), changes, request), ("w", 2, Some(21)));
     let info = one(&added).expect("the float's pane, which is starting");
     let (added, floated) = (layout.floats[0].arranged.panes[0], layout.floats[0].id);
     assert_eq!((info.pane, info.size.cols, info.size.rows), (added, 60, 20));
@@ -1043,9 +1074,9 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     // Its shell runs, which the UI is told before anything else of it.
     // Then it ends, and the pane goes from the workspace: no UI asked.
     assert_eq!(ui.ran(info.clone()).expect("its shell").size, info.size);
-    let gone = ui.control(unasked);
-    let Control::LayoutChanged { changes, layout, request, change, .. } = gone else { unreachable!() };
-    assert_eq!((changes, request, change), (2, None, Some(Change::Close { pane: added })));
+    let gone = ui.control(unasked(0));
+    let Control::LayoutChanged { changes, layout, request, .. } = gone else { unreachable!() };
+    assert_eq!((changes, request, layout.contains(added)), (4, None, false));
     assert_eq!((layout.tiled.arranged.panes.clone(), layout.floats.len(), layout.visible), (vec![a], 0, None));
     let floats = |sessions: &[SessionInfo]| {
         sessions.iter().find(|session| session.id == "w").map(|session| session.layout.floats.len())
@@ -1063,7 +1094,7 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     ui.send(Control::LayoutChange { request: 23, session: "w".into(), change: float(None), window: 0 });
     let changed = ui.control(asked);
     let Control::LayoutChanged { changes, layout, panes: added, .. } = changed else { unreachable!() };
-    assert_eq!(changes, 3);
+    assert_eq!(changes, 5);
     let runs = ui.ran(one_of(&added)).expect("its shell").command;
     assert_ne!(runs, SHELL);
     assert!(if cfg!(windows) { runs.to_ascii_lowercase().ends_with("cmd.exe") } else { runs.is_empty() }, "{runs:?}");
@@ -1075,7 +1106,7 @@ fn a_float_the_daemon_adds_runs_and_a_workspace_is_made_once() {
     let shown = ui.control(asked);
     let Control::LayoutChanged { layout, request: Some(24), .. } = shown else { panic!("{shown:?}") };
     assert_eq!((layout.floats.len(), layout.floats[0].id, layout.visible == Some(stays)), (2, stays, false));
-    let gone = ui.control(unasked);
+    let gone = ui.control(unasked(1));
     let Control::LayoutChanged { layout, request: None, .. } = gone else { panic!("{gone:?}") };
     assert_eq!((layout.floats.len(), layout.visible), (1, Some(stays)));
     ui.shutdown();
@@ -1123,9 +1154,9 @@ fn a_workspace_is_made_around_new_panes_and_one_with_no_shell_goes_with_it() {
             ui.send(Control::LayoutChange { request, session: name.into(), change: make(command), window: 0 });
             let Control::LayoutChanged { panes: added, .. } = ui.control(changed) else { panic!("not made") };
             let pane = one(&added).expect("its pane").pane;
-            let gone = ui.control(|c| matches!(c, Control::LayoutChanged { change: Some(_), .. }));
-            let Control::LayoutChanged { session: of, layout, request, change, .. } = gone else { unreachable!() };
-            assert_eq!((of.as_str(), request, change), (name, None, Some(Change::Close { pane })));
+            let gone = ui.control(|c| matches!(c, Control::LayoutChanged { session, layout, .. } if session == name && !layout.contains(pane)));
+            let Control::LayoutChanged { session: of, layout, request, .. } = gone else { unreachable!() };
+            assert_eq!((of.as_str(), request), (name, None));
             assert!(layout.is_empty(), "{layout:?}");
         }
         // No workspace of the name is left to change.
@@ -1276,7 +1307,7 @@ fn a_close_asked_for_a_pane_the_daemon_said_had_gone_is_refused() {
     let (f, with_float) = ui.made("w", Change::AddFloat { command: Some(SHELL.into()), cwd: None, beside: Some(a) });
     // The tiled pane's shell ends: the float's pane is the tiled one.
     ui.input(a, "exit\r");
-    let gone = ui.control(|c| matches!(c, Control::LayoutChanged { request: None, change: Some(Change::Close { pane }), .. } if *pane == a));
+    let gone = ui.control(|c| matches!(c, Control::LayoutChanged { request: None, layout, .. } if !layout.contains(a)));
     let Control::LayoutChanged { layout, .. } = gone else { unreachable!() };
     assert_eq!((layout.tiled.arranged.panes.clone(), layout.floats.len(), layout.visible), (vec![f], 0, None));
     // The float is the tiled panes, and the group it was; the group the
@@ -1345,8 +1376,8 @@ fn focus_goes_where_a_ui_asks_and_the_daemon_says_so() {
         ui.control(|c| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. }))
     };
 
-    let Control::LayoutChanged { changes, layout, request, change, .. } = focus(&mut ui, 30, b) else { panic!() };
-    assert_eq!((changes, request, change), (base + 1, Some(30), Some(Change::Focus { pane: b })));
+    let Control::LayoutChanged { changes, layout, request, .. } = focus(&mut ui, 30, b) else { panic!() };
+    assert_eq!((changes, request), (base + 1, Some(30)));
     assert_eq!((layout.tiled.arranged.focused, layout.visible), (Some(b), None));
 
     // A pane of a float: the float shows, and the tiled pane that had
@@ -1692,24 +1723,34 @@ fn a_workspace_is_changed_by_the_ui_that_shows_it_and_no_other() {
     let refused = |answer: Control| matches!(answer, Control::Error { request: Some(901), .. });
     assert!(refused(first.asked("w", elsewhere())));
     assert!(refused(second.asked("w", elsewhere())));
-    // Its panes are fitted again when it changes, and where it was. The
-    // daemon has fitted them by when it reads what the UI asks next.
+    // Its panes are fitted again when it changes, and where it was.
     let granted = |answer: Control| assert!(matches!(answer, Control::LayoutChanged { .. }), "{answer:?}");
-    let fitted = |ui: &mut Ui| ui.panes().iter().find(|pane| pane.pane == a).expect("the pane").size;
+    // The size the pane's shell has, once it is `wanted` or after a
+    // while: a shell is given its size after what changed it is done.
+    let fitted = |ui: &mut Ui, wanted: Size| {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let has = ui.panes().iter().find(|pane| pane.pane == a).expect("the pane").size;
+            if has == wanted || Instant::now() > deadline {
+                return has;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
     granted(first.asked("w", Change::SetName { name: Some("fitted".into()) }));
-    assert_eq!(fitted(&mut first), size(80, 24));
+    assert_eq!(fitted(&mut first, size(80, 24)), size(80, 24));
     // One that waits is not shown where no terminal could be, and is
     // shown where the UI it lets show it says: not where it was before.
     granted(first.asked("w", Change::Leave));
     let mut nowhere = space(size(80, 24));
     nowhere.cells.cell_width = 0;
     assert!(refused(first.asked("w", Change::Show { note: None, space: nowhere })));
-    assert_eq!(fitted(&mut first), size(80, 24));
+    assert_eq!(fitted(&mut first, size(80, 24)), size(80, 24));
     granted(first.asked("w", Change::Show { note: None, space: space(size(60, 20)) }));
-    assert_eq!(fitted(&mut first), size(60, 20));
+    assert_eq!(fitted(&mut first, size(60, 20)), size(60, 20));
     // And where the one that shows it says after.
     first.send(Control::Space { session: "w".into(), space: space(size(80, 24)), window: 0 });
-    assert_eq!(fitted(&mut first), size(80, 24));
+    assert_eq!(fitted(&mut first, size(80, 24)), size(80, 24));
     // Another changes nothing of it: not its layout, nor its panes, nor
     // where it is shown, which is the first's to say.
     let refused = |answer: Control| matches!(answer, Control::Error { request: Some(901), .. });
@@ -1808,7 +1849,7 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
     ui.send(Control::Ready { pane: b });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     ui.input(b, "exit\r");
-    let gone = ui.control(|c| matches!(c, Control::LayoutChanged { request: None, change: Some(_), .. }));
+    let gone = ui.control(|c| matches!(c, Control::LayoutChanged { request: None, layout, .. } if !layout.contains(b)));
     assert!(matches!(&gone, Control::LayoutChanged { window: 7, layout, .. } if layout.tiled.arranged.panes == [a]), "{gone:?}");
 
     // A window that closes leaves what it showed to wait, and every UI
@@ -3461,7 +3502,6 @@ fn daemon_with_file(session: &str, folder: &std::path::Path, text: &str) -> std:
 
 #[test]
 fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how() {
-    use nterm_session::layout::Change;
     let session = session("pick-claude");
     let folder = Tree(std::env::temp_dir().join(format!("nterm-pickers-{session}")));
     let _ = std::fs::remove_dir_all(&folder.0);
@@ -3624,11 +3664,21 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     // What is said of a picker. A pane added earlier goes when what it ran
     // has ended, which may be said at any time and is not looked for.
     let says = |c: &Control| matches!(c, Control::Note { .. } | Control::PickerClosed { .. } | Control::PickerOpen { .. });
-    let added = |ui: &mut Ui| -> Change {
+    // The pane it added, as the workspace is first told of with it:
+    // whether it is a float's, what it runs and where it was asked to
+    // start, and the layout that has it. A pane is numbered after every
+    // pane before it.
+    let mut last = pane;
+    let mut added = |ui: &mut Ui| -> (bool, String, Option<String>, nterm_session::layout::Workspace) {
         loop {
             match ui.control(ends) {
-                Control::LayoutChanged { change: Some(change @ (Change::AddFloat { .. } | Change::AddPane { .. })), .. } => return change,
-                Control::LayoutChanged { .. } => {}
+                Control::LayoutChanged { layout, panes, .. } => {
+                    if let Some(info) = panes.into_iter().find(|info| info.pane > last) {
+                        last = info.pane;
+                        let float = layout.floats.iter().any(|float| float.arranged.panes.contains(&info.pane));
+                        return (float, info.command, info.pwd, layout);
+                    }
+                }
                 other => panic!("{other:?}"),
             }
         }
@@ -3676,15 +3726,16 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     // one: it is among the panes this one is among, after it, in the
     // session's folder, which has a ' in its name.
     choose(&mut ui, 3, "parser", "Fork in a pane beside", true);
-    let Change::AddPane { command, cwd, beside, after, focus, .. } = added(&mut ui) else { panic!("not a pane") };
-    assert_eq!((command, cwd), (format!("{runs} --resume {running} --fork-session"), Some(there.clone())));
-    assert_eq!((beside, after, focus), (Some(pane), Some(pane), true));
+    let (float, command, cwd, layout) = added(&mut ui);
+    assert_eq!((float, command, cwd), (false, format!("{runs} --resume {running} --fork-session"), Some(there.clone())));
+    // After the pane the picker was over, and with the focus.
+    let tiled = &layout.tiled.arranged;
+    assert_eq!(tiled.panes.len(), 2);
+    assert_eq!((tiled.panes[0], tiled.focused), (pane, Some(tiled.panes[1])));
     // And in a floating pane.
     choose(&mut ui, 4, "parser", "Fork in a floating pane", true);
-    assert_eq!(
-        added(&mut ui),
-        Change::AddFloat { command: Some(format!("{runs} --resume {running} --fork-session")), cwd: Some(there.clone()), beside: Some(pane) }
-    );
+    let (float, command, cwd, _) = added(&mut ui);
+    assert_eq!((float, command, cwd), (true, format!("{runs} --resume {running} --fork-session"), Some(there.clone())));
     // The session itself is not opened while it runs, wherever.
     let picker = choose(&mut ui, 5, "parser", "Resume in a floating pane", false);
     still_runs(&mut ui);
@@ -3694,23 +3745,19 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
     // It has ended since, as its file says now.
     write(&entry(running), serde_json::json!({ "title": "Port the parser", "time": 1_700_000_000, "resume": resume(&there, running) }));
     choose(&mut ui, 6, "parser", "Resume in a floating pane", true);
-    assert_eq!(
-        added(&mut ui),
-        Change::AddFloat { command: Some(format!("{runs} --resume {running}")), cwd: Some(there.clone()), beside: Some(pane) }
-    );
+    let (float, command, cwd, _) = added(&mut ui);
+    assert_eq!((float, command, cwd), (true, format!("{runs} --resume {running}"), Some(there.clone())));
     choose(&mut ui, 7, "parser", "Resume in a pane beside", true);
-    let Change::AddPane { command, cwd, .. } = added(&mut ui) else { panic!("not a pane") };
-    assert_eq!((command, cwd), (format!("{runs} --resume {running}"), Some(there.clone())));
+    let (float, command, cwd, _) = added(&mut ui);
+    assert_eq!((float, command, cwd), (false, format!("{runs} --resume {running}"), Some(there.clone())));
     // A fork here is typed, as going on with it here is.
     choose(&mut ui, 8, "fixpick", "Fork here", true);
     let typed = format!("{runs} --resume {newest} --fork-session");
     ui.until_text("what was typed", |text| text.split(['\r', '\n']).collect::<String>().contains(&typed));
     // A session whose noted process is another's by now does not run.
     choose(&mut ui, 10, "33333333", "Resume in a floating pane", true);
-    assert_eq!(
-        added(&mut ui),
-        Change::AddFloat { command: Some(format!("{runs} --resume {unnamed}")), cwd: Some(here.clone()), beside: Some(pane) }
-    );
+    let (float, command, cwd, _) = added(&mut ui);
+    assert_eq!((float, command, cwd), (true, format!("{runs} --resume {unnamed}"), Some(here.clone())));
 
     // A machine with no mailbox has no sessions, and its picker is empty.
     let (picker, _) = open(&mut ui, 9, "Nowhere");
@@ -4708,14 +4755,14 @@ fn a_program_is_given_a_float_and_told_how_what_it_ran_ended() {
     };
     // The float as the UI that shows the workspace is told of it.
     let added = |ui: &mut Ui| {
-        let told = ui.control(|c| matches!(c, Control::LayoutChanged { change: Some(Change::AddFloat { .. }), .. }));
+        let told = ui.control(|c| matches!(c, Control::LayoutChanged { layout, .. } if layout.floats.len() == 2));
         let Control::LayoutChanged { request: None, panes, layout, .. } = told else { panic!("{told:?}") };
         let float = one(&panes).expect("the float's pane as it runs").pane;
         assert_eq!((layout.floats[1].arranged.panes.clone(), layout.visible), (vec![float], Some(layout.floats[1].id)));
         float
     };
     let gone = |ui: &mut Ui, float: PaneId| {
-        let told = ui.control(|c| matches!(c, Control::LayoutChanged { change: Some(Change::Close { pane }), .. } if *pane == float));
+        let told = ui.control(|c| matches!(c, Control::LayoutChanged { layout, .. } if !layout.contains(float)));
         let Control::LayoutChanged { layout, .. } = told else { unreachable!() };
         // Back where the program is: the window's own float stays hidden.
         assert_eq!((layout.floats[0].arranged.panes.clone(), layout.floats.len(), layout.visible), (vec![own], 1, None));
@@ -4977,9 +5024,9 @@ fn a_workspace_is_made_with_all_its_panes_or_not_at_all() {
     let (stays, ended) = (panes[0].pane, panes[1].pane);
     assert_eq!(panes.len(), 2);
     ui.ran(panes[0].clone()).expect("its shell");
-    let gone = ui.control(|c| matches!(c, Control::LayoutChanged { session, change: Some(_), .. } if session == "two"));
-    let Control::LayoutChanged { layout, request, change, .. } = gone else { unreachable!() };
-    assert_eq!((request, change), (None, Some(Change::Close { pane: ended })));
+    let gone = ui.control(|c| matches!(c, Control::LayoutChanged { session, layout, .. } if session == "two" && !layout.contains(ended)));
+    let Control::LayoutChanged { layout, request, .. } = gone else { unreachable!() };
+    assert_eq!(request, None);
     assert_eq!(layout.tiled.arranged.panes, [stays]);
     let told: Vec<PaneId> = told.into_iter().chain([stays]).collect();
     // With no pane there is none, nor with more than a daemon starts at
@@ -5105,8 +5152,8 @@ fn a_web_pane_has_no_shell_and_shows_the_files_a_program_gave() {
     let Control::LayoutChanged { layout, .. } = closed else { panic!("{closed:?}") };
     assert_eq!(layout.tiled.arranged.panes, vec![a]);
     assert_eq!(web::ask(&session, a, WebAsk::Close { web: float }, None), Ok(float));
-    let Control::LayoutChanged { layout, change, request: None, .. } = layout_changed(&mut other) else { panic!() };
-    assert_eq!((layout.floats.len(), layout.visible, change), (0, None, Some(Change::Close { pane: float })));
+    let Control::LayoutChanged { layout, request: None, .. } = layout_changed(&mut other) else { panic!() };
+    assert_eq!((layout.floats.len(), layout.visible, layout.contains(float)), (0, None, false));
     assert!(web::ask(&session, a, WebAsk::Close { web: float }, None).is_err());
     other.sessions("the web panes gone", |sessions| listed(sessions, float).is_none() && listed(sessions, split).is_none());
     other.shutdown();
@@ -5127,14 +5174,22 @@ fn a_program_in_a_shell_has_a_pane_added_beside_its_own() {
     // pane that was there for it meanwhile has gone from the window.
     let nowhere = Split { cwd: Some(r"C:\no\such\folder\as\this".into()), ..Split::default() };
     assert!(split::ask(&session, a, nowhere).is_err());
-    let gone = ui.control(|c| matches!(c, Control::LayoutChanged { change: Some(nterm_session::layout::Change::Close { .. }), .. }));
+    let mut added = false;
+    let gone = ui.control(|c| match c {
+        Control::LayoutChanged { layout, .. } => {
+            let alone = layout.tiled.arranged.panes == [a];
+            added |= !alone;
+            added && alone
+        }
+        _ => false,
+    });
     assert!(matches!(&gone, Control::LayoutChanged { layout, .. } if layout.tiled.arranged.panes == [a]), "{gone:?}");
     // A pane a program asked for is told of as one a window asked for
     // is: as it is added, and again once its shell runs.
     let layout_changed = |ui: &mut Ui| {
-        let Control::LayoutChanged { layout, panes, request, change, .. } = layout_changed(ui) else { unreachable!() };
+        let Control::LayoutChanged { layout, panes, request, .. } = layout_changed(ui) else { unreachable!() };
         let panes = vec![ui.ran(one_of(&panes)).expect("its shell")];
-        Control::LayoutChanged { session: "w".into(), window: 0, changes: 0, layout, request, change, panes }
+        Control::LayoutChanged { session: "w".into(), window: 0, changes: 0, layout, request, note: None, taken: false, panes }
     };
 
     // After the program's pane among the panes that is among, running the

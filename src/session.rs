@@ -553,9 +553,9 @@ pub(crate) struct LayoutNews {
     pub(crate) layout: nterm_session::layout::Workspace,
     /// What `change_layout` gave for the change that was asked for.
     pub(crate) request: Option<Ticket>,
-    /// The panes of the layout that the daemon tells this window of
-    /// first, each to be taken over the connection the news came on: the
-    /// one the change added, or every pane of a session taken.
+
+    /// Every pane of the layout as its daemon says it is now, each to be
+    /// taken over the connection the news came on if it has not been.
     pub(crate) panes: Vec<Adopt>,
     /// What was sent with the `Change::Make` or `Change::Show` that asked
     /// for the session, as its daemon sent it back.
@@ -1839,16 +1839,8 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 *daemon.prompts.lock().unwrap() = Arc::new(patterns);
                 wake_ui();
             }
-            Frame::Control(Control::LayoutChanged { session, window, layout, request, panes, change, .. }) => {
+            Frame::Control(Control::LayoutChanged { session, window, layout, request, panes, note, taken, .. }) => {
                 let request = request.map(|request| Ticket { connection: daemon.number, request });
-                use nterm_session::layout::Change;
-                // A session left is shown here no more: there is nothing
-                // to take up of it.
-                if matches!(change, Some(Change::Leave)) {
-                    continue;
-                }
-                let note = change.as_ref().and_then(|change| change.note()).map(str::to_owned);
-                let taken = matches!(change, Some(Change::Show { .. }));
                 let panes = panes.into_iter().map(|info| Adopt { info, daemon: daemon.number }).collect();
                 let news = LayoutNews { session, window, layout, request, panes, note, taken };
                 // It is for the window its daemon says, to take up. One
@@ -3021,10 +3013,14 @@ mod tests {
             let told: Vec<PaneId> = theirs[0].panes.iter().map(|adopt| adopt.info.pane).collect();
             assert_eq!(told, theirs[0].layout.members());
             assert!(theirs[0].panes.iter().all(|adopt| adopt.daemon == daemon().unwrap().number));
+            // What it asked while it showed it, and that it left it: each
+            // answered, and neither says it took the session.
             let before = layout_changes(here, maker);
-            assert!(before.len() == 1 && !before[0].taken && before[0].layout.name.as_deref() == Some("before"));
-            // A change that adds no pane tells of none.
-            assert!(before[0].panes.is_empty());
+            assert!(before.len() == 2 && before.iter().all(|news| !news.taken && news.note.is_none() && news.request.is_some()));
+            assert_eq!(before[0].layout.name.as_deref(), Some("before"));
+            // A change that adds no pane tells of every pane all the
+            // same: what is said of a session is the whole of it.
+            assert_eq!(before[0].panes.iter().map(|adopt| adopt.info.pane).collect::<Vec<_>>(), before[0].layout.members());
             // It waits again when that window closes: its daemon is told,
             // and nothing it has said for the window is kept.
             window_closed(other);
