@@ -281,8 +281,9 @@ impl TerminalView {
     pub(super) fn answer_laters(&mut self, ctx: &egui::Context) {
         let mut answered = Vec::new();
         for workspace in self.workspaces.iter_mut() {
-            for (pane, controller) in &mut workspace.terminals {
-                let at = PaneAt { workspace: workspace.id, pane: *pane };
+            let id = workspace.id;
+            for (pane, controller) in workspace.live_mut() {
+                let at = PaneAt { workspace: id, pane };
                 answered.extend(controller.laters_answered().into_iter().map(|result| (Some(at), result)));
             }
         }

@@ -745,6 +745,9 @@ impl TerminalView {
                     if let Some(web) = webs.iter().find(|web| web.at == (workspace::PaneAt { workspace, pane: *id })) {
                         web.paint(painter);
                     }
+                    if let Some(waiting) = self.workspaces.waiting(workspace::PaneAt { workspace, pane: *id }) {
+                        empty::say(painter, style.content_rect(*pane_rect), &waiting.says());
+                    }
                     // Where the pane sits among those the layout hides.
                     if hides_panes && focus == Some(*id) {
                         let (number, count) = (floating.pane_number(), floating.panes.len());
@@ -929,9 +932,15 @@ impl TerminalView {
                 let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok();
                 from_home(&pwd, home.as_deref().filter(|_| elsewhere.is_none()))
             });
-        let mut status = match self.workspaces.active_pane().and_then(|at| self.workspaces.terminal(at)) {
+        // One whose shell does not run says whether it is starting or
+        // could not be started.
+        let active = self.workspaces.active_pane();
+        let mut status = match active.and_then(|at| self.workspaces.terminal(at)) {
             Some(pane) => pane.status(&self.command_label),
-            None => self.empty_status(),
+            None => match active.and_then(|at| self.workspaces.waiting(at)) {
+                Some(waiting) => waiting.status(),
+                None => self.empty_status(),
+            },
         };
         // A web pane has no shell to say anything of: it is said to be
         // one, and what it is called.

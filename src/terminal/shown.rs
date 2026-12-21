@@ -191,7 +191,9 @@ impl ShownWorkspaces {
         }
         for workspace in self.workspaces.iter_mut() {
             for (_, pane) in std::mem::take(&mut workspace.terminals) {
-                pane.close().destroy();
+                if let Some(mut terminal) = pane.close() {
+                    terminal.destroy();
+                }
             }
             workspace.webs.clear();
         }
@@ -239,7 +241,7 @@ impl ShownWorkspaces {
         for workspace in &self.workspaces {
             let Some(space) = self.space_of(workspace.appearance().as_ref()) else { continue };
             let told = (space.cells.cell_width, space.cells.cell_height);
-            let panes = workspace.tiled().panes.iter().filter_map(|id| workspace.terminals.get(id));
+            let panes = workspace.tiled().panes.iter().filter_map(|id| workspace.terminal(*id));
             let own = panes.map(|pane| pane.terminal().cells()).find(|own| own.0 != 0 && *own != told);
             if let Some(own) = own {
                 differs = Some([own.0, own.1, told.0, told.1]);
@@ -562,7 +564,7 @@ impl ShownWorkspaces {
         if tell {
             crate::session::change_layout(&workspace.place, self.asks_as, workspace.session.clone(), Change::Leave);
         }
-        self.closed.extend(workspace.terminals.into_values().map(PaneController::close));
+        self.closed.extend(workspace.terminals.into_values().filter_map(workspace::ShellPane::close));
         for (pane, web) in workspace.webs {
             web.close(&workspace.place, pane);
         }
@@ -822,7 +824,18 @@ impl ShownWorkspaces {
         // its daemon knows it by.
         for adopt in described {
             let number = adopt.info.pane;
-            debug_assert!(members.contains(&number) && !self.workspaces[at].terminals.contains_key(&number));
+            // None with a terminal is described again: one that is, is one
+            // that had none, and is told of now that its shell runs or
+            // could not be started.
+            debug_assert!(members.contains(&number) && self.workspaces[at].terminal(number).is_none());
+            // One whose shell is being started, or could not be, has no
+            // terminal: it says so where one would be. Its daemon
+            // describes it again once its shell runs, and its terminal
+            // then takes its place.
+            if let Some(waiting) = workspace::Waiting::of(&adopt) {
+                self.workspaces[at].terminals.insert(number, workspace::ShellPane::Waiting(waiting));
+                continue;
+            }
             // One with no shell has no terminal: it is a web pane, and
             // its page is asked for.
             if adopt.info.web.is_some() {
@@ -833,13 +846,17 @@ impl ShownWorkspaces {
                 Ok(terminal) => {
                     // The number it is kept by is the one its link has.
                     debug_assert!(terminal.session_pane().is_none_or(|linked| linked == number));
-                    let before = self.workspaces[at].terminals.insert(number, PaneController::new(terminal));
-                    // None was there. One that was is destroyed, as a
-                    // terminal dropped is not.
-                    self.closed.extend(before.map(PaneController::close));
+                    let live = workspace::ShellPane::Live(PaneController::new(terminal));
+                    let before = self.workspaces[at].terminals.insert(number, live);
+                    // No terminal was there. One that was is destroyed, as
+                    // a terminal dropped is not.
+                    self.closed.extend(before.and_then(workspace::ShellPane::close));
                 }
                 Err(error) if whole => return Err(error),
                 Err(error) => {
+                    // What it said while its shell was starting is not left
+                    // for a pane that is being closed.
+                    self.workspaces[at].terminals.remove(&number);
                     // Its shell runs with nothing here to show it: its
                     // daemon is asked to close it, as any pane of the
                     // workspace is closed.
@@ -865,8 +882,8 @@ impl ShownWorkspaces {
         // are destroyed: its panes are those its groups have.
         // And so with its web panes, which have none.
         for gone in shown.iter().filter(|pane| !members.contains(pane)) {
-            let terminal = self.workspaces[at].terminals.remove(gone);
-            self.closed.extend(terminal.map(PaneController::close));
+            let pane = self.workspaces[at].terminals.remove(gone);
+            self.closed.extend(pane.and_then(workspace::ShellPane::close));
             if let Some(web) = self.workspaces[at].webs.remove(gone) {
                 web.close(&place, *gone);
             }

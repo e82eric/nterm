@@ -25,7 +25,7 @@ pub(super) fn rows(workspaces: &Workspaces, actions: &[String], page: Option<&cr
         entry.cells[3] = counted(workspace.tiled().panes.len(), floats);
     }
     for (entry, workspace) in entries.iter_mut().zip(workspaces.iter()) {
-        let panes = workspace.tiled().panes.iter().filter_map(|id| workspace.terminals.get(id));
+        let panes = workspace.tiled().panes.iter().filter_map(|id| workspace.terminal(*id));
         let titles: Vec<String> = panes.clone().map(|pane| pane.terminal().title()).collect();
         let places: Vec<String> = panes.filter_map(|pane| pane.terminal().pwd()).collect();
         let (name, running) = called(&titles, &places);
@@ -328,6 +328,8 @@ pub(super) mod tests {
             title: title.map(str::to_owned),
             pwd: None,
             web: None,
+            starting: false,
+            failed: None,
         }
     }
 

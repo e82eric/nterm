@@ -319,7 +319,7 @@ impl TerminalView {
             || self.key_table.is_some()
             || self.toasts.showing()
             || egui::Popup::is_any_open(ctx)
-            || self.workspaces.current().is_some_and(|w| w.terminals.values().any(|pane| pane.covers()));
+            || self.workspaces.current().is_some_and(|w| w.terminals.values().filter_map(super::workspace::ShellPane::live).any(|pane| pane.covers()));
         let active = self.workspaces.active_pane();
         let parent = self.window.native;
         let mut drawn = Vec::new();

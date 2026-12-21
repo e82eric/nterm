@@ -192,10 +192,13 @@ pub enum Change {
     /// What each runs and where are as `AddFloat` says. The workspace is
     /// arranged by `mode`, and called and drawn as said. The asker shows
     /// it, in `space`: each pane starts at the size it has there, among
-    /// the others. It is made whole or not at all: with no pane named,
-    /// or more than a daemon starts at once, which it says,
-    /// or one whose folder is not there or whose shell does not start,
-    /// there is no workspace and no shell of it runs.
+    /// the others. With no pane named, or more than a daemon starts at
+    /// once, which it says, there is no workspace. It is there with
+    /// every pane from when it is asked for, each of them starting: see
+    /// `PaneInfo::starting`. Their shells are started after, and a pane
+    /// whose folder is not there or whose shell does not start stays,
+    /// and says why, until it is closed: see `PaneInfo::failed`. So with
+    /// the pane `AddPane` or `AddFloat` adds.
     /// `note` is the asker's own, which the daemon does not read: it is
     /// sent back with the change, in `Control::LayoutChanged`, and so the
     /// asker need keep nothing of what it asked to know what the

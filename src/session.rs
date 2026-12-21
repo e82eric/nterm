@@ -372,6 +372,11 @@ pub(crate) struct Adopt {
 }
 
 impl Adopt {
+    #[cfg(test)]
+    pub(crate) fn of(info: PaneInfo, daemon: u64) -> Self {
+        Self { info, daemon }
+    }
+
     /// The connection it was described over, by its number here.
     pub(crate) fn daemon(&self) -> u64 {
         self.daemon
@@ -401,8 +406,9 @@ impl Listing {
     /// answer.
     pub(crate) fn look(&self, pane: PaneId) -> Option<Look> {
         let mut panes = self.sessions.iter().flat_map(|session| &session.panes);
-        // A web pane has no terminal to look at.
-        let info = panes.find(|info| info.pane == pane).filter(|info| info.web.is_none())?.clone();
+        // A web pane has no terminal to look at, nor one with no shell.
+        let shell = |info: &&PaneInfo| info.web.is_none() && !info.starting && info.failed.is_none();
+        let info = panes.find(|info| info.pane == pane).filter(shell)?.clone();
         Some(Look(Adopt { info, daemon: self.daemon }))
     }
 }
@@ -2968,7 +2974,10 @@ mod tests {
         let maker = window_opened();
         let asked = change_layout(here, maker, "made".into(), make).unwrap();
         assert!(asked.awaited());
-        let listed = until("the shell", || sessions().filter(|held| !held.sessions.is_empty()));
+        // It is listed from when it is asked for, its pane starting, and
+        // again once its shell runs.
+        let runs = |held: &Arc<Listing>| held.sessions.first().is_some_and(|made| made.panes.iter().any(|pane| pane.pid != 0));
+        let listed = until("the shell", || sessions().filter(runs));
         let pane = listed.sessions[0].panes[0].pane;
         assert_eq!(listed.sessions[0].id, "made");
         assert_eq!((listed.sessions[0].panes[0].size.cols, listed.sessions[0].panes[0].size.rows), (80, 24));
@@ -2985,8 +2994,12 @@ mod tests {
                 until("who shows the session", || sessions().filter(|held| held.sessions[0].shown == shown));
             };
             let other = window_opened();
+            // Twice of what it made: as it was made, its pane starting,
+            // and once the pane's shell ran, which the list waited for.
             let made = until("the answer", || Some(layout_changes(here, maker)).filter(|news| !news.is_empty()));
-            assert_eq!((made.len(), made[0].session.as_str()), (1, "made"));
+            assert_eq!((made.len(), made[0].session.as_str(), made[1].session.as_str()), (2, "made", "made"));
+            let said = |news: &LayoutNews| (news.request, news.panes[0].info.pane, news.panes[0].info.starting, news.panes[0].info.pid != 0);
+            assert_eq!((said(&made[0]), said(&made[1])), ((Some(asked), pane, true, false), (None, pane, false, true)));
             assert!(layout_changes(here, other).is_empty());
             change_layout(here, other, "made".into(), Change::SetName { name: Some("theirs".into()) });
             let refused = until("the refusal", || Some(refusals(here, other)).filter(|refused| !refused.is_empty()));

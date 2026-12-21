@@ -171,6 +171,8 @@ mod tests {
             title: Some("vim".into()),
             pwd: Some("kitty-shell-cwd://host/E:/src/a b".into()),
             web: None,
+            starting: false,
+            failed: None,
         };
         assert_eq!(line(&shell, "", true), "*   3  pid 77  80x24  (shell)  in E:/src/a b  \"vim\"");
         let ended = PaneInfo { exited: Some(1), command: "cmd.exe /c x".into(), pwd: None, title: None, ..shell.clone() };

@@ -280,7 +280,7 @@ impl Miniature {
             // keep.
             AppAction::SelectWorkspaceId(id) => {
                 let Some(workspace) = workspaces.by_id(id) else { return };
-                let terminal = |pane| Some((workspace.terminals.get(&pane)?.terminal(), None));
+                let terminal = |pane| Some((workspace.terminal(pane)?.terminal(), None));
                 draw(&painter, content, frame, &workspace.layout, style, terminal);
             }
             // A waiting session, by those of the panes looking at it.

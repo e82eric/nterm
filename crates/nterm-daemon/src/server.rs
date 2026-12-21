@@ -49,8 +49,8 @@ type Outbox = Sender<Vec<u8>>;
 const CLOSE: &[u8] = &[];
 
 /// The most panes a workspace is made with: see `Change::Make`. Their
-/// shells are started one after another while no other change is made to
-/// any workspace, so what one request can hold up has an end.
+/// shells are started one after another, and what the UI that asked next
+/// asks a shell to be started for waits for them: so that wait has an end.
 const MOST_MADE: usize = 32;
 
 struct Session {
@@ -60,6 +60,7 @@ struct Session {
     /// numbered as a shell's pane is, and none with the number of one.
     /// See `Web`.
     webs: Mutex<HashMap<PaneId, Arc<Web>>>,
+
     next_pane: AtomicU32,
     /// What the next group of a workspace is known by: see
     /// `layout::GroupId`.
@@ -78,7 +79,9 @@ struct Session {
     /// before, pane and all. Not under it: where a workspace is shown
     /// (`Control::Space`), a window or a client going, and the ending of
     /// a workspace that waits. Taken before `sessions`, never with it
-    /// held.
+    /// held. And never while a shell is started or a folder looked at: a
+    /// disk that is slow to answer holds up the pane that waits for it,
+    /// and no change to any workspace. See `start_shell`.
     news: Mutex<()>,
 
     /// Sent to when the sessions, or anything a UI is told of them, may have
@@ -155,9 +158,78 @@ impl Saved {
     }
 }
 
+/// A pane of a workspace that is a shell's: one that is starting, one
+/// whose shell runs or has just ended, or one whose shell could not be
+/// started. A pane is in its workspace's layout, and here, from when it
+/// is asked for, and its shell is started after, with nothing held: the
+/// folder it starts in may be on a disk that is slow to answer, and
+/// nothing waits for that but the pane. The window that shows its
+/// workspace is told of it as it is added, and again when its shell runs
+/// or could not be started. One whose shell could not be stays, and says
+/// why, until it is closed: what was asked for is where its user looks
+/// for it. See `Session::start_shell`.
 struct Pane {
     id: PaneId,
+    /// What its shell runs, or is to run, as the pane is listed by it.
+    /// The machine's own shell is known by its name here; a login shell
+    /// is not run by its name, and is what is run with no command.
     command: String,
+    /// The folder named for it to start in, and the pane beside which it
+    /// was asked for: see `Session::starts_in`.
+    cwd: Option<String>,
+    beside: Option<PaneId>,
+    /// The UI that asked for it, whose usual folder it starts in when
+    /// nothing else says.
+    client: u64,
+    /// The size it had in its workspace when it was asked for.
+    size: Size,
+    phase: Mutex<Phase>,
+}
+
+/// What a pane has of its shell.
+enum Phase {
+    /// None yet: it is being started.
+    Starting,
+    /// It runs, or has ended and the pane is about to go.
+    Running(Arc<Shell>),
+    /// None, and it will have none: why it could not be started.
+    Failed(String),
+}
+
+impl Pane {
+    /// Its shell, once it has one.
+    fn shell(&self) -> Option<Arc<Shell>> {
+        match &*self.phase.lock().unwrap() {
+            Phase::Running(shell) => Some(shell.clone()),
+            _ => None,
+        }
+    }
+
+    fn info(&self) -> PaneInfo {
+        let failed = match &*self.phase.lock().unwrap() {
+            Phase::Running(shell) => return shell.info(&self.command),
+            Phase::Starting => None,
+            Phase::Failed(why) => Some(why.clone()),
+        };
+        PaneInfo {
+            pane: self.id,
+            pid: 0,
+            creation_time: 0,
+            command: self.command.clone(),
+            size: self.size,
+            exited: None,
+            title: None,
+            pwd: self.cwd.clone(),
+            web: None,
+            starting: failed.is_none(),
+            failed,
+        }
+    }
+}
+
+/// The shell of a pane, as it runs.
+struct Shell {
+    id: PaneId,
     process: conpty::Process,
     /// Bytes for the shell: the UI's input and the terminal's replies, in the
     /// order they were queued.
@@ -222,6 +294,8 @@ impl Web {
             title: Some(page.title.clone()),
             pwd: None,
             web: Some(page.told.clone()),
+            starting: false,
+            failed: None,
         }
     }
 }
@@ -236,28 +310,38 @@ impl Page {
 
 /// What a pane the daemon adds to a workspace is: see `change_layout`.
 enum Runs {
-    /// A shell running this, started in this folder.
-    Shell(String, Option<String>),
+    /// A shell that is to run this, started in this folder, or else
+    /// where that of this pane is: see `Pane`.
+    Shell(String, Option<String>, Option<PaneId>),
     Web(Shows),
 }
 
-impl Pane {
-    fn info(&self) -> PaneInfo {
-        self.info_of(&mut self.state.lock().unwrap())
-    }
 
-    /// The pane's info, for a caller that holds its state.
-    fn info_of(&self, state: &mut State) -> PaneInfo {
+/// Whether `change`, which a UI asks for, adds panes that are starting
+/// when it is made, whose shells are started after: see
+/// `Session::start_shell`. Not `Show`, which tells of panes there
+/// already, one that is starting among them.
+fn adds_panes(change: &nterm_session::layout::Change) -> bool {
+    use nterm_session::layout::Change;
+    matches!(change, Change::Make { .. } | Change::AddFloat { .. } | Change::AddPane { .. })
+}
+
+impl Shell {
+    /// Its pane as it is now, which runs `command`: see `Pane::info`.
+    fn info(&self, command: &str) -> PaneInfo {
+        let state = &mut self.state.lock().unwrap();
         PaneInfo {
             title: state.terminal.title(),
             pwd: state.terminal.pwd(),
             pane: self.id,
             pid: self.process.pid,
             creation_time: self.process.creation_time,
-            command: self.command.clone(),
+            command: command.to_owned(),
             size: state.size,
             exited: state.exited,
             web: None,
+            starting: false,
+            failed: None,
         }
     }
 }
@@ -271,7 +355,7 @@ impl State {
 
     /// Reflow the terminal, then tell the pseudoconsole, as the UI's own
     /// terminal did when it owned the shell.
-    fn resize(&mut self, pane: &Pane, size: Size) {
+    fn resize(&mut self, pane: &Shell, size: Size) {
         if size.cols == 0 || size.rows == 0 || size == self.size || self.exited.is_some() {
             return;
         }
@@ -309,8 +393,8 @@ fn in_home(folder: String) -> String {
 }
 
 impl Session {
-    fn pane(&self, id: PaneId) -> Option<Arc<Pane>> {
-        self.panes.lock().unwrap().get(&id).cloned()
+    fn shell(&self, id: PaneId) -> Option<Arc<Shell>> {
+        self.panes.lock().unwrap().get(&id)?.shell()
     }
 
     /// Web pane `id`, if that is one.
@@ -318,15 +402,22 @@ impl Session {
         self.webs.lock().unwrap().get(&id).cloned()
     }
 
-    /// Pane `id` as it is now, a shell's or a web pane.
+    /// The shells that run, or have ended and whose panes are about to go.
+    fn shells(&self) -> Vec<Arc<Shell>> {
+        self.panes.lock().unwrap().values().filter_map(|pane| pane.shell()).collect()
+    }
+
+    /// Pane `id` as it is now: a shell's, whatever it has of its shell,
+    /// or a web pane.
     fn described(&self, id: PaneId) -> Option<PaneInfo> {
-        self.pane(id).map(|pane| pane.info()).or_else(|| self.web(id).map(|web| web.info()))
+        let pane = self.panes.lock().unwrap().get(&id).cloned();
+        pane.map(|pane| pane.info()).or_else(|| self.web(id).map(|web| web.info()))
     }
 
     /// The folder pane `id`'s shell last reported, if there is one on this
     /// machine: where a shell started beside it starts.
     fn folder_of(&self, id: PaneId) -> Option<String> {
-        let reported = self.pane(id)?.state.lock().unwrap().terminal.pwd()?;
+        let reported = self.shell(id)?.state.lock().unwrap().terminal.pwd()?;
         let folder = nterm_session::reported_folder(&reported);
         std::path::Path::new(&folder).is_dir().then_some(folder)
     }
@@ -376,10 +467,11 @@ impl Session {
         // made meanwhile, whose pane was not yet there to see, would be
         // taken for one with no shell and left out of the list.
         let sessions = self.sessions.lock().unwrap();
-        let mut panes: Vec<Arc<Pane>> = self.panes.lock().unwrap().values().cloned().collect();
-        panes.sort_by_key(|pane| pane.id);
+        let panes: Vec<Arc<Pane>> = self.panes.lock().unwrap().values().cloned().collect();
         // A web pane is there until it is closed, and is listed as a shell
-        // that runs is: a session is kept for it.
+        // that runs is: a session is kept for it. And so with a pane that
+        // is starting, or whose shell could not be started. Not one whose
+        // shell has ended, which is about to go.
         let webs: Vec<Arc<Web>> = self.webs.lock().unwrap().values().cloned().collect();
         let running: BTreeMap<PaneId, PaneInfo> = panes
             .iter()
@@ -462,7 +554,7 @@ impl Session {
     /// Client `client` shows pane `pane_id` no more. What a program in
     /// the pane's shell had under way with it is over.
     fn release(&self, client: u64, pane_id: PaneId) {
-        if let Some(pane) = self.pane(pane_id) {
+        if let Some(pane) = self.shell(pane_id) {
             pane.state.lock().unwrap().fed.take_if(|(shows, _)| *shows == client);
         }
         if let Some(web) = self.web(pane_id) {
@@ -481,7 +573,7 @@ impl Session {
         let kept = self.sessions.lock().unwrap().get(name).map(|saved| (saved.shown, saved.layout.clone()));
         let Some((Some(Shown { space, .. }), layout)) = kept else { return };
         for number in layout.members() {
-            let (Some(pane), Some((cols, rows))) = (self.pane(number), layout.grid_of(number, &space)) else { continue };
+            let (Some(pane), Some((cols, rows))) = (self.shell(number), layout.grid_of(number, &space)) else { continue };
             let size = Size { cols, rows, cell_width: space.cells.cell_width, cell_height: space.cells.cell_height };
             let mut state = pane.state.lock().unwrap();
             let was = (state.size.cols, state.size.rows);
@@ -497,9 +589,6 @@ impl Session {
         }
     }
 
-    /// Start the shell of pane `pane`, which is new in `layout`, at the
-    /// size the pane has where that layout is shown in `space`. The number
-    /// of one whose shell does not start is not used again.
     /// What a pane client `client` asks for runs: see `Change::AddFloat`.
     /// Empty is the machine's own shell.
     fn runs(&self, client: u64, command: Option<String>) -> String {
@@ -553,17 +642,121 @@ impl Session {
         nterm_session::layout::GroupId(self.next_group.fetch_add(1, Ordering::Relaxed))
     }
 
-    fn start_in(
-        self: &Arc<Self>,
+    /// Pane `pane`, which is new in `layout`, is there from now on,
+    /// starting: its shell is to run `command`, for client `client`, and
+    /// has the size the pane has where that layout is shown in `space`.
+    /// Its shell is not started here: see `start_shell`, which whoever
+    /// asked for the pane has done once the pane's window has been told.
+    fn starting(
+        &self,
         layout: &nterm_session::layout::Workspace,
         pane: PaneId,
         space: &nterm_session::layout::Space,
-        command: String,
-        cwd: Option<String>,
+        client: u64,
+        (command, cwd, beside): (String, Option<String>, Option<PaneId>),
     ) -> Result<PaneInfo, String> {
         let (cols, rows) = layout.grid_of(pane, space).ok_or("the layout has not the pane it was to add")?;
         let size = Size { cols, rows, cell_width: space.cells.cell_width, cell_height: space.cells.cell_height };
-        Ok(self.start(pane, command, cwd, size)?.info())
+        #[cfg(windows)]
+        let command = if command.trim().is_empty() { conpty::shell() } else { command };
+        let added = Pane { id: pane, command, cwd, beside, client, size, phase: Mutex::new(Phase::Starting) };
+        let info = added.info();
+        self.panes.lock().unwrap().insert(pane, Arc::new(added));
+        Ok(info)
+    }
+
+    /// Start the shell of pane `pane`, which is starting: in the folder
+    /// `starts_in` says, looked at here, and at the size the pane has in
+    /// its workspace now. Nothing is held while the folder is looked at
+    /// and the shell started: one on a disk that is slow to answer is
+    /// waited for here, by whoever calls this, and by nothing else. Then,
+    /// under `news`, the window that shows the pane's workspace is told
+    /// what became of it: its shell runs, or could not be started and
+    /// why, which the pane says from then on. A pane that was closed
+    /// meanwhile, or went with its workspace, is in no layout: its shell
+    /// is ended, and nobody is told. Why its shell did not start, if it
+    /// did not.
+    fn start_shell(self: &Arc<Self>, pane: PaneId) -> Result<(), String> {
+        let asked = self.panes.lock().unwrap().get(&pane).cloned();
+        // Closed before its shell was started: there is none to start.
+        let Some(starting) = asked.filter(|pane| matches!(*pane.phase.lock().unwrap(), Phase::Starting)) else { return Ok(()) };
+        let started = self.starts_in(starting.client, starting.cwd.clone(), starting.beside).and_then(|folder| {
+            // Where its workspace is shown now, if it is: it may have
+            // been laid out again since the pane was asked for.
+            let size = {
+                let sessions = self.sessions.lock().unwrap();
+                let shown = holding(&sessions, pane).and_then(|name| Some((&sessions[name].layout, sessions[name].shown?.space)));
+                shown.and_then(|(layout, space)| {
+                    let (cols, rows) = layout.grid_of(pane, &space)?;
+                    Some(Size { cols, rows, cell_width: space.cells.cell_width, cell_height: space.cells.cell_height })
+                })
+            };
+            self.start(pane, starting.command.clone(), folder, size.unwrap_or(starting.size))
+        });
+        // What its shell's end waits for: see `start`. Let go once the
+        // window has been told the shell runs, or nobody is to be.
+        let (started, _told) = match started {
+            Ok((shell, told)) => (Ok(shell), Some(told)),
+            Err(error) => (Err(error), None),
+        };
+        let _in_order = self.news.lock().unwrap();
+        let (name, shows) = {
+            let sessions = self.sessions.lock().unwrap();
+            let name = holding(&sessions, pane).cloned();
+            let shows = name.as_ref().and_then(|name| sessions[name].shows());
+            (name, shows)
+        };
+        // Closed meanwhile, which took it from here, or its workspace
+        // was ended: it is in no workspace, and nobody's. A shell that
+        // ended already is ended again to no effect.
+        // Seen, and its shell made its, with the panes held: closing one
+        // that has no shell takes it from them with them held too, so a
+        // pane is not closed as one with no shell while it is given one.
+        let mut panes = self.panes.lock().unwrap();
+        let Some(name) = name.filter(|_| panes.contains_key(&pane)) else {
+            panes.remove(&pane);
+            drop(panes);
+            if let Ok(shell) = &started {
+                log(format_args!("pane {pane}: it was closed while its shell was started, which is ended"));
+                shell.process.terminate();
+            }
+            return Ok(());
+        };
+        let outcome = match started {
+            Ok(shell) => {
+                *starting.phase.lock().unwrap() = Phase::Running(shell);
+                Ok(())
+            }
+            Err(error) => {
+                log(format_args!("pane {pane}: its shell was not started: {error}"));
+                *starting.phase.lock().unwrap() = Phase::Failed(error.clone());
+                Err(error)
+            }
+        };
+        drop(panes);
+        // Where its workspace is shown may have changed while it
+        // started: it is told of at the size it has there now.
+        if outcome.is_ok() {
+            self.fit(&name);
+        }
+        let info = starting.info();
+        let (changes, layout) = {
+            let sessions = self.sessions.lock().unwrap();
+            let Some(saved) = sessions.get(&name) else { return outcome };
+            (saved.changes, saved.layout.clone())
+        };
+        let told = Control::LayoutChanged {
+            session: name.clone(),
+            window: shows.map_or(0, |who| who.window),
+            changes,
+            layout,
+            request: None,
+            change: None,
+            panes: vec![info],
+        };
+        self.tell_layout(shows, &name, told);
+        self.sessions_changed();
+        outcome
     }
 
     /// Web pane `pane` is there from now on, showing `shows`: it is in a
@@ -580,10 +773,11 @@ impl Session {
     /// done only for the window that shows the session: see
     /// `Control::LayoutChange`. Returns how many changes the daemon has made to it, its
     /// layout after this one, and the panes of it that the window is told
-    /// of first: the one the change added, whose shell runs, or every pane
+    /// of first: those the change added, or every pane
     /// of a session it is let show (see `Control::LayoutChanged`). A
-    /// change that adds a pane is made once the
-    /// pane's shell has started: one that does not start changes nothing.
+    /// pane a change adds is there at once, starting: its shell is not
+    /// started here, and whoever asked starts it once the window has been
+    /// told, with `start_shell`. So nothing here waits for a disk.
     /// With `web`, the pane the change adds is a web pane showing that,
     /// and has no shell: only the daemon asks for one, for a program.
     fn change_layout(
@@ -599,7 +793,7 @@ impl Session {
         if web.is_some() && !matches!(change, Change::AddFloat { .. } | Change::AddPane { .. }) {
             return Err("a web pane is a pane that is added".into());
         }
-        // A workspace is made around its panes, whole or not at all.
+        // A workspace is made with its panes, each of them starting.
         if let Change::Make { panes, note: _, mode, name: called, appearance, space } = change {
             if name.is_empty() {
                 return Err("a workspace needs a name".into());
@@ -610,52 +804,35 @@ impl Session {
             if panes.is_empty() {
                 return Err("a workspace needs a pane".into());
             }
-            // Their shells are started while nothing else of any
-            // workspace is changed.
             if panes.len() > MOST_MADE {
                 return Err(format!("a workspace is made with no more than {MOST_MADE} panes, not {}", panes.len()));
             }
-            // What each pane runs and where, before any shell is started:
-            // a folder that is not there refuses the workspace with
-            // nothing to undo.
-            let several = panes.len() > 1;
-            // Which pane a refusal is of, when there are several.
-            let of = |at: usize, error: String| if several { format!("pane {} of the workspace: {error}", at + 1) } else { error };
-            let shells = panes
-                .into_iter()
-                .enumerate()
-                .map(|(at, pane)| {
-                    let folder = self.starts_in(client, pane.cwd, pane.beside).map_err(|error| of(at, error))?;
-                    Ok((self.runs(client, pane.command), folder))
-                })
-                .collect::<Result<Vec<_>, String>>()?;
+            // What each pane runs, and where it was asked to start: the
+            // folder is looked at when its shell is started.
+            let shells: Vec<_> = panes.into_iter().map(|pane| (self.runs(client, pane.command), pane.cwd, pane.beside)).collect();
             let mut sessions = self.sessions.lock().unwrap();
             if sessions.contains_key(name) {
                 return Err(format!("there is a workspace {name:?} here already"));
             }
-            // The layout as it is with every pane, so that each shell
-            // starts at the size its pane has among the others.
+            // The layout as it is with every pane, so that each has the
+            // size it has among the others.
             let added: Vec<PaneId> = shells.iter().map(|_| self.next_pane.fetch_add(1, Ordering::Relaxed)).collect();
             let mut layout = nterm_session::layout::Workspace { name: called, appearance, ..nterm_session::layout::Workspace::new(self.new_group(), added[0], mode) };
             for pane in &added[1..] {
                 layout.add_pane(*pane, layout.tiled.id, None, false)?;
             }
             debug_assert_eq!(layout.check(), Ok(()));
-            // Their shells first: a workspace is kept while a shell of it
-            // runs. A shell that ends meanwhile goes from the workspace
-            // once it is there: see `left`, which waits for the sessions.
+            // Each of them is starting: a workspace is kept for such a
+            // pane as for one whose shell runs.
             let mut infos = Vec::with_capacity(added.len());
-            for (at, (pane, (command, folder))) in added.iter().zip(shells).enumerate() {
-                match self.start_in(&layout, *pane, &space, command, folder) {
+            for (pane, shell) in added.iter().zip(shells) {
+                match self.starting(&layout, *pane, &space, client, shell) {
                     Ok(info) => infos.push(info),
                     Err(error) => {
-                        // Not at all: the shells started for it are ended.
-                        // They are in no workspace, and are nobody's.
-                        drop(sessions);
-                        for started in &added[..at] {
-                            self.close(client, *started);
-                        }
-                        return Err(of(at, error));
+                        // Not at all: it has no pane yet.
+                        let mut panes = self.panes.lock().unwrap();
+                        added.iter().for_each(|pane| drop(panes.remove(pane)));
+                        return Err(error);
                     }
                 }
             }
@@ -702,17 +879,17 @@ impl Session {
                 _ => {}
             }
         }
-        // What is asked of the panes, before the sessions are held: the
-        // shell of a pane the change adds, and where it starts.
+        // What is asked of the panes: what the shell of a pane the change
+        // adds is to run, and where it was asked to start.
         let (shell, change) = match (change, web) {
             // A web pane runs nothing, and starts nowhere.
             (change, Some(web)) => (Some(Runs::Web(web)), change),
             (Change::AddFloat { command, cwd, beside }, None) => {
-                let shell = Runs::Shell(self.runs(client, command), self.starts_in(client, cwd.clone(), beside)?);
+                let shell = Runs::Shell(self.runs(client, command), cwd.clone(), beside);
                 (Some(shell), Change::AddFloat { command: None, cwd, beside })
             }
             (Change::AddPane { command, cwd, beside, group, after, focus }, None) => {
-                let shell = Runs::Shell(self.runs(client, Some(command.clone())), self.starts_in(client, cwd.clone(), beside)?);
+                let shell = Runs::Shell(self.runs(client, Some(command.clone())), cwd.clone(), beside);
                 (Some(shell), Change::AddPane { command, cwd, beside, group, after, focus })
             }
             (change, None) => (None, change),
@@ -727,8 +904,8 @@ impl Session {
             (Some(_), _) if space.is_none() => Err(format!("workspace {name:?} is not shown by the window that asks")),
             (Some(saved), Some(runs)) => {
                 let space = space.expect("it is shown");
-                // The layout as it is with the pane, which is the
-                // workspace's once the pane's shell runs.
+                // The layout as it is with the pane, which is in it from
+                // now, starting.
                 let mut layout = saved.layout.clone();
                 let pane = self.next_pane.fetch_add(1, Ordering::Relaxed);
                 let placed = match &change {
@@ -739,7 +916,7 @@ impl Session {
                     }
                 };
                 let started = placed.and_then(|()| match runs {
-                    Runs::Shell(command, cwd) => self.start_in(&layout, pane, &space, command, cwd),
+                    Runs::Shell(command, cwd, beside) => self.starting(&layout, pane, &space, client, (command, cwd, beside)),
                     Runs::Web(shows) => Ok(self.show(pane, shows)),
                 });
                 started.map(|info| {
@@ -853,7 +1030,7 @@ impl Session {
                         params.entry("cwd".into()).or_insert(folder);
                     }
                     let Some(outbox) = self.clients.lock().unwrap().get(&client).cloned() else { continue };
-                    let of = self.pane(over);
+                    let of = self.shell(over);
                     let at_cursor = || match &of {
                         Some(pane) => pane.state.lock().unwrap().terminal.at_cursor(),
                         None => Default::default(),
@@ -871,7 +1048,7 @@ impl Session {
     /// asked for them. It is written in turn with what a UI's user types.
     /// False when the pane has no shell.
     fn write_as(&self, pane: PaneId, bytes: impl FnOnce(&mut crate::vt::Terminal) -> Vec<u8>) -> bool {
-        let Some(pane) = self.pane(pane) else { return false };
+        let Some(pane) = self.shell(pane) else { return false };
         let bytes = bytes(&mut pane.state.lock().unwrap().terminal);
         bytes.is_empty() || pane.input.send(bytes).is_ok()
     }
@@ -1010,6 +1187,8 @@ impl Session {
         let (changes, layout, panes) = self.change_layout(who, &name, change.clone(), web).inspect_err(|error| {
             log(format_args!("workspace {name}: the {what} was not added: {error}"));
         })?;
+        // One with a shell is starting, and its shell is started below.
+        let starts = panes.iter().any(|info| info.starting);
         let told = Control::LayoutChanged {
             session: name.clone(),
             window: who.window,
@@ -1024,6 +1203,19 @@ impl Session {
             self.over_none.lock().unwrap().insert(added);
         }
         self.tell_layout(Some(who), &name, told);
+        drop(_in_order);
+        // Its shell, with nothing held: what asked for the pane waits for
+        // it, and hears why if it does not start. It is whoever asked
+        // that is told, which no window did: the pane does not stay to
+        // say so, as one a window asked for does, and goes as one whose
+        // shell ended does.
+        if starts {
+            self.start_shell(added).inspect_err(|error| {
+                log(format_args!("workspace {name}: the shell of the {what} was not started: {error}"));
+                self.panes.lock().unwrap().remove(&added);
+                self.left(added);
+            })?;
+        }
         Ok(added)
     }
 
@@ -1045,7 +1237,7 @@ impl Session {
         // once it has said how the shell ended: so it is said once, here
         // or there.
         let mut floats = self.floats.lock().unwrap();
-        let ended = match self.pane(added) {
+        let ended = match self.shell(added) {
             Some(pane) => pane.state.lock().unwrap().exited.map(Some),
             None => Some(None),
         };
@@ -1071,7 +1263,7 @@ impl Session {
     /// told how.
     fn float_left(&self, pane: PaneId) {
         if self.floats.lock().unwrap().remove(&pane).is_some()
-            && let Some(pane) = self.pane(pane)
+            && let Some(pane) = self.shell(pane)
         {
             log(format_args!("pane {}: the program that asked for its float has gone", pane.id));
             pane.process.terminate();
@@ -1092,7 +1284,8 @@ impl Session {
     }
 
     /// Pane `pane` has no shell any more, and nobody asked for it to be
-    /// closed: its shell ended, or could not be started. It goes from the
+    /// closed: its shell ended, or could not be started for a program
+    /// that asked for it. It goes from the
     /// workspace it is in, and the UI that shows the workspace is told
     /// how it is then. False when it is in none.
     fn left(&self, pane: PaneId) -> bool {
@@ -1158,6 +1351,19 @@ impl Session {
             log(format_args!("pane {pane_id}: client {client} asks to close it, and does not show its workspace"));
             return;
         }
+        // One that is starting, or whose shell could not be started, has
+        // nothing to end, and is there no more: a shell being started for
+        // it is ended once it has been. See `start_shell`.
+        {
+            let mut panes = self.panes.lock().unwrap();
+            if panes.get(&pane_id).is_some_and(|pane| pane.shell().is_none()) {
+                panes.remove(&pane_id);
+                drop(panes);
+                log(format_args!("pane {pane_id}: client {client} asks to close it, and it has no shell"));
+                self.sessions_changed();
+                return;
+            }
+        }
         // A web pane has nothing to end: it is there no more.
         if self.webs.lock().unwrap().remove(&pane_id).is_some() {
             log(format_args!("pane {pane_id}: client {client} asks to close it"));
@@ -1165,7 +1371,7 @@ impl Session {
             self.sessions_changed();
             return;
         }
-        let Some(pane) = self.pane(pane_id) else { return };
+        let Some(pane) = self.shell(pane_id) else { return };
         // An exit that follows is this client's doing, and the log of a
         // lost shell says so.
         log(format_args!("pane {pane_id}: client {client} asks to close it"));
@@ -1177,14 +1383,19 @@ impl Session {
         pane.process.terminate();
     }
 
-    /// Start the shell of pane `id`, at the size it is shown at.
+    /// Start the shell of pane `id`, at the size it is shown at. It is
+    /// not the pane's yet: see `start_shell`, which makes it so as it
+    /// tells the pane's window. With it, what its end waits for: a shell
+    /// that ends as soon as it has started is not said to have gone
+    /// before its window has been told that it runs, and nothing of its
+    /// end is done until what is returned with it is let go.
     fn start(
         self: &Arc<Self>,
         id: PaneId,
         command: String,
         cwd: Option<String>,
         size: Size,
-    ) -> Result<Arc<Pane>, String> {
+    ) -> Result<(Arc<Shell>, Sender<()>), String> {
         if size.cols == 0 || size.rows == 0 {
             return Err("a pane needs a size".into());
         }
@@ -1216,11 +1427,6 @@ impl Session {
         }
         env.push((DAEMON_VARIABLE.into(), self.name.clone()));
         env.push((PANE_VARIABLE.into(), id.to_string()));
-        // The machine's own shell is known by its name here, as a pane
-        // is listed by what it runs. A login shell is not run by its
-        // name, and stays the shell that is run with no command.
-        #[cfg(windows)]
-        let command = if command.trim().is_empty() { conpty::shell() } else { command };
         let spawned = conpty::spawn(&command, cwd.as_deref(), &env, size.cols, size.rows)
             .map_err(|error| error.to_string())?;
         #[cfg(windows)]
@@ -1229,9 +1435,8 @@ impl Session {
         let conpty::Spawned { console, output, input, process } = spawned;
 
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
-        let pane = Arc::new(Pane {
+        let pane = Arc::new(Shell {
             id,
-            command,
             process,
             input: input_tx,
             state: Mutex::new(State {
@@ -1243,11 +1448,9 @@ impl Session {
                 silent: false,
             }),
         });
-        self.panes.lock().unwrap().insert(id, pane.clone());
-        self.sessions_changed();
         log(format_args!(
             "pane {id}: pid {} {}x{} {:?}",
-            pane.process.pid, size.cols, size.rows, pane.command
+            pane.process.pid, size.cols, size.rows, command
         ));
         // Which process its pseudoconsole is, so that one that goes on its
         // own can be told from the others, in this log and in the system's.
@@ -1338,10 +1541,15 @@ impl Session {
 
         let session = self.clone();
         let waiting = pane.clone();
+        let (told, is_told) = mpsc::channel::<()>();
         thread("wait")
             .spawn(move || {
                 let pane = waiting;
                 let code = pane.process.wait();
+                // Until its window has been told that it runs, or it is
+                // nobody's: the other end is let go then, and nothing is
+                // ever sent.
+                let _ = is_told.recv();
                 // Closing the pseudoconsole flushes what the shell last
                 // wrote and ends the reader. Not under the lock: it blocks
                 // until the reader, which takes the lock, has drained it.
@@ -1370,12 +1578,12 @@ impl Session {
                 session.sessions_changed();
             })
             .map_err(|error| error.to_string())?;
-        Ok(pane)
+        Ok((pane, told))
     }
 
     fn shutdown(&self) -> ! {
         log(format_args!("shutdown requested"));
-        for pane in self.panes.lock().unwrap().values() {
+        for pane in self.shells() {
             pane.process.terminate();
         }
         std::process::exit(0);
@@ -1454,6 +1662,7 @@ pub fn run(options: Options) -> io::Result<()> {
         panes: Mutex::default(),
         webs: Mutex::default(),
 
+
         defaults: Mutex::default(),
         next_pane: AtomicU32::new(1),
         next_group: AtomicU32::new(1),
@@ -1490,6 +1699,7 @@ pub fn run(options: Options) -> io::Result<()> {
                 std::thread::sleep(Duration::from_millis(200));
                 let busy = !session.panes.lock().unwrap().is_empty()
                     || !session.webs.lock().unwrap().is_empty()
+
                     || !session.clients.lock().unwrap().is_empty();
                 if busy {
                     since = Instant::now();
@@ -1610,8 +1820,7 @@ fn serve(session: &Arc<Session>, connection: Connection) {
     // The sessions its windows showed wait now: nothing shows them.
     session.give_up(|_, who| who.client == id);
     session.defaults.lock().unwrap().remove(&id);
-    let panes: Vec<_> = session.panes.lock().unwrap().values().cloned().collect();
-    for pane in panes {
+    for pane in session.shells() {
         pane.state.lock().unwrap().fed.take_if(|(client, _)| *client == id);
     }
     let webs: Vec<_> = session.webs.lock().unwrap().values().cloned().collect();
@@ -1649,6 +1858,27 @@ fn machine() -> String {
         }
     }
     either("COMPUTERNAME", "HOSTNAME")
+}
+
+/// Start the thread that starts the shells of the panes UI `id` asks
+/// for, each sent to it once its pane is in a workspace and its window
+/// has been told: see `Session::start_shell`. They are started one after
+/// another, in the order they were asked for, away from the thread that
+/// reads what the UI sends: that one goes on to what is typed there and
+/// to what else is asked, which a disk that is slow to answer does not
+/// hold up. It ends once the UI has gone and every pane it asked for has
+/// been seen to: a pane is in its workspace whether or not its UI is
+/// there still, and is not left starting.
+fn shell_starter(session: &Arc<Session>, id: u64) -> io::Result<Sender<PaneId>> {
+    let (asks, asked) = mpsc::channel();
+    let session = session.clone();
+    std::thread::Builder::new().name(format!("client {id} shells")).spawn(move || {
+        for pane in asked {
+            // Why one did not start is said by its pane, and logged.
+            let _ = session.start_shell(pane);
+        }
+    })?;
+    Ok(asks)
 }
 
 fn converse(
@@ -1720,6 +1950,9 @@ fn converse(
     }
     drop(told);
 
+    // Where the shells of the panes this UI asks for are started: see
+    // `shell_starter`. There is none until it asks for a pane.
+    let mut starter: Option<Sender<PaneId>> = None;
     loop {
         let frame = match Frame::read(&mut reader) {
             Ok(frame) => frame,
@@ -1732,7 +1965,7 @@ fn converse(
                 // workspace, and from no other: whether or not that UI
                 // has asked for the pane's screen yet, as the shell is
                 // there either way.
-                if let Some(pane) = session.pane(number) {
+                if let Some(pane) = session.shell(number) {
                     if session.shown_by(number) == Some(id) {
                         let _ = pane.input.send(bytes);
                     } else {
@@ -1796,7 +2029,7 @@ fn converse(
         // before asking has been passed on: what the shell has not echoed of
         // it yet is not on the screen.
         if let Control::AtCursorAsk { ask, pane } = control {
-            send(match session.pane(pane) {
+            send(match session.shell(pane) {
                 Some(of) => {
                     Control::AtCursor { ask, at: of.state.lock().unwrap().terminal.at_cursor() }
                 }
@@ -1805,17 +2038,17 @@ fn converse(
             continue;
         }
         if let Control::PickerResume { ask, pane } = &control {
-            let shows = session.pane(*pane).is_some_and(|pane| {
+            let shows = session.shell(*pane).is_some_and(|pane| {
                 pane.state.lock().unwrap().fed.as_ref().is_some_and(|(shown, _)| *shown == id)
             });
             session.pickers.resumed(id, outbox, *ask, *pane, shows);
             continue;
         }
         if let Control::PickerAsk { ask, pane, picker, params } = &control {
-            let shows = session.pane(*pane).is_some_and(|pane| {
+            let shows = session.shell(*pane).is_some_and(|pane| {
                 pane.state.lock().unwrap().fed.as_ref().is_some_and(|(shown, _)| *shown == id)
             });
-            let of = session.pane(*pane);
+            let of = session.shell(*pane);
             let at_cursor = || match &of {
                 Some(pane) => pane.state.lock().unwrap().terminal.at_cursor(),
                 None => Default::default(),
@@ -1826,8 +2059,7 @@ fn converse(
         match control {
             Control::Settings { settings } => {
                 *session.settings.lock().unwrap() = settings.clone();
-                let panes: Vec<_> = session.panes.lock().unwrap().values().cloned().collect();
-                for pane in panes {
+                for pane in session.shells() {
                     let refused = pane.state.lock().unwrap().terminal.apply(&settings);
                     if !refused.is_empty() {
                         log(format_args!("pane {}: settings refused: {refused:?}", pane.id));
@@ -1850,7 +2082,7 @@ fn converse(
                 // sent it has been told its workspace is not its, or that
                 // the pane has gone, or is about to be: said here, where
                 // a pane that stays empty in a window is looked for.
-                let Some(pane) = session.pane(pane_id) else {
+                let Some(pane) = session.shell(pane_id) else {
                     log(format_args!("pane {pane_id}: client {id} is ready for it, and there is no such pane"));
                     continue;
                 };
@@ -1877,7 +2109,7 @@ fn converse(
             }
             Control::Peek { pane: pane_id, look } => {
                 // A pane that has gone is not an error to one only looking.
-                if let Some(pane) = session.pane(pane_id) {
+                if let Some(pane) = session.shell(pane_id) {
                     pane.state.lock().unwrap().send_look(look, outbox);
                 }
             }
@@ -1892,6 +2124,8 @@ fn converse(
                 let _in_order = session.news.lock().unwrap();
                 match session.change_layout(who, &name, change.clone(), None) {
                     Ok((changes, layout, panes)) => {
+                        // The panes it added, which are starting.
+                        let added: Vec<PaneId> = panes.iter().filter(|info| info.starting && adds_panes(&change)).map(|info| info.pane).collect();
                         let told = Control::LayoutChanged {
                             session: name.clone(),
                             window,
@@ -1903,6 +2137,29 @@ fn converse(
                         };
                         // The one that asked shows it, or has just left it.
                         session.tell_layout(Some(who), &name, told);
+                        drop(_in_order);
+                        // Their shells, away from this thread: the UI's
+                        // typing is not held up while a disk answers, nor
+                        // what else it asks. See `shell_starter`.
+                        if !added.is_empty() && starter.is_none() {
+                            starter = shell_starter(session, id)
+                                .inspect_err(|error| log(format_args!("client {id}: no thread to start its shells on: {error}")))
+                                .ok();
+                        }
+                        for pane in added {
+                            // Handed to that thread. With none, or one
+                            // that has gone, it is started here: a pane
+                            // is not left starting.
+                            let unsent = match &starter {
+                                Some(starter) => starter.send(pane).err().map(|unsent| unsent.0),
+                                None => Some(pane),
+                            };
+                            if let Some(pane) = unsent {
+                                // Why one did not start is said by its
+                                // pane, and logged.
+                                let _ = session.start_shell(pane);
+                            }
+                        }
                     }
                     Err(message) => {
                         log(format_args!("workspace {name}: that was not done: {message}"));
@@ -1932,7 +2189,7 @@ fn converse(
                 }
             }
             Control::Snapshot { request, pane: pane_id } => {
-                let Some(pane) = session.pane(pane_id) else {
+                let Some(pane) = session.shell(pane_id) else {
                     missing(Some(request), pane_id);
                     continue;
                 };
@@ -1949,8 +2206,10 @@ fn converse(
                 }
             }
             Control::List { request } => {
-                let mut panes: Vec<_> =
-                    session.panes.lock().unwrap().values().cloned().collect();
+                // Those with a shell: one that is starting has nothing
+                // that is asked of a pane listed here.
+                let mut panes: Vec<Arc<Pane>> = session.panes.lock().unwrap().values().cloned().collect();
+                panes.retain(|pane| pane.shell().is_some());
                 panes.sort_by_key(|pane| pane.id);
                 let panes = panes.iter().map(|pane| pane.info()).collect();
                 send(Control::Panes { request, panes });
@@ -1979,7 +2238,7 @@ fn relay(
         let _ = outbox.send(Frame::Control(Control::Error { request: None, message, session: None, note: None, window: None }).encode());
         Ok(())
     };
-    let Some(pane) = session.pane(pane_id) else {
+    let Some(pane) = session.shell(pane_id) else {
         return refuse(format!("no pane {pane_id}"));
     };
     let number = session.next_channel.fetch_add(1, Ordering::Relaxed);
@@ -2043,7 +2302,7 @@ fn web(
         Ok(Shows { title, files, told })
     };
     let done = match ask {
-        _ if session.pane(pane_id).is_none() => Err(format!("no pane {pane_id}")),
+        _ if session.shell(pane_id).is_none() => Err(format!("no pane {pane_id}")),
         WebAsk::Show { float, title } => files(title).and_then(|shows| session.add_web_beside(pane_id, float, shows)),
         WebAsk::Replace { web, title } => files(title).and_then(|shows| session.show_instead(web, shows)).map(|()| web),
         WebAsk::Close { web } => session.unshow(web).map(|()| web),
@@ -2071,7 +2330,7 @@ fn split(
     outbox: &Outbox,
 ) -> io::Result<()> {
     let nterm_session::split::Split { float, focus, command, cwd } = split;
-    let done = match session.pane(pane_id) {
+    let done = match session.shell(pane_id) {
         None => Err(format!("no pane {pane_id}")),
         Some(_) if float => session.add_float_beside(None, pane_id, command, cwd),
         Some(_) => session.add_pane_beside(None, pane_id, command, cwd, focus),
@@ -2096,7 +2355,7 @@ fn pick(
     pane_id: PaneId,
     outbox: &Outbox,
 ) -> io::Result<()> {
-    let Some(pane) = session.pane(pane_id) else {
+    let Some(pane) = session.shell(pane_id) else {
         let message = format!("no pane {pane_id}");
         log(format_args!("program {} refused for pane {pane_id}: {message}", connection.peer_pid()));
         let _ = outbox.send(Frame::Control(Control::Error { request: None, message, session: None, note: None, window: None }).encode());

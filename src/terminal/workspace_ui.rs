@@ -784,7 +784,7 @@ impl TerminalView {
         // has focus on, and as the float of this workspace that it is.
         if let Some(shown) = self.workspaces.current() {
             entries.extend(shown.layout.made_first().into_iter().filter_map(|float| {
-                let pane = shown.terminals.get(&float.arranged.focused?)?;
+                let pane = shown.terminal(float.arranged.focused?)?;
                 let at = FloatAt { workspace: shown.id, float: float.id };
                 Some(crate::actions::floating_pane_entry(at, &pane.terminal().title(), shown.layout.visible == Some(float.id)))
             }));
@@ -1386,8 +1386,9 @@ impl TerminalView {
         }
         let target_id = target;
         for w in self.workspaces.iter_mut() {
-            for (pane, p) in &mut w.terminals {
-                if target_id != Some(PaneAt { workspace: w.id, pane: *pane }) {
+            let workspace = w.id;
+            for (pane, p) in w.live_mut() {
+                if target_id != Some(PaneAt { workspace, pane }) {
                     p.set_active(&ctx, false, focused_window);
                 }
             }
@@ -1439,6 +1440,10 @@ impl TerminalView {
             }
             if let Some(web) = webs.iter().find(|web| web.at == (PaneAt { workspace: shown_id, pane: *id })) {
                 web.paint(ui.painter());
+            }
+            // One with no shell yet, or that will have none, says so.
+            if let Some(waiting) = self.workspaces.waiting(PaneAt { workspace: shown_id, pane: *id }) {
+                super::empty::say(ui.painter(), inner, &waiting.says());
             }
         }
         if !overlay.is_none()
@@ -1506,8 +1511,9 @@ impl TerminalView {
         #[cfg(any(windows, unix))]
         {
             for w in self.workspaces.iter_mut() {
-                for (pane, p) in &mut w.terminals {
-                    let at = PaneAt { workspace: w.id, pane: *pane };
+                let workspace = w.id;
+                for (pane, p) in w.live_mut() {
+                    let at = PaneAt { workspace, pane };
                     p.handle_pipe_requests(&ctx, &bindings, origin == Some(at));
                 }
             }

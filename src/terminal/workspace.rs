@@ -222,11 +222,12 @@ pub(crate) struct Workspace {
     /// for one made while every number was taken, or whose number another
     /// was given.
     pub index: Option<usize>,
-    /// The terminal of each of its panes, the tiled ones and its floats',
-    /// by the number its daemon knows the pane by. They are the workspace's: they
+    /// Each of its panes that is a shell's, the tiled ones and its floats',
+    /// by the number its daemon knows the pane by: its terminal, once its
+    /// shell runs. See `ShellPane`. They are the workspace's: they
     /// leave the window with it, through `ShownWorkspaces::release`, which
-    /// destroys them; a terminal is not destroyed by being dropped.
-    pub(super) terminals: std::collections::BTreeMap<PaneId, super::PaneController>,
+    /// destroys their terminals; a terminal is not destroyed by being dropped.
+    pub(super) terminals: std::collections::BTreeMap<PaneId, ShellPane>,
     /// Its web panes, which have no terminal: each pane of it is in one
     /// of the two. They leave the window with it too.
     pub(super) webs: std::collections::BTreeMap<PaneId, super::web::Web>,
@@ -314,6 +315,108 @@ impl Serialize for Workspace {
         Described { id: *id, index: *index, tiled: self.tiled(), appearance, name, floats, visible_float }.serialize(serializer)
     }
 }
+/// A pane of a shell, from when it is asked for until it is closed: it is
+/// kept by one number all the while, and is one of these at a time. Only
+/// one whose shell runs has a terminal, and with it all that is shown
+/// over one: nothing can be asked of a terminal that is not there.
+pub(super) enum ShellPane {
+    /// Its shell is being started, or could not be.
+    Waiting(Waiting),
+    /// Its shell runs, and this is its terminal.
+    Live(super::PaneController),
+}
+
+impl ShellPane {
+    /// Its terminal, if its shell runs.
+    pub(super) fn live(&self) -> Option<&super::PaneController> {
+        match self {
+            Self::Live(pane) => Some(pane),
+            Self::Waiting(_) => None,
+        }
+    }
+
+    pub(super) fn live_mut(&mut self) -> Option<&mut super::PaneController> {
+        match self {
+            Self::Live(pane) => Some(pane),
+            Self::Waiting(_) => None,
+        }
+    }
+
+    /// What it says where its terminal would be, if it has none.
+    pub(super) fn waiting(&self) -> Option<&Waiting> {
+        match self {
+            Self::Waiting(waiting) => Some(waiting),
+            Self::Live(_) => None,
+        }
+    }
+
+    /// The pane is one no more. Its terminal, if it has one, to be
+    /// destroyed after the frame whose paint may still draw it: see
+    /// `PaneController::close`.
+    pub(super) fn close(self) -> Option<super::surface::Terminal> {
+        match self {
+            Self::Live(pane) => Some(pane.close()),
+            Self::Waiting(_) => None,
+        }
+    }
+
+    /// Whether the connection to its daemon that it was taken over is lost.
+    fn lost(&self, place: &crate::session::Place) -> bool {
+        match self {
+            Self::Live(pane) => pane.terminal().lost(),
+            Self::Waiting(waiting) => crate::session::connection_lost(place, waiting.daemon),
+        }
+    }
+}
+
+/// A pane with no shell to show, as its daemon described it: one that is
+/// starting, which its daemon tells of again once its shell runs, or one
+/// whose shell could not be started. It is a pane of its workspace as
+/// any other is, laid out, focused and closed as they are, and where a
+/// terminal would be drawn it says which of the two it is: what was
+/// asked for is there from when it was asked for, and what went wrong
+/// with it is said where it was to be.
+pub(super) struct Waiting {
+    /// The connection it was described over.
+    daemon: u64,
+    /// The folder that was named for its shell to start in.
+    folder: Option<String>,
+    /// Why its shell could not be started: none while it is starting.
+    failed: Option<String>,
+}
+
+impl Waiting {
+    /// None for a pane that has a shell or a page.
+    pub(super) fn of(adopt: &crate::session::Adopt) -> Option<Self> {
+        let info = &adopt.info;
+        (info.starting || info.failed.is_some()).then(|| Self {
+            daemon: adopt.daemon(),
+            folder: info.pwd.clone(),
+            failed: info.failed.clone(),
+        })
+    }
+
+    /// What is said where its terminal would be.
+    pub(super) fn says(&self) -> String {
+        match (&self.failed, &self.folder) {
+            (Some(why), _) => format!("The shell was not started: {why}\n\nClose this pane as any other."),
+            (None, Some(folder)) => format!("Starting a shell in {folder}"),
+            (None, None) => "Starting the shell".to_owned(),
+        }
+    }
+
+    /// What the status bar shows of it while it has the keys, as it shows
+    /// a terminal's `PaneController::status`.
+    pub(super) fn status(&self) -> super::pane::PaneStatus<'static> {
+        let palette = crate::colors::palette();
+        let (label, accent) = match self.failed {
+            Some(_) => ("FAILED", palette.warning),
+            None => ("STARTING", palette.muted_text),
+        };
+        super::pane::PaneStatus { label, accent, separator: palette.panel_background, detail: None }
+    }
+}
+
 impl Workspace {
     /// A workspace its daemon says is laid out as `layout`.
     pub fn new(id: u64, index: Option<usize>, session: impl Into<String>, layout: nterm_session::layout::Workspace) -> Self {
@@ -322,6 +425,7 @@ impl Workspace {
             index,
             terminals: Default::default(),
             webs: Default::default(),
+
             layout,
             session: session.into(),
             place: Default::default(),
@@ -481,7 +585,17 @@ impl Workspace {
     /// Whether the connection to its daemon that a pane of it was taken
     /// over is lost: see `ShownWorkspaces::close_lost`.
     pub(super) fn lost(&self) -> bool {
-        self.terminals.values().any(|pane| pane.terminal().lost()) || self.webs.values().any(|web| web.lost(&self.place))
+        self.terminals.values().any(|pane| pane.lost(&self.place)) || self.webs.values().any(|web| web.lost(&self.place))
+    }
+
+    /// The terminal of a pane of it, if the pane has one.
+    pub(super) fn terminal(&self, pane: PaneId) -> Option<&super::PaneController> {
+        self.terminals.get(&pane)?.live()
+    }
+
+    /// Each of its panes that has a terminal, with it.
+    pub(super) fn live_mut(&mut self) -> impl Iterator<Item = (PaneId, &mut super::PaneController)> {
+        self.terminals.iter_mut().filter_map(|(id, pane)| Some((*id, pane.live_mut()?)))
     }
 
     /// Whether it has no tiled pane.
@@ -572,16 +686,23 @@ impl Workspaces {
     pub(super) fn to_ask(&self, id: u64) -> Option<&Workspace> {
         self.by_id(id).filter(|w| !w.lost())
     }
-    /// The terminal of a pane of this window.
+    /// A pane of this window that has no shell to show, which says so
+    /// where its terminal would be: see `Waiting`.
+    pub(super) fn waiting(&self, at: PaneAt) -> Option<&Waiting> {
+        self.by_id(at.workspace)?.terminals.get(&at.pane)?.waiting()
+    }
+    /// The terminal of a pane of this window: none for one whose shell
+    /// does not run.
     pub(super) fn terminal(&self, at: PaneAt) -> Option<&super::PaneController> {
-        self.by_id(at.workspace)?.terminals.get(&at.pane)
+        self.by_id(at.workspace)?.terminal(at.pane)
     }
     pub(super) fn terminal_mut(&mut self, at: PaneAt) -> Option<&mut super::PaneController> {
-        self.list.iter_mut().find(|w| w.id == at.workspace)?.terminals.get_mut(&at.pane)
+        self.list.iter_mut().find(|w| w.id == at.workspace)?.terminals.get_mut(&at.pane)?.live_mut()
     }
-    /// The terminal of every pane of this window, of every workspace.
+    /// The terminal of every pane of this window that has one, of every
+    /// workspace.
     pub(super) fn terminals_mut(&mut self) -> impl Iterator<Item = &mut super::PaneController> {
-        self.list.iter_mut().flat_map(|w| w.terminals.values_mut())
+        self.list.iter_mut().flat_map(|w| w.terminals.values_mut().filter_map(ShellPane::live_mut))
     }
     /// A float of this window.
     pub(super) fn float(&self, at: FloatAt) -> Option<&nterm_session::layout::Group> {
@@ -779,6 +900,27 @@ pub(crate) enum Request {
 mod tests {
     use super::*;
     use crate::terminal::layout::Deck;
+
+    #[test]
+    fn a_pane_with_no_shell_says_that_it_is_starting_or_why_it_did_not() {
+        let told = |change: &dyn Fn(&mut nterm_session::protocol::PaneInfo)| {
+            let mut info = super::super::workspace_picker::tests::pane(4, None);
+            change(&mut info);
+            Waiting::of(&crate::session::Adopt::of(info, 1))
+        };
+        // One with a shell or a page is not one of these.
+        assert!(told(&|_| ()).is_none());
+        // One that is starting says so, and where if a folder was named.
+        let starting = told(&|info| info.starting = true).expect("one that is starting");
+        assert_eq!((starting.says().as_str(), starting.status().label), ("Starting the shell", "STARTING"));
+        let slow = told(&|info| (info.starting, info.pwd) = (true, Some(r"D:\".into()))).expect("one that is starting");
+        assert_eq!(slow.says(), r"Starting a shell in D:\");
+        // One whose shell did not start says why, whatever was named.
+        let failed = told(&|info| (info.failed, info.pwd) = (Some("there is no folder".into()), Some(r"D:\x".into()))).expect("one that failed");
+        assert!(failed.says().starts_with("The shell was not started: there is no folder"), "{}", failed.says());
+        // And the status bar says which of the two it is.
+        assert_eq!(failed.status().label, "FAILED");
+    }
     #[test]
     fn a_workspace_of_one_tiled_pane_is_painted_without_corners_or_shadow() {
         let own = Appearance { inner_gap: 8.0, outer_gap: 6.0, corner_radius: 4.0, shadow_size: 3.0, padding: 5.0, border_width: 2.0, ..Appearance::default() };

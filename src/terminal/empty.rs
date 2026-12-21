@@ -67,7 +67,7 @@ impl TerminalView {
             if self.shows_workspaces() {
                 self.close_window_picker();
             }
-            say(ui, content, "Starting the shell");
+            say(ui.painter(), content, "Starting the shell");
         }
         if !self.pages.is_empty() {
             // There is nothing under the picker to go back to, so Escape
@@ -99,10 +99,11 @@ impl TerminalView {
     }
 }
 
-/// `title`, in the middle of `content`.
-fn say(ui: &egui::Ui, content: egui::Rect, title: &str) {
+/// `title`, in the middle of `content`: of a window with no workspace,
+/// or of a pane with no shell to show.
+pub(super) fn say(painter: &egui::Painter, content: egui::Rect, title: &str) {
     let palette = crate::colors::palette();
-    let painter = ui.painter().with_clip_rect(content);
+    let painter = painter.with_clip_rect(content);
     let width = (content.width() - 48.0).max(0.0);
     let title = painter.layout(title.to_owned(), egui::FontId::monospace(15.0), palette.text, width);
     let at = content.center() - title.size() / 2.0;

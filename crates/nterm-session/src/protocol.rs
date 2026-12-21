@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 50;
+pub const PROTOCOL_VERSION: u32 = 51;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -103,6 +103,21 @@ pub struct PaneInfo {
     /// does a shell's pane, and is sent its files in `Frame::Web`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<WebInfo>,
+    /// With this the pane has no shell yet: it is in its workspace's
+    /// layout from when it was asked for, and its shell is being started.
+    /// There is no process: `command` is what it is to run, `pwd` the
+    /// folder that was named for it to start in, if one was, and `size`
+    /// the size it is to have. Its window is told of it again, in
+    /// `LayoutChanged`, once the shell runs, or when it could not be
+    /// started. It is not taken with `Ready`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starting: bool,
+    /// With this the pane has no shell and will have none: its shell
+    /// could not be started, and this is why. It stays in its workspace,
+    /// where its window says why, until it is closed, as any pane is. The
+    /// rest is as for one that is starting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
 }
 
 /// What is said of a web pane's page: see `PaneInfo::web`.
@@ -508,14 +523,18 @@ pub enum Control {
         request: Option<u32>,
         #[serde(default)]
         change: Option<crate::layout::Change>,
-        /// The panes of `layout` this tells the window of first, each with
-        /// its shell as it is now. The one a `Make`, `AddPane` or
-        /// `AddFloat` added: its shell runs, started at the size the pane
-        /// has where the UI shows the session (see `Space`). For `Show`,
-        /// every pane of the session, tiled and its floats', in the order
-        /// of `members`: one whose shell has ended is among them, and news
-        /// that it has gone from the layout follows. None for any other
-        /// change. The window takes each with `Ready`.
+        /// The panes of `layout` this tells the window of, each as it is
+        /// now. Those a `Make`, `AddPane` or `AddFloat` added, which are
+        /// starting: each is in the layout already, and has no shell yet
+        /// (see `PaneInfo::starting`). For `Show`, every pane of the
+        /// session, tiled and its floats', in the order of `members`: one
+        /// whose shell has ended is among them, and news that it has gone
+        /// from the layout follows. And, with no `request` and no
+        /// `change`, a pane the window was told was starting: its shell
+        /// runs now, started at the size the pane has where the UI shows
+        /// the session (see `Space`), or could not be started (see
+        /// `PaneInfo::failed`). None for any other change. The window
+        /// takes each that has a shell or a page with `Ready`.
         panes: Vec<PaneInfo>,
     },
     /// From the UI whose window `window` shows session `session`: where
@@ -1011,6 +1030,8 @@ mod tests {
                 title: Some("t".into()),
                 pwd: None,
                 web: Some(WebInfo { files: 3, bytes: 1 << 20, version: 2 }),
+                starting: false,
+                failed: None,
             }],
         };
         round_trip(changed.into());
