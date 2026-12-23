@@ -407,7 +407,6 @@ mod tests {
             rows,
             [
                 "Borrowing",
-                "",
                 "\u{2022} one bold",
                 "",
                 "That is all.",
