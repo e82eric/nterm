@@ -115,6 +115,7 @@ fn theme(colors: &UiPalette) -> nfm_markdown::Theme {
     nfm_markdown::Theme {
         text: Some(colors.text),
         headings: vec![colors.accent, colors.link, colors.success],
+        heading_line: Some(colors.border),
         code: colors.warning,
         code_background: Some(colors.panel_background),
         inline_code_background: Some(colors.panel_background),
