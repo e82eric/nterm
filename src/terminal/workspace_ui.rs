@@ -1469,7 +1469,7 @@ impl TerminalView {
                 });
             }
             if let Some(web) = webs.iter().find(|web| web.at == (PaneAt { workspace: shown_id, pane: *id })) {
-                web.paint(ui.painter());
+                web.paint(ui);
             }
             // One with no shell yet, or that will have none, says so.
             if let Some(says) = self.workspaces.waiting(PaneAt { workspace: shown_id, pane: *id }).and_then(|waiting| waiting.says()) {
@@ -1583,6 +1583,11 @@ impl TerminalView {
                 );
                 action = input.action;
                 p.show_toasts(&ctx, bounds);
+            } else if !windowed && !consumed && !egui::Popup::is_any_open(&ctx) {
+                toasts_dismissed = window_toasts && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                if let Some(web) = self.web(origin) {
+                    web.keys(&ctx);
+                }
             }
             self.run_picker_callback(origin, gl, &ctx);
         }

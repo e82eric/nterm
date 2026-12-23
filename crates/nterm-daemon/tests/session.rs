@@ -5085,7 +5085,7 @@ fn a_web_pane_has_no_shell_and_shows_the_files_a_program_gave() {
     let Control::LayoutChanged { layout, panes, request: None, .. } = layout_changed(&mut ui) else { panic!() };
     let info = one_of(&panes);
     assert_eq!((info.pane, info.pid, info.title.as_deref()), (float, 0, Some("One page")));
-    assert_eq!(info.web, Some(WebInfo { files: 2, bytes: one.size(), version: 1 }));
+    assert_eq!(info.web, Some(WebInfo { files: 2, bytes: one.size(), version: 1, markdown: false }));
     assert_eq!((layout.tiled.arranged.panes.clone(), layout.floats[0].arranged.panes.clone()), (vec![a], vec![float]));
     assert_eq!(layout.visible, Some(layout.floats[0].id));
     // Its screen is its files, for the window that shows its workspace.
@@ -5105,6 +5105,19 @@ fn a_web_pane_has_no_shell_and_shows_the_files_a_program_gave() {
     assert_eq!(files_of(&mut ui, float), two);
     let told = ui.sessions("its new page", |sessions| listed(sessions, float).is_some_and(|info| info.web.is_some_and(|web| web.version == 2)));
     assert_eq!(listed(&told, float).unwrap().title.as_deref(), Some("Called this"));
+    // Markdown is not shown in the place of a page: it is a pane of its
+    // own, called what its first heading says.
+    let (notes, _) = Bundle::markdown(&b"# Some notes\n\nText."[..], std::path::Path::new("")).unwrap();
+    let refused = web::ask(&session, a, WebAsk::Replace { web: float, title: None }, Some(&notes)).unwrap_err();
+    assert!(refused.contains("not markdown"), "{refused}");
+    let laid_out = web::ask(&session, a, show(true), Some(&notes)).expect("a markdown pane");
+    let Control::LayoutChanged { panes, .. } = layout_changed(&mut ui) else { panic!() };
+    let info = one_of(&panes);
+    assert_eq!((info.title.as_deref(), info.web.clone().map(|web| web.markdown)), (Some("Some notes"), Some(true)));
+    ui.send(Control::Ready { pane: laid_out });
+    assert_eq!(files_of(&mut ui, laid_out), notes);
+    assert_eq!(web::ask(&session, a, WebAsk::Close { web: laid_out }, None), Ok(laid_out));
+    layout_changed(&mut ui);
     // What is not a page is refused, and nothing changes: nor is a shell's
     // pane given files.
     assert!(web::ask(&session, a, WebAsk::Replace { web: a, title: None }, Some(&two)).is_err());

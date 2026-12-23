@@ -6,10 +6,16 @@
 //! tiled, floated, given focus and closed by the same changes, asked of
 //! its daemon. Here it has no terminal: it is kept beside the workspace's
 //! terminals, and what is done to a terminal is not done to it.
+//!
+//! One whose page is markdown is drawn by nterm itself: see
+//! `super::markdown`.
 
 use super::TerminalView;
+use super::markdown::Markdown;
 use super::workspace::{Appearance, PaneAt};
-use nterm_session::protocol::PaneId;
+use crate::picker::font::Typography;
+use nterm_session::{protocol::PaneId, web::Bundle};
+use std::{cell::RefCell, rc::Rc};
 
 /// A web pane of a workspace of this window.
 pub(crate) struct Web {
@@ -21,6 +27,12 @@ pub(crate) struct Web {
     /// Why its page is not shown, where it is not: this window shows none
     /// of that daemon's, or the page could not be shown.
     note: Option<String>,
+    /// Its daemon says its page is markdown: no other is shown in it, as
+    /// this window was not asked whether it shows that daemon's pages.
+    is_markdown: bool,
+    /// That page, once its files have come. What is drawn at the pane's
+    /// place has it too, for the frame.
+    markdown: Option<Rc<RefCell<Markdown>>>,
     /// What the mouse last did over the page, as the page is told it.
     #[cfg(windows)]
     mouse: Mouse,
@@ -50,13 +62,21 @@ pub(super) struct WebShown {
     /// The page itself shows, under what nterm draws: nterm draws
     /// nothing here, and takes away what it has.
     live: bool,
+    /// The page nterm draws here.
+    markdown: Option<Rc<RefCell<Markdown>>>,
     /// What to say where neither shows.
     says: String,
 }
 
 impl WebShown {
-    pub(super) fn paint(&self, painter: &egui::Painter) {
+    pub(super) fn paint(&self, ui: &mut egui::Ui) {
         let palette = crate::colors::palette();
+        if let Some(page) = &self.markdown {
+            ui.painter().rect_filled(self.rect, 0.0, palette.background);
+            page.borrow_mut().paint(ui);
+            return;
+        }
+        let painter = ui.painter();
         #[cfg(windows)]
         if self.live {
             painter.add(crate::painter::hole(self.rect));
@@ -78,9 +98,13 @@ impl Web {
     /// that daemon's pages at all.
     pub(super) fn adopt(adopt: &crate::session::Adopt, place: &crate::session::Place) -> Self {
         let pane = adopt.info.pane;
-        let shown = crate::session::web_panes(place);
-        #[cfg(not(windows))]
-        let shown = shown.and(Err::<(), _>("a page is shown by a window on Windows".to_owned()));
+        // Nothing of markdown runs here, whichever machine it is from.
+        let is_markdown = adopt.info.web.as_ref().is_some_and(|web| web.markdown);
+        let shown = match is_markdown {
+            true => Ok(()),
+            false if cfg!(windows) => crate::session::web_panes(place),
+            false => crate::session::web_panes(place).and(Err("a page is shown by a window on Windows".to_owned())),
+        };
         let note = match shown {
             Ok(()) => (!crate::session::web_ready(place, adopt.daemon(), pane)).then(|| "the connection to its daemon is lost".to_owned()),
             Err(why) => Some(why),
@@ -89,6 +113,8 @@ impl Web {
             daemon: adopt.daemon(),
             title: adopt.info.title.clone().unwrap_or_default(),
             note,
+            is_markdown,
+            markdown: None,
             #[cfg(windows)]
             mouse: Mouse::default(),
             #[cfg(windows)]
@@ -98,6 +124,44 @@ impl Web {
 
     pub(super) fn title(&self) -> &str {
         &self.title
+    }
+
+    pub(super) fn is_markdown(&self) -> bool {
+        self.is_markdown
+    }
+
+    /// The keys typed this frame, for the pane they go to: a markdown page
+    /// takes them here. Another has the keyboard itself.
+    pub(super) fn keys(&self, ctx: &egui::Context) {
+        if let Some(page) = &self.markdown {
+            page.borrow_mut().keys(ctx);
+        }
+    }
+
+    /// Show the page whose files have come, in place of the one it shows
+    /// if it does.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn load(&mut self, bundle: Bundle, parent: *mut std::ffi::c_void, ctx: &egui::Context) -> Result<(), String> {
+        if bundle.as_markdown().is_some() != self.is_markdown {
+            return Err("its files are not of the kind its daemon said".into());
+        }
+        if self.is_markdown {
+            match &self.markdown {
+                Some(page) => page.borrow_mut().load(bundle),
+                None => self.markdown = Some(Rc::new(RefCell::new(Markdown::new(bundle)))),
+            }
+            return Ok(());
+        }
+        #[cfg(windows)]
+        return match &mut self.page {
+            Some(page) => {
+                page.load(bundle);
+                Ok(())
+            }
+            None => crate::web_pane::WebPane::open(parent, bundle, ctx).map(|page| self.page = Some(page)),
+        };
+        #[cfg(not(windows))]
+        Err("a page is shown by a window on Windows".into())
     }
 
     /// Whether the connection it was described over is lost: it is then
@@ -133,7 +197,8 @@ impl Web {
     /// of nterm's takes that, and see to who has the keyboard. `floating`
     /// is whether the pane is a float's. `rect` is where the pane
     /// is drawn, or none when it is not; `active`, whether it is the pane
-    /// the keys go to. Gives what to draw at its place, and whether a
+    /// the keys go to; `typography`, how the text of the terminals beside
+    /// it is drawn. Gives what to draw at its place, and whether a
     /// press on the page asks for the pane to have focus.
     #[cfg_attr(not(windows), allow(unused_variables))]
     #[allow(clippy::too_many_arguments)]
@@ -147,31 +212,35 @@ impl Web {
         floating: bool,
         reached: bool,
         active: bool,
+        typography: Option<&Typography>,
     ) -> (Option<WebShown>, bool) {
-        let mut shown = rect.map(|rect| WebShown { at, rect, live: false, says: String::new() });
+        let mut shown = rect.map(|rect| WebShown { at, rect, live: false, markdown: None, says: String::new() });
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut asks_focus = false;
-        #[cfg(windows)]
-        {
-            use crate::web_pane::WebPane;
-            // The files, when they come, and again when others take
-            // their place.
-            if let Some(files) = crate::session::web_files(place, self.daemon, at.pane) {
-                let loaded = nterm_session::web::Bundle::decode(&files).and_then(|bundle| match &mut self.page {
-                    Some(page) => {
-                        page.load(bundle);
-                        Ok(())
-                    }
-                    None => WebPane::open(parent, bundle, ctx).map(|page| self.page = Some(page)),
-                });
-                self.note = loaded.err();
-                match &self.note {
-                    None => crate::session::window_log(format_args!("web pane {}: its page's {} bytes are loaded", at.pane, files.len())),
-                    Some(why) => {
-                        crate::session::window_log(format_args!("web pane {}: its page is not shown: {why}", at.pane));
+        // The files, when they come, and again when others take their
+        // place.
+        if let Some(files) = crate::session::web_files(place, self.daemon, at.pane) {
+            self.note = Bundle::decode(&files).and_then(|bundle| self.load(bundle, parent, ctx)).err();
+            match &self.note {
+                None => crate::session::window_log(format_args!("web pane {}: its page's {} bytes are loaded", at.pane, files.len())),
+                Some(why) => {
+                    crate::session::window_log(format_args!("web pane {}: its page is not shown: {why}", at.pane));
+                    self.markdown = None;
+                    #[cfg(windows)]
+                    {
                         self.page = None;
                     }
                 }
             }
+        }
+        if let (Some(page), Some(shown)) = (&self.markdown, &mut shown) {
+            // The window has the keyboard, and not only the pane.
+            let active = active && ctx.input(|input| input.viewport().focused != Some(false));
+            page.borrow_mut().place(ctx, shown.rect, typography, active, reached);
+            shown.markdown = Some(page.clone());
+        }
+        #[cfg(windows)]
+        {
             if let Some(error) = self.page.as_ref().and_then(|page| page.failed()) {
                 crate::session::window_log(format_args!("web pane {}: its page is not shown: {error}", at.pane));
                 (self.page, self.note) = (None, Some(error));
@@ -322,6 +391,14 @@ impl TerminalView {
             || self.workspaces.current().is_some_and(|w| w.terminals.values().filter_map(super::workspace::ShellPane::live).any(|pane| pane.covers()));
         let active = self.workspaces.active_pane();
         let parent = self.window.native;
+        // A markdown page's text is drawn as that of the first terminal of
+        // the workspace: the tiled panes are before those of a float.
+        let first = self.workspaces.current().filter(|workspace| workspace.webs.values().any(Web::is_markdown)).and_then(|workspace| {
+            let groups = std::iter::once(&workspace.layout.tiled).chain(&workspace.layout.floats);
+            let mut panes = groups.flat_map(|group| &group.arranged.panes);
+            panes.find(|pane| workspace.terminal(**pane).is_some()).map(|pane| PaneAt { workspace: workspace.id, pane: *pane })
+        });
+        let typography = first.and_then(|at| self.workspaces.terminal_mut(at)).map(|pane| pane.picker_typography(ctx));
         let mut drawn = Vec::new();
         let mut asks_focus = None;
         for workspace in self.workspaces.iter_mut() {
@@ -347,7 +424,7 @@ impl TerminalView {
                 let rect = rect.filter(|rect| rect.width() >= 1.0 && rect.height() >= 1.0);
                 // A float that shows is over every tiled pane.
                 let reached = !covered && (floating.is_some() || !float_shows);
-                let (shown, asks) = web.frame(at, &place, parent, ctx, rect, floating.is_some(), reached, active == Some(at));
+                let (shown, asks) = web.frame(at, &place, parent, ctx, rect, floating.is_some(), reached, active == Some(at), typography.as_ref());
                 drawn.extend(shown);
                 if asks {
                     asks_focus = Some(at);

@@ -47,7 +47,7 @@ impl Output {
             context: ctx,
             shared: nfm_egui::Output::new(
                 ("nterm-output", id),
-                nfm_egui::OutputConfig { rows: options.rows },
+                nfm_egui::OutputConfig { rows: options.rows, ..Default::default() },
                 writer,
             ),
             position: options.position,

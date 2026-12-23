@@ -1112,6 +1112,11 @@ impl Session {
         let web = self.web(pane).ok_or_else(|| format!("there is no web pane {pane}"))?;
         let Shows { title, files, mut told } = shows;
         let mut page = web.state.lock().unwrap();
+        // Its window shows the one or the other from when it has the pane.
+        if told.markdown != page.told.markdown {
+            let kind = |markdown| if markdown { "markdown" } else { "a web page" };
+            return Err(format!("pane {pane} shows {}, not {}: close it, and show that in another", kind(page.told.markdown), kind(told.markdown)));
+        }
         told.version = page.told.version + 1;
         log(format_args!("pane {pane}: its page is now {:?}, {} files of {} bytes", title, told.files, told.bytes));
         (page.title, page.files, page.told) = (title, Arc::new(files), told);
@@ -2251,8 +2256,10 @@ fn web(
         };
         let bundle = nterm_session::web::Bundle::decode(&files)?;
         let title = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty());
-        let title = title.or_else(|| bundle.title()).unwrap_or_else(|| "Web page".to_owned());
-        let told = WebInfo { files: bundle.files() as u32, bytes: bundle.size(), version: 1 };
+        let markdown = bundle.as_markdown().is_some();
+        let unnamed = if markdown { "Markdown" } else { "Web page" };
+        let title = title.or_else(|| bundle.title()).unwrap_or_else(|| unnamed.to_owned());
+        let told = WebInfo { files: bundle.files() as u32, bytes: bundle.size(), version: 1, markdown };
         Ok(Shows { title, files, told })
     };
     let done = match ask {

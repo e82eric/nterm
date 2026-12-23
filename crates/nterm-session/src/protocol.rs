@@ -130,6 +130,10 @@ pub struct WebInfo {
     /// when a program gives it other files.
     #[serde(default)]
     pub version: u64,
+    /// The page is markdown, which the window draws itself: nothing of it
+    /// runs, so it is shown whatever the window says of pages that do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub markdown: bool,
 }
 
 /// What a program in a pane's shell asks of web panes: see `Control::Web`.
@@ -1032,7 +1036,7 @@ mod tests {
                 exited: None,
                 title: Some("t".into()),
                 pwd: None,
-                web: Some(WebInfo { files: 3, bytes: 1 << 20, version: 2 }),
+                web: Some(WebInfo { files: 3, bytes: 1 << 20, version: 2, markdown: true }),
                 starting: false,
                 failed: None,
             }],

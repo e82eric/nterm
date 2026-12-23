@@ -13,7 +13,8 @@
 //! `nterm-daemon show PATH [--float] [--title TEXT] [--replace PANE]` and
 //! `nterm-daemon show --close PANE` are another: a web pane beside the pane
 //! it is run in, showing a page of this machine's files, or with `-` for
-//! `PATH` the one read from its input. See `nterm_session::web`.
+//! `PATH` the one read from its input. A markdown file is shown laid out,
+//! with its pictures and diagrams. See `nterm_session::web`.
 //!
 //! `nterm-daemon split [--float] [--focus] [--cwd DIR] [-- COMMAND ARG...]`
 //! is another: a pane beside the one it is run in, running the command.
@@ -143,19 +144,23 @@ fn clipboard(args: Vec<String>) -> ! {
     }
 }
 
-/// `show PATH [--float] [--title TEXT] [--replace PANE]`, or `show --close
+/// `show PATH [--markdown] [--float] [--title TEXT] [--replace PANE]`, or `show --close
 /// PANE`: a web pane beside the pane this was run in, showing the folder
 /// `PATH`, which has an `index.html`, or the one file `PATH`, or with `-`
-/// for `PATH` the one file read from its input. Prints the
-/// web pane's number, which `--replace` and `--close` take. Exits 1,
-/// saying why, when it is not done.
+/// for `PATH` the one file read from its input. A `.md` file is markdown,
+/// and any file or input with `--markdown`: its pictures are found from
+/// its folder, or for input the one this was run in, and those it goes
+/// without are said on standard error. Prints the web pane's number,
+/// which `--replace` and `--close` take. Exits 1, saying why, when it is
+/// not done.
 fn show(args: Vec<String>) -> ! {
     use nterm_session::{protocol::WebAsk, shell, web};
-    let (mut path, mut float, mut title, mut replace, mut close) = (None, false, None, None, None);
+    let (mut path, mut float, mut title, mut replace, mut close, mut markdown) = (None, false, None, None, None, false);
     let mut args = args.into_iter();
     let pane = |value: Option<String>| value.and_then(|value| value.parse::<u32>().ok()).unwrap_or_else(|| usage());
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--markdown" => markdown = true,
             "--float" => float = true,
             "--title" => title = Some(args.next().unwrap_or_else(|| usage())),
             "--replace" => replace = Some(pane(args.next())),
@@ -171,14 +176,28 @@ fn show(args: Vec<String>) -> ! {
             return Err("not running in an nterm pane whose shell a session daemon runs (NTERM_DAEMON is not set)".to_owned());
         };
         let (ask, path) = match (close, replace, path) {
-            (Some(web), None, None) if !float && title.is_none() => (WebAsk::Close { web }, None),
+            (Some(web), None, None) if !float && !markdown && title.is_none() => (WebAsk::Close { web }, None),
             (None, Some(web), Some(path)) if !float => (WebAsk::Replace { web, title }, Some(path)),
             (None, None, Some(path)) => (WebAsk::Show { float, title }, Some(path)),
             _ => usage(),
         };
-        let read = |path: std::path::PathBuf| match path.to_str() {
-            Some("-") => web::Bundle::page(std::io::stdin().lock()),
-            _ => web::Bundle::read(&path),
+        let laid_out = |(bundle, without): (web::Bundle, Vec<String>)| {
+            for picture in without {
+                eprintln!("nterm-daemon show: without a picture: {picture}");
+            }
+            bundle
+        };
+        let read = |path: std::path::PathBuf| {
+            let kind = path.extension().and_then(|kind| kind.to_str()).unwrap_or("").to_ascii_lowercase();
+            if path.to_str() == Some("-") {
+                let from = std::io::stdin().lock();
+                return if markdown { web::Bundle::markdown(from, std::path::Path::new("")).map(laid_out) } else { web::Bundle::page(from) };
+            }
+            if path.is_file() && (markdown || ["md", "markdown"].contains(&kind.as_str())) {
+                let file = std::fs::File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+                return web::Bundle::markdown(file, path.parent().unwrap_or(std::path::Path::new(""))).map(laid_out);
+            }
+            web::Bundle::read(&path)
         };
         let bundle = path.map(read).transpose()?;
         web::ask(&session, here, ask, bundle.as_ref())
@@ -271,7 +290,7 @@ fn usage() -> ! {
         "usage: nterm-daemon [--session NAME] [--idle-seconds N] [--lua-config FILE]\n       \
          nterm-daemon --relay [--session NAME]\n       \
          nterm-daemon clipboard paste [--lf]\n       \
-         nterm-daemon show PATH|- [--float] [--title TEXT] [--replace PANE]\n       \
+         nterm-daemon show PATH|- [--markdown] [--float] [--title TEXT] [--replace PANE]\n       \
          nterm-daemon show --close PANE\n       \
          nterm-daemon split [--float] [--focus] [--cwd DIR] [-- COMMAND ARG...]\n       \
          nterm-daemon install [claude [--remove]]\n       \

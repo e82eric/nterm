@@ -7,6 +7,10 @@
 //! the program's pane is in. The window that shows the workspace is sent
 //! the bundle and shows the page from it, reaching nothing else: the files
 //! are content, and nothing of them is run outside the page.
+//!
+//! A bundle whose page is an `index.md` instead is a markdown page: the
+//! window lays it out and draws it itself, with the pictures it names,
+//! and nothing of it runs at all.
 
 use crate::{
     pipe,
@@ -20,11 +24,16 @@ pub const LARGEST: u64 = 32 << 20;
 const MOST_FILES: usize = 4096;
 const LONGEST_NAME: usize = 1024;
 
+/// The file of a bundle that is its page: this one, or without it the
+/// other, which is markdown.
+const PAGE: &str = "index.html";
+const MARKDOWN: &str = "index.md";
+
 /// What a bundle starts with as it travels.
 const MARK: &[u8; 4] = b"NWB1";
 
 /// The files of a page, by their path from its folder, with `/` between
-/// folders. One of them is `index.html`.
+/// folders. One of them is `index.html`, or else `index.md`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bundle {
     files: BTreeMap<String, Vec<u8>>,
@@ -34,8 +43,8 @@ impl Bundle {
     /// A bundle of `files`, or what is wrong with them.
     pub fn of(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Result<Self, String> {
         let files: BTreeMap<String, Vec<u8>> = files.into_iter().collect();
-        if !files.contains_key("index.html") {
-            return Err("a page needs an index.html".into());
+        if !files.contains_key(PAGE) && !files.contains_key(MARKDOWN) {
+            return Err("a page needs an index.html, or an index.md".into());
         }
         if files.len() > MOST_FILES {
             return Err(format!("a page has no more than {MOST_FILES} files, not {}", files.len()));
@@ -50,13 +59,13 @@ impl Bundle {
         Ok(Self { files })
     }
 
-    /// Every file under the folder `path`, which has an `index.html`; or
-    /// the one file `path`, which is then the page.
+    /// Every file under the folder `path`, which has an `index.html` or an
+    /// `index.md`; or the one file `path`, which is then the page.
     pub fn read(path: &Path) -> Result<Self, String> {
         let said = |at: &Path, error: std::io::Error| format!("{}: {error}", at.display());
         if path.is_file() {
             let bytes = std::fs::read(path).map_err(|error| said(path, error))?;
-            return Self::of([("index.html".to_owned(), bytes)]);
+            return Self::of([(PAGE.to_owned(), bytes)]);
         }
         let mut files = Vec::new();
         let mut size = 0u64;
@@ -91,13 +100,53 @@ impl Bundle {
     /// the page is one of this machine's. No more is read than a page
     /// may be, and nothing read is no page.
     pub fn page(from: impl std::io::Read) -> Result<Self, String> {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        from.take(LARGEST + 1).read_to_end(&mut bytes).map_err(|error| format!("the page could not be read: {error}"))?;
-        if bytes.is_empty() {
-            return Err("nothing was given to read a page from".into());
+        Self::of([(PAGE.to_owned(), given(from)?)])
+    }
+
+    /// The markdown read from `from`, as a page, with the pictures of
+    /// this machine it names, from `folder` where a name is not a whole
+    /// path. And what is said of each it names that is not one it can
+    /// have, in whose place its description shows.
+    pub fn markdown(from: impl std::io::Read, folder: &Path) -> Result<(Self, Vec<String>), String> {
+        let bytes = given(from)?;
+        let mut size = bytes.len() as u64;
+        let (mut files, mut without) = (BTreeMap::new(), Vec::new());
+        for name in pictures(&String::from_utf8_lossy(&bytes)) {
+            if files.contains_key(&name) {
+                continue;
+            }
+            let at = folder.join(unescaped(&name));
+            let read = std::fs::metadata(&at).and_then(|about| {
+                size += about.len();
+                // Not read to be refused.
+                if size > LARGEST { Ok(Vec::new()) } else { std::fs::read(&at) }
+            });
+            if size > LARGEST {
+                return Err(format!("a page is no more than {} MiB, and with {} it is", LARGEST >> 20, at.display()));
+            }
+            match read {
+                Ok(bytes) => drop(files.insert(name, bytes)),
+                Err(error) => without.push(format!("{}: {error}", at.display())),
+            }
         }
-        Self::of([("index.html".to_owned(), bytes)])
+        files.insert(MARKDOWN.to_owned(), bytes);
+        Ok((Self::of(files)?, without))
+    }
+
+    /// The text of the page, if it is a markdown page.
+    pub fn as_markdown(&self) -> Option<std::borrow::Cow<'_, str>> {
+        let page = self.files.get(MARKDOWN).filter(|_| !self.files.contains_key(PAGE))?;
+        Some(String::from_utf8_lossy(page))
+    }
+
+    /// The picture a markdown page calls `name`.
+    pub fn picture(&self, name: &str) -> Option<&[u8]> {
+        // Under the name the page has for it, or, of a folder, its path.
+        let file = self.files.get(name).or_else(|| {
+            let path = unescaped(name);
+            self.files.get(path.trim_start_matches("./"))
+        });
+        file.map(Vec::as_slice)
     }
 
     /// How many files it has, and how many bytes they are together.
@@ -189,19 +238,71 @@ impl Bundle {
         Some((bytes, kind))
     }
 
-    /// What the page calls itself: the `<title>` of its `index.html`, if
-    /// it has one that says something.
+    /// What the page calls itself: the `<title>` of its `index.html`, or
+    /// the first heading of its `index.md`, if it has one that says
+    /// something.
     pub fn title(&self) -> Option<String> {
-        let index = String::from_utf8_lossy(self.files.get("index.html")?);
+        if let Some(text) = self.as_markdown() {
+            return heading(&text);
+        }
+        let index = String::from_utf8_lossy(self.files.get(PAGE)?);
         // Only its head: a title is not looked for through a whole page.
         let head: String = index.chars().take(1 << 16).collect();
         let lower = head.to_ascii_lowercase();
         let open = lower.find("<title")?;
         let from = open + lower[open..].find('>')? + 1;
         let to = from + lower[from..].find("</title")?;
-        let title = head.get(from..to)?.split_whitespace().collect::<Vec<_>>().join(" ");
-        (!title.is_empty()).then(|| title.chars().take(120).collect())
+        called(head.get(from..to)?)
     }
+}
+
+/// `title` on one line and no longer than a title is, if it says anything.
+fn called(title: &str) -> Option<String> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!title.is_empty()).then(|| title.chars().take(120).collect())
+}
+
+/// What a page is read from, whole, and no more than a page may be.
+fn given(from: impl std::io::Read) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    from.take(LARGEST + 1).read_to_end(&mut bytes).map_err(|error| format!("the page could not be read: {error}"))?;
+    if bytes.is_empty() {
+        return Err("nothing was given to read a page from".into());
+    }
+    Ok(bytes)
+}
+
+/// The files `markdown` has for its pictures: those of a kind a window
+/// draws, and none that is somewhere else than a disk.
+fn pictures(markdown: &str) -> Vec<String> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let drawn = |name: &str| {
+        let kind = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        !name.contains("://") && !name.starts_with("data:") && ["svg", "png", "jpg", "jpeg", "gif", "webp"].contains(&kind.as_str())
+    };
+    let named = Parser::new(markdown).filter_map(|event| match event {
+        Event::Start(Tag::Image { dest_url, .. }) => Some(dest_url.into_string()),
+        _ => None,
+    });
+    named.filter(|name| drawn(name)).collect()
+}
+
+/// The text of the first heading of `markdown`.
+fn heading(markdown: &str) -> Option<String> {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let mut events = Parser::new(markdown).skip_while(|event| !matches!(event, Event::Start(Tag::Heading { .. })));
+    events.next()?;
+    let mut text = String::new();
+    for event in events {
+        match event {
+            Event::End(TagEnd::Heading(_)) => break,
+            Event::Text(part) | Event::Code(part) => text.push_str(&part),
+            Event::SoftBreak | Event::HardBreak => text.push(' '),
+            _ => {}
+        }
+    }
+    called(&text)
 }
 
 /// `path` with what a URL escaped put back.
@@ -274,6 +375,38 @@ mod tests {
         assert_eq!(page.files(), 1);
         assert!(Bundle::page(std::io::repeat(b' ')).is_err());
         assert!(Bundle::page(std::io::empty()).is_err());
+    }
+
+    /// A markdown page has the pictures of this machine it names, by the
+    /// names it has for them, and says which it goes without.
+    #[test]
+    fn a_markdown_page_has_the_pictures_it_names() {
+        let folder = std::env::temp_dir().join(format!("nterm-markdown-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("a b")).unwrap();
+        std::fs::write(folder.join("a b/flow.svg"), "<svg/>").unwrap();
+        std::fs::write(folder.join("secret.txt"), "no picture").unwrap();
+        let text = "Before\n\n# How `it`\n\n![flow](a%20b/flow.svg) ![flow](a%20b/flow.svg) ![](gone.png)\n\n\
+                    ![](https://example.com/x.png) ![](secret.txt)\n\n```\n![](in-code.png)\n```\n";
+        let (page, without) = Bundle::markdown(text.as_bytes(), &folder).unwrap();
+        // A folder with the same page in it is the same page.
+        std::fs::write(folder.join("index.md"), text).unwrap();
+        let read = Bundle::read(&folder);
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        assert_eq!(page.files.keys().collect::<Vec<_>>(), ["a%20b/flow.svg", "index.md"]);
+        assert_eq!(page.picture("a%20b/flow.svg"), Some(&b"<svg/>"[..]));
+        assert_eq!((page.as_markdown().as_deref(), page.title().as_deref()), (Some(text), Some("How it")));
+        assert_eq!(without.len(), 1, "{without:?}");
+        assert!(without[0].contains("gone.png"), "{without:?}");
+        assert_eq!(Bundle::decode(&page.encode()), Ok(page));
+        let read = read.unwrap();
+        assert_eq!(read.picture("./a%20b/flow.svg"), Some(&b"<svg/>"[..]));
+        assert!(read.as_markdown().is_some());
+        // One with both is the page, and what is only a page is no markdown.
+        let both = [("index.html", "<p>"), ("index.md", "# a")];
+        let both = Bundle::of(both.map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))).unwrap();
+        assert_eq!((both.as_markdown(), bundle().as_markdown()), (None, None));
+        assert!(Bundle::markdown(std::io::empty(), Path::new(".")).is_err());
     }
 
     #[test]

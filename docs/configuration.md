@@ -545,6 +545,36 @@ return {
 `terminal.web_panes` is `true` without it, and each remote's `false`: a page
 is a program of another machine's running in this window.
 
+### Markdown panes
+
+`show` with a markdown file has nterm lay it out and draw it itself, in the
+terminal's font and colors, with its diagrams and pictures:
+
+```
+nterm-daemon show NOTES.md [--float] [--title TEXT] [--replace PANE]
+nterm-daemon show - --markdown          the markdown read from the program's input
+```
+
+A `.md` or `.markdown` file is markdown, any other file is with
+`--markdown`, and so is a folder with an `index.md` and no `index.html`. The
+pane is as a web pane is in everything above but this: nothing of it runs, so
+`web_panes` says nothing of it, and it is shown on every system.
+
+A fence of `svg` is a diagram, drawn where it is. A picture is one of the
+daemon's machine: an SVG, PNG, JPEG, GIF or WebP by its path from the file's
+folder. The daemon is given those the page names and no other file, and the
+command says which it did not find. Neither a page nor an SVG in it reaches
+the network. An SVG has the theme's colors by the classes and variables that
+`share\nterm\claude\skills\nterm-panes\diagram.md` starts a page with, and
+one that uses none of them is drawn in its own.
+
+The pane that has focus is read with copy mode's keys: `j` and `k`, `Ctrl+D`
+and `Ctrl+U`, `gg` and `G`, `/` to search, `v` and `V` to select, `y` to
+copy. The wheel scrolls it a line at a time. The cursor goes through a
+diagram line by line, with the whole of it outlined, and copying any of it
+copies the SVG. Escape leaves a selection or a search; the pane is closed as
+any pane is.
+
 ## A pane beside a program's
 
 A program in a shell may ask for another pane beside its own, running a

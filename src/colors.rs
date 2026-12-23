@@ -200,6 +200,7 @@ impl UiPalette {
             muted_text: readable(blend(background, text, 0.60), panel_background),
             border: blend(background, text, 0.20),
             accent: readable(unpack(theme.ansi[6]), panel_background),
+            link: readable(unpack(theme.ansi[4]), panel_background),
             success: readable(unpack(theme.ansi[2]), panel_background),
             warning: readable(unpack(theme.ansi[3]), panel_background),
             error: readable(unpack(theme.ansi[1]), panel_background),
@@ -225,6 +226,9 @@ pub(crate) struct UiPalette {
     pub selection_background: Color32,
     pub selection_text: Color32,
     pub accent: Color32,
+    /// The theme's blue: links and headings of a markdown pane, and what
+    /// its diagrams tell apart by it.
+    pub link: Color32,
     pub copy_cursor_background: Option<Color32>,
     pub success: Color32,
     pub warning: Color32,
@@ -250,6 +254,7 @@ impl UiPalette {
         selection_background: Color32::from_rgb(0x3d, 0x39, 0x37),
         selection_text: Color32::from_rgb(0xeb, 0xdb, 0xb2),
         accent: Color32::from_rgb(0xfa, 0xbd, 0x2f),
+        link: Color32::from_rgb(0x83, 0xa5, 0x98),
         copy_cursor_background: None,
         success: Color32::from_rgb(0xb8, 0xbb, 0x26),
         warning: Color32::from_rgb(0xfa, 0xbd, 0x2f),

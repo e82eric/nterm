@@ -909,7 +909,7 @@ impl Picker {
 }
 
 /// The terminal's colors and a page's font, as a page's look.
-fn appearance(typography: &font::Typography, ctx: &egui::Context) -> nfm_egui::Appearance {
+pub(crate) fn appearance(typography: &font::Typography, ctx: &egui::Context) -> nfm_egui::Appearance {
     let p = crate::colors::palette();
     nfm_egui::Appearance {
         palette: nfm_egui::Palette {
