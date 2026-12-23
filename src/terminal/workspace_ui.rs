@@ -1364,7 +1364,7 @@ impl TerminalView {
         let shown_id = shown.id;
         // One its daemon has not said the layout of has no pane, and says
         // that it waits, or why it is not shown.
-        let unanswered = shown.says();
+        let (unanswered, says) = (shown.unshown.is_some(), shown.says());
         let floating_style = self.appearance_of(shown.appearance().as_ref()).clone();
         let style = floating_style.tiled(shown.tiled().panes.len());
         let scale = ctx.pixels_per_point();
@@ -1432,9 +1432,16 @@ impl TerminalView {
         // highlights no pane.
         let marked = focused_window && overlay.is_none();
         let webs = self.place_webs(&ctx, shown_id, &rects, &float_rects, &style, &floating_style, picker_active);
-        if let Some(says) = &unanswered {
+        if unanswered {
             ui.painter().rect_filled(content, 0.0, crate::colors::palette().background);
+        }
+        if let Some(says) = &says {
             super::empty::say(ui.painter(), content, says);
+        }
+        // What waits and says nothing yet says so when it has waited long
+        // enough, with nothing else to draw the window for.
+        if let Some(left) = self.workspaces.quiet_for() {
+            ctx.request_repaint_after(left);
         }
         for (id, r) in &rects {
             if r.width() < 1.0 || r.height() < 1.0 {
@@ -1465,8 +1472,8 @@ impl TerminalView {
                 web.paint(ui.painter());
             }
             // One with no shell yet, or that will have none, says so.
-            if let Some(waiting) = self.workspaces.waiting(PaneAt { workspace: shown_id, pane: *id }) {
-                super::empty::say(ui.painter(), inner, &waiting.says());
+            if let Some(says) = self.workspaces.waiting(PaneAt { workspace: shown_id, pane: *id }).and_then(|waiting| waiting.says()) {
+                super::empty::say(ui.painter(), inner, &says);
             }
         }
         if !overlay.is_none()

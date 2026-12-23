@@ -745,8 +745,9 @@ impl TerminalView {
                     if let Some(web) = webs.iter().find(|web| web.at == (workspace::PaneAt { workspace, pane: *id })) {
                         web.paint(painter);
                     }
-                    if let Some(waiting) = self.workspaces.waiting(workspace::PaneAt { workspace, pane: *id }) {
-                        empty::say(painter, style.content_rect(*pane_rect), &waiting.says());
+                    let waiting = self.workspaces.waiting(workspace::PaneAt { workspace, pane: *id });
+                    if let Some(says) = waiting.and_then(|waiting| waiting.says()) {
+                        empty::say(painter, style.content_rect(*pane_rect), &says);
                     }
                     // Where the pane sits among those the layout hides.
                     if hides_panes && focus == Some(*id) {
@@ -940,6 +941,10 @@ impl TerminalView {
                 // for says so, as a pane whose shell did not start does.
                 None if self.workspaces.current().is_some_and(|shown| shown.failed()) => {
                     pane::PaneStatus { label: "FAILED", accent: crate::colors::palette().warning, ..self.empty_status() }
+                }
+                // And one only just asked for says nothing yet.
+                None if self.workspaces.current().is_some_and(|shown| shown.quiet().is_some()) => {
+                    pane::PaneStatus { label: "", ..self.empty_status() }
                 }
                 None => self.empty_status(),
             },

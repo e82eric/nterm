@@ -3,6 +3,12 @@
 use super::layout::{Laid as _, Motion};
 use nterm_session::{layout::GroupId, protocol::PaneId};
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
+
+/// How long a pane whose shell is starting, or a workspace its daemon has
+/// yet to answer for, says nothing of it: most are there well within
+/// this, and what is said of one that is would only be seen to flash.
+pub(super) const QUIET: Duration = Duration::from_millis(300);
 
 /// How a group of panes is arranged: the session daemon keeps it with the
 /// workspace, so it is the daemon's and a window's alike.
@@ -259,8 +265,8 @@ pub(crate) struct Workspace {
 /// is the second from then: see `ShownWorkspaces::close_lost`.
 #[derive(Debug, PartialEq)]
 pub(super) enum Unshown {
-    /// Its daemon has yet to answer what it was asked with this.
-    Asked(crate::session::Ticket),
+    /// Its daemon has yet to answer what it was asked with this, then.
+    Asked(crate::session::Ticket, Instant),
     /// Its daemon says nothing of it, and this is why: it refused what
     /// was asked, or the connection to it was lost, before it answered
     /// or after. The workspace stays, saying so, until its user closes
@@ -398,6 +404,9 @@ impl ShellPane {
 /// asked for is there from when it was asked for, and what went wrong
 /// with it is said where it was to be.
 pub(super) struct Waiting {
+    /// When it began to wait for its shell: it says nothing of that for
+    /// the first `QUIET` of it.
+    since: Instant,
     /// The connection it was described over.
     daemon: u64,
     /// The folder that was named for its shell to start in.
@@ -410,10 +419,12 @@ pub(super) struct Waiting {
 }
 
 impl Waiting {
-    /// None for a pane that has a shell or a page.
-    pub(super) fn of(adopt: &crate::session::Adopt) -> Option<Self> {
+    /// None for a pane that has a shell or a page. `since` is when the
+    /// pane began to wait for its shell.
+    pub(super) fn of(adopt: &crate::session::Adopt, since: Instant) -> Option<Self> {
         let info = &adopt.info;
         (info.starting || info.failed.is_some()).then(|| Self {
+            since,
             daemon: adopt.daemon(),
             folder: info.pwd.clone(),
             failed: info.failed.clone(),
@@ -429,7 +440,20 @@ impl Waiting {
     /// again when its daemon next says how the workspace is: what failed
     /// once is not asked for with every change.
     pub(super) fn not_shown(adopt: &crate::session::Adopt, why: String) -> Self {
-        Self { daemon: adopt.daemon(), folder: adopt.info.pwd.clone(), failed: None, unshown: Some(why) }
+        Self { since: Instant::now(), daemon: adopt.daemon(), folder: adopt.info.pwd.clone(), failed: None, unshown: Some(why) }
+    }
+
+    /// When it began to wait for its shell.
+    pub(super) fn since(&self) -> Instant {
+        self.since
+    }
+
+    /// How much longer it says nothing, while its shell is starting: see
+    /// `QUIET`. None once that is over, and for one that says why it has
+    /// no shell or is not shown, which is said at once.
+    pub(super) fn quiet(&self) -> Option<Duration> {
+        let starting = self.failed.is_none() && self.unshown.is_none();
+        QUIET.checked_sub(self.since.elapsed()).filter(|left| starting && !left.is_zero())
     }
 
     /// Whether it is one this window could make no terminal for.
@@ -437,16 +461,20 @@ impl Waiting {
         self.unshown.is_some()
     }
 
-    /// What is said where its terminal would be.
-    pub(super) fn says(&self) -> String {
-        if let Some(why) = &self.unshown {
-            return format!("Its shell runs, and it could not be shown here: {why}\n\nClosing this pane ends its shell.");
+    /// What is said where its terminal would be: nothing yet of a shell
+    /// that has only just begun to start, see `QUIET`.
+    pub(super) fn says(&self) -> Option<String> {
+        if self.quiet().is_some() {
+            return None;
         }
-        match (&self.failed, &self.folder) {
+        if let Some(why) = &self.unshown {
+            return Some(format!("Its shell runs, and it could not be shown here: {why}\n\nClosing this pane ends its shell."));
+        }
+        Some(match (&self.failed, &self.folder) {
             (Some(why), _) => format!("The shell was not started: {why}\n\nClose this pane as any other."),
             (None, Some(folder)) => format!("Starting a shell in {folder}"),
             (None, None) => "Starting the shell".to_owned(),
-        }
+        })
     }
 
     /// What the status bar shows of it while it has the keys, as it shows
@@ -456,6 +484,8 @@ impl Waiting {
         let (label, accent) = match (&self.failed, &self.unshown) {
             (_, Some(_)) => ("NOT SHOWN", palette.warning),
             (Some(_), None) => ("FAILED", palette.warning),
+            // Nothing yet of one that has only just begun to start.
+            (None, None) if self.quiet().is_some() => ("", palette.muted_text),
             (None, None) => ("STARTING", palette.muted_text),
         };
         super::pane::PaneStatus { label, accent, separator: palette.panel_background, detail: None }
@@ -491,7 +521,16 @@ impl Workspace {
     /// What its daemon was asked with, while that is not answered.
     pub(super) fn asked(&self) -> Option<crate::session::Ticket> {
         match self.unshown {
-            Some(Unshown::Asked(ticket)) => Some(ticket),
+            Some(Unshown::Asked(ticket, _)) => Some(ticket),
+            _ => None,
+        }
+    }
+    /// How much longer it says nothing, while its daemon has yet to
+    /// answer for it: see `QUIET`. None once that is over, and for one
+    /// that does not wait for its daemon.
+    pub(super) fn quiet(&self) -> Option<Duration> {
+        match self.unshown {
+            Some(Unshown::Asked(_, since)) => QUIET.checked_sub(since.elapsed()).filter(|left| !left.is_zero()),
             _ => None,
         }
     }
@@ -501,10 +540,12 @@ impl Workspace {
     }
     /// What it says where its panes would be, while it has none because
     /// its daemon has not said how it is laid out: that it waits, or why
-    /// it is not shown and how it goes.
+    /// it is not shown and how it goes. Nothing yet of one that has only
+    /// just been asked for: see `QUIET`.
     pub(super) fn says(&self) -> Option<String> {
         match self.unshown.as_ref()? {
-            Unshown::Asked(_) => Some("Starting the shell".to_owned()),
+            Unshown::Asked(..) if self.quiet().is_some() => None,
+            Unshown::Asked(..) => Some("Starting the shell".to_owned()),
             Unshown::Failed(why) => Some(format!("The workspace is not shown: {why}\n\nClosing this workspace takes it from the window.")),
         }
     }
@@ -765,6 +806,15 @@ impl Workspaces {
     pub(super) fn to_ask(&self, id: u64) -> Option<&Workspace> {
         self.by_id(id).filter(|w| w.unshown.is_none() && !w.lost())
     }
+    /// How long until something of the workspace the window shows that
+    /// waits says so: the workspace, for its daemon's answer, or a pane
+    /// of it, for its shell. The window is drawn again then, with
+    /// nothing else to draw it for. None when nothing of it is quiet.
+    pub(super) fn quiet_for(&self) -> Option<Duration> {
+        let shown = self.current()?;
+        let panes = shown.terminals.values().filter_map(|pane| pane.waiting()?.quiet());
+        shown.quiet().into_iter().chain(panes).min()
+    }
     /// A pane of this window that has no shell to show, which says so
     /// where its terminal would be: see `Waiting`.
     pub(super) fn waiting(&self, at: PaneAt) -> Option<&Waiting> {
@@ -985,18 +1035,32 @@ mod tests {
         let told = |change: &dyn Fn(&mut nterm_session::protocol::PaneInfo)| {
             let mut info = super::super::workspace_picker::tests::pane(4, None);
             change(&mut info);
-            Waiting::of(&crate::session::Adopt::of(info, 1))
+            Waiting::of(&crate::session::Adopt::of(info, 1), Instant::now().checked_sub(QUIET).unwrap())
         };
         // One with a shell or a page is not one of these.
         assert!(told(&|_| ()).is_none());
         // One that is starting says so, and where if a folder was named.
         let starting = told(&|info| info.starting = true).expect("one that is starting");
-        assert_eq!((starting.says().as_str(), starting.status().label), ("Starting the shell", "STARTING"));
+        assert_eq!((starting.says().as_deref(), starting.status().label), (Some("Starting the shell"), "STARTING"));
         let slow = told(&|info| (info.starting, info.pwd) = (true, Some(r"D:\".into()))).expect("one that is starting");
-        assert_eq!(slow.says(), r"Starting a shell in D:\");
-        // One whose shell did not start says why, whatever was named.
+        assert_eq!(slow.says().as_deref(), Some(r"Starting a shell in D:\"));
+        assert_eq!(slow.quiet(), None);
+        // But not at first: one that has only just begun to start says
+        // nothing, here or in the status bar, and says when it will.
+        let mut info = super::super::workspace_picker::tests::pane(4, None);
+        info.starting = true;
+        let just = Waiting::of(&crate::session::Adopt::of(info, 1), Instant::now()).expect("one that is starting");
+        assert_eq!((just.says(), just.status().label), (None, ""));
+        assert!(just.quiet().is_some_and(|left| left <= QUIET));
+        // One whose shell did not start says why, whatever was named,
+        // and at once.
+        let mut info = super::super::workspace_picker::tests::pane(4, None);
+        info.failed = Some("at once".into());
+        let at_once = Waiting::of(&crate::session::Adopt::of(info, 1), Instant::now()).expect("one that failed");
+        assert_eq!((at_once.quiet(), at_once.status().label), (None, "FAILED"));
+        let says = |waiting: &Waiting| waiting.says().expect("it says something");
         let failed = told(&|info| (info.failed, info.pwd) = (Some("there is no folder".into()), Some(r"D:\x".into()))).expect("one that failed");
-        assert!(failed.says().starts_with("The shell was not started: there is no folder"), "{}", failed.says());
+        assert!(says(&failed).starts_with("The shell was not started: there is no folder"), "{}", says(&failed));
         // And the status bar says which of the two it is.
         assert_eq!(failed.status().label, "FAILED");
         assert!(!starting.is_not_shown() && !failed.is_not_shown());
@@ -1005,8 +1069,8 @@ mod tests {
         let runs = crate::session::Adopt::of(super::super::workspace_picker::tests::pane(4, None), 1);
         let unshown = Waiting::not_shown(&runs, "no surface".into());
         assert!(unshown.is_not_shown());
-        assert!(unshown.says().starts_with("Its shell runs, and it could not be shown here: no surface"), "{}", unshown.says());
-        assert!(unshown.says().contains("ends its shell"));
+        assert!(says(&unshown).starts_with("Its shell runs, and it could not be shown here: no surface"), "{}", says(&unshown));
+        assert!(says(&unshown).contains("ends its shell"));
         assert_eq!(unshown.status().label, "NOT SHOWN");
     }
     #[test]
@@ -1345,11 +1409,18 @@ mod tests {
         let mut workspaces = Workspaces::default();
         let ticket = crate::session::Ticket::of(1, 7);
         let asked = workspaces.insert(Default::default(), "s".into(), Workspace::no_layout(), Some(3));
-        asked.unshown = Some(Unshown::Asked(ticket));
+        asked.unshown = Some(Unshown::Asked(ticket, Instant::now()));
         let id = asked.id;
         assert_eq!((workspaces.current_id(), workspaces.numbered(3).map(|w| w.id)), (Some(id), Some(id)));
+        // It says nothing at first, and the window is drawn again when
+        // it will.
         let waits = workspaces.by_id(id).unwrap();
-        assert_eq!((waits.asked(), waits.failed(), waits.says().as_deref()), (Some(ticket), false, Some("Starting the shell")));
+        assert_eq!((waits.asked(), waits.failed(), waits.says()), (Some(ticket), false, None));
+        assert!(workspaces.quiet_for().is_some_and(|left| left <= QUIET));
+        workspaces.list[0].unshown = Some(Unshown::Asked(ticket, Instant::now().checked_sub(QUIET).unwrap()));
+        let waits = workspaces.by_id(id).unwrap();
+        assert_eq!((waits.asked(), waits.says().as_deref()), (Some(ticket), Some("Starting the shell")));
+        assert_eq!(workspaces.quiet_for(), None);
         // It has no pane and is not gone, nothing has the keys, and its
         // daemon is asked nothing about it.
         assert!(workspaces.prune().is_empty());

@@ -413,7 +413,7 @@ impl ShownWorkspaces {
     /// `workspace::Unshown`. Its number here is given back.
     fn waits_for(&mut self, place: Place, session: String, ticket: Ticket, asked: &Asked) -> u64 {
         let workspace = self.workspaces.insert(place, session, Workspace::no_layout(), asked.slot);
-        workspace.unshown = Some(workspace::Unshown::Asked(ticket));
+        workspace.unshown = Some(workspace::Unshown::Asked(ticket, std::time::Instant::now()));
         let id = workspace.id;
         if asked.select {
             self.workspaces.select(id);
@@ -763,11 +763,15 @@ impl ShownWorkspaces {
                 // before, for this window when it showed it last, is
                 // not how it is now. And nothing is said of one its
                 // daemon will not answer for.
-                match self.workspaces[at].unshown {
-                    Some(workspace::Unshown::Asked(asked)) if news.request != Some(asked) => continue,
+                // A pane of one just answered for has waited since the
+                // workspace was asked for.
+                let since = match self.workspaces[at].unshown {
+                    Some(workspace::Unshown::Asked(asked, _)) if news.request != Some(asked) => continue,
                     Some(workspace::Unshown::Failed(_)) => continue,
-                    _ => self.workspaces[at].unshown = None,
-                }
+                    Some(workspace::Unshown::Asked(_, since)) => Some(since),
+                    None => None,
+                };
+                self.workspaces[at].unshown = None;
                 // Every pane of it is here, whether or not a terminal
                 // could be made for it: one that could not is where it
                 // would be shown and says why (see `Waiting::not_shown`),
@@ -776,7 +780,7 @@ impl ShownWorkspaces {
                 // A workspace is the same here whether it was just made
                 // or had waited, and nothing of it is ended or left for
                 // what went wrong in this window.
-                self.follow(at, &news.layout, news.panes, make, &mut heard);
+                self.follow(at, &news.layout, news.panes, since, make, &mut heard);
                 emptied |= self.workspaces[at].tiled().panes.is_empty();
                 heard.push(Heard::Changed);
             }
@@ -804,6 +808,7 @@ impl ShownWorkspaces {
         at: usize,
         layout: &Saved,
         described: Vec<crate::session::Adopt>,
+        since: Option<std::time::Instant>,
         make: Make,
         heard: &mut Vec<Heard>,
     ) {
@@ -829,7 +834,13 @@ impl ShownWorkspaces {
             // terminal: it says so where one would be. Its daemon
             // describes it again once its shell runs, and its terminal
             // then takes its place.
-            if let Some(waiting) = workspace::Waiting::of(&adopt) {
+            // It has waited since it was first said to be starting, or
+            // since `since`, when its workspace was asked for.
+            let began = match workspace.terminals.get(&number) {
+                Some(workspace::ShellPane::Waiting(waiting)) => Some(waiting.since()),
+                _ => since,
+            };
+            if let Some(waiting) = workspace::Waiting::of(&adopt, began.unwrap_or_else(std::time::Instant::now)) {
                 self.workspaces[at].terminals.insert(number, workspace::ShellPane::Waiting(waiting));
                 continue;
             }
