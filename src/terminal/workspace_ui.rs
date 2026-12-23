@@ -679,14 +679,27 @@ impl TerminalView {
         let options = workspace::CreateOptions::in_folder(place.clone(), cwd);
         let spawn = self.beside_active(options.spawns(&place)?.remove(0));
         let mode = self.picker_bindings.default_layout;
-        // It is here, and gone to, when its daemon says it is there.
+        // It is here, and gone to, from now: its daemon says what is in it.
         let asked = super::shown::Asked { select: true, slot };
-        self.workspaces.ask_for_workspace(&place, &[spawn], mode, name, asked)
+        let id = self.workspaces.ask_for_workspace(&place, &[spawn], mode, name, asked)?;
+        self.asked_for(id, true);
+        Ok(())
+    }
+    /// Workspace `id` was just asked of its daemon and is here. When the
+    /// window shows it, the picker it was asked with goes, as it does
+    /// when a workspace is gone to: any page with `select`, and the
+    /// picker of workspaces whenever, which a window with nothing else
+    /// to show had up.
+    fn asked_for(&mut self, id: u64, select: bool) {
+        if self.workspaces.current_id() == Some(id) && (select || self.shows_workspaces()) {
+            self.close_window_picker();
+        }
+        self.context.request_repaint();
     }
     /// Do `what`, a row's action of the picker of workspaces, so that the
     /// workspace is on the number `slot`: one of the window is given it,
     /// as `Workspaces::swap` does, and gone to; a session shown or a
-    /// workspace started has it when its daemon answers.
+    /// workspace started has it from when it is asked for.
     pub(super) fn open_on_number(&mut self, what: AppAction, slot: usize) -> Result<(), String> {
         if slot >= workspace::SLOTS {
             return Err(no_such_number());
@@ -857,7 +870,7 @@ impl TerminalView {
             }
             Request::Create(o) => {
                 // A number it names is one nothing has. With none named
-                // it has the lowest that is free when its daemon answers.
+                // it has the lowest that is free.
                 if let Some(index) = o.index {
                     if index >= workspace::SLOTS {
                         return Err(format!("workspace index {index}: {}", no_such_number()));
@@ -873,10 +886,11 @@ impl TerminalView {
                 // pane is, as the first always has.
                 let spawns: Vec<_> = o.spawns(&place)?.into_iter().map(|spawn| self.beside_active(spawn)).collect();
                 let mode = o.layout.unwrap_or(self.picker_bindings.default_layout);
-                // It is here when its daemon says it is there: there is
-                // nothing of it to give back yet.
+                // It is here with no pane until its daemon answers:
+                // there is nothing of it to give back yet.
                 let asked = super::shown::Asked { select: o.select, slot: o.index };
-                self.workspaces.ask_for_workspace(&place, &spawns, mode, None, asked)?;
+                let id = self.workspaces.ask_for_workspace(&place, &spawns, mode, None, asked)?;
+                self.asked_for(id, o.select);
                 Ok(Value::Null)
             }
             Request::List => Ok(json!(*self.workspaces)),
@@ -1281,7 +1295,9 @@ impl TerminalView {
     pub(super) fn attach_session(&mut self, held: &crate::session::Held, slot: Option<usize>) -> Result<(), String> {
         // Nothing looks at the session once it is shown.
         self.miniature.close(&mut self.workspaces);
-        self.workspaces.attach_session(held, slot)
+        let id = self.workspaces.attach_session(held, slot)?;
+        self.asked_for(id, true);
+        Ok(())
     }
     /// Take a workspace out of this window and leave its session
     /// waiting in the daemon: see `ShownWorkspaces::detach_workspace`.
@@ -1346,6 +1362,9 @@ impl TerminalView {
         }
         let Some(shown) = self.workspaces.current() else { return };
         let shown_id = shown.id;
+        // One its daemon has not said the layout of has no pane, and says
+        // that it waits, or why it is not shown.
+        let unanswered = shown.says();
         let floating_style = self.appearance_of(shown.appearance().as_ref()).clone();
         let style = floating_style.tiled(shown.tiled().panes.len());
         let scale = ctx.pixels_per_point();
@@ -1413,6 +1432,10 @@ impl TerminalView {
         // highlights no pane.
         let marked = focused_window && overlay.is_none();
         let webs = self.place_webs(&ctx, shown_id, &rects, &float_rects, &style, &floating_style, picker_active);
+        if let Some(says) = &unanswered {
+            ui.painter().rect_filled(content, 0.0, crate::colors::palette().background);
+            super::empty::say(ui.painter(), content, says);
+        }
         for (id, r) in &rects {
             if r.width() < 1.0 || r.height() < 1.0 {
                 continue;

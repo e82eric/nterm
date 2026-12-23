@@ -199,14 +199,8 @@ pub enum Change {
     /// whose folder is not there or whose shell does not start stays,
     /// and says why, until it is closed: see `PaneInfo::failed`. So with
     /// the pane `AddPane` or `AddFloat` adds.
-    /// `note` is the asker's own, which the daemon does not read: it is
-    /// sent back with the change, in `Control::LayoutChanged`, and so the
-    /// asker need keep nothing of what it asked to know what the
-    /// workspace it is told of was for.
     Make {
         panes: Vec<Start>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        note: Option<String>,
         #[serde(default)]
         mode: Mode,
         #[serde(default)]
@@ -252,29 +246,14 @@ pub enum Change {
     /// `Control::LayoutChange`. Its layout is not changed. Refused when a
     /// UI shows it already, the asker too. It is shown in `space`, where
     /// its panes have their sizes from then on: one that is refused
-    /// changes no size. `note` is as in `Make`.
-    Show {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        note: Option<String>,
-        space: Space,
-    },
+    /// changes no size.
+    Show { space: Space },
     /// The asker shows the workspace no more: nothing does, and it waits
     /// with its shells running. Its layout is not changed.
     Leave,
     /// A change from a newer version.
     #[serde(other)]
     Unknown,
-}
-
-impl Change {
-    /// What the asker sent with it for itself, which goes back with the
-    /// answer.
-    pub fn note(&self) -> Option<&str> {
-        match self {
-            Self::Make { note, .. } | Self::Show { note, .. } => note.as_deref(),
-            _ => None,
-        }
-    }
 }
 
 impl Workspace {
@@ -691,7 +670,6 @@ mod tests {
         // A workspace is made by the daemon, around the panes it starts.
         let change = Change::Make {
             panes: vec![Start { command: Some("sh".into()), ..Start::default() }, Start::default()],
-            note: Some("n".into()),
             mode: Mode::Grid,
             name: Some("n".into()),
             appearance: None,

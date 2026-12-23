@@ -30,50 +30,14 @@ pub(super) fn new_id() -> String {
     format!("{time:x}-{:x}-{:x}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// What this window asked a daemon to make a workspace for: sent with
-/// `Change::Make` as its note, and read from the answer, which its
-/// daemon says is this window's. The window keeps nothing of what it
-/// asked.
-/// It is to be a new workspace of the window when the daemon answers.
-/// Gone to when `select`, and given the number `slot` if it names one
-/// that is free then: see `Workspaces::insert`. It says what the window
-/// does with the workspace, and nothing of what the workspace is: that is
+/// What the window does with a workspace it asks a daemon for, which is
+/// a workspace of the window from when it is asked for: gone to when
+/// `select`, and given the number `slot` if it names one that is free:
+/// see `Workspaces::insert`. Nothing of what the workspace is: that is
 /// its daemon's, which is asked for all of it at once.
-#[derive(Debug, PartialEq)]
 pub(super) struct Asked {
     pub(super) select: bool,
     pub(super) slot: Option<usize>,
-}
-
-impl Asked {
-    /// The note that says it: whether it is gone to, as one digit, and
-    /// after a colon the number it is to have, if it is to have one.
-    pub(super) fn note(&self) -> String {
-        let select = u8::from(self.select);
-        match self.slot {
-            Some(slot) => format!("{select}:{slot}"),
-            None => select.to_string(),
-        }
-    }
-
-    /// What a note says was asked.
-    pub(super) fn of(note: &str) -> Option<Self> {
-        let (select, slot) = match note.split_once(':') {
-            Some((select, slot)) => (select, Some(slot)),
-            None => (note, None),
-        };
-        let select = match select {
-            "1" => true,
-            "0" => false,
-            _ => return None,
-        };
-        let slot = match slot {
-            // A number as `note` writes one, and nothing else.
-            Some(slot) => Some(slot.parse::<usize>().ok().filter(|number| number.to_string() == slot)?),
-            None => None,
-        };
-        Some(Self { select, slot })
-    }
 }
 
 /// Makes the terminal of a pane a daemon tells this window of, for a shell
@@ -87,9 +51,7 @@ pub(super) enum Heard {
     Note(crate::session::Note),
     /// What could not be done, to say over the window.
     Error { title: &'static str, message: String },
-    /// The window shows another workspace than it did: one its daemon made
-    /// or let it take, that was asked for to be gone to.
-    Selected,
+
     /// What the window shows has changed, and is to be drawn again.
     Changed,
 }
@@ -97,14 +59,8 @@ pub(super) enum Heard {
 pub(super) struct ShownWorkspaces {
     workspaces: Workspaces,
     /// What this window is to a daemon it asks to make a workspace: sent
-    /// with what it asks, and sent back with the answer. See
-    /// `Asked`.
+    /// with what it asks, and sent back with the answer.
     asks_as: u64,
-    /// The workspaces this window has asked for, until their daemons
-    /// answer: a window with no terminal says it waits for them, taking
-    /// no keys, and does not close. They say nothing of the workspaces,
-    /// which are their daemons' to say. See `waits`.
-    asked: Vec<Ticket>,
     /// What `change_layout` gave for each close a daemon has been asked
     /// for and has not answered: one it refuses is logged and not said.
     closing: std::collections::HashSet<Ticket>,
@@ -145,7 +101,6 @@ impl ShownWorkspaces {
         Self {
             workspaces: Workspaces::default(),
             asks_as: crate::session::window_opened(),
-            asked: Vec::new(),
             closing: Default::default(),
 
             drawn: None,
@@ -156,10 +111,6 @@ impl ShownWorkspaces {
         }
     }
 
-    /// Whether a workspace this window asked for has yet to be answered.
-    pub(super) fn waits(&self) -> bool {
-        !self.asked.is_empty()
-    }
 
     /// Terminals that are shown no more, to be destroyed with the panes
     /// that have closed: after this frame's paint.
@@ -172,7 +123,7 @@ impl ShownWorkspaces {
     /// dropped by now, then closes what a lost connection held. Those are
     /// released before the next frame, like any other close. A pane whose
     /// shell has ended is taken out by its daemon, which says so. True
-    /// when a workspace went.
+    /// when a workspace lost its panes so.
     pub(super) fn before_frame(&mut self) -> bool {
         for mut terminal in self.closed.drain(..) {
             terminal.destroy();
@@ -279,6 +230,12 @@ impl ShownWorkspaces {
     fn tell_spaces(&mut self) {
         for at in 0..self.workspaces.len() {
             let workspace = &self.workspaces[at];
+            // One its daemon has not said the layout of was said where
+            // it is shown as it was asked for, and how it is drawn is
+            // not known here until its daemon says.
+            if workspace.unshown.is_some() {
+                continue;
+            }
             let session = workspace.session.clone();
             let Some(space) = self.space_of(workspace.appearance().as_ref()) else { continue };
             let Some(daemon) = crate::session::daemon_number(&workspace.place) else { continue };
@@ -377,8 +334,9 @@ impl ShownWorkspaces {
     /// Ask the daemon of `place` to make a workspace of new panes, one
     /// made with each of `spawns`, in their order: arranged by `mode`,
     /// and called and drawn as said. Its daemon makes it whole, or not at
-    /// all. `asked` is what it is for, which the daemon says back: the
-    /// workspace is here when the daemon says it is there.
+    /// all. The workspace is here from now, with no pane until its daemon
+    /// answers, and `asked` is what the window does with it: see
+    /// `waits_for`. Its number here is given back.
     pub(super) fn ask_for_workspace(
         &mut self,
         place: &Place,
@@ -386,7 +344,7 @@ impl ShownWorkspaces {
         mode: workspace::Layout,
         name: Option<String>,
         asked: Asked,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         const UNREACHED: &str = "the session daemon cannot be reached";
         // The daemon starts the panes as it makes the workspace, each at
         // the size it has where this window shows a workspace drawn as
@@ -400,7 +358,6 @@ impl ShownWorkspaces {
         }
         let change = Change::Make {
             panes,
-            note: Some(asked.note()),
             mode,
             name,
             appearance: None,
@@ -408,32 +365,60 @@ impl ShownWorkspaces {
             space,
         };
         let session = new_id();
-        let ticket = crate::session::change_layout(place, self.asks_as, session, change).ok_or(UNREACHED)?;
-        // A window with nothing to show waits for this, and says so.
-        self.asked.push(ticket);
-        Ok(())
+        let ticket = crate::session::change_layout(place, self.asks_as, session.clone(), change).ok_or(UNREACHED)?;
+        Ok(self.waits_for(place.clone(), session, ticket, &asked))
     }
 
     /// Ask the daemon of a waiting session to let this window show it, as
-    /// a new workspace that is gone to, on the number `slot` if it names one. Its daemon says who shows a session: the workspace is here
-    /// when it says this window does, and not if it says another has it.
-    /// See `take_up`.
-    pub(super) fn attach_session(&mut self, held: &crate::session::Held, slot: Option<usize>) -> Result<(), String> {
+    /// a new workspace that is gone to, on the number `slot` if it names
+    /// one. The workspace is here from now, with no pane until its
+    /// daemon answers: see `waits_for`. Its daemon says who shows a
+    /// session, and the workspace says so if it says another has it.
+    /// Its number here is given back. One this window has already is
+    /// gone to, and nothing is asked: but one its daemon would not
+    /// answer for goes, and the session is asked for again.
+    pub(super) fn attach_session(&mut self, held: &crate::session::Held, slot: Option<usize>) -> Result<u64, String> {
         const UNREACHED: &str = "the session daemon cannot be reached";
+        let here = self.workspaces.iter().find(|w| w.place == held.place && w.session == held.id);
+        match here.map(|w| (w.id, w.failed())) {
+            Some((id, true)) => {
+                self.leave(id, false);
+            }
+            Some((id, false)) => {
+                self.workspaces.select(id);
+                return Ok(id);
+            }
+            None => {}
+        }
         // Where this window shows a workspace drawn as the session is.
         let listing = crate::session::sessions(&held.place);
         let looks = listing.as_ref().and_then(|listing| {
             workspace::appearance(&listing.sessions.iter().find(|session| session.id == held.id)?.layout)
         });
         let space = self.space_of(looks.as_ref()).ok_or("the window has not been drawn yet")?;
-        let asked = Asked { select: true, slot };
         // With where it is shown, so that its panes have their sizes here
         // if the daemon lets this window show it.
-        let change = Change::Show { note: Some(asked.note()), space };
+        let change = Change::Show { space };
         let ticket = crate::session::change_layout(&held.place, self.asks_as, held.id.clone(), change).ok_or(UNREACHED)?;
-        // A window with nothing to show waits for this, and says so.
-        self.asked.push(ticket);
-        Ok(())
+        Ok(self.waits_for(held.place.clone(), held.id.clone(), ticket, &Asked { select: true, slot }))
+    }
+
+    /// A workspace its daemon was just asked for, with `ticket`, is one
+    /// of the window's from now: `session` of the daemon at `place`,
+    /// with no pane, on the number `asked` says and gone to if it says
+    /// so. It says that it waits where its panes will be. Its daemon's
+    /// answer is how it is laid out. If the daemon refuses, or the
+    /// connection to it is lost before it answers, the workspace stays
+    /// and says why, until it is closed: see `take_up` and
+    /// `workspace::Unshown`. Its number here is given back.
+    fn waits_for(&mut self, place: Place, session: String, ticket: Ticket, asked: &Asked) -> u64 {
+        let workspace = self.workspaces.insert(place, session, Workspace::no_layout(), asked.slot);
+        workspace.unshown = Some(workspace::Unshown::Asked(ticket));
+        let id = workspace.id;
+        if asked.select {
+            self.workspaces.select(id);
+        }
+        id
     }
 
     /// Ask the daemon that keeps the current workspace for a float of one
@@ -496,17 +481,35 @@ impl ShownWorkspaces {
         }
     }
 
-    /// A connection to a daemon that has been lost takes its workspaces
-    /// here with it, whole: every pane on it is lost at once, has nothing
-    /// more to show, and is known to no connection its place has next. No
-    /// daemon is told. True when a workspace went.
+    /// A connection to a daemon that has been lost takes the panes of its
+    /// workspaces here with it, whole: every pane on it is lost at once,
+    /// has nothing more to show, and is known to no connection its place
+    /// has next. The workspace stays with none of them, and says so where
+    /// they were until it is closed, as one its daemon would not answer
+    /// for does: see `workspace::Unshown`. No daemon is told. True when
+    /// that became of a workspace.
     fn close_lost(&mut self) -> bool {
-        let lost = |w: &&Workspace| w.lost();
-        let gone: Vec<u64> = self.workspaces.iter().filter(lost).map(|w| w.id).collect();
-        for id in &gone {
-            self.leave(*id, false);
+        const LOST: &str = "the connection to its session daemon was lost. A session of it whose shells still run waits there, and can be shown again.";
+        let mut lost = false;
+        for at in 0..self.workspaces.len() {
+            if !self.workspaces[at].lost() {
+                continue;
+            }
+            let workspace = &mut self.workspaces[at];
+            let terminals = std::mem::take(&mut workspace.terminals);
+            let webs = std::mem::take(&mut workspace.webs);
+            let place = workspace.place.clone();
+            workspace.layout = Workspace::no_layout();
+            workspace.told = None;
+            workspace.unshown = Some(workspace::Unshown::Failed(LOST.into()));
+            // Their terminals are destroyed after this frame's paint.
+            self.closed.extend(terminals.into_values().filter_map(workspace::ShellPane::close));
+            for (pane, web) in webs {
+                web.close(&place, pane);
+            }
+            lost = true;
         }
-        !gone.is_empty()
+        lost
     }
 
     /// Ask the daemon that keeps the workspace of pane `id` for the change
@@ -635,6 +638,18 @@ impl ShownWorkspaces {
     /// stays, as one whose last pane was closed does, and asks what to
     /// show next: see `empty`.
     pub(super) fn detach_workspace(&mut self, id: u64) -> Result<(), String> {
+        // One its daemon has yet to answer for is not this window's to
+        // leave: its daemon may not have said that this window shows it.
+        // One it will not answer for is no session's: it goes from
+        // here, and no daemon is told.
+        match self.workspaces.by_id(id).map(|w| (w.asked().is_some(), w.failed())) {
+            Some((true, _)) => return Err("its session daemon has not answered for the workspace yet".into()),
+            Some((_, true)) => {
+                self.leave(id, false);
+                return Ok(());
+            }
+            _ => {}
+        }
         // Gone from here and left in the daemon, which is told: nothing
         // shows it then, and it can be taken.
         if self.leave(id, true) { Ok(()) } else { Err("workspace does not exist".into()) }
@@ -646,6 +661,12 @@ impl ShownWorkspaces {
     /// so when its daemon could not be asked.
     pub(super) fn end_workspace(&mut self, id: u64) -> Result<(), String> {
         let Some(workspace) = self.workspaces.by_id(id) else { return Ok(()) };
+        // One its daemon will not answer for has no shell to end here:
+        // it goes from the window, and no daemon is asked.
+        if workspace.failed() {
+            self.leave(id, false);
+            return Ok(());
+        }
         let mut asked = true;
         for pane in workspace.layout.members() {
             asked &= self.ask_to_close(PaneAt { workspace: id, pane });
@@ -663,28 +684,26 @@ impl ShownWorkspaces {
     }
 
     /// Take up what the daemons have changed in the layouts of the
-    /// workspaces shown here, and the workspaces they have made for this
-    /// window. A pane a daemon added has a terminal made for it here, by
-    /// `make`: this window keeps nothing of a pane or a workspace it
-    /// asked for, and has one when its daemon says there is one. Called
-    /// every frame. What the window is to say and do of it is given
-    /// back, in the order it was heard.
+    /// workspaces shown here, and what they answer for the workspaces
+    /// this window asked them for. A pane a daemon added has a terminal
+    /// made for it here, by `make`: this window keeps nothing of a pane
+    /// it asked for, and has one when its daemon says there is one.
+    /// Called every frame. What the window is to say and do of it is
+    /// given back, in the order it was heard.
     pub(super) fn take_up(&mut self, make: Make) -> Vec<Heard> {
         let mut heard = Vec::new();
         // What was asked over a connection that has been lost is never
         // answered: its panes go with their workspaces, see `close_lost`.
         self.closing.retain(|asked| asked.awaited());
-        // Nor is a workspace asked for over one made.
-        let before = self.asked.len();
-        self.asked.retain(|asked| asked.awaited());
-        if self.asked.len() != before {
-            heard.push(Heard::Error {
-                title: "The workspace is not shown",
-                message: "The connection to its session daemon was lost before it answered. If the workspace was made, it is among the sessions that wait there.".into(),
-            });
+        // Nor is a workspace asked for over one made: it says so where
+        // its panes would be, and stays until it is closed.
+        for workspace in self.workspaces.iter_mut() {
+            if workspace.asked().is_some_and(|asked| !asked.awaited()) {
+                const LOST: &str = "the connection to its session daemon was lost before it answered. If the workspace was made, it is among the sessions that wait there.";
+                workspace.unshown = Some(workspace::Unshown::Failed(LOST.into()));
+                heard.push(Heard::Changed);
+            }
         }
-        // A workspace asked for where this window shows none yet is
-        // heard of from its place all the same.
         let mut places = crate::session::places();
         for workspace in &self.workspaces {
             if !places.contains(&workspace.place) {
@@ -712,7 +731,14 @@ impl ShownWorkspaces {
                     ));
                     continue;
                 }
-                self.asked.retain(|asked| *asked != refused.ticket);
+                // A workspace it would not make, or would not let this
+                // window show, says so where its panes would be, and
+                // stays until it is closed.
+                if let Some(asked) = self.workspaces.iter_mut().find(|w| w.asked() == Some(refused.ticket)) {
+                    asked.unshown = Some(workspace::Unshown::Failed(refused.message));
+                    heard.push(Heard::Changed);
+                    continue;
+                }
                 heard.push(Heard::Error { title: "The session daemon would not do that", message: refused.message });
             }
             // And what it has changed for this window: what this window
@@ -722,76 +748,36 @@ impl ShownWorkspaces {
                 let shown = |workspaces: &[Workspace]| {
                     workspaces.iter().position(|w| w.place == place && w.session == news.session)
                 };
-                // The daemon has answered what a window with no terminal
-                // waited on: the wait is over, whatever is shown of it.
-                self.asked.retain(|asked| Some(*asked) != news.request);
-                // And a close it was asked for: answered, whether or not
+                // A close it was asked for is answered, whether or not
                 // the workspace is shown here still.
                 if let Some(request) = news.request {
                     self.closing.remove(&request);
-                }
-                // A workspace its daemon has made because this window asked.
-                let mut select = None;
-                let mut made = false;
-                if shown(&self.workspaces).is_none()
-                    && let Some(asked) = news.note.as_deref().and_then(Asked::of)
-                {
-
-                    // A new one, with the number asked for it or the
-                    // lowest the window has free now.
-                    let workspace = self.workspaces.insert(place.clone(), news.session.clone(), news.layout.clone(), asked.slot);
-                    select = asked.select.then_some(workspace.id);
-                    // Made for this window, if not one that waited.
-                    made = !news.taken;
                 }
                 // A session that is not shown here is not taken up here.
                 // What its daemon says of it is the whole of it each
                 // time, and comes in the order its daemon changed it:
                 // the workspace is as this says.
                 let Some(at) = shown(&self.workspaces) else { continue };
-                // A session taken is kept only if every pane of it has a
-                // terminal here. One not all of whose shells could be
-                // shown is left to wait, whole: its daemon lays out every
-                // pane of it, so one shown without a pane would have its
-                // other panes the wrong size, and a shell running that
-                // nothing here shows or can close. And so with a workspace
-                // just made, which is whole or is not: that one does not
-                // wait, as nobody asked for a part of it.
-                let members = news.layout.members();
-                if let Err(why) = self.follow(at, &news.layout, news.panes, news.taken || made, make, &mut heard) {
-                    // With its floats and every pane made for it.
-                    let id = self.workspaces[at].id;
-                    if made {
-                        // Its daemon ends each shell, and the workspace
-                        // goes with the last: asked while this window
-                        // shows it, as a close is.
-                        for pane in members {
-                            let _ = crate::session::change_layout(&place, self.asks_as, news.session.clone(), Change::Close { pane });
-                        }
-                        self.leave(id, false);
-                        heard.push(Heard::Error {
-                            title: "The workspace could not be shown",
-                            message: format!("A terminal for one of its shells could not be made: {why}. It is not made."),
-                        });
-                    } else {
-                        self.leave(id, true);
-                        heard.push(Heard::Error {
-                            title: "Session could not be shown",
-                            message: format!("A terminal for one of its shells could not be made: {why}. It is left as it was."),
-                        });
-                    }
-                    heard.push(Heard::Changed);
-                    continue;
+                // One this window asked for is its daemon's to say from
+                // the answer to that on: what was said of the session
+                // before, for this window when it showed it last, is
+                // not how it is now. And nothing is said of one its
+                // daemon will not answer for.
+                match self.workspaces[at].unshown {
+                    Some(workspace::Unshown::Asked(asked)) if news.request != Some(asked) => continue,
+                    Some(workspace::Unshown::Failed(_)) => continue,
+                    _ => self.workspaces[at].unshown = None,
                 }
+                // Every pane of it is here, whether or not a terminal
+                // could be made for it: one that could not is where it
+                // would be shown and says why (see `Waiting::not_shown`),
+                // so the others are the sizes their daemon gave them and
+                // its shell is its user's to close or to leave running.
+                // A workspace is the same here whether it was just made
+                // or had waited, and nothing of it is ended or left for
+                // what went wrong in this window.
+                self.follow(at, &news.layout, news.panes, make, &mut heard);
                 emptied |= self.workspaces[at].tiled().panes.is_empty();
-                // Gone to, if it was asked for to be: the one way the
-                // current workspace is changed for another by a daemon's
-                // word.
-                if let Some(id) = select.filter(|_| !self.workspaces[at].tiled().panes.is_empty())
-                    && self.workspaces.select(id)
-                {
-                    heard.push(Heard::Selected);
-                }
                 heard.push(Heard::Changed);
             }
             // A workspace its daemon has left no pane in goes.
@@ -808,20 +794,19 @@ impl ShownWorkspaces {
     /// window has not, or has only as one whose shell was starting, is
     /// made here as it is now, and a pane of the workspace that the
     /// layout does not have is closed here: a group is what its daemon
-    /// says it is. `whole` for a workspace that waited or one just made.
+    /// says it is.
     ///
-    /// A pane just added that cannot be shown is closed, by its daemon.
-    /// For one shown whole, why a pane of it has no terminal here, if one
-    /// has none: the workspace is then not to be kept.
+    /// A pane whose shell runs and for which no terminal can be made is
+    /// kept, saying why where the terminal would be, and that is said
+    /// once: see `Waiting::not_shown`.
     fn follow(
         &mut self,
         at: usize,
         layout: &Saved,
         described: Vec<crate::session::Adopt>,
-        whole: bool,
         make: Make,
         heard: &mut Vec<Heard>,
-    ) -> Result<(), String> {
+    ) {
         let place = self.workspaces[at].place.clone();
         debug_assert_eq!(layout.check(), Ok(()));
         let members = layout.members();
@@ -834,8 +819,10 @@ impl ShownWorkspaces {
             // One this window has a terminal or a page for is taken
             // already: every pane is described each time, and nothing of
             // what is said of one that runs is news to its terminal.
+            // Nor is one that could not be shown tried again.
             let workspace = &self.workspaces[at];
-            if workspace.terminal(number).is_some() || workspace.webs.contains_key(&number) {
+            let not_shown = matches!(workspace.terminals.get(&number), Some(workspace::ShellPane::Waiting(waiting)) if waiting.is_not_shown());
+            if workspace.terminal(number).is_some() || workspace.webs.contains_key(&number) || not_shown {
                 continue;
             }
             // One whose shell is being started, or could not be, has no
@@ -852,7 +839,9 @@ impl ShownWorkspaces {
                 self.workspaces[at].webs.insert(number, super::web::Web::adopt(&adopt, &place));
                 continue;
             }
-            match make(&crate::session::Start::Adopt(Box::new(adopt)), &place) {
+            let not_shown = |why: String| workspace::Waiting::not_shown(&adopt, why);
+            let made = make(&crate::session::Start::Adopt(Box::new(adopt.clone())), &place);
+            match made {
                 Ok(terminal) => {
                     // The number it is kept by is the one its link has.
                     debug_assert!(terminal.session_pane().is_none_or(|linked| linked == number));
@@ -862,20 +851,15 @@ impl ShownWorkspaces {
                     // a terminal dropped is not.
                     self.closed.extend(before.and_then(workspace::ShellPane::close));
                 }
-                Err(error) if whole => return Err(error),
                 Err(error) => {
-                    // What it said while its shell was starting is not left
-                    // for a pane that is being closed.
-                    self.workspaces[at].terminals.remove(&number);
-                    // Its shell runs with nothing here to show it: its
-                    // daemon is asked to close it, as any pane of the
-                    // workspace is closed.
-                    let session = self.workspaces[at].session.clone();
-                    let _ = crate::session::change_layout(&place, self.asks_as, session, Change::Close { pane: number });
+                    // Its shell runs with no terminal here: the pane
+                    // says so in the place of what it said while its
+                    // shell was starting, and stays.
                     heard.push(Heard::Error {
                         title: "Could not open terminal window",
-                        message: format!("A new pane could not be shown: {error}"),
+                        message: format!("A pane could not be shown: {error}. Its shell runs, and the pane says so until it is closed."),
                     });
+                    self.workspaces[at].terminals.insert(number, workspace::ShellPane::Waiting(not_shown(error)));
                 }
             }
         }
@@ -898,31 +882,6 @@ impl ShownWorkspaces {
                 web.close(&place, *gone);
             }
         }
-        Ok(())
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_a_workspace_was_asked_for_is_read_back_from_its_note() {
-        // Whether it is gone to, as one digit.
-        for select in [false, true] {
-            let asked = Asked { select, slot: None };
-            assert_eq!(asked.note(), if select { "1" } else { "0" });
-            assert_eq!(Asked::of(&asked.note()), Some(asked));
-        }
-        // And the number it is to have, after it.
-        let asked = Asked { select: true, slot: Some(0) };
-        assert_eq!(asked.note(), "1:0");
-        assert_eq!(Asked::of("1:0"), Some(asked));
-        assert_eq!(Asked::of("0:3"), Some(Asked { select: false, slot: Some(3) }));
-        // A note that is none of this window's says nothing: nor one
-        // that says more than that, which a note does not.
-        for note in ["", "2", "1x", "yes", "1[]", "1:", ":3", "1:x", "1:+3", "1:03", "1:3:4", "2:3"] {
-            assert_eq!(Asked::of(note), None, "{note}");
-        }
-    }
-}

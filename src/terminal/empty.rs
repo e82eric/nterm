@@ -3,15 +3,16 @@
 //! A window is made before anything is known about a daemon, and stays
 //! when its last workspace goes. It asks what to show, with the picker of
 //! workspaces: each place's row there says how the connection to it is.
-//! While it waits for a workspace it has asked for, it says so.
+//! A workspace it asks for is its own from then, and the window is no
+//! longer this: see `ShownWorkspaces::waits_for`.
 
 use super::{TerminalView, pane::PaneStatus};
 use crate::graphics as glow;
 
 impl TerminalView {
-    /// What the status bar shows in place of a pane's status: the window
-    /// waits for a workspace it asked for. Its picker says what it is when
-    /// that is up.
+    /// What the status bar shows in place of a pane's status, with no
+    /// pane: the window has no workspace, or the one it shows waits for
+    /// its daemon to answer. Its picker says what it is when that is up.
     pub(super) fn empty_status(&self) -> PaneStatus<'static> {
         let palette = crate::colors::palette();
         PaneStatus {
@@ -59,16 +60,6 @@ impl TerminalView {
             self.execute_action(action, false, &ctx, gl);
         }
         self.key_table = None;
-        // A workspace was asked for, and its daemon has yet to answer: the
-        // window waits, with no picker. Its answer, its refusal or the
-        // loss of its connection ends the wait where they are taken up,
-        // in `apply_layout_changes`.
-        if self.workspaces.waits() {
-            if self.shows_workspaces() {
-                self.close_window_picker();
-            }
-            say(ui.painter(), content, "Starting the shell");
-        }
         if !self.pages.is_empty() {
             // There is nothing under the picker to go back to, so Escape
             // on its first page does nothing: it does not close what is
@@ -82,14 +73,14 @@ impl TerminalView {
             // The selected session, small, in the picker's preview.
             self.show_miniature(&ctx, content, gl);
             // What was chosen is done as in any window. A workspace asked
-            // for by it is here when its daemon says so.
+            // for by it is here from then, and the next frame draws it.
             if let Some(action) = action {
                 self.execute_action(action, false, &ctx, gl);
             }
         }
-        // With nothing asked for the window asks what to show: as it
-        // starts, and again when its picker has gone with nothing chosen.
-        if self.pages.is_empty() && !self.workspaces.waits() {
+        // With no workspace the window asks what to show: as it starts,
+        // and again when its picker has gone with nothing chosen.
+        if self.pages.is_empty() && self.workspaces.is_empty() {
             self.open_workspace_picker(&ctx, None);
         }
         // What a Lua function asked for here that answers later.
@@ -99,7 +90,7 @@ impl TerminalView {
     }
 }
 
-/// `title`, in the middle of `content`: of a window with no workspace,
+/// `title`, in the middle of `content`: of a workspace with no pane yet,
 /// or of a pane with no shell to show.
 pub(super) fn say(painter: &egui::Painter, content: egui::Rect, title: &str) {
     let palette = crate::colors::palette();

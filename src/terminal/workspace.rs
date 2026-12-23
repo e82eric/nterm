@@ -246,6 +246,26 @@ pub(crate) struct Workspace {
     pub place: crate::session::Place,
     /// What a daemon was last told of where it is shown: see `Told`.
     pub told: Option<Told>,
+    /// What it is while its daemon has not said how it is laid out, and
+    /// nothing once it has: see `Unshown`.
+    pub(super) unshown: Option<Unshown>,
+}
+/// A workspace of the window that shows nothing of a session: it has no
+/// pane, and says which of these it is where its panes would be. One
+/// this window asks its daemon for, to make it or to let this window
+/// show it, is the window's from when it is asked for, and is one of
+/// these until its daemon says how it is laid out: see
+/// `ShownWorkspaces::take_up`. And one whose daemon's connection is lost
+/// is the second from then: see `ShownWorkspaces::close_lost`.
+#[derive(Debug, PartialEq)]
+pub(super) enum Unshown {
+    /// Its daemon has yet to answer what it was asked with this.
+    Asked(crate::session::Ticket),
+    /// Its daemon says nothing of it, and this is why: it refused what
+    /// was asked, or the connection to it was lost, before it answered
+    /// or after. The workspace stays, saying so, until its user closes
+    /// it: nothing shows in it.
+    Failed(String),
 }
 /// Where a daemon was last told this window shows a session: which
 /// daemon, by its number here, of which session, and where. A workspace
@@ -369,9 +389,10 @@ impl ShellPane {
     }
 }
 
-/// A pane with no shell to show, as its daemon described it: one that is
-/// starting, which its daemon tells of again once its shell runs, or one
-/// whose shell could not be started. It is a pane of its workspace as
+/// A pane with no terminal here: one its daemon described as starting,
+/// which it tells of again once its shell runs, one whose shell could
+/// not be started, or one whose shell runs and for which this window
+/// could make no terminal. It is a pane of its workspace as
 /// any other is, laid out, focused and closed as they are, and where a
 /// terminal would be drawn it says which of the two it is: what was
 /// asked for is there from when it was asked for, and what went wrong
@@ -383,6 +404,9 @@ pub(super) struct Waiting {
     folder: Option<String>,
     /// Why its shell could not be started: none while it is starting.
     failed: Option<String>,
+    /// Why this window could make no terminal for its shell, which runs:
+    /// see `not_shown`.
+    unshown: Option<String>,
 }
 
 impl Waiting {
@@ -393,11 +417,31 @@ impl Waiting {
             daemon: adopt.daemon(),
             folder: info.pwd.clone(),
             failed: info.failed.clone(),
+            unshown: None,
         })
+    }
+
+    /// For a pane whose shell runs, and for which this window could make
+    /// no terminal: `why`. Its shell is its daemon's, and is not ended
+    /// for what went wrong here: the pane is where it would be shown,
+    /// the size it has there, and says so until it is closed, as a pane
+    /// whose shell its daemon could not start does. It is not tried
+    /// again when its daemon next says how the workspace is: what failed
+    /// once is not asked for with every change.
+    pub(super) fn not_shown(adopt: &crate::session::Adopt, why: String) -> Self {
+        Self { daemon: adopt.daemon(), folder: adopt.info.pwd.clone(), failed: None, unshown: Some(why) }
+    }
+
+    /// Whether it is one this window could make no terminal for.
+    pub(super) fn is_not_shown(&self) -> bool {
+        self.unshown.is_some()
     }
 
     /// What is said where its terminal would be.
     pub(super) fn says(&self) -> String {
+        if let Some(why) = &self.unshown {
+            return format!("Its shell runs, and it could not be shown here: {why}\n\nClosing this pane ends its shell.");
+        }
         match (&self.failed, &self.folder) {
             (Some(why), _) => format!("The shell was not started: {why}\n\nClose this pane as any other."),
             (None, Some(folder)) => format!("Starting a shell in {folder}"),
@@ -409,9 +453,10 @@ impl Waiting {
     /// a terminal's `PaneController::status`.
     pub(super) fn status(&self) -> super::pane::PaneStatus<'static> {
         let palette = crate::colors::palette();
-        let (label, accent) = match self.failed {
-            Some(_) => ("FAILED", palette.warning),
-            None => ("STARTING", palette.muted_text),
+        let (label, accent) = match (&self.failed, &self.unshown) {
+            (_, Some(_)) => ("NOT SHOWN", palette.warning),
+            (Some(_), None) => ("FAILED", palette.warning),
+            (None, None) => ("STARTING", palette.muted_text),
         };
         super::pane::PaneStatus { label, accent, separator: palette.panel_background, detail: None }
     }
@@ -430,6 +475,37 @@ impl Workspace {
             session: session.into(),
             place: Default::default(),
             told: None,
+            unshown: None,
+        }
+    }
+    /// How a workspace is laid out here until its daemon says how it is:
+    /// with no pane, and nothing said of what it is called or how it is
+    /// drawn. Nothing is read from it but that it has no pane, and its
+    /// group is no group of its daemon's: nothing is asked about one
+    /// until its daemon has answered, see `Workspaces::to_ask`.
+    pub(super) fn no_layout() -> nterm_session::layout::Workspace {
+        use nterm_session::layout;
+        let arranged = Group { panes: Vec::new(), focused: None, layout: Layout::default() };
+        layout::Workspace { tiled: layout::Group { id: GroupId(0), arranged }, floats: Vec::new(), visible: None, name: None, appearance: None }
+    }
+    /// What its daemon was asked with, while that is not answered.
+    pub(super) fn asked(&self) -> Option<crate::session::Ticket> {
+        match self.unshown {
+            Some(Unshown::Asked(ticket)) => Some(ticket),
+            _ => None,
+        }
+    }
+    /// Whether its daemon says nothing of it: see `Unshown::Failed`.
+    pub(super) fn failed(&self) -> bool {
+        matches!(self.unshown, Some(Unshown::Failed(_)))
+    }
+    /// What it says where its panes would be, while it has none because
+    /// its daemon has not said how it is laid out: that it waits, or why
+    /// it is not shown and how it goes.
+    pub(super) fn says(&self) -> Option<String> {
+        match self.unshown.as_ref()? {
+            Unshown::Asked(_) => Some("Starting the shell".to_owned()),
+            Unshown::Failed(why) => Some(format!("The workspace is not shown: {why}\n\nClosing this workspace takes it from the window.")),
         }
     }
     /// A workspace of the tiled panes `panes`, as a test has one.
@@ -598,9 +674,10 @@ impl Workspace {
         self.terminals.iter_mut().filter_map(|(id, pane)| Some((*id, pane.live_mut()?)))
     }
 
-    /// Whether it has no tiled pane.
+    /// Whether its daemon says it has no tiled pane. One its daemon has
+    /// yet to answer for has none either, and is not gone.
     pub(super) fn gone(&self) -> bool {
-        self.tiled().panes.is_empty()
+        self.unshown.is_none() && self.tiled().panes.is_empty()
     }
 }
 
@@ -681,10 +758,12 @@ impl Workspaces {
     /// Workspace `id`, to ask its daemon about a pane or a group of it.
     /// None when the window has none such, and when the connection its
     /// panes were made on is lost: the place's next connection knows
-    /// nothing of them, and the workspace goes from here before the next
-    /// frame: see `ShownWorkspaces::before_frame`.
+    /// nothing of them, and the workspace has none of them from before
+    /// the next frame: see `ShownWorkspaces::before_frame`. None, too,
+    /// for one that shows nothing of a session: its daemon has yet to
+    /// say what its panes and its groups are, or will not.
     pub(super) fn to_ask(&self, id: u64) -> Option<&Workspace> {
-        self.by_id(id).filter(|w| !w.lost())
+        self.by_id(id).filter(|w| w.unshown.is_none() && !w.lost())
     }
     /// A pane of this window that has no shell to show, which says so
     /// where its terminal would be: see `Waiting`.
@@ -920,6 +999,15 @@ mod tests {
         assert!(failed.says().starts_with("The shell was not started: there is no folder"), "{}", failed.says());
         // And the status bar says which of the two it is.
         assert_eq!(failed.status().label, "FAILED");
+        assert!(!starting.is_not_shown() && !failed.is_not_shown());
+        // One whose shell runs, and that this window could make no
+        // terminal for, says that and why, and what closing it does.
+        let runs = crate::session::Adopt::of(super::super::workspace_picker::tests::pane(4, None), 1);
+        let unshown = Waiting::not_shown(&runs, "no surface".into());
+        assert!(unshown.is_not_shown());
+        assert!(unshown.says().starts_with("Its shell runs, and it could not be shown here: no surface"), "{}", unshown.says());
+        assert!(unshown.says().contains("ends its shell"));
+        assert_eq!(unshown.status().label, "NOT SHOWN");
     }
     #[test]
     fn a_workspace_of_one_tiled_pane_is_painted_without_corners_or_shadow() {
@@ -1250,6 +1338,43 @@ mod tests {
         assert_eq!(workspaces.numbered(3).map(|w| w.id), Some(made));
         assert_eq!(workspaces.by_id(3).map(|w| w.index), Some(None));
     }
+    #[test]
+    fn a_workspace_its_daemon_has_not_answered_for_stays_with_no_pane_and_says_why() {
+        // Asked for, and on the number asked: it is the window's, and
+        // current when the window had none.
+        let mut workspaces = Workspaces::default();
+        let ticket = crate::session::Ticket::of(1, 7);
+        let asked = workspaces.insert(Default::default(), "s".into(), Workspace::no_layout(), Some(3));
+        asked.unshown = Some(Unshown::Asked(ticket));
+        let id = asked.id;
+        assert_eq!((workspaces.current_id(), workspaces.numbered(3).map(|w| w.id)), (Some(id), Some(id)));
+        let waits = workspaces.by_id(id).unwrap();
+        assert_eq!((waits.asked(), waits.failed(), waits.says().as_deref()), (Some(ticket), false, Some("Starting the shell")));
+        // It has no pane and is not gone, nothing has the keys, and its
+        // daemon is asked nothing about it.
+        assert!(workspaces.prune().is_empty());
+        assert_eq!(workspaces.active_pane(), None);
+        assert!(workspaces.to_ask(id).is_none());
+        // One its daemon will not answer for stays as that did, and says
+        // why and how it goes.
+        workspaces.list[0].unshown = Some(Unshown::Failed("it is shown already".into()));
+        let failed = workspaces.by_id(id).unwrap();
+        assert_eq!((failed.asked(), failed.failed()), (None, true));
+        assert_eq!(
+            failed.says().as_deref(),
+            Some("The workspace is not shown: it is shown already\n\nClosing this workspace takes it from the window.")
+        );
+        assert!(workspaces.prune().is_empty());
+        assert!(workspaces.to_ask(id).is_none());
+        // Once its daemon has answered it is as any other: asked about,
+        // and gone if it was left no pane.
+        workspaces.list[0].unshown = None;
+        assert_eq!(workspaces.by_id(id).unwrap().says(), None);
+        assert!(workspaces.to_ask(id).is_some());
+        assert_eq!(workspaces.prune().len(), 1);
+        assert!(workspaces.is_empty());
+    }
+
     #[test]
     fn workspaces_with_no_pane_all_go_and_the_current_one_with_them() {
         let workspaces = vec![Workspace::of(1, 1, &[]), Workspace::of(2, 2, &[])];

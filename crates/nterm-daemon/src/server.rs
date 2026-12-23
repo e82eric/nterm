@@ -149,19 +149,9 @@ struct Seen {
     layout: nterm_session::layout::Workspace,
     /// Its shells' panes, each with what it had of its shell then.
     panes: BTreeMap<PaneId, Pane>,
-    answers: Answers,
-}
-
-/// What a change a window asked for is told with, so that the window
-/// knows it for the one it asked: the number it asked with, the note it
-/// put on a `Make` or a `Show`, and whether it was a `Show`, by which it
-/// took a workspace that was there and did not make one. Nothing of a
-/// change nobody asked for.
-#[derive(Default)]
-struct Answers {
+    /// The number a window asked for the change with, so that it knows
+    /// this for the answer: none for a change nobody asked for.
     request: Option<u32>,
-    note: Option<String>,
-    taken: bool,
 }
 
 /// A window of a UI: the client, and the client's own number for the
@@ -578,8 +568,8 @@ impl Session {
     /// in the order they were made. Nothing is worked out or waited for
     /// here. With nobody to tell, when nothing shows the session, that
     /// thread is still woken: every UI lists the sessions.
-    fn say(&self, name: &str, saved: &Saved, to: Option<Who>, answers: Answers) {
-        let seen = to.map(|to| Seen { name: name.to_owned(), to, changes: saved.changes, layout: saved.layout.clone(), panes: saved.panes.clone(), answers });
+    fn say(&self, name: &str, saved: &Saved, to: Option<Who>, request: Option<u32>) {
+        let seen = to.map(|to| Seen { name: name.to_owned(), to, changes: saved.changes, layout: saved.layout.clone(), panes: saved.panes.clone(), request });
         let _ = self.sessions_changed.send(seen);
     }
 
@@ -590,13 +580,13 @@ impl Session {
     /// before. Called by the one thread that tells the windows, with
     /// nothing held: a shell is asked its title and its folder here.
     fn tell(&self, seen: Seen) {
-        let Seen { name, to, changes, layout, panes, answers: Answers { request, note, taken } } = seen;
+        let Seen { name, to, changes, layout, panes, request } = seen;
         let described = |pane: PaneId| match panes.get(&pane) {
             Some(pane) => Some(pane.info()),
             None => self.web(pane).map(|web| web.info()),
         };
         let panes = layout.members().into_iter().filter_map(described).collect();
-        let told = Control::LayoutChanged { session: name, window: to.window, changes, layout, request, note, taken, panes };
+        let told = Control::LayoutChanged { session: name, window: to.window, changes, layout, request, panes };
         let outbox = self.clients.lock().unwrap().get(&to.client).cloned();
         if let Some(outbox) = outbox {
             let _ = outbox.send(Frame::Control(told).encode());
@@ -779,7 +769,7 @@ impl Session {
         };
         saved.panes.get_mut(&pane).expect("the pane just found").phase = phase;
         saved.changes += 1;
-        self.say(name, saved, saved.shows(), Answers::default());
+        self.say(name, saved, saved.shows(), None);
         outcome
     }
 
@@ -813,14 +803,12 @@ impl Session {
     ) -> Result<Vec<PaneInfo>, String> {
         use nterm_session::layout::Change;
         let client = who.client;
-        // The note of who asked, which is said back with what was done.
-        let note = change.note().map(str::to_owned);
         let unknown = || format!("there is no workspace {name:?} here");
         if web.is_some() && !matches!(change, Change::AddFloat { .. } | Change::AddPane { .. }) {
             return Err("a web pane is a pane that is added".into());
         }
         // A workspace is made with its panes, each of them starting.
-        if let Change::Make { panes, note: _, mode, name: called, appearance, space } = change {
+        if let Change::Make { panes, mode, name: called, appearance, space } = change {
             if name.is_empty() {
                 return Err("a workspace needs a name".into());
             }
@@ -856,7 +844,7 @@ impl Session {
             }
             let infos = added.iter().map(|pane| panes[pane].info()).collect();
             let saved = Saved { shown: Some(Shown { who, space }), layout, changes: 0, panes };
-            self.say(name, &saved, Some(who), Answers { request, note, taken: false });
+            self.say(name, &saved, Some(who), request);
             sessions.insert(name.to_string(), saved);
             return Ok(infos);
         }
@@ -881,7 +869,7 @@ impl Session {
                     // Who shows it is told with the rest, and is counted
                     // as a change is: what is said of it has its number.
                     saved.changes += 1;
-                    self.say(name, saved, Some(who), Answers { request, note, taken: true });
+                    self.say(name, saved, Some(who), request);
                     return Ok(Vec::new());
                 }
                 (_, shows) if shows != Some(who) => {
@@ -891,7 +879,7 @@ impl Session {
                     // The one that leaves it is told, which shows it no
                     // more once it is.
                     saved.changes += 1;
-                    self.say(name, saved, Some(who), Answers { request, ..Answers::default() });
+                    self.say(name, saved, Some(who), request);
                     drop(sessions);
                     self.give_up(|shown, shows| shown == name && shows == who);
                     return Ok(Vec::new());
@@ -977,7 +965,7 @@ impl Session {
                 debug_assert_eq!(saved.layout.check(), Ok(()));
                 saved.changes += 1;
                 // The one that asked shows it.
-                self.say(name, saved, Some(who), Answers { request, ..Answers::default() });
+                self.say(name, saved, Some(who), request);
                 // A workspace with no pane left, tiled or a float's, is
                 // not kept.
                 if saved.layout.is_empty() {
@@ -1314,7 +1302,7 @@ impl Session {
         saved.panes.remove(&pane);
         debug_assert_eq!(saved.layout.check(), Ok(()));
         saved.changes += 1;
-        self.say(&name, saved, saved.shows(), Answers::default());
+        self.say(&name, saved, saved.shows(), None);
         // A workspace with no pane left, tiled or a float's, is not kept.
         if saved.layout.is_empty() {
             sessions.remove(&name);
@@ -1876,7 +1864,7 @@ fn converse(
         let _ = outbox.send(Frame::Control(control).encode());
     };
     let fail = |request: Option<u32>, message: String| {
-        send(Control::Error { request, message, session: None, note: None, window: None });
+        send(Control::Error { request, message, session: None, window: None });
     };
 
     let first = match Frame::read(&mut reader) {
@@ -1969,7 +1957,7 @@ fn converse(
                         }
                         Err(message) => {
                             log(format_args!("client {id}: file not kept: {message}"));
-                            Control::Error { request: Some(request), message, session: None, note: None, window: None }
+                            Control::Error { request: Some(request), message, session: None, window: None }
                         }
                     };
                     let _ = outbox.send(Frame::Control(answer).encode());
@@ -2127,10 +2115,9 @@ fn converse(
                     }
                     Err(message) => {
                         log(format_args!("workspace {name}: that was not done: {message}"));
-                        // With whose it was: the workspace, the window
-                        // that asked and its note.
-                        let note = change.note().map(str::to_owned);
-                        send(Control::Error { request: Some(request), message, session: Some(name), note, window: Some(window) })
+                        // With whose it was: the workspace, and the window
+                        // that asked.
+                        send(Control::Error { request: Some(request), message, session: Some(name), window: Some(window) })
                     }
                 }
             }
@@ -2166,7 +2153,7 @@ fn converse(
             Control::EndSession { request, session: name, window } => {
                 if let Err(message) = session.end(id, &name) {
                     log(format_args!("workspace {name}: window {window} of client {id} asks to end it: {message}"));
-                    send(Control::Error { request: Some(request), message, session: Some(name), note: None, window: Some(window) })
+                    send(Control::Error { request: Some(request), message, session: Some(name), window: Some(window) })
                 }
             }
             Control::List { request } => {
@@ -2202,7 +2189,7 @@ fn relay(
 ) -> io::Result<()> {
     let refuse = |message: String| {
         log(format_args!("program {} refused for pane {pane_id}: {message}", connection.peer_pid()));
-        let _ = outbox.send(Frame::Control(Control::Error { request: None, message, session: None, note: None, window: None }).encode());
+        let _ = outbox.send(Frame::Control(Control::Error { request: None, message, session: None, window: None }).encode());
         Ok(())
     };
     let Some(pane) = session.shell(pane_id) else {
@@ -2279,7 +2266,7 @@ fn web(
         Ok(pane) => Control::WebShown { pane },
         Err(message) => {
             log(format_args!("program {} in pane {pane_id} is refused of web panes: {message}", connection.peer_pid()));
-            Control::Error { request: None, message, session: None, note: None, window: None }
+            Control::Error { request: None, message, session: None, window: None }
         }
     };
     let _ = outbox.send(Frame::Control(answer).encode());
@@ -2306,7 +2293,7 @@ fn split(
         Ok(pane) => Control::SplitAdded { pane },
         Err(message) => {
             log(format_args!("program {} in pane {pane_id} is refused a pane beside it: {message}", connection.peer_pid()));
-            Control::Error { request: None, message, session: None, note: None, window: None }
+            Control::Error { request: None, message, session: None, window: None }
         }
     };
     let _ = outbox.send(Frame::Control(answer).encode());
@@ -2325,7 +2312,7 @@ fn pick(
     let Some(pane) = session.shell(pane_id) else {
         let message = format!("no pane {pane_id}");
         log(format_args!("program {} refused for pane {pane_id}: {message}", connection.peer_pid()));
-        let _ = outbox.send(Frame::Control(Control::Error { request: None, message, session: None, note: None, window: None }).encode());
+        let _ = outbox.send(Frame::Control(Control::Error { request: None, message, session: None, window: None }).encode());
         return Ok(());
     };
     // The UI that shows the pane, if it is the one a picker was opened for.

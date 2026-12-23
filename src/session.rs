@@ -440,6 +440,12 @@ pub(crate) struct Ticket {
 }
 
 impl Ticket {
+    /// A ticket, as a test has one.
+    #[cfg(test)]
+    pub(crate) fn of(connection: u64, request: u32) -> Self {
+        Self { connection, request }
+    }
+
     /// Whether what was asked can still be answered: its connection is the
     /// one its place has. What was asked over a connection that is lost is
     /// never answered, which is as good as refused.
@@ -557,12 +563,6 @@ pub(crate) struct LayoutNews {
     /// Every pane of the layout as its daemon says it is now, each to be
     /// taken over the connection the news came on if it has not been.
     pub(crate) panes: Vec<Adopt>,
-    /// What was sent with the `Change::Make` or `Change::Show` that asked
-    /// for the session, as its daemon sent it back.
-    pub(crate) note: Option<String>,
-    /// The daemon has let this program show the session, which waited:
-    /// the answer to a `Change::Show`. Its shells are there to show.
-    pub(crate) taken: bool,
 }
 
 /// The windows of this program that are open, by the numbers they ask
@@ -1839,10 +1839,10 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 *daemon.prompts.lock().unwrap() = Arc::new(patterns);
                 wake_ui();
             }
-            Frame::Control(Control::LayoutChanged { session, window, layout, request, panes, note, taken, .. }) => {
+            Frame::Control(Control::LayoutChanged { session, window, layout, request, panes, .. }) => {
                 let request = request.map(|request| Ticket { connection: daemon.number, request });
                 let panes = panes.into_iter().map(|info| Adopt { info, daemon: daemon.number }).collect();
-                let news = LayoutNews { session, window, layout, request, panes, note, taken };
+                let news = LayoutNews { session, window, layout, request, panes };
                 // It is for the window its daemon says, to take up. One
                 // that has closed takes up nothing: its daemon has been
                 // told, and the sessions it showed wait.
@@ -2157,10 +2157,10 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
         match &daemon.remote {
             Some(remote) => report(
                 &format!("The connection to {} was lost", remote.name),
-                &format!("{error}\n\nIts workspaces here are closed. Its shells run on there."),
+                &format!("{error}\n\nIts workspaces here say so until they are closed. Its shells run on there."),
             ),
             None => {
-                report("The session daemon went away", &format!("{error}\n\nIts panes are closed."))
+                report("The session daemon went away", &format!("{error}\n\nIts workspaces here say so until they are closed."))
             }
         }
     }
@@ -2957,7 +2957,6 @@ mod tests {
         };
         let make = nterm_session::layout::Change::Make {
             panes: vec![nterm_session::layout::Start { command: Some("cmd.exe /d /q /k".into()), ..Default::default() }],
-            note: None,
             mode: Default::default(),
             name: None,
             appearance: None,
@@ -3000,23 +2999,23 @@ mod tests {
             // One that is left is another's to show. What its daemon said
             // of it for the window that showed it before is that
             // window's still, and none of it the one's that shows it now.
-            let show = || Change::Show { note: Some("1".into()), space };
+            let show = || Change::Show { space };
             change_layout(here, maker, "made".into(), Change::SetName { name: Some("before".into()) });
             change_layout(here, maker, "made".into(), Change::Leave);
             shown(false);
-            change_layout(here, other, "made".into(), show());
+            let granted = change_layout(here, other, "made".into(), show());
             shown(true);
             let theirs = until("the grant", || Some(layout_changes(here, other)).filter(|news| !news.is_empty()));
-            assert!(theirs.len() == 1 && theirs[0].taken);
+            assert!(theirs.len() == 1 && granted.is_some() && theirs[0].request == granted);
             // Its answer says every pane of the session, to be taken over
             // this connection: nothing of them is looked up in a list.
             let told: Vec<PaneId> = theirs[0].panes.iter().map(|adopt| adopt.info.pane).collect();
             assert_eq!(told, theirs[0].layout.members());
             assert!(theirs[0].panes.iter().all(|adopt| adopt.daemon == daemon().unwrap().number));
             // What it asked while it showed it, and that it left it: each
-            // answered, and neither says it took the session.
+            // answered.
             let before = layout_changes(here, maker);
-            assert!(before.len() == 2 && before.iter().all(|news| !news.taken && news.note.is_none() && news.request.is_some()));
+            assert!(before.len() == 2 && before.iter().all(|news| news.request.is_some()));
             assert_eq!(before[0].layout.name.as_deref(), Some("before"));
             // A change that adds no pane tells of every pane all the
             // same: what is said of a session is the whole of it.
@@ -3033,10 +3032,10 @@ mod tests {
             change_layout(here, closing, "made".into(), show());
             window_closed(closing);
             let told = until("the session waiting again", || {
-                change_layout(here, maker, "made".into(), show());
+                let asked = change_layout(here, maker, "made".into(), show());
                 std::thread::sleep(Duration::from_millis(20));
                 let granted = layout_changes(here, maker);
-                granted.into_iter().find(|news| news.taken).map(|news| news.panes)
+                granted.into_iter().find(|news| asked.is_some() && news.request == asked).map(|news| news.panes)
             });
             shown(true);
             assert!(layout_changes(here, closing).is_empty() && refusals(here, closing).is_empty());

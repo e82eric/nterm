@@ -781,9 +781,6 @@ impl TerminalView {
             match heard {
                 shown::Heard::Note(note) => self.toasts.daemon_note(note),
                 shown::Heard::Error { title, message } => self.show_error(title, message),
-                // The window's picker goes as the workspace is gone to:
-                // see `select_workspace`.
-                shown::Heard::Selected => self.close_window_picker(),
                 shown::Heard::Changed => self.context.request_repaint(),
             }
         }
@@ -939,6 +936,11 @@ impl TerminalView {
             Some(pane) => pane.status(&self.command_label),
             None => match active.and_then(|at| self.workspaces.waiting(at)) {
                 Some(waiting) => waiting.status(),
+                // With no pane: a workspace its daemon would not answer
+                // for says so, as a pane whose shell did not start does.
+                None if self.workspaces.current().is_some_and(|shown| shown.failed()) => {
+                    pane::PaneStatus { label: "FAILED", accent: crate::colors::palette().warning, ..self.empty_status() }
+                }
                 None => self.empty_status(),
             },
         };

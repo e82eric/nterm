@@ -527,15 +527,6 @@ pub enum Control {
         layout: crate::layout::Workspace,
         #[serde(default)]
         request: Option<u32>,
-        /// The note the window put on the `Make` or the `Show` this
-        /// answers: how it knows a session it does not show yet for one
-        /// it asked for.
-        #[serde(default)]
-        note: Option<String>,
-        /// This answers a `Show`: the window took a session that was
-        /// there, and did not make one.
-        #[serde(default)]
-        taken: bool,
         /// Every pane of `layout`, tiled and its floats', in the order
         /// of `members`, each as it is now: whatever changed, this and
         /// `layout` are the whole of the session, and a window need know
@@ -569,17 +560,14 @@ pub enum Control {
         window: u64,
     },
     /// What was asked with `request` was not done. For a layout change,
-    /// `session` is the workspace it was asked of, `window` the window
-    /// that asked and `note` what it sent with the change: the UI knows
-    /// by them whose it is to say, having kept nothing.
+    /// `session` is the workspace it was asked of and `window` the window
+    /// that asked: the UI knows by them whose it is to say.
     Error {
         #[serde(default)]
         request: Option<u32>,
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        note: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<u64>,
     },
@@ -1035,8 +1023,6 @@ mod tests {
             changes: 3,
             layout,
             request: Some(3),
-            note: Some("1:0".into()),
-            taken: true,
             panes: vec![PaneInfo {
                 pane: 4,
                 pid: 10,
