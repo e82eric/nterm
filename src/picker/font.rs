@@ -5,6 +5,9 @@ pub(crate) struct Typography {
     pub(crate) font: egui::FontId,
     pub(crate) matched_font: egui::FontId,
     pub(crate) row_height: f32,
+    /// A terminal's cell across, in points: as many whole pixels. None for
+    /// text that is not a terminal's, whose cell is as wide as its font.
+    pub(crate) cell_width: Option<f32>,
 }
 
 impl Default for Typography {
@@ -13,6 +16,7 @@ impl Default for Typography {
             font: egui::FontId::monospace(14.0),
             matched_font: egui::FontId::monospace(14.0),
             row_height: 18.0,
+            cell_width: None,
         }
     }
 }
@@ -87,6 +91,7 @@ impl PickerFont {
             matched_font: egui::FontId::new(font.size, family(&self.bold_family)),
             font,
             row_height: (height as f32 / scale).max(1.0),
+            cell_width: (width > 0).then_some(width as f32 / scale),
         };
         if ready {
             self.cached = Some((key, typography.clone()));
@@ -146,6 +151,7 @@ mod tests {
                     .fonts_mut(|fonts| fonts.glyph_width(&typography.font, 'M'));
                 assert!((advance - width as f32 / scale).abs() < 0.1);
                 assert_eq!(typography.row_height, height as f32 / scale);
+                assert_eq!(typography.cell_width, Some(width as f32 / scale));
                 assert_eq!(
                     font.for_cells(ui.ctx(), width, height).font,
                     typography.font

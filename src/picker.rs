@@ -944,11 +944,8 @@ pub(crate) fn appearance(typography: &font::Typography, ctx: &egui::Context) -> 
 }
 /// The size of one cell of a page's text.
 fn cell(typography: &font::Typography, ctx: &egui::Context) -> egui::Vec2 {
-    egui::vec2(
-        ctx.fonts_mut(|fonts| fonts.glyph_width(&typography.font, 'M'))
-            .max(1.0),
-        typography.row_height,
-    )
+    let advance = || ctx.fonts_mut(|fonts| fonts.glyph_width(&typography.font, 'M'));
+    egui::vec2(typography.cell_width.unwrap_or_else(advance).max(1.0), typography.row_height)
 }
 /// Where a page goes in `bounds`. A `Cursor` position is beneath the
 /// terminal row `cursor_row` of `anchor_bounds`, and at the bottom without

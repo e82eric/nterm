@@ -1431,7 +1431,7 @@ impl TerminalView {
         // in some themes and would compete with them. A window without focus
         // highlights no pane.
         let marked = focused_window && overlay.is_none();
-        let webs = self.place_webs(&ctx, shown_id, &rects, &float_rects, &style, &floating_style, picker_active);
+        let webs = self.place_webs(&ctx, gl, shown_id, &rects, &float_rects, &style, &floating_style, picker_active);
         if unanswered {
             ui.painter().rect_filled(content, 0.0, crate::colors::palette().background);
         }

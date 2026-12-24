@@ -76,7 +76,7 @@ impl GhosttyApp {
     }
 
     /// Ghostty's own app, for a grid.
-    pub(crate) fn library(&self) -> crate::grid::App {
+    pub(super) fn library(&self) -> crate::grid::App {
         unsafe { ghostty_ffi::nterm_app_library(self.raw) }
     }
 
@@ -175,6 +175,21 @@ impl GhosttyApp {
                     .into_owned(),
             )
         }
+    }
+}
+
+impl crate::grid::Library for GhosttyApp {
+    fn app(&self) -> crate::grid::App {
+        self.library()
+    }
+
+    fn settings(&self) -> u64 {
+        self.settings()
+    }
+
+    fn cell(&self, scale: f32) -> Option<[u32; 2]> {
+        let cells = self.cells(scale, 0.0)?;
+        Some([cells.cell_width, cells.cell_height])
     }
 }
 

@@ -68,6 +68,12 @@ pub(super) struct WebShown {
     says: String,
 }
 
+/// What draws the text of a markdown page: a grid of the app's.
+struct Draws<'a> {
+    app: Rc<super::GhosttyApp>,
+    context: &'a crate::graphics::Context,
+}
+
 impl WebShown {
     pub(super) fn paint(&self, ui: &mut egui::Ui) {
         let palette = crate::colors::palette();
@@ -141,14 +147,17 @@ impl Web {
     /// Show the page whose files have come, in place of the one it shows
     /// if it does.
     #[cfg_attr(not(windows), allow(unused_variables))]
-    fn load(&mut self, bundle: Bundle, parent: *mut std::ffi::c_void, ctx: &egui::Context) -> Result<(), String> {
+    fn load(&mut self, bundle: Bundle, draws: &Draws, parent: *mut std::ffi::c_void, ctx: &egui::Context) -> Result<(), String> {
         if bundle.as_markdown().is_some() != self.is_markdown {
             return Err("its files are not of the kind its daemon said".into());
         }
         if self.is_markdown {
             match &self.markdown {
                 Some(page) => page.borrow_mut().load(bundle),
-                None => self.markdown = Some(Rc::new(RefCell::new(Markdown::new(bundle)))),
+                None => {
+                    let painter = crate::grid::Painter::new(draws.app.clone(), draws.context);
+                    self.markdown = Some(Rc::new(RefCell::new(Markdown::new(bundle, painter))));
+                }
             }
             return Ok(());
         }
@@ -206,6 +215,7 @@ impl Web {
         &mut self,
         at: PaneAt,
         place: &crate::session::Place,
+        draws: &Draws,
         parent: *mut std::ffi::c_void,
         ctx: &egui::Context,
         rect: Option<egui::Rect>,
@@ -220,7 +230,7 @@ impl Web {
         // The files, when they come, and again when others take their
         // place.
         if let Some(files) = crate::session::web_files(place, self.daemon, at.pane) {
-            self.note = Bundle::decode(&files).and_then(|bundle| self.load(bundle, parent, ctx)).err();
+            self.note = Bundle::decode(&files).and_then(|bundle| self.load(bundle, draws, parent, ctx)).err();
             match &self.note {
                 None => crate::session::window_log(format_args!("web pane {}: its page's {} bytes are loaded", at.pane, files.len())),
                 Some(why) => {
@@ -370,6 +380,7 @@ impl TerminalView {
     pub(super) fn place_webs(
         &mut self,
         ctx: &egui::Context,
+        gl: &crate::graphics::Context,
         shown: u64,
         rects: &[(PaneId, egui::Rect)],
         float_rects: &[(PaneId, egui::Rect)],
@@ -391,6 +402,7 @@ impl TerminalView {
             || self.workspaces.current().is_some_and(|w| w.terminals.values().filter_map(super::workspace::ShellPane::live).any(|pane| pane.covers()));
         let active = self.workspaces.active_pane();
         let parent = self.window.native;
+        let draws = Draws { app: self.app.clone(), context: gl };
         // A markdown page's text is drawn as that of the first terminal of
         // the workspace: the tiled panes are before those of a float.
         let first = self.workspaces.current().filter(|workspace| workspace.webs.values().any(Web::is_markdown)).and_then(|workspace| {
@@ -424,7 +436,7 @@ impl TerminalView {
                 let rect = rect.filter(|rect| rect.width() >= 1.0 && rect.height() >= 1.0);
                 // A float that shows is over every tiled pane.
                 let reached = !covered && (floating.is_some() || !float_shows);
-                let (shown, asks) = web.frame(at, &place, parent, ctx, rect, floating.is_some(), reached, active == Some(at), typography.as_ref());
+                let (shown, asks) = web.frame(at, &place, &draws, parent, ctx, rect, floating.is_some(), reached, active == Some(at), typography.as_ref());
                 drawn.extend(shown);
                 if asks {
                     asks_focus = Some(at);
