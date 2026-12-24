@@ -127,6 +127,12 @@ impl Web {
         &self.title
     }
 
+    /// What a miniature of its workspace shows of it, at `scale` pixels to a
+    /// point: a markdown page's text, if it has been shown.
+    pub(super) fn miniature(&self, scale: f32) -> Option<super::miniature::Last> {
+        self.markdown.as_ref()?.borrow().miniature(scale)
+    }
+
     pub(super) fn is_markdown(&self) -> bool {
         self.is_markdown
     }

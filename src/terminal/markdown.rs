@@ -5,6 +5,7 @@
 //! of it runs, so it is shown whichever machine it is from, and on any
 //! system. See `super::web` for the pane it is in.
 
+use super::miniature::Last;
 use crate::colors::UiPalette;
 use crate::grid::Painter;
 use crate::picker::font::Typography;
@@ -24,7 +25,9 @@ pub(super) struct Markdown {
     /// Counts the documents asked for. One made after another was asked
     /// for is not shown.
     asked: Arc<Mutex<u64>>,
-    /// Where it is, and how its text is drawn, as last placed.
+    /// Where its pane is and it is in that, and how its text is drawn, as
+    /// last placed.
+    pane: egui::Rect,
     rect: egui::Rect,
     typography: Typography,
     appearance: Appearance,
@@ -48,6 +51,7 @@ impl Markdown {
             painter,
             writer,
             asked: Default::default(),
+            pane: egui::Rect::NOTHING,
             rect: egui::Rect::NOTHING,
             typography: Typography::default(),
             appearance: Appearance::default(),
@@ -91,7 +95,7 @@ impl Markdown {
     /// how the text of the terminals beside it is drawn, and its own; with
     /// none beside it, its own is as it was. Its cells are a terminal's
     /// either way, and on whole pixels, whoever draws them.
-    pub(super) fn place(&mut self, ctx: &egui::Context, rect: egui::Rect, typography: Option<&Typography>, active: bool, reached: bool) {
+    pub(super) fn place(&mut self, ctx: &egui::Context, pane: egui::Rect, typography: Option<&Typography>, active: bool, reached: bool) {
         let colors = crate::colors::palette();
         if colors != self.colors {
             self.colors = colors;
@@ -107,8 +111,9 @@ impl Markdown {
         let typography = &self.appearance.typography;
         let cell = egui::vec2(typography.cell_width, typography.page_row(ctx));
         let room = egui::vec2(cell.x * 1.5, cell.y * 0.5);
-        let rect = if rect.width() > cell.x * 20.0 && rect.height() > cell.y * 5.0 { rect.shrink2(room) } else { rect };
+        let rect = if pane.width() > cell.x * 20.0 && pane.height() > cell.y * 5.0 { pane.shrink2(room) } else { pane };
         let pixel = |at: egui::Pos2| ((at.to_vec2() * scale).round() / scale).to_pos2();
+        self.pane = pane;
         self.rect = egui::Rect::from_min_max(pixel(rect.min), pixel(rect.max));
         (self.active, self.reached) = (active, reached);
     }
@@ -117,6 +122,13 @@ impl Markdown {
     pub(super) fn keys(&mut self, ctx: &egui::Context) {
         // Escape leaves a selection or a search, and never the pane.
         self.page.keys_in(ctx, self.rect, &self.appearance);
+    }
+
+    /// Its text as it last was, for a miniature of its workspace.
+    pub(super) fn miniature(&self, scale: f32) -> Option<Last> {
+        let (callback, size) = self.painter.miniature()?;
+        let pixels = |points: egui::Vec2| [points.x, points.y].map(|points| (points * scale).round().max(0.0) as u32);
+        Some(Last { callback, size, at: pixels(self.rect.min - self.pane.min), pane: pixels(self.pane.size()) })
     }
 
     pub(super) fn paint(&mut self, ui: &mut egui::Ui) {

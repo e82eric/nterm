@@ -5,7 +5,9 @@
 //! workspace is hidden, and a hidden terminal goes on drawing as its shell
 //! writes. The miniature of a workspace is those frames, drawn smaller and
 //! laid out as the workspace lays out its panes. Nothing is drawn again for
-//! it.
+//! it. A markdown pane has the last frame of its text there, without its
+//! diagrams and the lines under its headings, which are not in it. Another
+//! web pane is blank, and so are all of a waiting session's.
 //!
 //! A waiting session has no panes here. Once the selection has rested on
 //! its row, a pane is made for each of its shells that only looks; the
@@ -191,6 +193,30 @@ fn keep_shape(rect: egui::Rect, size: [u32; 2]) -> egui::Rect {
     egui::Rect::from_min_size(rect.min, size * scale)
 }
 
+/// The last frame of a pane, and where it is in the pane. All of it in pixels.
+pub(super) struct Last {
+    pub(super) callback: crate::painter::PaintCallback,
+    pub(super) size: [u32; 2],
+    /// Where its top left is in the pane, which was `pane` large.
+    pub(super) at: [u32; 2],
+    pub(super) pane: [u32; 2],
+}
+
+impl Last {
+    /// A frame that is all of its pane.
+    fn whole((callback, size): (crate::painter::PaintCallback, [u32; 2])) -> Self {
+        Self { callback, size, at: [0; 2], pane: size }
+    }
+
+    /// Where it is drawn, with its pane at the top left of `rect`.
+    fn place(&self, rect: egui::Rect) -> egui::Rect {
+        let pane = keep_shape(rect, self.pane);
+        let scale = pane.width() / self.pane[0].max(1) as f32;
+        let points = |[x, y]: [u32; 2]| egui::vec2(x as f32, y as f32) * scale;
+        egui::Rect::from_min_size(pane.min + points(self.at), points(self.size))
+    }
+}
+
 /// How the window draws a workspace, as its configuration says: a
 /// miniature is drawn as the workspace would be.
 pub(super) struct Style<'a> {
@@ -280,8 +306,11 @@ impl Miniature {
             // keep.
             AppAction::SelectWorkspaceId(id) => {
                 let Some(workspace) = workspaces.by_id(id) else { return };
-                let terminal = |pane| Some((workspace.terminal(pane)?.terminal(), None));
-                draw(&painter, content, frame, &workspace.layout, style, terminal);
+                let last = |pane| match workspace.terminal(pane) {
+                    Some(pane) => pane.terminal().miniature().map(Last::whole),
+                    None => workspace.webs.get(&pane)?.miniature(ctx.pixels_per_point()),
+                };
+                draw(&painter, content, frame, &workspace.layout, style, last);
             }
             // A waiting session, by those of the panes looking at it.
             AppAction::AttachSession(_) => {
@@ -293,11 +322,12 @@ impl Miniature {
                 // Each only at the size of the pane it looks at: a frame
                 // of another is from before it had that size, and one
                 // with no pixels yet has no frame to show either.
-                let terminal = |number| {
+                let last = |number| {
                     let looking = peek.panes.iter().find(|looking| looking.number == number)?;
-                    Some((&looking.pane, Some(looking.pixels.unwrap_or_default())))
+                    let last = Last::whole(looking.pane.miniature()?);
+                    (last.size == looking.pixels.unwrap_or_default()).then_some(last)
                 };
-                draw(&painter, content, frame, layout, style, terminal);
+                draw(&painter, content, frame, layout, style, last);
             }
             _ => {}
         }
@@ -355,16 +385,14 @@ impl Miniature {
 }
 
 /// Draw a workspace laid out as `layout` small: what the window
-/// draws in `content`, in `frame`. `terminal` gives the terminal
-/// whose last frame is drawn for a pane, and the only size of frame
-/// that is to be drawn for it, if only one is.
-fn draw<'a>(
+/// draws in `content`, in `frame`. `last` gives the last frame of a pane.
+fn draw(
     painter: &egui::Painter,
     content: egui::Rect,
     frame: egui::Rect,
     layout: &Saved,
     style: &Style,
-    terminal: impl Fn(PaneId) -> Option<(&'a Terminal, Option<[u32; 2]>)>,
+    last: impl Fn(PaneId) -> Option<Last>,
 ) {
     let palette = crate::colors::palette();
     let outline = |rect: egui::Rect, focused: bool| {
@@ -374,11 +402,8 @@ fn draw<'a>(
     // A pane's frame keeps its own shape wherever it is put. A pane
     // that has never been shown has nothing to draw.
     let draw = |pane: PaneId, rect: egui::Rect| {
-        let Some((terminal, wanted)) = terminal(pane) else { return };
-        if let Some((callback, size)) = terminal.miniature()
-            && wanted.is_none_or(|wanted| wanted == size)
-        {
-            painter.add(egui::PaintCallback { rect: keep_shape(rect, size), callback });
+        if let Some(last) = last(pane) {
+            painter.with_clip_rect(rect).add(egui::PaintCallback { rect: last.place(rect), callback: last.callback });
         }
     };
     // As the window draws it when it is the current one, or will when
@@ -518,6 +543,20 @@ mod tests {
             place(right_half, content, frame),
             egui::Rect::from_min_size(egui::pos2(700.0, 100.0), egui::vec2(100.0, 100.0))
         );
+    }
+
+    #[test]
+    fn a_page_is_where_it_was_in_its_pane() {
+        let callback = egui_wgpu::Callback::new_paint_callback(egui::Rect::NOTHING, Nothing).callback;
+        let last = Last { callback, size: [700, 300], at: [40, 20], pane: [800, 400] };
+        let cell = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(200.0, 200.0));
+        // The pane is a quarter as large, at the top.
+        assert_eq!(last.place(cell), egui::Rect::from_min_size(egui::pos2(20.0, 15.0), egui::vec2(175.0, 75.0)));
+    }
+
+    struct Nothing;
+    impl egui_wgpu::CallbackTrait for Nothing {
+        fn paint(&self, _: egui::PaintCallbackInfo, _: &mut egui_wgpu::wgpu::RenderPass<'static>, _: &egui_wgpu::CallbackResources) {}
     }
 
     #[test]

@@ -247,6 +247,16 @@ fn waited(ctx: &egui::Context, time: Duration) {
     ctx.data_mut(|data| data.insert_temp(id, now));
 }
 
+impl Painter {
+    /// A callback that draws the frame shown last fitted to a smaller
+    /// rectangle, and the frame's pixels. `None` before the first.
+    pub(crate) fn miniature(&self) -> Option<(crate::painter::PaintCallback, [u32; 2])> {
+        let state = self.state.borrow();
+        let size = state.shown.as_ref()?.size();
+        Some((crate::painter::miniature(state.picture.painter.clone(), size), size))
+    }
+}
+
 impl nfm_egui::PagePainter for Painter {
     fn paint(&self, ctx: &egui::Context, rect: egui::Rect, page: Arc<GridPage>) -> Option<PaintedPage> {
         let state = &mut *self.state.borrow_mut();
