@@ -856,8 +856,14 @@ This option applies to literal `Text` previews; ANSI, command, dynamic, and
 scrollback previews retain their existing layout behavior.
 Commands run without a shell and are cancelled when selection changes or the
 picker closes. Command preview output is limited to 10 MiB and displayed in 12 terminal
-rows. Ghostty's VT parser handles ANSI sequences in an isolated terminal; egui
-draws its text, colors, and basic styles using the picker's font.
+rows. Ghostty's VT parser handles ANSI sequences in an isolated terminal.
+
+The text of a preview and of an `Output` page is drawn as a terminal's is, by
+Ghostty's renderer: its fonts, ligatures, box drawing and row height, on the
+panel's background. The list and the prompt have rows of their own height, so
+`preview_rows` rows of a preview are a little lower than as many of the list.
+Pictures take the same room as text.
+
 Instead of fixed `args`, use a `Dynamic` preview with `resolve = function(item, params)`
 to return `{ type = "Command", output = "Ansi", args = {...}, cwd = "..." }`.
 Return `nil` to leave that item's preview blank. `item.value` is the selected value;

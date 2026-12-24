@@ -34,16 +34,16 @@ crossbeam-channel = "0.5"
 serde_json = "1"
 mlua = { version = "0.9.9", features = ["lua54", "vendored", "serialize"] }
 serde = { version = "1", features = ["derive"] }
-nfm_search_core = { git = "https://github.com/e82eric/npicker", rev = "2e3e9bb12b274c9285ab7882103ef11182dd1e55" }
-nfm-picker-sources = { git = "https://github.com/e82eric/npicker", rev = "2e3e9bb12b274c9285ab7882103ef11182dd1e55" }
-nfm-egui = { git = "https://github.com/e82eric/npicker", rev = "2e3e9bb12b274c9285ab7882103ef11182dd1e55" }
-nfm-preview-file = { git = "https://github.com/e82eric/npicker", rev = "2e3e9bb12b274c9285ab7882103ef11182dd1e55" }
-nfm-preview-command = { git = "https://github.com/e82eric/npicker", rev = "2e3e9bb12b274c9285ab7882103ef11182dd1e55" }
-nfm-output = { git = "https://github.com/e82eric/npicker", rev = "2e3e9bb12b274c9285ab7882103ef11182dd1e55" }
+nfm_search_core = { git = "https://github.com/e82eric/npicker", rev = "b1e7545f7980d22015a629eb2c42eaee61815908" }
+nfm-picker-sources = { git = "https://github.com/e82eric/npicker", rev = "b1e7545f7980d22015a629eb2c42eaee61815908" }
+nfm-egui = { git = "https://github.com/e82eric/npicker", rev = "b1e7545f7980d22015a629eb2c42eaee61815908" }
+nfm-preview-file = { git = "https://github.com/e82eric/npicker", rev = "b1e7545f7980d22015a629eb2c42eaee61815908" }
+nfm-preview-command = { git = "https://github.com/e82eric/npicker", rev = "b1e7545f7980d22015a629eb2c42eaee61815908" }
+nfm-output = { git = "https://github.com/e82eric/npicker", rev = "b1e7545f7980d22015a629eb2c42eaee61815908" }
 # Markdown panes: see `terminal::markdown`.
-nfm-markdown = { git = "https://github.com/e82eric/npicker", rev = "2e3e9bb12b274c9285ab7882103ef11182dd1e55" }
-nfm-figure = { git = "https://github.com/e82eric/npicker", rev = "2e3e9bb12b274c9285ab7882103ef11182dd1e55" }
-nfm_file_system = { git = "https://github.com/e82eric/npicker", rev = "2e3e9bb12b274c9285ab7882103ef11182dd1e55" }
+nfm-markdown = { git = "https://github.com/e82eric/npicker", rev = "b1e7545f7980d22015a629eb2c42eaee61815908" }
+nfm-figure = { git = "https://github.com/e82eric/npicker", rev = "b1e7545f7980d22015a629eb2c42eaee61815908" }
+nfm_file_system = { git = "https://github.com/e82eric/npicker", rev = "b1e7545f7980d22015a629eb2c42eaee61815908" }
 csv = "1.3"
 # What `app:clipboard` reads: text, files, and pictures, sent on as PNGs.
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }

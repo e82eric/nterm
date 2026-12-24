@@ -83,7 +83,7 @@ struct Pane {
 impl Pane {
     /// `size` is in points.
     fn new(fixture: &Fixture, app: &Rc<App>, text: &str, scale: f32, size: [f32; 2]) -> Self {
-        let page = Markdown::new(bundle(text), Painter::new(app.clone(), &fixture.context));
+        let page = Markdown::new(bundle(text), Rc::new(Painter::new(app.clone(), &fixture.context)));
         let last = text.lines().last().unwrap();
         assert!(self::text(&page, last));
         let ctx = egui::Context::default();
@@ -320,7 +320,7 @@ fn a_page_is_drawn_as_a_terminal_draws_its_text_with_native_blending() {
 fn a_page_shows_the_files_it_was_last_given_and_takes_the_keys() {
     on_app_thread(|fixture| {
         let ctx = egui::Context::default();
-        let mut page = Markdown::new(bundle("# First\n\nText."), Painter::new(app(""), &fixture.context));
+        let mut page = Markdown::new(bundle("# First\n\nText."), Rc::new(Painter::new(app(""), &fixture.context)));
         assert!(text(&page, "First"));
         page.load(bundle("# Second\n\nText."));
         page.load(bundle("# Third\n\nText."));

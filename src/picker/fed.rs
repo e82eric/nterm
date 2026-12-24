@@ -6,8 +6,10 @@
 //! One the daemon opens as a prompt has no rows: it draws a line to type
 //! in, and says what was typed.
 use super::{Action, config, font};
+use crate::grid::{Painter, Painters};
 use crate::session::Shown;
 use nfm_egui::fed::Rows;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// What is done with the row chosen of a picker the pane asked the daemon
@@ -39,6 +41,9 @@ pub(crate) struct Fed {
     layout: Option<config::Layout>,
     pub(crate) cursor_row: Option<u32>,
     pub(crate) typography: font::Typography,
+    /// What draws the text of its previews, once it has been shown: see
+    /// `draw_with`.
+    painter: Option<Rc<Painter>>,
 }
 
 impl Fed {
@@ -73,6 +78,7 @@ impl Fed {
                 layout: None,
                 cursor_row: None,
                 typography: font::Typography::default(),
+                painter: None,
             };
         }
         let asked = shown.clone();
@@ -142,6 +148,7 @@ impl Fed {
             layout: None,
             cursor_row: None,
             typography: font::Typography::default(),
+            painter: None,
         }
     }
     pub(crate) fn label(&self) -> &str {
@@ -180,6 +187,17 @@ impl Fed {
             View::Text(prompt) => prompt.text(),
         }
     }
+    /// Have the text of its previews drawn as a terminal's is, from now on.
+    /// A line to type in has none.
+    pub(crate) fn draw_with(&mut self, painters: &Painters) {
+        if let View::Rows(picker) = &mut self.shared
+            && self.painter.is_none()
+        {
+            let painter = painters.painter();
+            picker.set_page_painter(Some(painter.clone()));
+            self.painter = Some(painter);
+        }
+    }
     pub(crate) fn surrender_focus(&self) {
         self.context.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
@@ -215,7 +233,7 @@ impl Fed {
                 _ => Action::SendInput(value),
             });
         }
-        let appearance = super::appearance(&self.typography, ctx);
+        let appearance = super::appearance(&self.typography, self.painter.as_deref(), ctx);
         let placement = super::placement(
             self.position(),
             self.layout.as_ref(),

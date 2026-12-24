@@ -95,6 +95,16 @@ Snapshot generations and per-query revisions prevent completed work for an
 older snapshot or query from replacing current results. Closing search waits
 for the worker to stop reading before releasing the snapshot.
 
+## Drawing previews and pages
+
+A markdown pane, a picker's preview and an `Output` page have their text drawn
+by a Ghostty grid each, on a thread of its own (`src/grid/page.rs`). NFM lays the
+page out and hands over its cells, with a preview's line numbers as the first
+columns; the frame is then painted pixel for pixel. A frame that is not there
+within 4 ms is painted when it comes, and the last one stands until then. The
+grid is made with the first page of a picker and ends with the picker.
+Pictures, diagrams, lists and prompts are drawn by egui.
+
 ## Preview documents
 
 Text and ANSI picker previews now use NFM's complete-document byte API.

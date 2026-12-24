@@ -78,7 +78,7 @@ impl Prompt {
         } else {
             pane
         };
-        let appearance = super::appearance(&self.typography, ctx);
+        let appearance = super::appearance(&self.typography, None, ctx);
         let placement = super::placement(
             self.position,
             None,

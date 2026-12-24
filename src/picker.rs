@@ -8,11 +8,14 @@ mod page;
 pub(crate) mod preview;
 mod prompt;
 #[cfg(test)]
+mod drawn_tests;
+#[cfg(test)]
 mod shared_tests;
 mod source;
 pub(crate) mod wire;
 
 use crate::ghostty_ffi::{self, SnapshotCell, SnapshotCellRange};
+use crate::grid::{Painter, Painters};
 use crate::terminal::HeldCopies;
 pub(crate) use fed::{Accept, Fed};
 pub(crate) use output::Output;
@@ -20,6 +23,7 @@ pub(crate) use page::Page;
 pub(crate) use prompt::Prompt;
 use source::PickerSource;
 pub(crate) use source::{FolderRows, Inside};
+use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -54,6 +58,9 @@ pub(crate) struct Picker {
     anchor_bounds: Option<egui::Rect>,
     pub(crate) generation: Option<u64>,
     pub(crate) typography: font::Typography,
+    /// What draws the text of its previews, once it has been shown: see
+    /// `draw_with`.
+    painter: Option<Rc<Painter>>,
     command_preview: Option<preview::CommandPreview>,
     resolved_preview: Option<preview::ResolvedPreview>,
     snapshot_preview: Option<Arc<preview::SnapshotPreview>>,
@@ -140,6 +147,14 @@ impl Picker {
             self.generation = Some(copy.generation);
         }
         let _ = terminal.send(copy);
+    }
+    /// Have the text of its previews drawn as a terminal's is, from now on.
+    pub(crate) fn draw_with(&mut self, painters: &Painters) {
+        if self.painter.is_none() {
+            let painter = painters.painter();
+            self.shared.set_page_painter(Some(painter.clone()));
+            self.painter = Some(painter);
+        }
     }
     pub(crate) fn surrender_focus(&self) {
         self.context.memory_mut(|memory| {
@@ -307,11 +322,14 @@ impl Picker {
             Some(members) => nfm_egui::Picker::new_union(id, &ctx, members, config),
             None => nfm_egui::Picker::new(id, &ctx, source.provider(), config),
         };
+        let mut painter = None;
         if let Some(mut previous) = previous {
             // NFM's source replacement retains presented rows and rejects stale
             // selections. Recreate the control if its immutable settings differ.
             if previous.sort == sort && previous.accept_on_click == accept_on_click {
                 std::mem::swap(&mut shared, &mut previous.shared);
+                // Which it draws its previews with.
+                painter = previous.painter.take();
                 match source.members() {
                     Some(members) => shared.replace_sources(&ctx, members, initial_query),
                     None => shared.replace_source(&ctx, source.provider(), initial_query),
@@ -419,6 +437,7 @@ impl Picker {
             anchor_bounds: None,
             generation,
             typography: font::Typography::default(),
+            painter,
             snapshot_preview,
             previewed: None,
             command_preview,
@@ -471,7 +490,7 @@ impl Picker {
     }
 
     fn appearance(&self, ctx: &egui::Context) -> nfm_egui::Appearance {
-        appearance(&self.typography, ctx)
+        appearance(&self.typography, self.painter.as_deref(), ctx)
     }
     fn placement(&self, ctx: &egui::Context, bounds: egui::Rect) -> nfm_egui::Placement {
         placement(
@@ -653,6 +672,10 @@ impl Picker {
             // lines leave of that part of the bounds.
             let rows = (bounds.height() * part / self.typography.row_height.max(1.0)) as usize;
             let rows = rows.saturating_sub(self.result_rows + FRAME_ROWS).max(4);
+            // Those are as tall as the list's, and a preview has more of its
+            // own in as much room.
+            let typography = &appearance.typography;
+            let rows = (rows as f32 * typography.preview_row_height(ctx) / typography.page_row(ctx)).round() as usize;
             if rows != self.preview_rows {
                 self.preview_rows = rows;
                 let visible = self.shared.preview_visible();
@@ -908,9 +931,12 @@ impl Picker {
     }
 }
 
-/// The terminal's colors and a page's font, as a page's look.
-pub(crate) fn appearance(typography: &font::Typography, ctx: &egui::Context) -> nfm_egui::Appearance {
+/// The terminal's colors and a page's font, as a page's look. The cells of
+/// what `painter` draws are the terminal's, on whole pixels, whoever draws
+/// them. A picker's list and what is typed have rows of their own height.
+pub(crate) fn appearance(typography: &font::Typography, painter: Option<&Painter>, ctx: &egui::Context) -> nfm_egui::Appearance {
     let p = crate::colors::palette();
+    let page_cell = painter.and_then(|painter| painter.cell(ctx.pixels_per_point()));
     nfm_egui::Appearance {
         palette: nfm_egui::Palette {
             background: p.panel_background,
@@ -937,8 +963,8 @@ pub(crate) fn appearance(typography: &font::Typography, ctx: &egui::Context) -> 
             normal: typography.font.clone(),
             bold: typography.matched_font.clone(),
             row_height: typography.row_height,
-            page_row_height: None,
-            cell_width: cell(typography, ctx).x,
+            page_row_height: page_cell.map(|cell| cell.y),
+            cell_width: page_cell.unwrap_or_else(|| cell(typography, ctx)).x,
         },
     }
 }

@@ -82,6 +82,16 @@ impl Page {
             Self::Fed(fed) => fed.typography = typography,
         }
     }
+    /// Have the text of its preview, or its own, drawn by what `painters`
+    /// makes, unless it has one of them.
+    pub(crate) fn draw_with(&mut self, painters: &crate::grid::Painters) {
+        match self {
+            Self::Picker(picker) => picker.draw_with(painters),
+            Self::Prompt(_) => {}
+            Self::Output(output) => output.draw_with(painters),
+            Self::Fed(fed) => fed.draw_with(painters),
+        }
+    }
     pub(crate) fn surrender_focus(&self) {
         match self {
             Self::Picker(picker) => picker.surrender_focus(),

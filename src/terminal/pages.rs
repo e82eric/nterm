@@ -6,6 +6,7 @@ use super::pane::{Ended, PendingCallback};
 pub(super) use super::stack::PickerOpen;
 use super::stack::{Around, Stack};
 use super::surface::Terminal;
+use crate::grid::Painters;
 use crate::picker::{Action, Page};
 
 /// The open picker and the pages beneath it: pickers whose action showed
@@ -203,6 +204,7 @@ impl Pages {
     pub(super) fn show(
         &mut self,
         ui: &egui::Ui,
+        painters: &Painters,
         terminal: &mut Terminal,
         bounds: egui::Rect,
         workspace_bounds: Option<egui::Rect>,
@@ -211,7 +213,7 @@ impl Pages {
     ) -> Option<Ended> {
         self.ask_copy(terminal);
         let typography = self.typography(ui.ctx(), terminal);
-        let (action, generation) = self.stack.show(ui.ctx(), Some(typography), bounds, workspace_bounds, bindings)?;
+        let (action, generation) = self.stack.show(ui.ctx(), painters, Some(typography), bounds, workspace_bounds, bindings)?;
         let action = match action {
             Action::Custom(action) => {
                 *lua = Some(PendingCallback { action, generation });
@@ -241,13 +243,14 @@ impl Pages {
     pub(super) fn show_background(
         &mut self,
         ctx: &egui::Context,
+        painters: &Painters,
         terminal: &mut Terminal,
         bounds: egui::Rect,
         workspace_bounds: Option<egui::Rect>,
     ) {
         self.ask_copy(terminal);
         let typography = self.typography(ctx, terminal);
-        self.stack.show_background(ctx, Some(typography), bounds, workspace_bounds);
+        self.stack.show_background(ctx, painters, Some(typography), bounds, workspace_bounds);
     }
 
     /// A picker the daemon runs, which the daemon ended, goes from here:

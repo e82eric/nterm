@@ -35,6 +35,25 @@ pub(crate) trait Library {
     fn threads(&self) -> &Threads;
 }
 
+/// What each page's painter is made of.
+#[derive(Clone)]
+pub(crate) struct Painters {
+    library: Rc<dyn Library>,
+    context: Context,
+}
+
+impl Painters {
+    pub(crate) fn new(library: Rc<dyn Library>, context: &Context) -> Self {
+        Self { library, context: context.clone() }
+    }
+
+    /// One for a page that has none yet. It has a thread and a grid from the
+    /// first time it is asked to draw.
+    pub(crate) fn painter(&self) -> Rc<Painter> {
+        Rc::new(Painter::new(self.library.clone(), &self.context))
+    }
+}
+
 /// Draws one page. Another page needs one of its own.
 pub(crate) struct Painter {
     // Let go of before the app.
@@ -55,6 +74,8 @@ struct State {
     turn: u64,
     /// The thread has yet to answer that.
     waits: bool,
+    /// The window's pass in which a page was last asked for.
+    pass: u64,
     /// What the frame in `picture` was made from.
     shown: Option<Asked>,
     picture: Picture,
@@ -124,6 +145,7 @@ impl Painter {
             asked: None,
             turn: 0,
             waits: false,
+            pass: 0,
             shown: None,
             picture: Picture::new(context),
             failed: false,
@@ -230,6 +252,15 @@ impl nfm_egui::PagePainter for Painter {
         let state = &mut *self.state.borrow_mut();
         let now = Asked { page: page.clone(), scale: ctx.pixels_per_point(), settings: self.library.settings() };
         let same = |other: &Option<Asked>| other.as_ref().is_some_and(|other| other.looks_as(&now));
+        let pass = ctx.cumulative_pass_nr();
+        if pass > std::mem::replace(&mut state.pass, pass) + 1 && !same(&state.shown) {
+            // Something else was in its place since, as a picture is among the
+            // previews of a picker. The page before that is not to be seen
+            // after it: whoever looks has left it.
+            state.forget();
+            state.picture.clear();
+            (state.asked, state.shown) = (None, None);
+        }
         let mut result = Ok(());
         let mut asks = false;
         if !same(&state.asked) {

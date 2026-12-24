@@ -36,10 +36,9 @@ pub(super) struct Markdown {
 impl Markdown {
     /// The page of `bundle`, which has one that is markdown. `painter` is
     /// its alone.
-    pub(super) fn new(bundle: Bundle, painter: Painter) -> Self {
+    pub(super) fn new(bundle: Bundle, painter: Rc<Painter>) -> Self {
         let writer = OutputWriter::new();
         let config = OutputConfig { from_start: true, ..Default::default() };
-        let painter = Rc::new(painter);
         let mut output = Output::new("markdown-pane", config, writer.clone());
         output.set_page_painter(Some(painter.clone()));
         let page = Self {
@@ -101,13 +100,9 @@ impl Markdown {
         if let Some(typography) = typography {
             self.typography = typography.clone();
         }
-        self.appearance = crate::picker::appearance(&self.typography, ctx);
+        self.appearance = crate::picker::appearance(&self.typography, Some(&self.painter), ctx);
         self.appearance.palette.background = colors.background;
         let scale = ctx.pixels_per_point();
-        if let Some(cell) = self.painter.cell(scale) {
-            self.appearance.typography.cell_width = cell.x;
-            self.appearance.typography.page_row_height = Some(cell.y);
-        }
         // Text is read more easily with some room beside it.
         let typography = &self.appearance.typography;
         let cell = egui::vec2(typography.cell_width, typography.page_row(ctx));

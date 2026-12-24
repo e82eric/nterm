@@ -6,6 +6,8 @@
 //! the program prints: the lines are taken here as the page is drawn, where
 //! Lua runs, and the text made of them is published to the page.
 use super::{Action, config, font};
+use crate::grid::{Painter, Painters};
+use std::rc::Rc;
 
 pub(crate) struct Output {
     context: egui::Context,
@@ -15,6 +17,8 @@ pub(crate) struct Output {
     anchor_bounds: Option<egui::Rect>,
     pub(crate) cursor_row: Option<u32>,
     pub(crate) typography: font::Typography,
+    /// What draws its text, once it has been shown: see `draw_with`.
+    pub(super) painter: Option<Rc<Painter>>,
     /// The program's lines, for a definition that says what to show for each.
     lines: Option<Lines>,
 }
@@ -55,11 +59,20 @@ impl Output {
             anchor_bounds: None,
             cursor_row: None,
             typography: font::Typography::default(),
+            painter: None,
             lines,
         })
     }
     pub(crate) fn label(&self) -> &'static str {
         "OUTPUT"
+    }
+    /// Have its text drawn as a terminal's is, from now on.
+    pub(crate) fn draw_with(&mut self, painters: &Painters) {
+        if self.painter.is_none() {
+            let painter = painters.painter();
+            self.shared.set_page_painter(Some(painter.clone()));
+            self.painter = Some(painter);
+        }
     }
     pub(crate) fn surrender_focus(&self) {
         self.context.memory_mut(|memory| {
@@ -89,7 +102,7 @@ impl Output {
                 ctx.request_repaint();
             }
         }
-        let appearance = super::appearance(&self.typography, ctx);
+        let appearance = super::appearance(&self.typography, self.painter.as_deref(), ctx);
         let placement = super::placement(
             self.position,
             None,

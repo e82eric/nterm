@@ -19,7 +19,7 @@ pub(crate) fn rows(page: &GridPage) -> Page {
         .take(rows)
         .map(|cells| line(&cells[..columns.min(cells.len())], page.background, &mut styles))
         .collect();
-    if page.cells.iter().step_by(page.columns.max(1)).take(rows).any(|first| first.scale > 1.0) {
+    if page.cells.iter().skip(page.leading).step_by(page.columns.max(1)).take(rows).any(|first| first.scale > 1.0) {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| crate::error_log::warning("page", "Larger text is drawn at the usual size", "A page has rows larger than its text"));
     }

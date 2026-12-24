@@ -5,7 +5,7 @@ use super::{
 };
 use super::{Browse, Kept, Listing};
 use super::layout::Laid as _;
-use crate::{actions::AppAction, graphics as glow};
+use crate::{actions::AppAction, graphics as glow, grid::Painters};
 use nterm_session::arrange::Act;
 use nterm_session::protocol::PaneId;
 const WORKSPACE_FONT_SIZE: f32 = 13.0;
@@ -593,6 +593,7 @@ impl TerminalView {
                 picker.set_entries(ctx, rows);
             }
         }
+        let painters = Painters::new(self.app.clone(), gl);
         // The picker of workspaces is across the window; any other is
         // placed as a pane's is.
         let (bounds, within) = match shown {
@@ -600,7 +601,7 @@ impl TerminalView {
             Shown::Builtin | Shown::Named => (pane.unwrap_or(content), Some(content)),
         };
         let bindings = self.picker_bindings.clone();
-        let (action, _) = self.pages.show(ctx, typography, bounds, within, &bindings)?;
+        let (action, _) = self.pages.show(ctx, &painters, typography, bounds, within, &bindings)?;
         match (shown, action) {
             // The rows of the picker of workspaces run no Lua, and it
             // stays.
@@ -1432,7 +1433,8 @@ impl TerminalView {
         // in some themes and would compete with them. A window without focus
         // highlights no pane.
         let marked = focused_window && overlay.is_none();
-        let webs = self.place_webs(&ctx, gl, shown_id, &rects, &float_rects, &style, &floating_style, picker_active);
+        let painters = Painters::new(self.app.clone(), gl);
+        let webs = self.place_webs(&ctx, &painters, shown_id, &rects, &float_rects, &style, &floating_style, picker_active);
         if unanswered {
             ui.painter().rect_filled(content, 0.0, crate::colors::palette().background);
         }
@@ -1527,7 +1529,7 @@ impl TerminalView {
         for (id, r) in &rects {
             if floating_active || focus != Some(*id) {
                 if let Some(p) = self.workspaces.terminal_mut(PaneAt { workspace: shown_id, pane: *id }) {
-                    p.show_background_overlays(&ctx, *r);
+                    p.show_background_overlays(&ctx, &painters, *r);
                 }
             }
         }
@@ -1591,14 +1593,14 @@ impl TerminalView {
                 let input = if windowed {
                     // The window's picker has the keys; what the pane shows
                     // stays beneath it.
-                    p.show_background_overlays(&ctx, bounds);
+                    p.show_background_overlays(&ctx, &painters, bounds);
                     super::pane::PaneInput {
                         keyboard_blocked: true,
                         suppress_forward: true,
                         action: None,
                     }
                 } else {
-                    p.handle_input(ui, bounds, &bindings)
+                    p.handle_input(ui, &painters, bounds, &bindings)
                 };
                 p.forward_input(
                     ui,
