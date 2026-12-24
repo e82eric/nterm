@@ -287,8 +287,7 @@ impl Context {
     }
 }
 
-/// For tests that look at what was drawn, and at what is left of it.
-#[cfg(test)]
+/// For looking at what was drawn.
 impl Context {
     /// One whose frames can be read back.
     pub(crate) fn readable(gpu: &SharedGpu) -> Self {
@@ -330,7 +329,10 @@ impl Context {
         let mapped = buffer.slice(..).get_mapped_range().unwrap();
         mapped.chunks_exact(stride as usize).flat_map(|line| &line[..row as usize]).copied().collect()
     }
+}
 
+#[cfg(test)]
+impl Context {
     /// How many resources have yet to be released, how many bind groups are
     /// kept, and the bytes of the buffers and textures among them.
     pub(crate) fn usage(&self) -> (usize, usize, u64) {

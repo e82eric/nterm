@@ -111,7 +111,7 @@ impl App {
             app
         };
         std::fs::remove_file(path).unwrap();
-        assert!(!app.is_null());
+        assert!(!app.0.is_null());
         Self(app)
     }
 
@@ -347,7 +347,7 @@ fn the_cursor_is_drawn_as_a_terminal_draws_it() {
         let mut pair = Pair::new(fixture, "", 1.0, None);
         // On the ligature, both cells of the wide character, colored text
         // and a blank. The twin is new for each: see
-        // `a_terminal_keeps_a_ligature_apart_that_the_cursor_left`.
+        // `a_terminal_keeps_a_ligature_as_it_was_when_the_cursor_moves_along_its_row`.
         for column in [3, 4, 8, 9, 12, 40] {
             pair.renew_twin();
             pair.twin.write("a => b 中 \x1b[31mred\x1b[0m".as_bytes());
@@ -372,25 +372,28 @@ fn the_cursor_is_drawn_as_a_terminal_draws_it() {
 /// The one difference that is known. Ghostty shapes text apart around the
 /// cursor, but does not draw a row again when the cursor only moves along it
 /// (`Terminal.setCursorPos`), so that a terminal shows the two characters of
-/// a ligature until something else changes the row. A grid draws the row.
+/// a ligature that the cursor left, and a whole one that it moved onto, until
+/// something else changes the row. A grid draws the row.
 #[test]
-fn a_terminal_keeps_a_ligature_apart_that_the_cursor_left() {
+fn a_terminal_keeps_a_ligature_as_it_was_when_the_cursor_moves_along_its_row() {
     on_app_thread(|fixture| {
-        let mut pair = Pair::new(fixture, "", 1.0, None);
-        pair.twin.write(b"a => b\x1b[1;3H");
-        pair.compare("cursor on a ligature", true, true);
-        pair.twin.write(b"\x1b[1;20H");
-        let terminal = pair.twin.draw(true, true);
-        pair.grid.show(pair.twin.page()).unwrap();
-        let grid = Image::take(&fixture.context, pair.grid.frame(true, true).unwrap());
-        let (count, first) = grid.differing(&terminal);
-        println!("cursor moved off it along the row: {count} pixels differ, the first at {first:?}");
-        assert!(count > 0, "Ghostty now draws the row again: the cursor's test needs no new twins");
+        for (what, from, to) in [("off a ligature", 3, 20), ("onto a ligature", 20, 4)] {
+            let mut pair = Pair::new(fixture, "", 1.0, None);
+            pair.twin.write(format!("a => b\x1b[1;{from}H").as_bytes());
+            pair.compare("before the cursor moves", true, true);
+            pair.twin.write(format!("\x1b[1;{to}H").as_bytes());
+            let terminal = pair.twin.draw(true, true);
+            pair.grid.show(pair.twin.page()).unwrap();
+            let grid = Image::take(&fixture.context, pair.grid.frame(true, true).unwrap());
+            let (count, first) = grid.differing(&terminal);
+            println!("cursor moved {what} along the row: {count} pixels differ, the first at {first:?}");
+            assert!(count > 0, "Ghostty now draws the row again: the cursor's test needs no new twins");
 
-        // Drawn from nothing, the terminal is as the grid.
-        pair.renew_twin();
-        pair.twin.write(b"a => b\x1b[1;20H");
-        assert_eq!(grid.differing(&pair.twin.draw(true, true)), (0, None));
+            // Drawn from nothing, the terminal is as the grid.
+            pair.renew_twin();
+            pair.twin.write(format!("a => b\x1b[1;{to}H").as_bytes());
+            assert_eq!(grid.differing(&pair.twin.draw(true, true)), (0, None));
+        }
     });
 }
 
@@ -434,6 +437,37 @@ fn a_grid_takes_another_size() {
             grid.show(twin.page()).unwrap();
             let drawn = Image::take(&fixture.context, grid.frame(true, true).unwrap());
             assert_eq!(drawn.differing(&twin.draw(true, true)), (0, None));
+        }
+    });
+}
+
+/// A pane is seldom a whole number of cells, so most changes of its size are
+/// of the pixels around them alone: no row changes, and all are drawn again.
+#[test]
+fn a_grid_takes_a_size_of_as_many_cells() {
+    on_app_thread(|fixture| {
+        for settings in ["", "window-padding-color = extend", "window-padding-color = extend\nwindow-padding-balance = true"] {
+            let app = App::new(settings);
+            let [width, height] = app.size(1.0, 40, 10);
+            let mut grid = Grid::new(app.0, &fixture.context, 1.0, None, [width, height]).unwrap();
+            for name in ["blanks", "prompt", "text"] {
+                let mut before: Option<Page> = None;
+                for size in [[width, height], [width + 3, height + 5], [width - 2, height - 4], [width + 1, height]] {
+                    let twin = Terminal::new(&app, &fixture.context, 1.0, None, size);
+                    twin.write(case(name));
+                    let page = twin.page();
+                    // The premise: as many cells, and no row to give again.
+                    assert_eq!((page.columns, page.rows), (40, 10));
+                    if let Some(before) = before.replace(page.clone()) {
+                        assert!((0..10).all(|y| page.draws_as(&before, y)));
+                    }
+                    grid.resize(size);
+                    grid.show(page).unwrap();
+                    let drawn = Image::take(&fixture.context, grid.frame(true, true).unwrap());
+                    assert_eq!(drawn.size, size);
+                    assert_eq!(drawn.differing(&twin.draw(true, true)), (0, None), "{name} at {size:?}, {settings:?}");
+                }
+            }
         }
     });
 }
@@ -528,6 +562,16 @@ fn a_grid_gives_back_all_it_had_on_the_gpu() {
             grid.draw(true, true).unwrap();
             assert!(fixture.context.usage().0 > before.0);
         }
+        assert_eq!(fixture.context.usage(), before);
+        // Several at once, of which one draws after another is gone.
+        let mut grids: Vec<Grid> = (0..3).map(|_| Grid::new(app.0, &fixture.context, 1.0, None, size).unwrap()).collect();
+        for grid in &mut grids {
+            grid.show(page.clone()).unwrap();
+            grid.draw(true, true).unwrap();
+        }
+        drop(grids.remove(0));
+        grids[0].draw(true, false).unwrap();
+        drop(grids);
         assert_eq!(fixture.context.usage(), before);
         // One that never drew, and one that is dropped with a frame taken.
         drop(Grid::new(app.0, &fixture.context, 1.0, None, size).unwrap());

@@ -1,6 +1,7 @@
 //! How long a grid takes on the thread that calls it: the work of the CPU and
-//! handing it to the GPU, but not what the GPU then does. Run it in a release
-//! build, alone:
+//! handing it to the GPU, but not what the GPU then does. A software adapter
+//! does that on the CPU too, and all the numbers in the trial's report came
+//! from one (Microsoft Basic Render Driver). Run it in a release build, alone:
 //!
 //! ```text
 //! cargo test --release --bin nterm grid::tests::timing -- --ignored --nocapture

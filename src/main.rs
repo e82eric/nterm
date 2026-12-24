@@ -10,7 +10,7 @@ mod error_log;
 mod ghostty_ffi;
 mod gpu;
 mod graphics;
-// Nothing in the window uses it yet.
+// The trial in the window uses only a part of it.
 #[expect(dead_code)]
 mod grid;
 mod input;

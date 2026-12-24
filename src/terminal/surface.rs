@@ -462,6 +462,25 @@ impl Terminal {
             .then(|| (crate::painter::miniature(Arc::clone(&self.painter), size), size))
     }
 
+    /// The rows it shows now, which its last frame may be older than.
+    pub(super) fn page(&self) -> Option<crate::grid::lines::Page> {
+        unsafe { crate::grid::take_rows(ghostty_ffi::nterm_host_rows(self.host)) }
+    }
+
+    /// The bytes of its last frame, unless a newer one waits to be taken.
+    pub(super) fn read_frame(&self) -> Option<([u32; 2], Vec<u8>)> {
+        if self.wake.frame_ready_pending.load(Ordering::Acquire) {
+            return None;
+        }
+        self.painter.lock().read()
+    }
+
+    /// The pixels and the scale its next frame is drawn at, and whether its
+    /// cursor has focus in it.
+    pub(super) fn drawn_for(&self) -> ([u32; 2], f32, bool) {
+        (self.size, self.scale, self.focused)
+    }
+
     /// Ask the daemon for the screen of the pane looked at again.
     pub(super) fn look_again(&self) {
         self.session.look_again();

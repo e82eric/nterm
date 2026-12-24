@@ -213,6 +213,13 @@ impl TerminalPainter {
         });
     }
 
+    /// The size of the frame shown and its bytes, for a context whose frames
+    /// can be read: see `Context::readable`.
+    pub(crate) fn read(&self) -> Option<([u32; 2], Vec<u8>)> {
+        let frame = self.current.as_ref()?;
+        Some((frame.size, unsafe { self.context.read(frame.handle) }))
+    }
+
     pub(crate) fn destroy(&mut self) {
         self.group = None;
         self.current = None;

@@ -401,6 +401,16 @@ ghostty_surface_size_s nterm_host_surface_size(NtermHost *host) {
     return ghostty_surface_size(host->surface);
 }
 
+const ghostty_rows_s *nterm_host_rows(NtermHost *host) {
+    const ghostty_rows_s *rows = ghostty_surface_rows(host->surface);
+    runtime_error(host, "read terminal rows");
+    return rows;
+}
+
+ghostty_app_t nterm_app_library(NtermApp *app) {
+    return app->app;
+}
+
 bool nterm_app_cells(NtermApp *app, double scale, ghostty_host_cells_s *result) {
     return ghostty_app_host_cells(app->app, scale, scale, result);
 }

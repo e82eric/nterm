@@ -21,6 +21,7 @@ pub(crate) struct GhosttyApp {
     /// until the settings change. Windows are not all at one scale, and
     /// each asks every frame.
     fits: std::cell::RefCell<Vec<(f32, [u32; 4])>>,
+    settings: std::cell::Cell<u64>,
 }
 
 /// How many scales `GhosttyApp::cells` remembers what it found for: more
@@ -66,11 +67,17 @@ impl GhosttyApp {
             _args: args,
             _argv: argv,
             fits: Default::default(),
+            settings: Default::default(),
         })
     }
 
     pub(crate) fn raw(&self) -> *mut ghostty_ffi::App {
         self.raw
+    }
+
+    /// Ghostty's own app, for a grid.
+    pub(crate) fn library(&self) -> crate::grid::App {
+        unsafe { ghostty_ffi::nterm_app_library(self.raw) }
     }
 
     /// Drains the app's mailbox.
@@ -103,6 +110,11 @@ impl GhosttyApp {
         };
         let cells = nterm_session::arrange::Cells { scale, cell_width, cell_height, edge_x, edge_y, padding };
         cells.sound().then_some(cells)
+    }
+
+    /// A number that is another whenever the settings have been changed.
+    pub(crate) fn settings(&self) -> u64 {
+        self.settings.get()
     }
 
     pub(crate) fn tick(&self) {
@@ -145,6 +157,7 @@ impl GhosttyApp {
         let mut error = [0u8; 4096];
         // A font of another size has cells of another.
         self.fits.borrow_mut().clear();
+        self.settings.set(self.settings.get() + 1);
         if unsafe {
             ghostty_ffi::nterm_app_apply_settings(
                 self.raw,

@@ -10,6 +10,7 @@ unsafe extern "C" {
     ) -> *mut App;
     pub(crate) fn nterm_app_destroy(app: *mut App);
     pub(crate) fn nterm_app_cells(app: *mut App, scale: f64, result: *mut AppCells) -> bool;
+    pub(crate) fn nterm_app_library(app: *mut App) -> crate::grid::App;
     pub(crate) fn nterm_app_tick(app: *mut App);
     pub(crate) fn nterm_app_apply_settings(
         app: *mut App,
@@ -507,6 +508,7 @@ unsafe extern "C" {
     pub(crate) fn nterm_host_read_font(host: *mut Host, bold: bool, result: *mut FontData) -> bool;
     pub(crate) fn ghostty_font_data_free(result: *mut FontData);
     pub(crate) fn nterm_host_surface_size(host: *mut Host) -> SurfaceSize;
+    pub(crate) fn nterm_host_rows(host: *mut Host) -> *const crate::grid::Rows;
 
     pub(crate) fn nterm_host_create(
         app: *mut App,

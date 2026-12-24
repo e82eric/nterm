@@ -1443,6 +1443,12 @@ impl TerminalView {
         if let Some(left) = self.workspaces.quiet_for() {
             ctx.request_repaint_after(left);
         }
+        // What the trial shows in the panes without focus.
+        let focused_at = focus.map(|pane| PaneAt { workspace: shown_id, pane });
+        let trial_page = self
+            .trial
+            .as_ref()
+            .and_then(|_| self.workspaces.terminal(focused_at?)?.terminal().page());
         for (id, r) in &rects {
             if r.width() < 1.0 || r.height() < 1.0 {
                 continue;
@@ -1462,11 +1468,20 @@ impl TerminalView {
                 if p.resize(inner, scale) {
                     p.refresh_decorations();
                 }
-                p.terminal().set_corner_radius((style.corner_radius - padding).max(0.0) * scale);
-                ui.painter().add(egui::PaintCallback {
-                    rect: inner,
-                    callback: p.terminal().paint_callback(),
-                });
+                let radius = (style.corner_radius - padding).max(0.0) * scale;
+                p.terminal().set_corner_radius(radius);
+                let mut callback = p.terminal().paint_callback();
+                if let (Some(trial), Some(page)) = (&mut self.trial, &trial_page)
+                    && focus != Some(*id)
+                {
+                    let at = PaneAt { workspace: shown_id, pane: *id };
+                    let (size, scale, _) = p.terminal().drawn_for();
+                    match trial.show(&self.app, gl, at, size, scale, radius, page, focused_window && !floating_active) {
+                        Ok(grid) => callback = grid,
+                        Err(error) => crate::error_log::error("trial", "A pane's rows could not be drawn", &error),
+                    }
+                }
+                ui.painter().add(egui::PaintCallback { rect: inner, callback });
             }
             if let Some(web) = webs.iter().find(|web| web.at == (PaneAt { workspace: shown_id, pane: *id })) {
                 web.paint(ui);
@@ -1474,6 +1489,15 @@ impl TerminalView {
             // One with no shell yet, or that will have none, says so.
             if let Some(says) = self.workspaces.waiting(PaneAt { workspace: shown_id, pane: *id }).and_then(|waiting| waiting.says()) {
                 super::empty::say(ui.painter(), inner, &says);
+            }
+        }
+        if let Some(trial) = &mut self.trial {
+            let panes: Vec<_> = rects.iter().map(|(pane, _)| PaneAt { workspace: shown_id, pane: *pane }).collect();
+            trial.keep(&panes);
+            if let Some(page) = &trial_page
+                && let Some(p) = focused_at.and_then(|at| self.workspaces.terminal(at))
+            {
+                trial.check(&self.app, gl, p.terminal(), page);
             }
         }
         if !overlay.is_none()

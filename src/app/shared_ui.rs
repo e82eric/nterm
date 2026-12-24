@@ -33,7 +33,10 @@ impl SharedUi {
     ) -> Result<Self, FatalError> {
         let gpu =
             SharedGpu::new().map_err(|error| FatalError::new("initialize graphics", error))?;
-        let gl = Arc::new(crate::graphics::Context::new(&gpu));
+        let gl = Arc::new(match crate::terminal::trial::compares_in() {
+            Some(_) => crate::graphics::Context::readable(&gpu),
+            None => crate::graphics::Context::new(&gpu),
+        });
         let mut renderer = egui_wgpu::Renderer::new(
             &gpu.device,
             SURFACE_FORMAT,

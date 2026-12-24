@@ -3,9 +3,12 @@
 //! thread behind them.
 //!
 //! See `lines` for the rows and `Grid` for what draws them. `tests` compares
-//! a grid with a terminal that Ghostty draws in its usual way.
+//! a grid with a terminal that Ghostty draws in its usual way, and
+//! `crate::terminal::trial` shows grids in the window, and compares them with
+//! its panes, when it is asked to.
 pub(crate) mod lines;
 mod native;
+pub(crate) use native::{App, Rows, take_rows};
 #[cfg(test)]
 mod tests;
 
@@ -86,6 +89,16 @@ impl Grid {
                 && native::ghostty_grid_take_frame(self.raw, &mut frame)
         };
         if drawn { Ok(frame) } else { Err(native_error("draw a grid")) }
+    }
+
+    /// As `TerminalPainter::set_corner_radius`.
+    pub(crate) fn set_corner_radius(&self, radius: f32) {
+        self.painter.lock().set_corner_radius(radius);
+    }
+
+    /// As `TerminalPainter::read`.
+    pub(crate) fn read_frame(&self) -> Option<([u32; 2], Vec<u8>)> {
+        self.painter.lock().read()
     }
 
     /// What paints the frame last drawn.

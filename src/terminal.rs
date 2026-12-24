@@ -20,6 +20,7 @@ mod surface;
 pub(crate) use surface::wake_from_session as wake_pane_from_session;
 mod move_keys;
 mod shown;
+pub(crate) mod trial;
 mod markdown;
 mod web;
 pub(crate) mod workspace;
@@ -51,6 +52,9 @@ pub(crate) struct TerminalView {
     requests_posted: bool,
     proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
     window: crate::graphics::PaneWindow,
+    /// None unless `NTERM_RENDERER_TRIAL` is set. Its grids are let go of
+    /// before the application.
+    trial: Option<trial::Trial>,
     /// The ghostty application, which every window shares.
     app: std::rc::Rc<GhosttyApp>,
     /// Set by the status bar's close button; the app then closes this window.
@@ -209,6 +213,7 @@ impl TerminalView {
             requests_posted: false,
             proxy,
             window,
+            trial: trial::Trial::new(),
             app,
         }
     }
@@ -1192,6 +1197,7 @@ impl TerminalView {
     /// usual; the ones still open keep theirs when the session daemon runs
     /// them.
     pub(crate) fn destroy(&mut self) {
+        self.trial = None;
         self.miniature.close(&mut self.workspaces);
         self.workspaces.destroy();
     }

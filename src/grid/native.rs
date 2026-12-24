@@ -4,8 +4,10 @@ use super::lines;
 use crate::ghostty_ffi::GpuFrame;
 use std::ffi::c_void;
 
-/// `ghostty_app_t`.
-pub(crate) type App = *mut c_void;
+/// `ghostty_app_t`, which is not nterm's own `ghostty_ffi::App`.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub(crate) struct App(pub(super) *mut c_void);
 
 #[repr(C)]
 pub(crate) struct Grid(c_void);
