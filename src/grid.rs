@@ -2,10 +2,12 @@
 //! and to the pixel as a terminal draws them, with no terminal, surface or
 //! thread behind them.
 //!
-//! See `lines` for the rows and `Grid` for what draws them. `tests` compares
+//! See `lines` for the rows, `cells` for those of a page of npicker's, and
+//! `Grid` for what draws them. `tests` compares
 //! a grid with a terminal that Ghostty draws in its usual way, and
 //! `crate::terminal::trial` shows grids in the window, and compares them with
 //! its panes, when it is asked to.
+mod cells;
 pub(crate) mod lines;
 mod native;
 pub(crate) use native::{App, Rows, take_rows};

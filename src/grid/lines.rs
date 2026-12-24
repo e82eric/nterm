@@ -62,7 +62,7 @@ pub(crate) enum Prompt {
     Continuation,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Style {
     pub(crate) foreground: Color,
     pub(crate) background: Color,
@@ -83,7 +83,7 @@ impl Style {
     pub(crate) const OVERLINE: u8 = 1 << 7;
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Underline {
     #[default]
     None,
@@ -94,7 +94,7 @@ pub(crate) enum Underline {
     Dashed,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Color {
     #[default]
     Default,
