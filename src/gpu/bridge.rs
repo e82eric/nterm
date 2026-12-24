@@ -77,6 +77,11 @@ struct Core {
     /// Entries are removed when any of their resources is released.
     bind_groups: Mutex<HashMap<[u64; 5], wgpu::BindGroup>>,
     next_id: AtomicU64,
+    /// What frame textures are used for.
+    frame_usage: wgpu::TextureUsages,
+    /// The handles Zig or the host has yet to release.
+    #[cfg(test)]
+    live: Mutex<std::collections::HashSet<usize>>,
 }
 
 // The table points into the Arc-owned Core. wgpu's device and queue are
@@ -166,6 +171,10 @@ pub(crate) struct ExportedFrame {
 
 impl Context {
     pub(crate) fn new(gpu: &SharedGpu) -> Self {
+        Self::with_frame_usage(gpu, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+    }
+
+    fn with_frame_usage(gpu: &SharedGpu, frame_usage: wgpu::TextureUsages) -> Self {
         let d = &gpu.device;
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Ghostty terminal shaders"),
@@ -238,6 +247,9 @@ impl Context {
             pipelines: Mutex::new(HashMap::new()),
             bind_groups: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            frame_usage,
+            #[cfg(test)]
+            live: Default::default(),
         });
         Self { core }
     }
@@ -272,6 +284,70 @@ impl Context {
     /// `handle` must be an exported frame that has not been released.
     pub(crate) unsafe fn release(&self, handle: usize) {
         unsafe { release(&self.core, handle) };
+    }
+}
+
+/// For tests that look at what was drawn, and at what is left of it.
+#[cfg(test)]
+impl Context {
+    /// One whose frames can be read back.
+    pub(crate) fn readable(gpu: &SharedGpu) -> Self {
+        use wgpu::TextureUsages as Usage;
+        Self::with_frame_usage(gpu, Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING | Usage::COPY_SRC)
+    }
+
+    /// The bytes of a frame taken from Ghostty, row by row, as RGBA.
+    ///
+    /// # Safety
+    /// `handle` must be an exported frame that has not been released.
+    pub(crate) unsafe fn read(&self, handle: usize) -> Vec<u8> {
+        let Resource::Exported { frame, size: [width, height] } = (unsafe { resource(handle) }) else {
+            panic!("Expected an exported frame")
+        };
+        let row = width * 4;
+        let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.core.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Ghostty frame bytes"),
+            size: u64::from(stride) * u64::from(*height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.core.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            frame.render.texture().as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None },
+            },
+            wgpu::Extent3d { width: *width, height: *height, depth_or_array_layers: 1 },
+        );
+        {
+            let _submission = self.core.submission.lock().unwrap();
+            self.core.queue.submit([encoder.finish()]);
+        }
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |mapped| mapped.unwrap());
+        self.core.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let mapped = buffer.slice(..).get_mapped_range().unwrap();
+        mapped.chunks_exact(stride as usize).flat_map(|line| &line[..row as usize]).copied().collect()
+    }
+
+    /// How many resources have yet to be released, how many bind groups are
+    /// kept, and the bytes of the buffers and textures among them.
+    pub(crate) fn usage(&self) -> (usize, usize, u64) {
+        let live = self.core.live.lock().unwrap();
+        let bytes = live.iter().map(|handle| match unsafe { resource(*handle) } {
+            Resource::Buffer { buffer, .. } => buffer.size(),
+            Resource::Texture { texture, .. } => {
+                let texel = if texture.source_format == FORMAT_GRAY { 1 } else { 4 };
+                u64::from(texture.texture.width()) * u64::from(texture.texture.height()) * texel
+            }
+            Resource::Target(target) => {
+                let frames = target.pool.lock().unwrap().len() as u64;
+                frames * u64::from(target.width) * u64::from(target.height) * 4
+            }
+            _ => 0,
+        });
+        (live.len(), self.core.bind_groups.lock().unwrap().len(), bytes.sum())
     }
 }
 
@@ -334,7 +410,7 @@ impl Target {
     }
 
     /// A texture no exported frame holds, created if every one is in use.
-    fn acquire(&self, device: &wgpu::Device) -> Arc<Pooled> {
+    fn acquire(&self, device: &wgpu::Device, usage: wgpu::TextureUsages) -> Arc<Pooled> {
         let mut pool = self.pool.lock().unwrap();
         if let Some(free) = pool.iter().find(|t| Arc::strong_count(t) == 1) {
             return free.clone();
@@ -351,7 +427,7 @@ impl Target {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage,
             view_formats: &[sample_format],
         });
         let pooled = Arc::new(Pooled {
@@ -395,12 +471,22 @@ unsafe fn as_texture(handle: usize) -> (u64, &'static Texture) {
     }
 }
 
-fn boxed(r: Resource) -> usize {
-    Box::into_raw(Box::new(r)) as usize
+fn boxed(_core: &Core, r: Resource) -> usize {
+    let handle = Box::into_raw(Box::new(r)) as usize;
+    #[cfg(test)]
+    _core.live.lock().unwrap().insert(handle);
+    handle
+}
+
+/// Take back what `boxed` gave out.
+unsafe fn unboxed(_core: &Core, handle: usize) -> Box<Resource> {
+    #[cfg(test)]
+    assert!(_core.live.lock().unwrap().remove(&handle), "Released twice");
+    unsafe { Box::from_raw(handle as *mut Resource) }
 }
 
 unsafe fn release(core: &Core, handle: usize) {
-    let resource = unsafe { Box::from_raw(handle as *mut Resource) };
+    let resource = unsafe { unboxed(core, handle) };
     if let Resource::Buffer { id, .. } | Resource::Texture { id, .. } = *resource {
         core.bind_groups
             .lock()
@@ -442,7 +528,7 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
             unsafe { release(core, a[0]) };
             1
         }
-        op::CREATE_BUFFER => boxed(Resource::Buffer {
+        op::CREATE_BUFFER => boxed(core, Resource::Buffer {
             id: core.next_id.fetch_add(1, Ordering::Relaxed),
             buffer: core.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Ghostty buffer"),
@@ -467,13 +553,13 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
         op::CREATE_TEXTURE => {
             let (width, height) = (a[0] as u32, a[1] as u32);
             if a[6] != 0 {
-                return boxed(Resource::Target(Target::new(width, height, a[3] != 0)));
+                return boxed(core, Resource::Target(Target::new(width, height, a[3] != 0)));
             }
             let texture = make_texture(&core.device, width, height, a[2], a[3] != 0);
             if a[4] != 0 {
                 unsafe { upload(core, &texture, 0, 0, a[0], a[1], a[4], a[5]) };
             }
-            boxed(Resource::Texture {
+            boxed(core, Resource::Texture {
                 id: core.next_id.fetch_add(1, Ordering::Relaxed),
                 texture,
             })
@@ -486,9 +572,9 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
             let Resource::Target(target) = (unsafe { resource(a[0]) }) else {
                 panic!("Expected frame target")
             };
-            boxed(Resource::Frame(Mutex::new(Frame {
+            boxed(core, Resource::Frame(Mutex::new(Frame {
                 encoder: core.device.create_command_encoder(&Default::default()),
-                output: target.acquire(&core.device),
+                output: target.acquire(&core.device, core.frame_usage),
                 target: a[0],
                 uniforms: None,
                 pass: None,
@@ -526,7 +612,7 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
             1
         }
         op::SUBMIT_FRAME => {
-            let Resource::Frame(frame) = (unsafe { *Box::from_raw(a[0] as *mut Resource) }) else {
+            let Resource::Frame(frame) = (unsafe { *unboxed(core, a[0]) }) else {
                 panic!("Expected frame")
             };
             let mut frame = frame.into_inner().unwrap();
@@ -542,7 +628,7 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
             let Resource::Target(target) = (unsafe { resource(frame.target) }) else {
                 panic!("Expected frame target")
             };
-            boxed(Resource::Exported {
+            boxed(core, Resource::Exported {
                 frame: frame.output,
                 size: [target.width, target.height],
             })
@@ -561,7 +647,7 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
                         source: wgpu::ShaderSource::SpirV(words.into()),
                     })
             });
-            boxed(Resource::Pipeline {
+            boxed(core, Resource::Pipeline {
                 kind: a[0],
                 custom,
                 cache: Mutex::new(HashMap::new()),
