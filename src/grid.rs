@@ -138,8 +138,9 @@ struct Renderer {
 // Ghostty draws a surface on a thread of the surface's with the same code. What
 // a grid has of the app is a font, which all of them share behind its own
 // lock, and a copy of the configuration. What it asks of the GPU goes through
-// `Context`, which any thread may use. Nothing in it is of one thread but the
-// last error, which is read on the thread that made it. Making and freeing one
+// `Context`, which any thread may use. Two things in Ghostty are a thread's
+// own: what it draws with, which every frame sets as it begins, and the last
+// error, which is read on the thread it happened on. Making and freeing a grid
 // also change what is the app's, so those are left to the app's thread.
 unsafe impl Send for Renderer {}
 

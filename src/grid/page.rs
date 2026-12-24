@@ -18,8 +18,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long one pass of a window's UI waits, for all its pages together, for
-/// the frames it has asked for.
-pub(crate) const WAIT: Duration = Duration::from_millis(8);
+/// the frames it has asked for. A page that differs by a line or by all of its
+/// text takes 1 to 3 ms, up to the size of a whole screen, and one with many
+/// characters that nothing has drawn before takes tens of them, which is not
+/// worth waiting for: see `markdown::tests::timing`.
+pub(crate) const WAIT: Duration = Duration::from_millis(4);
 
 /// What a painter has of the app, and keeps for as long as it has a grid.
 pub(crate) trait Library {

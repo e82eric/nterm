@@ -149,6 +149,7 @@ impl Drawing {
     /// is not done by then it wakes the window when it is.
     pub(super) fn answer(&self, turn: u64, limit: Duration) -> Answer {
         let until = Instant::now() + limit;
+        let _precise = (!limit.is_zero()).then(PreciseWaits::new);
         let mut slot = self.shared.slot();
         slot.wake = false;
         loop {
@@ -161,6 +162,30 @@ impl Drawing {
                 return Answer { drawn: slot.drawn.take(), failed: slot.failed.take() };
             }
             slot = self.shared.answered.wait_timeout(slot, left).unwrap_or_else(|error| error.into_inner()).0;
+        }
+    }
+}
+
+/// While there is one, a wait with a limit ends a millisecond after that at the
+/// most. Windows ends waits at a tick of its clock, which comes 64 times a
+/// second otherwise: one of 4 ms takes up to 16.
+struct PreciseWaits;
+
+impl PreciseWaits {
+    fn new() -> Self {
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::Media::timeBeginPeriod(1);
+        }
+        Self
+    }
+}
+
+impl Drop for PreciseWaits {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::Media::timeEndPeriod(1);
         }
     }
 }
