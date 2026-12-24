@@ -506,13 +506,9 @@ fn a_page_that_is_closed_leaves_nothing_on_the_gpu() {
     });
 }
 
-/// What a full page costs the thread that draws the window: made into rows
-/// and drawn, and asked for again with nothing changed. As the numbers of
-/// `crate::grid::tests::timing`, it is without what the GPU then does.
-///
-/// ```text
-/// cargo test --release --bin nterm markdown::tests::a_full_page -- --ignored --nocapture
-/// ```
+/// What a full page costs: made into rows and drawn, which is the drawing
+/// thread's, and asked for again with nothing changed, which is that of the
+/// thread that draws the window. See `timing`.
 #[test]
 #[ignore = "measures"]
 fn a_full_page() {
@@ -541,7 +537,9 @@ fn a_full_page() {
                 times[0].push(start.elapsed());
                 let start = Instant::now();
                 assert!(pane.page.painter.paint(&pane.ctx, pane.rect, page.clone()).is_some());
+                pane.page.painter.settle();
                 times[1].push(start.elapsed());
+                assert!(pane.page.painter.paint(&pane.ctx, pane.rect, page.clone()).is_some());
                 // npicker makes the page again every pass.
                 let again = Arc::new(nfm_egui::GridPage::clone(page));
                 let start = Instant::now();
@@ -555,7 +553,7 @@ fn a_full_page() {
                 pane.frame(&[]);
                 times[3].push(start.elapsed());
             }
-            let what = ["made into rows", "made into rows and drawn", "asked for again, unchanged", "npicker's whole pass, unchanged"];
+            let what = ["made into rows", "from asking to its frame", "asked for again, unchanged", "npicker's whole pass, unchanged"];
             for (what, mut times) in what.into_iter().zip(times) {
                 times.sort();
                 let at = |part: usize| times[(times.len() - 1) * part / 100].as_secs_f64() * 1000.0;

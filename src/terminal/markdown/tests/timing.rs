@@ -14,44 +14,48 @@ pub(super) fn say(what: &str, mut times: Vec<Duration>) {
     println!("{what}: median {:.3} ms, 95th {:.3}, worst {:.3}, of {}", at(50), at(95), at(100), times.len());
 }
 
-/// Lines of characters that come once each.
-fn distinct(first: u32, count: u32) -> String {
-    let characters: Vec<char> = (first..first + count).filter_map(char::from_u32).collect();
-    let lines = characters.chunks(38).map(|line| line.iter().collect::<String>());
-    format!("{}\n\nthe last line", lines.collect::<Vec<_>>().join("\n\n"))
+/// Lines of characters that come once each, after a page without them.
+fn distinct(characters: impl IntoIterator<Item = u32>, of: usize) -> String {
+    let characters: Vec<char> = characters.into_iter().filter_map(char::from_u32).collect();
+    let lines = characters.chunks(of).map(|line| line.iter().collect::<String>());
+    format!("{}{}\n\nthe last line", "text\n\n".repeat(25), lines.collect::<Vec<_>>().join("\n\n"))
 }
 
-/// Pages of characters no page had before, a half page further with each key,
+/// Pages of characters no page had before, a page further with each key,
 /// and the same ones again on the way back.
 #[test]
 #[ignore = "measures"]
 fn characters_never_drawn_before() {
     on_app_thread(|fixture| {
         println!("adapter: {}, debug build: {}", fixture.gpu.adapter.get_info().name, cfg!(debug_assertions));
-        let kinds = [("Latin", DOCUMENT.repeat(40)), ("Chinese", distinct(0x4e00, 12000)), ("emoji", distinct(0x1f300, 0x350).repeat(4))];
+        // The first page, which opening draws, is Latin in all of them.
+        let emoji: Vec<u32> = [0x1f300..0x1f650, 0x1f680..0x1f6d8, 0x1f900..0x1fa00].into_iter().flatten().collect();
+        let kinds = [("Latin", DOCUMENT.repeat(40), 12), ("Chinese", distinct(0x4e00..0x4e00 + 14000, 38), 12), ("emoji", distinct(emoji, 8), 6)];
         for (scale, size) in [(1.0, [1000.0, 1000.0]), (1.5, [2560.0 / 1.5, 1440.0 / 1.5])] {
-            for (name, text) in &kinds {
+            for (name, text, steps) in &kinds {
                 // Each time with fonts that have drawn nothing.
                 let mut times: [Vec<Duration>; 4] = Default::default();
-                let mut page = String::new();
+                let (mut page, mut late) = (String::new(), [0; 2]);
                 for _ in 0..3 {
                     let app = app("");
                     let mut pane = Pane::new(fixture, &app, text, scale, size);
                     let first = pane.page.painter.page().unwrap();
                     page = format!("{}x{} at {scale}", first.columns, first.rows);
-                    for (key, main, whole) in [((Key::D, false, ""), 0, 1), ((Key::U, false, ""), 2, 3)] {
-                        for _ in 0..12 {
+                    for (key, main, whole) in [((Key::PageDown, false, ""), 0, 1), ((Key::PageUp, false, ""), 2, 3)] {
+                        for _ in 0..*steps {
                             let _ = fixture.gpu.device.poll(egui_wgpu::wgpu::PollType::wait_indefinitely());
                             let start = Instant::now();
                             pane.pass(&[key]);
                             times[main].push(start.elapsed());
                             while pane.page.painter.settle() {
+                                late[main / 2] += 1;
                                 pane.pass(&[]);
                             }
                             times[whole].push(start.elapsed());
                         }
                     }
                 }
+                println!("{name}, {page}: {late:?} frames came too late for their pass, on the way there and back");
                 let what = ["never drawn before, the main thread", "from the key to its frame", "drawn before, the main thread", "from the key to its frame"];
                 for (what, times) in what.into_iter().zip(times) {
                     say(&format!("{name}, {page}, {what}"), times);
@@ -74,7 +78,7 @@ fn pages_and_the_thread_that_draws_them() {
             let mut pane = Pane::new(fixture, &app, &DOCUMENT.repeat(40), scale, size);
             let first = pane.page.painter.page().unwrap();
             let page = format!("{}x{} at {scale}", first.columns, first.rows);
-            for (name, key, count) in [("a line further", (Key::J, false, "j"), 200), ("half a page further", (Key::D, false, ""), 60)] {
+            for (name, key, count) in [("a line further", (Key::J, false, "j"), 200), ("a page further", (Key::PageDown, false, ""), 24)] {
                 let mut times = Vec::new();
                 pane.frame(&[(Key::G, false, "g"), (Key::G, false, "g")]);
                 // From where a line further scrolls.
@@ -105,8 +109,10 @@ fn pages_and_the_thread_that_draws_them() {
                 drop(painter);
                 times[2].push(start.elapsed());
             }
-            app.1.finish();
-            for (what, times) in ["opened, the main thread", "opened, from asking to its first frame", "closed, the main thread"].into_iter().zip(times) {
+            while app.1.running() > 1 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            for (what, times) in ["opened, the main thread, without its wait", "opened, from asking to its first frame", "closed, the main thread"].into_iter().zip(times) {
                 say(&format!("{page}, {what}"), times);
             }
         }
