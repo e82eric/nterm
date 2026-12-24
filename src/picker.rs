@@ -937,6 +937,7 @@ pub(crate) fn appearance(typography: &font::Typography, ctx: &egui::Context) -> 
             normal: typography.font.clone(),
             bold: typography.matched_font.clone(),
             row_height: typography.row_height,
+            page_row_height: None,
             cell_width: cell(typography, ctx).x,
         },
     }
