@@ -10,6 +10,9 @@ mod error_log;
 mod ghostty_ffi;
 mod gpu;
 mod graphics;
+// Nothing in the window uses it yet.
+#[expect(dead_code)]
+mod grid;
 mod input;
 mod lua_callbacks;
 mod messages;

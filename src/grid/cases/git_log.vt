@@ -1,0 +1,120 @@
+[33mcommit c871f69[m
+
+    A markdown pane's first two levels of heading have a thin line under them across the pane, in the color of the window's borders, and a title's text is not u
+
+
+[1mdiff --git a/src/terminal/markdown.rs b/src/terminal/markdown.rs[m
+[1mindex 946b228..215c1a8 100644[m
+[1m--- a/src/terminal/markdown.rs[m
+[1m+++ b/src/terminal/markdown.rs[m
+[36m@@ -115,6 +115,7 @@[m [mfn theme(colors: &UiPalette) -> nfm_markdown::Theme {[m
+     nfm_markdown::Theme {[m
+         text: Some(colors.text),[m
+         headings: vec![colors.accent, colors.link, colors.success],[m
+[32m+[m[32m        heading_line: Some(colors.border),[m
+         code: colors.warning,[m
+         code_background: Some(colors.panel_background),[m
+         inline_code_background: Some(colors.panel_background),[m
+[33mcommit c08d15f[m
+
+    A program can show markdown in a pane, which the window lays out and draws itself: in the terminal's font and colors, with its pictures, and its diagrams wr
+
+
+[1mdiff --git a/src/terminal/markdown.rs b/src/terminal/markdown.rs[m
+[1mnew file mode 100644[m
+[1mindex 0000000..946b228[m
+[1m--- /dev/null[m
+[1m+++ b/src/terminal/markdown.rs[m
+[36m@@ -0,0 +1,182 @@[m
+[32m+[m[32m//! A markdown page in a web pane's place: laid out and drawn by nterm, in[m
+[32m+[m[32m//! the terminal's font and colors, and read with copy mode's keys. Nothing[m
+[32m+[m[32m//! of it runs, so it is shown whichever machine it is from, and on any[m
+[32m+[m[32m//! system. See `super::web` for the pane it is in.[m
+[32m+[m
+[32m+[m[32muse crate::colors::UiPalette;[m
+[32m+[m[32muse crate::picker::font::Typography;[m
+[32m+[m[32muse nfm_egui::{Appearance, Output, OutputConfig, OutputWriter};[m
+[32m+[m[32muse nterm_session::web::Bundle;[m
+[32m+[m[32muse std::sync::{Arc, Mutex};[m
+[32m+[m
+[32m+[m[32mpub(super) struct Markdown {[m
+[32m+[m[32m    bundle: Arc<Bundle>,[m
+[32m+[m[32m    /// What the document was last made in the colors of.[m
+[32m+[m[32m    colors: UiPalette,[m
+[32m+[m[32m    page: Output,[m
+[32m+[m[32m    writer: OutputWriter,[m
+[32m+[m[32m    /// Counts the documents asked for. One made after another was asked[m
+[32m+[m[32m    /// for is not shown.[m
+[32m+[m[32m    asked: Arc<Mutex<u64>>,[m
+[32m+[m[32m    /// Where it is, and how its text is drawn, as last placed.[m
+[32m+[m[32m    rect: egui::Rect,[m
+[32m+[m[32m    typography: Typography,[m
+[32m+[m[32m    appearance: Appearance,[m
+[32m+[m[32m    /// Whether the keys go to it, and whether the mouse reaches it.[m
+[32m+[m[32m    active: bool,[m
+[32m+[m[32m    reached: bool,[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mimpl Markdown {[m
+[32m+[m[32m    /// The page of `bundle`, which has one that is markdown.[m
+[32m+[m[32m    pub(super) fn new(bundle: Bundle) -> Self {[m
+[32m+[m[32m        let writer = OutputWriter::new();[m
+[32m+[m[32m        let config = OutputConfig { from_start: true, ..Default::default() };[m
+[32m+[m[32m        let page = Self {[m
+[32m+[m[32m            bundle: Arc::new(bundle),[m
+[32m+[m[32m            colors: crate::colors::palette(),[m
+[32m+[m[32m            page: Output::new("markdown-pane", config, writer.clone()),[m
+[32m+[m[32m            writer,[m
+[32m+[m[32m            asked: Default::default(),[m
+[32m+[m[32m            rect: egui::Rect::NOTHING,[m
+[32m+[m[32m            typography: Typography::default(),[m
+[32m+[m[32m            appearance: Appearance::default(),[m
+[32m+[m[32m            active: false,[m
+[32m+[m[32m            reached: false,[m
+[32m+[m[32m        };[m
+[32m+[m[32m        page.make();[m
+[32m+[m[32m        page[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    /// Other files in the place of those it has. Its reader stays where[m
+[32m+[m[32m    /// they are, if there is as much to read.[m
+[32m+[m[32m    pub(super) fn load(&mut self, bundle: Bundle) {[m
+[32m+[m[32m        self.bundle = Arc::new(bundle);[m
+[32m+[m[32m        self.make();[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    /// Make the document, away from the thread that draws: its code is[m
+[32m+[m[32m    /// highlighted and its diagrams are read. The page shows it when it[m
+[32m+[m[32m    /// is made, and until then what it showed.[m
+[32m+[m[32m    fn make(&self) {[m
+[32m+[m[32m        let turn = {[m
+[32m+[m[32m            let mut asked = self.asked.lock().unwrap();[m
+[32m+[m[32m            *asked += 1;[m
+[32m+[m[32m            *asked[m
+[32m+[m[32m        };[m
+[32m+[m[32m        let (bundle, writer, asked, theme) = (self.bundle.clone(), self.writer.clone(), self.asked.clone(), theme(&self.colors));[m
+[32m+[m[32m        std::thread::spawn(move || {[m
+[32m+[m[32m            let text = bundle.as_markdown().unwrap_or_default();[m
+[32m+[m[32m            let mut document = nfm_markdown::DocumentWriter::default();[m
+[32m+[m[32m            document.markdown_with(&text, &theme, &|name| bundle.picture(name).map(<[u8]>::to_vec));[m
+[32m+[m[32m            let document = document.finish();[m
+[32m+[m[32m            let asked = asked.lock().unwrap();[m
+[32m+[m[32m            if *asked == turn {[m
+[32m+[m[32m                writer.publish(document);[m
+[32m+[m[32m            }[m
+[32m+[m[32m        });[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    /// Where it is this frame, and what reaches it there. `typography` is[m
+[32m+[m[32m    /// how the text of the terminals beside it is drawn, and its own; with[m
+[32m+[m[32m    /// none beside it, its own is as it was.[m
+[32m+[m[32m    pub(super) fn place(&mut self, ctx: &egui::Context, rect: egui::Rect, typography: Option<&Typography>, active: bool, reached: bool) {[m
+[32m+[m[32m        let colors = crate::colors::palette();[m
+[32m+[m[32m        if colors != self.colors {[m
+[32m+[m[32m            self.colors = colors;[m
+[32m+[m[32m            self.make();[m
+[32m+[m[32m        }[m
+[32m+[m[32m        if let Some(typography) = typography {[m
+[32m+[m[32m            self.typography = typography.clone();[m
+[32m+[m[32m        }[m
+[32m+[m[32m        self.appearance = crate::picker::appearance(&self.typography, ctx);[m
