@@ -22,6 +22,8 @@ pub(crate) struct GhosttyApp {
     /// each asks every frame.
     fits: std::cell::RefCell<Vec<(f32, [u32; 4])>>,
     settings: std::cell::Cell<u64>,
+    /// What draws pages with grids of this app.
+    threads: crate::grid::Threads,
 }
 
 /// How many scales `GhosttyApp::cells` remembers what it found for: more
@@ -68,6 +70,7 @@ impl GhosttyApp {
             _argv: argv,
             fits: Default::default(),
             settings: Default::default(),
+            threads: Default::default(),
         })
     }
 
@@ -191,10 +194,15 @@ impl crate::grid::Library for GhosttyApp {
         let cells = self.cells(scale, 0.0)?;
         Some([cells.cell_width, cells.cell_height])
     }
+
+    fn threads(&self) -> &crate::grid::Threads {
+        &self.threads
+    }
 }
 
 impl Drop for GhosttyApp {
     fn drop(&mut self) {
+        self.threads.finish();
         unsafe { ghostty_ffi::nterm_app_destroy(self.raw) };
     }
 }

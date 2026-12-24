@@ -3,53 +3,156 @@
 //! thread behind them.
 //!
 //! See `lines` for the rows, `cells` for those of a page of npicker's, and
-//! `Grid` for what draws them. `Painter` draws a page of npicker's with one,
-//! as a markdown pane's is. `tests` compares a grid with a terminal that
+//! `Grid` for what draws them. `Painter` draws a page of npicker's, as a
+//! markdown pane's is, on a thread of its own: see `thread`. `tests` compares a grid with a terminal that
 //! Ghostty draws in its usual way, and `crate::terminal::trial` shows grids in
 //! the panes of terminals, and compares them with those, when it is asked to.
 pub(crate) mod cells;
 pub(crate) mod lines;
 mod native;
 mod page;
+mod thread;
 pub(crate) use native::{App, Rows, take_rows};
 pub(crate) use page::{Library, Painter};
+#[cfg(test)]
+pub(crate) use page::{WAIT, spent};
+pub(crate) use thread::Threads;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use crate::ghostty_ffi::{GpuFrame, native_error};
 use crate::graphics::Context;
-use crate::painter::{PaintCallback, TerminalPainter};
+use crate::painter::{Frame, PaintCallback, TerminalPainter};
 use lines::Page;
 use std::sync::Arc;
 
-/// Draws one page at a time. Make, use and drop it on the app's thread, and
-/// drop it before the app.
-///
-/// It has the font and configuration that the app had when it was made: make
-/// another after they change.
+/// Draws one page at a time, and keeps the frame last drawn. Make, use and
+/// drop it on the app's thread, and drop it before the app.
 pub(crate) struct Grid {
-    raw: *mut native::Grid,
-    /// What it draws with, which must outlive it.
-    _context: Context,
-    painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
-    /// What paints the frame last drawn: another for every frame, and the
-    /// same until there is one.
-    callback: PaintCallback,
-    /// The page it was last given, to tell which rows of the next differ.
-    /// None when Ghostty may not have all of it.
-    shown: Option<Page>,
+    renderer: Renderer,
+    picture: Picture,
 }
 
 impl Grid {
+    /// As `Renderer::new`.
+    pub(crate) fn new(app: native::App, context: &Context, scale: f64, font_size: Option<f32>, size: [u32; 2]) -> Result<Self, String> {
+        Ok(Self { renderer: Renderer::new(app, context, scale, font_size, size)?, picture: Picture::new(context) })
+    }
+
+    pub(crate) fn resize(&mut self, size: [u32; 2]) {
+        self.renderer.resize(size);
+    }
+
+    /// Show `page` from the next frame on.
+    pub(crate) fn show(&mut self, page: Page) -> Result<(), String> {
+        self.renderer.show(page)
+    }
+
+    /// As `Renderer::draw`.
+    pub(crate) fn draw(&mut self, focused: bool, blink_visible: bool) -> Result<(), String> {
+        self.picture.show(self.renderer.draw(focused, blink_visible)?);
+        Ok(())
+    }
+
+    /// As `TerminalPainter::set_corner_radius`.
+    pub(crate) fn set_corner_radius(&self, radius: f32) {
+        self.picture.painter.lock().set_corner_radius(radius);
+    }
+
+    /// As `TerminalPainter::read`.
+    pub(crate) fn read_frame(&self) -> Option<([u32; 2], Vec<u8>)> {
+        self.picture.read()
+    }
+
+    /// What paints the frame last drawn, the same for each time it is asked.
+    pub(crate) fn paint_callback(&self) -> PaintCallback {
+        self.picture.callback()
+    }
+}
+
+/// The frame that is shown, and what paints it. It is the main thread's: a
+/// frame that is replaced is released at once, which is only right once the
+/// egui frame that last sampled it has been submitted.
+struct Picture {
+    painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
+    /// Another for every frame, and the same until there is one.
+    callback: PaintCallback,
+}
+
+impl Picture {
+    fn new(context: &Context) -> Self {
+        let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(context)));
+        Self { callback: crate::painter::callback(painter.clone()), painter }
+    }
+
+    fn show(&mut self, frame: Frame) {
+        self.painter.lock().show(frame);
+        // The window presents what it shows again only once a shape in it is
+        // another, and it does not look at frames.
+        self.callback = crate::painter::callback(self.painter.clone());
+    }
+
+    fn callback(&self) -> PaintCallback {
+        self.callback.clone()
+    }
+
+    /// As `TerminalPainter::set_fill`.
+    fn set_fill(&self, color: egui::Color32) {
+        self.painter.lock().set_fill(color);
+    }
+
+    /// Show nothing.
+    fn clear(&self) {
+        self.painter.lock().destroy();
+    }
+
+    fn read(&self) -> Option<([u32; 2], Vec<u8>)> {
+        self.painter.lock().read()
+    }
+}
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        // A callback that has yet to run may still hold the painter.
+        self.clear();
+    }
+}
+
+/// Ghostty's grid: it draws frames, and keeps none of them. Make and drop it
+/// on the app's thread, and drop it before the app. In between, one thread at
+/// a time may use it, and that need not be the app's.
+///
+/// It has the font and configuration that the app had when it was made: make
+/// another after they change.
+struct Renderer {
+    raw: *mut native::Grid,
+    /// What it draws with, which must outlive it.
+    context: Context,
+    /// The page it was last given, to tell which rows of the next differ.
+    /// None when Ghostty may not have all of it.
+    shown: Option<Page>,
+    #[cfg(debug_assertions)]
+    made_on: std::thread::ThreadId,
+}
+
+// Ghostty draws a surface on a thread of the surface's with the same code. What
+// a grid has of the app is a font, which all of them share behind its own
+// lock, and a copy of the configuration. What it asks of the GPU goes through
+// `Context`, which any thread may use. Nothing in it is of one thread but the
+// last error, which is read on the thread that made it. Making and freeing one
+// also change what is the app's, so those are left to the app's thread.
+unsafe impl Send for Renderer {}
+
+impl Renderer {
     /// `font_size` is in points, or none for the configured size. `size` is
     /// in pixels and includes the configured padding.
-    pub(crate) fn new(app: native::App, context: &Context, scale: f64, font_size: Option<f32>, size: [u32; 2]) -> Result<Self, String> {
+    fn new(app: native::App, context: &Context, scale: f64, font_size: Option<f32>, size: [u32; 2]) -> Result<Self, String> {
         Self::make(app, context, scale, font_size, size, false)
     }
 
     /// One of cells alone, opaque and with no padding, whatever is
     /// configured: `size` is that of as many whole cells as its pages have.
-    pub(crate) fn bare(app: native::App, context: &Context, scale: f64, size: [u32; 2]) -> Result<Self, String> {
+    fn bare(app: native::App, context: &Context, scale: f64, size: [u32; 2]) -> Result<Self, String> {
         Self::make(app, context, scale, None, size, true)
     }
 
@@ -66,22 +169,21 @@ impl Grid {
         if raw.is_null() {
             return Err(native_error("create a grid"));
         }
-        let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(context)));
         Ok(Self {
             raw,
-            _context: context.clone(),
-            callback: crate::painter::callback(painter.clone()),
-            painter,
+            context: context.clone(),
             shown: None,
+            #[cfg(debug_assertions)]
+            made_on: std::thread::current().id(),
         })
     }
 
-    pub(crate) fn resize(&mut self, size: [u32; 2]) {
+    fn resize(&mut self, size: [u32; 2]) {
         unsafe { native::ghostty_grid_set_size(self.raw, size[0], size[1]) };
     }
 
     /// Show `page` from the next frame on.
-    pub(crate) fn show(&mut self, page: Page) -> Result<(), String> {
+    fn show(&mut self, page: Page) -> Result<(), String> {
         let shown = self.shown.take().filter(|shown| (shown.columns, shown.rows) == (page.columns, page.rows));
         let changed: Vec<u16> = (0..page.rows)
             .filter(|y| shown.as_ref().is_none_or(|shown| !page.draws_as(shown, usize::from(*y))))
@@ -95,13 +197,9 @@ impl Grid {
 
     /// Draw what it shows. `focused` and `blink_visible` are for the cursor:
     /// hollow without focus, and gone for half of a blink.
-    pub(crate) fn draw(&mut self, focused: bool, blink_visible: bool) -> Result<(), String> {
+    fn draw(&mut self, focused: bool, blink_visible: bool) -> Result<Frame, String> {
         let frame = self.frame(focused, blink_visible)?;
-        self.painter.lock().replace_frame(frame);
-        // The window presents what it shows again only once a shape in it is
-        // another, and it does not look at frames.
-        self.callback = crate::painter::callback(self.painter.clone());
-        Ok(())
+        Ok(unsafe { Frame::new(&self.context, frame) })
     }
 
     /// Draw a frame, which is the caller's to release.
@@ -113,32 +211,12 @@ impl Grid {
         };
         if drawn { Ok(frame) } else { Err(native_error("draw a grid")) }
     }
-
-    /// As `TerminalPainter::set_corner_radius`.
-    pub(crate) fn set_corner_radius(&self, radius: f32) {
-        self.painter.lock().set_corner_radius(radius);
-    }
-
-    /// As `TerminalPainter::read`.
-    pub(crate) fn read_frame(&self) -> Option<([u32; 2], Vec<u8>)> {
-        self.painter.lock().read()
-    }
-
-    /// As `TerminalPainter::set_fill`.
-    pub(crate) fn set_fill(&self, color: egui::Color32) {
-        self.painter.lock().set_fill(color);
-    }
-
-    /// What paints the frame last drawn, the same for each time it is asked.
-    pub(crate) fn paint_callback(&self) -> PaintCallback {
-        self.callback.clone()
-    }
 }
 
-impl Drop for Grid {
+impl Drop for Renderer {
     fn drop(&mut self) {
-        // A callback that has yet to run may still hold the painter.
-        self.painter.lock().destroy();
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(self.made_on, std::thread::current().id(), "a grid is freed where it was made");
         unsafe { native::ghostty_grid_free(self.raw) };
     }
 }

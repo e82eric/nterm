@@ -165,14 +165,29 @@ impl Compositor {
 /// A frame taken from Ghostty. Dropping it returns its texture to Ghostty's
 /// pool, so drop it only after the egui frame that last sampled it has been
 /// submitted.
-struct OwnedFrame {
+pub(crate) struct Frame {
     context: Context,
     handle: usize,
     view: wgpu::TextureView,
     size: [u32; 2],
 }
 
-impl Drop for OwnedFrame {
+impl Frame {
+    /// # Safety
+    /// `frame` must have been taken from Ghostty, by a renderer that draws
+    /// with `context`, and is this one's to release from now on.
+    pub(crate) unsafe fn new(context: &Context, frame: GpuFrame) -> Self {
+        let exported = unsafe { context.exported(frame.texture) };
+        Self {
+            context: context.clone(),
+            handle: frame.texture,
+            view: exported.view,
+            size: exported.size,
+        }
+    }
+}
+
+impl Drop for Frame {
     fn drop(&mut self) {
         unsafe { self.context.release(self.handle) };
     }
@@ -183,7 +198,7 @@ pub(crate) struct TerminalPainter {
     radius: f32,
     /// See `set_fill`.
     fill: Option<egui::Color32>,
-    current: Option<OwnedFrame>,
+    current: Option<Frame>,
     /// Bindings for `current`, created when first drawn.
     group: Option<wgpu::BindGroup>,
 }
@@ -212,14 +227,14 @@ impl TerminalPainter {
     /// Show `frame` from now on. The frame it replaces was last sampled by an
     /// egui frame that has already been submitted, so it is released here.
     pub(crate) fn replace_frame(&mut self, frame: GpuFrame) {
-        let exported = unsafe { self.context.exported(frame.texture) };
+        let frame = unsafe { Frame::new(&self.context, frame) };
+        self.show(frame);
+    }
+
+    /// As `replace_frame`, for one that has an owner.
+    pub(crate) fn show(&mut self, frame: Frame) {
         self.group = None;
-        self.current = Some(OwnedFrame {
-            context: self.context.clone(),
-            handle: frame.texture,
-            view: exported.view,
-            size: exported.size,
-        });
+        self.current = Some(frame);
     }
 
     /// The size of the frame shown and its bytes, for a context whose frames

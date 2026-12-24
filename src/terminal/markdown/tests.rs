@@ -4,6 +4,9 @@ use crate::grid::{cells, lines};
 use egui::{Event, Key, Modifiers, Shape};
 use nfm_egui::copy_document::CopyDocument;
 
+mod thread;
+mod timing;
+
 const DIAGRAM: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"260\" height=\"110\"><rect width=\"260\" height=\"110\" fill=\"#335577\"/></svg>";
 
 fn bundle(text: &str) -> Bundle {
@@ -60,6 +63,14 @@ fn main() {
 the end
 ";
 
+/// Where a diagram's picture is, if `shape` is one.
+fn picture(shape: &Shape) -> Option<egui::Rect> {
+    match shape {
+        Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+        _ => None,
+    }
+}
+
 /// A markdown pane with no window around it.
 struct Pane {
     page: Markdown,
@@ -86,7 +97,18 @@ impl Pane {
         pane
     }
 
+    /// A pass of the window's with `keys`, and what it shows once the thread
+    /// that draws the page is done with it.
     fn frame(&mut self, keys: &[(Key, bool, &str)]) -> Vec<egui::epaint::ClippedShape> {
+        let mut shapes = self.pass(keys);
+        while self.page.painter.settle() {
+            shapes = self.pass(&[]);
+        }
+        shapes
+    }
+
+    /// One pass of the window's, which may show an earlier page.
+    fn pass(&mut self, keys: &[(Key, bool, &str)]) -> Vec<egui::epaint::ClippedShape> {
         let mut events = Vec::new();
         for &(key, shift, text) in keys {
             let modifiers = Modifiers { shift, ..Default::default() };
@@ -121,6 +143,18 @@ impl Pane {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("not reached: {}", state.name);
+    }
+
+    /// Wait until the diagram is drawn. Gives what is shown then.
+    fn diagram_ready(&mut self) -> Vec<egui::epaint::ClippedShape> {
+        for _ in 0..400 {
+            let shapes = self.pass(&[]);
+            if shapes.iter().any(|shape| picture(&shape.shape).is_some()) {
+                return shapes;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no diagram");
     }
 
     /// Whether npicker says `text` over the page.
@@ -341,16 +375,11 @@ fn a_page_that_did_not_change_is_neither_drawn_nor_presented_again() {
     on_app_thread(|fixture| {
         let app = app("");
         let mut pane = Pane::new(fixture, &app, DOCUMENT, 1.0, [620.0, 520.0]);
-        // The diagram is drawn on a thread of its own, and comes later.
-        let mut shapes = pane.frame(&[]);
-        for _ in 0..200 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            shapes = pane.frame(&[]);
-            if shapes.iter().any(|shape| matches!(&shape.shape, Shape::Rect(rect) if rect.brush.is_some())) {
-                break;
-            }
-        }
-        // It came with no text drawn again.
+        // The diagram is drawn on a thread of its own, and comes later: with no
+        // text drawn again, which is not possible here.
+        let holder = pane.page.painter.hold();
+        let shapes = pane.diagram_ready();
+        drop(holder);
         assert_eq!(pane.page.painter.drawn(), 1);
         assert_eq!(pane.callbacks(), 1);
         for _ in 0..50 {
@@ -463,6 +492,7 @@ fn a_page_that_is_closed_leaves_nothing_on_the_gpu() {
     on_app_thread(|fixture| {
         let app = app("");
         drop(Pane::new(fixture, &app, DOCUMENT, 1.0, [620.0, 520.0]));
+        app.1.finish();
         let before = fixture.context.usage();
         for _ in 0..10 {
             let mut pane = Pane::new(fixture, &app, DOCUMENT, 1.0, [620.0, 520.0]);
@@ -470,6 +500,7 @@ fn a_page_that_is_closed_leaves_nothing_on_the_gpu() {
             pane.rect = pane.rect.shrink(40.0);
             pane.frame(&[]);
         }
+        app.1.finish();
         assert_eq!(fixture.context.usage(), before);
         drop(app);
     });

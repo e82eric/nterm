@@ -152,7 +152,7 @@ fn a_first_draw_with_fonts_to_find() {
         let page = twin.page();
         let mut grid = Grid::new(app.0, &fixture.context, 1.0, None, size).unwrap();
         for what in ["first draw", "again"] {
-            grid.shown = None;
+            grid.renderer.shown = None;
             settle(fixture);
             let time = show(&mut grid, page.clone());
             println!("240x60 with 6000 Chinese characters and 900 emoji, {what}: {:.2} ms", time.as_secs_f64() * 1000.0);
