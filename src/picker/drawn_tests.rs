@@ -5,6 +5,8 @@ use egui::{Event, Key, Modifiers, Shape};
 use nfm_egui::{Preview, PreviewRequest};
 use std::time::{Duration, Instant};
 
+mod timing;
+
 const DOWN: (Key, Modifiers) = (Key::ArrowDown, Modifiers::NONE);
 const UP: (Key, Modifiers) = (Key::ArrowUp, Modifiers::NONE);
 const FOCUS: (Key, Modifiers) = (Key::W, Modifiers::CTRL);

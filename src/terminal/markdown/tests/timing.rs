@@ -97,6 +97,13 @@ fn pages_and_the_thread_that_draws_them() {
                 }
                 say(&format!("{page}, {name}, from asking to its frame"), times);
             }
+            let mut times = Vec::new();
+            for _ in 0..200 {
+                let start = Instant::now();
+                pane.pass(&[]);
+                times.push(start.elapsed());
+            }
+            say(&format!("{page}, a pass with nothing changed"), times);
             let mut times: [Vec<Duration>; 3] = Default::default();
             for _ in 0..30 {
                 let painter = Painter::new(app.clone(), &fixture.context);
