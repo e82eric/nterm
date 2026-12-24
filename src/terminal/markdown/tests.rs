@@ -474,3 +474,62 @@ fn a_page_that_is_closed_leaves_nothing_on_the_gpu() {
         drop(app);
     });
 }
+
+/// What a full page costs the thread that draws the window: made into rows
+/// and drawn, and asked for again with nothing changed. As the numbers of
+/// `crate::grid::tests::timing`, it is without what the GPU then does.
+///
+/// ```text
+/// cargo test --release --bin nterm markdown::tests::a_full_page -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "measures"]
+fn a_full_page() {
+    use nfm_egui::PagePainter as _;
+    use std::time::Instant;
+    on_app_thread(|fixture| {
+        let app = app("");
+        println!("adapter: {}, debug build: {}", fixture.gpu.adapter.get_info().name, cfg!(debug_assertions));
+        let long = DOCUMENT.repeat(12);
+        for (scale, size) in [(1.0, [1000.0, 1000.0]), (1.5, [2560.0, 1440.0])] {
+            let mut pane = Pane::new(fixture, &app, &long, scale, size);
+            let first = pane.page.painter.page().unwrap();
+            pane.frame(&[(Key::D, false, "")]);
+            for _ in 0..30 {
+                pane.frame(&[(Key::J, false, "j")]);
+            }
+            let pages = [first, pane.page.painter.page().unwrap()];
+            assert!(pages[0].cells != pages[1].cells);
+            let wait = || fixture.gpu.device.poll(egui_wgpu::wgpu::PollType::wait_indefinitely()).unwrap();
+            let mut times = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            for turn in 0..120 {
+                let page = &pages[turn % 2];
+                wait();
+                let start = Instant::now();
+                std::hint::black_box(cells::rows(page));
+                times[0].push(start.elapsed());
+                let start = Instant::now();
+                assert!(pane.page.painter.paint(&pane.ctx, pane.rect, page.clone()).is_some());
+                times[1].push(start.elapsed());
+                // npicker makes the page again every pass.
+                let again = Arc::new(nfm_egui::GridPage::clone(page));
+                let start = Instant::now();
+                assert!(pane.page.painter.paint(&pane.ctx, pane.rect, again).is_some());
+                times[2].push(start.elapsed());
+            }
+            pane.frame(&[]);
+            for _ in 0..120 {
+                wait();
+                let start = Instant::now();
+                pane.frame(&[]);
+                times[3].push(start.elapsed());
+            }
+            let what = ["made into rows", "made into rows and drawn", "asked for again, unchanged", "npicker's whole pass, unchanged"];
+            for (what, mut times) in what.into_iter().zip(times) {
+                times.sort();
+                let at = |part: usize| times[(times.len() - 1) * part / 100].as_secs_f64() * 1000.0;
+                println!("{}x{} at {scale}, {what}: median {:.3} ms, 95th {:.3}, worst {:.3}, of {}", pages[0].columns, pages[0].rows, at(50), at(95), at(100), times.len());
+            }
+        }
+    });
+}

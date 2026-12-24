@@ -47,7 +47,7 @@ unsafe extern "C" {
 }
 
 pub(crate) struct Fixture {
-    gpu: SharedGpu,
+    pub(crate) gpu: SharedGpu,
     pub(crate) context: Context,
 }
 
