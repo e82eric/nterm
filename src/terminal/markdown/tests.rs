@@ -4,7 +4,7 @@ use crate::grid::{cells, lines};
 use egui::{Event, Key, Modifiers, Shape};
 use nfm_egui::copy_document::CopyDocument;
 
-mod thread;
+mod drawing_thread;
 mod timing;
 
 const DIAGRAM: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"260\" height=\"110\"><rect width=\"260\" height=\"110\" fill=\"#335577\"/></svg>";
