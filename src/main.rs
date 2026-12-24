@@ -10,7 +10,7 @@ mod error_log;
 mod ghostty_ffi;
 mod gpu;
 mod graphics;
-// The trial in the window uses only a part of it.
+// What reads a terminal's rows back is used by the trial and by tests alone.
 #[expect(dead_code)]
 mod grid;
 mod input;

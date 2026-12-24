@@ -46,15 +46,15 @@ unsafe extern "C" {
     fn ghostty_grid_twin_rows(twin: *mut Twin) -> *const native::Rows;
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     gpu: SharedGpu,
-    context: Context,
+    pub(crate) context: Context,
 }
 
 type Job = Box<dyn FnOnce(&Fixture) + Send>;
 
 /// Run `test` on the one thread that Ghostty is used from.
-fn on_app_thread(test: impl FnOnce(&Fixture) + Send + 'static) {
+pub(crate) fn on_app_thread(test: impl FnOnce(&Fixture) + Send + 'static) {
     static JOBS: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
     let jobs = JOBS.get_or_init(|| {
         let (sender, jobs) = mpsc::channel::<Job>();
@@ -85,10 +85,10 @@ fn on_app_thread(test: impl FnOnce(&Fixture) + Send + 'static) {
 }
 
 /// An app with the settings a test gives, and Ghostty's own for the rest.
-struct App(native::App);
+pub(crate) struct App(native::App);
 
 impl App {
-    fn new(settings: &str) -> Self {
+    pub(crate) fn new(settings: &str) -> Self {
         extern "C" fn wakeup(_: *mut c_void) {}
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let name = format!("nterm-grid-{}-{}.conf", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
@@ -118,13 +118,35 @@ impl App {
     /// The pixels that `columns` by `rows` cells take at `scale`, with a few
     /// left over as a pane has.
     fn size(&self, scale: f64, columns: u32, rows: u32) -> [u32; 2] {
-        let mut cells = crate::ghostty_ffi::AppCells::default();
-        assert!(unsafe { ghostty_app_host_cells(self.0, scale, scale, &mut cells) });
+        let cells = self.cells(scale);
         let edges = &cells.edges;
         [
             columns * cells.cell_width + edges.left + edges.right + 3,
             rows * cells.cell_height + edges.top + edges.bottom + 7,
         ]
+    }
+}
+
+impl App {
+    fn cells(&self, scale: f64) -> crate::ghostty_ffi::AppCells {
+        let mut cells = crate::ghostty_ffi::AppCells::default();
+        assert!(unsafe { ghostty_app_host_cells(self.0, scale, scale, &mut cells) });
+        cells
+    }
+}
+
+impl super::Library for App {
+    fn app(&self) -> native::App {
+        self.0
+    }
+
+    fn settings(&self) -> u64 {
+        0
+    }
+
+    fn cell(&self, scale: f32) -> Option<[u32; 2]> {
+        let cells = self.cells(scale.into());
+        Some([cells.cell_width, cells.cell_height])
     }
 }
 
@@ -134,34 +156,44 @@ impl Drop for App {
     }
 }
 
-struct Terminal {
+pub(crate) struct Terminal {
     raw: *mut Twin,
     context: Context,
 }
 
 impl Terminal {
     fn new(app: &App, context: &Context, scale: f64, font_size: Option<f32>, size: [u32; 2]) -> Self {
+        Self::make(app, context, scale, font_size, size, false)
+    }
+
+    /// The twin of a grid of cells alone: see `Grid::bare`.
+    pub(crate) fn bare(app: &App, context: &Context, scale: f64, size: [u32; 2]) -> Self {
+        Self::make(app, context, scale, None, size, true)
+    }
+
+    fn make(app: &App, context: &Context, scale: f64, font_size: Option<f32>, size: [u32; 2], bare: bool) -> Self {
         let options = native::Options {
             driver: context.driver(),
             scale,
             font_size: font_size.unwrap_or(0.0),
             width: size[0],
             height: size[1],
+            bare,
         };
         let raw = unsafe { ghostty_grid_twin_new(app.0, &options) };
         assert!(!raw.is_null(), "{}", native_error("create a twin"));
         Self { raw, context: context.clone() }
     }
 
-    fn write(&self, bytes: &[u8]) {
+    pub(crate) fn write(&self, bytes: &[u8]) {
         unsafe { ghostty_grid_twin_write(self.raw, bytes.as_ptr(), bytes.len()) };
     }
 
-    fn page(&self) -> Page {
+    pub(crate) fn page(&self) -> Page {
         unsafe { native::take_rows(ghostty_grid_twin_rows(self.raw)) }.expect("the rows of a twin")
     }
 
-    fn draw(&self, focused: bool, blink_visible: bool) -> Image {
+    pub(crate) fn draw(&self, focused: bool, blink_visible: bool) -> Image {
         let mut frame = GpuFrame::default();
         assert!(unsafe { ghostty_grid_twin_draw(self.raw, focused, blink_visible) }, "{}", native_error("draw a twin"));
         assert!(unsafe { ghostty_grid_twin_take_frame(self.raw, &mut frame) });
@@ -176,9 +208,9 @@ impl Drop for Terminal {
 }
 
 #[derive(PartialEq)]
-struct Image {
-    size: [u32; 2],
-    rgba: Vec<u8>,
+pub(crate) struct Image {
+    pub(crate) size: [u32; 2],
+    pub(crate) rgba: Vec<u8>,
 }
 
 impl Image {
@@ -193,7 +225,7 @@ impl Image {
     }
 
     /// The pixels that differ, as their count and the first one's place.
-    fn differing(&self, other: &Self) -> (usize, Option<[u32; 2]>) {
+    pub(crate) fn differing(&self, other: &Self) -> (usize, Option<[u32; 2]>) {
         assert_eq!(self.size, other.size);
         if self.rgba == other.rgba {
             return (0, None);
@@ -203,12 +235,12 @@ impl Image {
         (differing.count() + usize::from(first.is_some()), first.map(|i| [i % self.size[0], i / self.size[0]]))
     }
 
-    fn colors(&self) -> usize {
+    pub(crate) fn colors(&self) -> usize {
         let mut last = None;
         self.pixels().filter(|pixel| last.replace(*pixel) != Some(*pixel)).collect::<std::collections::HashSet<_>>().len()
     }
 
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut encoder = png::Encoder::new(&mut bytes, self.size[0], self.size[1]);
         encoder.set_color(png::ColorType::Rgba);

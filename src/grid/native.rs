@@ -19,6 +19,7 @@ pub(crate) struct Options {
     pub(crate) font_size: f32,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    pub(crate) bare: bool,
 }
 
 #[repr(C)]

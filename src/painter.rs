@@ -181,6 +181,8 @@ impl Drop for OwnedFrame {
 pub(crate) struct TerminalPainter {
     context: Context,
     radius: f32,
+    /// See `set_fill`.
+    fill: Option<egui::Color32>,
     current: Option<OwnedFrame>,
     /// Bindings for `current`, created when first drawn.
     group: Option<wgpu::BindGroup>,
@@ -191,10 +193,17 @@ impl TerminalPainter {
         self.radius = radius;
     }
 
+    /// What is past the frame where it is smaller than what it is drawn in.
+    /// Until this says, the terminals' background.
+    pub(crate) fn set_fill(&mut self, color: egui::Color32) {
+        self.fill = Some(color);
+    }
+
     pub(crate) fn new(context: &Context) -> Self {
         Self {
             context: context.clone(),
             radius: 0.0,
+            fill: None,
             current: None,
             group: None,
         }
@@ -262,7 +271,7 @@ impl TerminalPainter {
                     ],
                 })
         });
-        let background = crate::colors::palette().background;
+        let background = self.fill.unwrap_or_else(|| crate::colors::palette().background);
         let immediates = PaneImmediates {
             pane_size: [width, height],
             // A miniature shows as much of the frame as the pane does.

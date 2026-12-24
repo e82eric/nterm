@@ -1,18 +1,20 @@
-//! A trial: styled rows drawn by Ghostty's renderer, in the terminals' font
+//! Styled rows drawn by Ghostty's renderer, in the terminals' font
 //! and to the pixel as a terminal draws them, with no terminal, surface or
 //! thread behind them.
 //!
 //! See `lines` for the rows, `cells` for those of a page of npicker's, and
-//! `Grid` for what draws them. `tests` compares
-//! a grid with a terminal that Ghostty draws in its usual way, and
-//! `crate::terminal::trial` shows grids in the window, and compares them with
-//! its panes, when it is asked to.
-mod cells;
+//! `Grid` for what draws them. `Painter` draws a page of npicker's with one,
+//! as a markdown pane's is. `tests` compares a grid with a terminal that
+//! Ghostty draws in its usual way, and `crate::terminal::trial` shows grids in
+//! the panes of terminals, and compares them with those, when it is asked to.
+pub(crate) mod cells;
 pub(crate) mod lines;
 mod native;
+mod page;
 pub(crate) use native::{App, Rows, take_rows};
+pub(crate) use page::{Library, Painter};
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::ghostty_ffi::{GpuFrame, native_error};
 use crate::graphics::Context;
@@ -30,6 +32,9 @@ pub(crate) struct Grid {
     /// What it draws with, which must outlive it.
     _context: Context,
     painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
+    /// What paints the frame last drawn: another for every frame, and the
+    /// same until there is one.
+    callback: PaintCallback,
     /// The page it was last given, to tell which rows of the next differ.
     /// None when Ghostty may not have all of it.
     shown: Option<Page>,
@@ -39,21 +44,34 @@ impl Grid {
     /// `font_size` is in points, or none for the configured size. `size` is
     /// in pixels and includes the configured padding.
     pub(crate) fn new(app: native::App, context: &Context, scale: f64, font_size: Option<f32>, size: [u32; 2]) -> Result<Self, String> {
+        Self::make(app, context, scale, font_size, size, false)
+    }
+
+    /// One of cells alone, opaque and with no padding, whatever is
+    /// configured: `size` is that of as many whole cells as its pages have.
+    pub(crate) fn bare(app: native::App, context: &Context, scale: f64, size: [u32; 2]) -> Result<Self, String> {
+        Self::make(app, context, scale, None, size, true)
+    }
+
+    fn make(app: native::App, context: &Context, scale: f64, font_size: Option<f32>, size: [u32; 2], bare: bool) -> Result<Self, String> {
         let options = native::Options {
             driver: context.driver(),
             scale,
             font_size: font_size.unwrap_or(0.0),
             width: size[0],
             height: size[1],
+            bare,
         };
         let raw = unsafe { native::ghostty_grid_new(app, &options) };
         if raw.is_null() {
             return Err(native_error("create a grid"));
         }
+        let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(context)));
         Ok(Self {
             raw,
             _context: context.clone(),
-            painter: Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(context))),
+            callback: crate::painter::callback(painter.clone()),
+            painter,
             shown: None,
         })
     }
@@ -80,6 +98,9 @@ impl Grid {
     pub(crate) fn draw(&mut self, focused: bool, blink_visible: bool) -> Result<(), String> {
         let frame = self.frame(focused, blink_visible)?;
         self.painter.lock().replace_frame(frame);
+        // The window presents what it shows again only once a shape in it is
+        // another, and it does not look at frames.
+        self.callback = crate::painter::callback(self.painter.clone());
         Ok(())
     }
 
@@ -103,9 +124,14 @@ impl Grid {
         self.painter.lock().read()
     }
 
-    /// What paints the frame last drawn.
+    /// As `TerminalPainter::set_fill`.
+    pub(crate) fn set_fill(&self, color: egui::Color32) {
+        self.painter.lock().set_fill(color);
+    }
+
+    /// What paints the frame last drawn, the same for each time it is asked.
     pub(crate) fn paint_callback(&self) -> PaintCallback {
-        crate::painter::callback(self.painter.clone())
+        self.callback.clone()
     }
 }
 
