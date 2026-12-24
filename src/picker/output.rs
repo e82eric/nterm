@@ -30,7 +30,7 @@ impl Output {
         let spec = command(&options)?;
         let writer = nfm_egui::OutputWriter::new();
         let lines = match options.line {
-            None => nfm_output::run(spec, writer.clone(), options.format).map(|()| None),
+            None => nfm_output::run_with(spec, writer.clone(), options.format, theme()).map(|()| None),
             Some(filter) => {
                 let (send, receive) = std::sync::mpsc::channel();
                 let wake = ctx.clone();
@@ -103,6 +103,12 @@ impl Output {
             None => None,
         }
     }
+}
+
+/// How markdown is laid out here: as in a markdown pane, a heading is no
+/// larger than the text and has no room of its own under it.
+fn theme() -> nfm_output::Theme {
+    nfm_output::Theme { heading_scales: Vec::new(), heading_space: 0.0, ..Default::default() }
 }
 
 /// The most lines taken while drawing one frame, so a program that prints
@@ -198,8 +204,9 @@ impl Lines {
             }
         }
         if (self.text.len(), self.notes.len()) != before {
-            self.writer.publish(nfm_output::document(
+            self.writer.publish(nfm_output::document_with(
                 self.format,
+                &theme(),
                 self.text.as_bytes(),
                 &self.notes,
             ));
