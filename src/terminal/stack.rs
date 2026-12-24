@@ -4,7 +4,7 @@
 //! and the window has one of its own: nothing here knows of a terminal.
 //! What a page needs of one is given as it opens (`Around`), and a page
 //! that cannot open says why.
-use crate::grid::Painters;
+use crate::grid::PainterFactory;
 use crate::lua_callbacks::Command;
 use crate::picker::{Action, Page};
 use nfm_egui::{Outcome, PageStack};
@@ -125,14 +125,14 @@ impl<F> Stack<F> {
     pub(super) fn show(
         &mut self,
         ctx: &egui::Context,
-        painters: &Painters,
+        painter_factory: &PainterFactory,
         typography: Option<crate::picker::font::Typography>,
         bounds: egui::Rect,
         workspace_bounds: Option<egui::Rect>,
         bindings: &crate::picker::config::Bindings,
     ) -> Option<(Action, Option<u64>)> {
         let page = self.top_mut()?;
-        page.draw_with(painters);
+        page.draw_with(painter_factory);
         if let Some(typography) = typography {
             page.set_typography(typography);
         }
@@ -150,13 +150,13 @@ impl<F> Stack<F> {
     pub(super) fn show_background(
         &mut self,
         ctx: &egui::Context,
-        painters: &Painters,
+        painter_factory: &PainterFactory,
         typography: Option<crate::picker::font::Typography>,
         bounds: egui::Rect,
         workspace_bounds: Option<egui::Rect>,
     ) {
         if let Some(page) = self.top_mut() {
-            page.draw_with(painters);
+            page.draw_with(painter_factory);
             if let Some(typography) = typography {
                 page.set_typography(typography);
             }

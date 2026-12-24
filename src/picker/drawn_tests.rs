@@ -23,7 +23,7 @@ struct Shown {
 type Previews = fn(usize) -> Preview;
 
 impl Shown {
-    fn new(painters: Option<&Painters>, rows: usize, scale: f32, preview: Previews) -> Self {
+    fn new(painter_factory: Option<&PainterFactory>, rows: usize, scale: f32, preview: Previews) -> Self {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(scale);
         let values = (0..rows).map(|row| wire::Item { text: format!("row {row}"), value: row.to_string() }).collect();
@@ -34,8 +34,8 @@ impl Shown {
         picker.shared.set_external_preview(false);
         // Drawn with the rows as tall as a terminal's of 20 pixels.
         picker.typography.row_height = 20.0;
-        if let Some(painters) = painters {
-            picker.draw_with(painters);
+        if let Some(painter_factory) = painter_factory {
+            picker.draw_with(painter_factory);
         }
         let mut shown = Self { picker, ctx, shapes: Vec::new() };
         shown.pass(&[]);
@@ -122,20 +122,20 @@ fn mixed(row: usize) -> Preview {
     }
 }
 
-fn painters(fixture: &Fixture) -> (Rc<App>, Painters) {
+fn painter_factory(fixture: &Fixture) -> (Rc<App>, PainterFactory) {
     let app = Rc::new(App::new(""));
-    (app.clone(), Painters::new(app, &fixture.context))
+    (app.clone(), PainterFactory::new(app, &fixture.context))
 }
 
 #[test]
 fn a_preview_is_drawn_by_a_grid_and_the_list_is_as_it_was() {
     on_app_thread(|fixture| {
-        let (_app, painters) = painters(fixture);
+        let (_app, painter_factory) = painter_factory(fixture);
         for scale in [1.0, 1.25, 1.5] {
             let mut egui = Shown::new(None, 5, scale, lines);
             // egui lays each of its cells out alone.
             egui.until("the preview", |shown| shown.texts().len() > 200);
-            let mut grid = Shown::new(Some(&painters), 5, scale, lines);
+            let mut grid = Shown::new(Some(&painter_factory), 5, scale, lines);
             grid.until_shows("preview 0, line 0");
             let cell = grid.painter().cell(scale).unwrap();
             let [rect] = grid.grids()[..] else { panic!("{:?}", grid.grids()) };
@@ -167,13 +167,13 @@ fn a_preview_is_drawn_by_a_grid_and_the_list_is_as_it_was() {
 #[test]
 fn a_preview_from_before_a_picture_is_not_seen_after_it() {
     on_app_thread(|fixture| {
-        let (_app, painters) = painters(fixture);
-        let mut shown = Shown::new(Some(&painters), 6, 1.0, mixed);
+        let (_app, painter_factory) = painter_factory(fixture);
+        let mut shown = Shown::new(Some(&painter_factory), 6, 1.0, mixed);
         shown.until_shows("preview 0,");
         shown.pass(&[UP]);
         shown.pass(&[DOWN]);
         // From one text to another: the last stands until the next is drawn.
-        let mut texts = Shown::new(Some(&painters), 6, 1.0, lines);
+        let mut texts = Shown::new(Some(&painter_factory), 6, 1.0, lines);
         texts.until_shows("preview 0,");
         let holder = texts.painter().hold();
         let other = |shown: &Shown| !says(shown.painter().page().as_deref(), "preview 0,");
@@ -205,8 +205,8 @@ fn a_preview_from_before_a_picture_is_not_seen_after_it() {
 #[test]
 fn a_list_gone_through_fast_has_one_thread_and_the_last_preview() {
     on_app_thread(|fixture| {
-        let (app, painters) = painters(fixture);
-        let mut shown = Shown::new(Some(&painters), 300, 1.0, lines);
+        let (app, painter_factory) = painter_factory(fixture);
+        let mut shown = Shown::new(Some(&painter_factory), 300, 1.0, lines);
         shown.until_shows("preview 0,");
         let (used, _, bytes) = fixture.context.usage();
         for _ in 0..200 {
@@ -224,11 +224,11 @@ fn a_list_gone_through_fast_has_one_thread_and_the_last_preview() {
 #[test]
 fn pickers_opened_and_closed_fast_leave_nothing() {
     on_app_thread(|fixture| {
-        let (app, painters) = painters(fixture);
+        let (app, painter_factory) = painter_factory(fixture);
         let before = fixture.context.usage().0;
         let mut most = (0, 0);
         for round in 0..40 {
-            let mut shown = Shown::new(Some(&painters), 5, 1.0, lines);
+            let mut shown = Shown::new(Some(&painter_factory), 5, 1.0, lines);
             if round % 2 == 0 {
                 shown.until("asked for", |shown| shown.painter().page().is_some());
             }
@@ -251,8 +251,8 @@ fn pickers_opened_and_closed_fast_leave_nothing() {
 #[test]
 fn a_picker_in_the_place_of_another_has_its_grid() {
     on_app_thread(|fixture| {
-        let (app, painters) = painters(fixture);
-        let mut shown = Shown::new(Some(&painters), 5, 1.0, lines);
+        let (app, painter_factory) = painter_factory(fixture);
+        let mut shown = Shown::new(Some(&painter_factory), 5, 1.0, lines);
         shown.until_shows("preview 0,");
         let before = shown.picker.painter.clone().unwrap();
         let options = config::Options {
@@ -263,7 +263,7 @@ fn a_picker_in_the_place_of_another_has_its_grid() {
         let none = crate::config::prompts::Patterns::none();
         let ctx = shown.ctx.clone();
         let mut picker = Picker::start_replacing(None, None, ctx, options, &none, Some(shown.picker));
-        picker.draw_with(&painters);
+        picker.draw_with(&painter_factory);
         let mut shown = Shown { picker, ctx: shown.ctx, shapes: Vec::new() };
         assert!(Rc::ptr_eq(shown.picker.painter.as_ref().unwrap(), &before));
         shown.until_shows("a new preview");
@@ -276,9 +276,9 @@ fn a_picker_in_the_place_of_another_has_its_grid() {
 #[test]
 fn a_preview_is_read_as_before() {
     on_app_thread(|fixture| {
-        let (_app, painters) = painters(fixture);
+        let (_app, painter_factory) = painter_factory(fixture);
         for numbers in [nfm_egui::PreviewLineNumbers::Off, nfm_egui::PreviewLineNumbers::Absolute] {
-            let mut shown = Shown::new(Some(&painters), 3, 1.0, lines);
+            let mut shown = Shown::new(Some(&painter_factory), 3, 1.0, lines);
             shown.picker.shared.set_preview_line_numbers(numbers);
             shown.picker.shared.set_preview_wrap(&shown.ctx, false);
             let leading = if numbers == nfm_egui::PreviewLineNumbers::Off { 0 } else { 4 };
@@ -346,9 +346,9 @@ fn what_is_copied_is_what_egui_showed() {
         Preview::Text((0..20).map(|line| format!("line {line} 猫犬 {}é end\n", "wrapped ".repeat(20))).collect())
     }
     on_app_thread(|fixture| {
-        let (_app, painters) = painters(fixture);
-        let copied = |painters: Option<&Painters>, select: (Key, Modifiers)| {
-            let mut shown = Shown::new(painters, 1, 1.0, text);
+        let (_app, painter_factory) = painter_factory(fixture);
+        let copied = |painter_factory: Option<&PainterFactory>, select: (Key, Modifiers)| {
+            let mut shown = Shown::new(painter_factory, 1, 1.0, text);
             shown.picker.shared.set_preview_wrap(&shown.ctx, false);
             // Until each line has a row. egui lays each cell out alone.
             let row = |shown: &Shown| {
@@ -379,7 +379,7 @@ fn what_is_copied_is_what_egui_showed() {
         };
         let mut all = Vec::new();
         for select in [(Key::V, Modifiers::SHIFT), (Key::V, Modifiers::NONE), (Key::Q, Modifiers::CTRL)] {
-            let (egui, grid) = (copied(None, select), copied(Some(&painters), select));
+            let (egui, grid) = (copied(None, select), copied(Some(&painter_factory), select));
             assert_eq!(egui, grid);
             assert!(grid.len() > 3, "{grid:?}");
             all.push(grid);
@@ -391,7 +391,7 @@ fn what_is_copied_is_what_egui_showed() {
 #[test]
 fn an_output_page_is_drawn_by_a_grid() {
     on_app_thread(|fixture| {
-        let (_app, painters) = painters(fixture);
+        let (_app, painter_factory) = painter_factory(fixture);
         let ctx = egui::Context::default();
         let args = if cfg!(windows) { ["cmd.exe", "/d", "/c", "echo what it prints"] } else { ["env", "echo", "what it", "prints"] };
         let options = config::OutputOptions {
@@ -405,7 +405,7 @@ fn an_output_page_is_drawn_by_a_grid() {
             params: Default::default(),
         };
         let mut page = Output::start(ctx.clone(), options).unwrap();
-        page.draw_with(&painters);
+        page.draw_with(&painter_factory);
         let end = Instant::now() + Duration::from_secs(20);
         loop {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));

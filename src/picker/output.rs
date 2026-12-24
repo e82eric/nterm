@@ -6,7 +6,7 @@
 //! the program prints: the lines are taken here as the page is drawn, where
 //! Lua runs, and the text made of them is published to the page.
 use super::{Action, config, font};
-use crate::grid::{Painter, Painters};
+use crate::grid::{Painter, PainterFactory};
 use std::rc::Rc;
 
 pub(crate) struct Output {
@@ -67,9 +67,9 @@ impl Output {
         "OUTPUT"
     }
     /// Have its text drawn as a terminal's is, from now on.
-    pub(crate) fn draw_with(&mut self, painters: &Painters) {
+    pub(crate) fn draw_with(&mut self, painter_factory: &PainterFactory) {
         if self.painter.is_none() {
-            let painter = painters.painter();
+            let painter = painter_factory.painter();
             self.shared.set_page_painter(Some(painter.clone()));
             self.painter = Some(painter);
         }

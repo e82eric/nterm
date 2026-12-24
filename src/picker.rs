@@ -15,7 +15,7 @@ mod source;
 pub(crate) mod wire;
 
 use crate::ghostty_ffi::{self, SnapshotCell, SnapshotCellRange};
-use crate::grid::{Painter, Painters};
+use crate::grid::{Painter, PainterFactory};
 use crate::terminal::HeldCopies;
 pub(crate) use fed::{Accept, Fed};
 pub(crate) use output::Output;
@@ -149,9 +149,9 @@ impl Picker {
         let _ = terminal.send(copy);
     }
     /// Have the text of its previews drawn as a terminal's is, from now on.
-    pub(crate) fn draw_with(&mut self, painters: &Painters) {
+    pub(crate) fn draw_with(&mut self, painter_factory: &PainterFactory) {
         if self.painter.is_none() {
-            let painter = painters.painter();
+            let painter = painter_factory.painter();
             self.shared.set_page_painter(Some(painter.clone()));
             self.painter = Some(painter);
         }

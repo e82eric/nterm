@@ -83,24 +83,24 @@ impl Shown {
 fn opening_a_picker_and_going_through_its_list() {
     on_app_thread(|fixture| {
         println!("adapter: {}, debug build: {}", fixture.gpu.adapter.get_info().name, cfg!(debug_assertions));
-        let (app, painters) = painters(fixture);
+        let (app, painter_factory) = painter_factory(fixture);
         for (name, preview) in [("code", code as Previews), ("Chinese", chinese as Previews)] {
             for scale in [1.0, 1.5] {
                 // As a terminal does, it keeps the font open while pickers
                 // come and go: loading it again takes over 100 ms.
-                let mut beside = Shown::new(Some(&painters), 1, scale, |_| Preview::Text("a terminal".into()));
+                let mut beside = Shown::new(Some(&painter_factory), 1, scale, |_| Preview::Text("a terminal".into()));
                 beside.until_shows("a terminal");
-                for painters in [None, Some(&painters)] {
-                    let what = format!("{name} at {scale}, {}", if painters.is_some() { "a grid" } else { "egui" });
+                for painter_factory in [None, Some(&painter_factory)] {
+                    let what = format!("{name} at {scale}, {}", if painter_factory.is_some() { "a grid" } else { "egui" });
                     let mut times: [Vec<Duration>; 5] = Default::default();
                     for _ in 0..20 {
                         let start = Instant::now();
-                        let mut shown = Shown::new(painters, 40, scale, preview);
+                        let mut shown = Shown::new(painter_factory, 40, scale, preview);
                         times[0].push(start.elapsed());
                         shown.until_there(|shown| shown.whole_pass(&[]));
                         times[1].push(start.elapsed());
                     }
-                    let mut shown = Shown::new(painters, 40, scale, preview);
+                    let mut shown = Shown::new(painter_factory, 40, scale, preview);
                     shown.until_there(|shown| shown.whole_pass(&[]));
                     let (mut late, steps) = (0, 76);
                     for step in 0..steps {
@@ -122,7 +122,7 @@ fn opening_a_picker_and_going_through_its_list() {
                     for (part, times) in whats.into_iter().zip(times).filter(|(_, times)| !times.is_empty()) {
                         say(&format!("{what}, {part}"), times);
                     }
-                    if painters.is_some() {
+                    if painter_factory.is_some() {
                         println!("{what}: {late} of {steps} previews were not drawn in the pass that asked for them");
                     }
                 }

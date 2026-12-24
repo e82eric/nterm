@@ -312,14 +312,14 @@ impl PaneController {
     pub(super) fn handle_input(
         &mut self,
         ui: &egui::Ui,
-        painters: &crate::grid::Painters,
+        painter_factory: &crate::grid::PainterFactory,
         bounds: egui::Rect,
         bindings: &crate::picker::config::Bindings,
     ) -> PaneInput {
         self.scroll_padding = bindings.cursor_scroll_padding;
         let top = self.top();
         let lua = &mut self.pending_callback;
-        let ended = self.pages.show(ui, painters, &mut self.terminal, bounds, self.workspace_bounds, bindings, lua);
+        let ended = self.pages.show(ui, painter_factory, &mut self.terminal, bounds, self.workspace_bounds, bindings, lua);
         let action = ended.and_then(|ended| self.finish(ended));
         match top {
             Top::QuickSelect => self.handle_quick_select_keys(ui),
@@ -380,8 +380,8 @@ impl PaneController {
     pub(super) fn picker_typography(&mut self, ctx: &egui::Context) -> crate::picker::font::Typography {
         self.pages.typography(ctx, &self.terminal)
     }
-    pub(super) fn show_background_overlays(&mut self, ctx: &egui::Context, painters: &crate::grid::Painters, bounds: egui::Rect) {
-        self.pages.show_background(ctx, painters, &mut self.terminal, bounds, self.workspace_bounds);
+    pub(super) fn show_background_overlays(&mut self, ctx: &egui::Context, painter_factory: &crate::grid::PainterFactory, bounds: egui::Rect) {
+        self.pages.show_background(ctx, painter_factory, &mut self.terminal, bounds, self.workspace_bounds);
     }
 
     pub(super) fn open_picker(&mut self, entry: crate::picker::config::PickerEntry) {

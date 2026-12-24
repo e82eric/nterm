@@ -6,7 +6,7 @@
 //! One the daemon opens as a prompt has no rows: it draws a line to type
 //! in, and says what was typed.
 use super::{Action, config, font};
-use crate::grid::{Painter, Painters};
+use crate::grid::{Painter, PainterFactory};
 use crate::session::Shown;
 use nfm_egui::fed::Rows;
 use std::rc::Rc;
@@ -189,11 +189,11 @@ impl Fed {
     }
     /// Have the text of its previews drawn as a terminal's is, from now on.
     /// A line to type in has none.
-    pub(crate) fn draw_with(&mut self, painters: &Painters) {
+    pub(crate) fn draw_with(&mut self, painter_factory: &PainterFactory) {
         if let View::Rows(picker) = &mut self.shared
             && self.painter.is_none()
         {
-            let painter = painters.painter();
+            let painter = painter_factory.painter();
             picker.set_page_painter(Some(painter.clone()));
             self.painter = Some(painter);
         }

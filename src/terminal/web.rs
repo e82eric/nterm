@@ -13,7 +13,7 @@
 use super::TerminalView;
 use super::markdown::Markdown;
 use super::workspace::{Appearance, PaneAt};
-use crate::grid::Painters;
+use crate::grid::PainterFactory;
 use crate::picker::font::Typography;
 use nterm_session::{protocol::PaneId, web::Bundle};
 use std::{cell::RefCell, rc::Rc};
@@ -148,14 +148,14 @@ impl Web {
     /// Show the page whose files have come, in place of the one it shows
     /// if it does.
     #[cfg_attr(not(windows), allow(unused_variables))]
-    fn load(&mut self, bundle: Bundle, painters: &Painters, parent: *mut std::ffi::c_void, ctx: &egui::Context) -> Result<(), String> {
+    fn load(&mut self, bundle: Bundle, painter_factory: &PainterFactory, parent: *mut std::ffi::c_void, ctx: &egui::Context) -> Result<(), String> {
         if bundle.as_markdown().is_some() != self.is_markdown {
             return Err("its files are not of the kind its daemon said".into());
         }
         if self.is_markdown {
             match &self.markdown {
                 Some(page) => page.borrow_mut().load(bundle),
-                None => self.markdown = Some(Rc::new(RefCell::new(Markdown::new(bundle, painters.painter())))),
+                None => self.markdown = Some(Rc::new(RefCell::new(Markdown::new(bundle, painter_factory.painter())))),
             }
             return Ok(());
         }
@@ -213,7 +213,7 @@ impl Web {
         &mut self,
         at: PaneAt,
         place: &crate::session::Place,
-        painters: &Painters,
+        painter_factory: &PainterFactory,
         parent: *mut std::ffi::c_void,
         ctx: &egui::Context,
         rect: Option<egui::Rect>,
@@ -228,7 +228,7 @@ impl Web {
         // The files, when they come, and again when others take their
         // place.
         if let Some(files) = crate::session::web_files(place, self.daemon, at.pane) {
-            self.note = Bundle::decode(&files).and_then(|bundle| self.load(bundle, painters, parent, ctx)).err();
+            self.note = Bundle::decode(&files).and_then(|bundle| self.load(bundle, painter_factory, parent, ctx)).err();
             match &self.note {
                 None => crate::session::window_log(format_args!("web pane {}: its page's {} bytes are loaded", at.pane, files.len())),
                 Some(why) => {
@@ -378,7 +378,7 @@ impl TerminalView {
     pub(super) fn place_webs(
         &mut self,
         ctx: &egui::Context,
-        painters: &Painters,
+        painter_factory: &PainterFactory,
         shown: u64,
         rects: &[(PaneId, egui::Rect)],
         float_rects: &[(PaneId, egui::Rect)],
@@ -433,7 +433,7 @@ impl TerminalView {
                 let rect = rect.filter(|rect| rect.width() >= 1.0 && rect.height() >= 1.0);
                 // A float that shows is over every tiled pane.
                 let reached = !covered && (floating.is_some() || !float_shows);
-                let (shown, asks) = web.frame(at, &place, painters, parent, ctx, rect, floating.is_some(), reached, active == Some(at), typography.as_ref());
+                let (shown, asks) = web.frame(at, &place, painter_factory, parent, ctx, rect, floating.is_some(), reached, active == Some(at), typography.as_ref());
                 drawn.extend(shown);
                 if asks {
                     asks_focus = Some(at);

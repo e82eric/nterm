@@ -35,14 +35,14 @@ pub(crate) trait Library {
     fn threads(&self) -> &Threads;
 }
 
-/// What each page's painter is made of.
+/// Makes the painter of each page, which are all made of the same.
 #[derive(Clone)]
-pub(crate) struct Painters {
+pub(crate) struct PainterFactory {
     library: Rc<dyn Library>,
     context: Context,
 }
 
-impl Painters {
+impl PainterFactory {
     pub(crate) fn new(library: Rc<dyn Library>, context: &Context) -> Self {
         Self { library, context: context.clone() }
     }

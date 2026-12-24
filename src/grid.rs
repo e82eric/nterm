@@ -13,7 +13,7 @@ mod native;
 mod page;
 mod thread;
 pub(crate) use native::{App, Rows, take_rows};
-pub(crate) use page::{Library, Painter, Painters};
+pub(crate) use page::{Library, Painter, PainterFactory};
 #[cfg(test)]
 pub(crate) use page::{WAIT, spent};
 pub(crate) use thread::Threads;
