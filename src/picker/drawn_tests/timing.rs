@@ -38,6 +38,18 @@ fn chinese(row: usize) -> Preview {
     Preview::Text(marker(row) + &lines.collect::<Vec<_>>().join("\n"))
 }
 
+/// Previews of pictures, each of another width. egui draws them where there is
+/// no grid, as it did for all pickers before grids had them.
+fn pictures(row: usize) -> Preview {
+    let size = [wide(row), 500];
+    let rgba = (0..size[0] * size[1]).flat_map(|at| [at as u8, (at >> 8) as u8, (at * 7) as u8, 255]).collect();
+    Preview::Image(Arc::new(nfm_egui::preview::PreviewImage::new(size, rgba)))
+}
+
+fn wide(row: usize) -> usize {
+    600 + row * 10
+}
+
 impl Shown {
     /// A pass, and what egui then makes of its shapes.
     fn whole_pass(&mut self, keys: &[(Key, Modifiers)]) {
@@ -50,7 +62,20 @@ impl Shown {
         let Some(row) = self.picker.shared.selection().map(|selected| selected.index) else { return false };
         let marker = marker(row);
         if let Some(painter) = &self.picker.painter {
-            return says(painter.shown().as_deref(), marker.trim_end());
+            let page = painter.shown();
+            let picture = page.as_ref().and_then(|page| page.marks.iter().find_map(|mark| match &mark.paint {
+                nfm_egui::Paint::Picture(picture) => Some(picture.size()[0]),
+                nfm_egui::Paint::Color(_) => None,
+            }));
+            return picture.map_or_else(|| says(page.as_deref(), marker.trim_end()), |picture| picture == wide(row));
+        }
+        let picture = self.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+            Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
+            _ => None,
+        });
+        if let Some(rect) = picture {
+            return (rect.width() / rect.height() * 500.0 - wide(row) as f32).abs() < 4.0;
         }
         // egui lays each of its cells out alone.
         let texts = self.shapes.iter().filter_map(|shape| match &shape.shape {
@@ -74,7 +99,7 @@ impl Shown {
     /// Whether the grid shows an earlier page than the picker has.
     fn is_late(&self) -> bool {
         let pages = self.picker.painter.as_ref().and_then(|painter| painter.page().zip(painter.shown()));
-        pages.is_some_and(|(page, shown)| page.cells != shown.cells)
+        pages.is_some_and(|(page, shown)| page.cells != shown.cells || page.marks != shown.marks)
     }
 }
 
@@ -84,7 +109,7 @@ fn opening_a_picker_and_going_through_its_list() {
     on_app_thread(|fixture| {
         println!("adapter: {}, debug build: {}", fixture.gpu.adapter.get_info().name, cfg!(debug_assertions));
         let (app, painter_factory) = painter_factory(fixture);
-        for (name, preview) in [("code", code as Previews), ("Chinese", chinese as Previews)] {
+        for (name, preview) in [("code", code as Previews), ("Chinese", chinese as Previews), ("pictures", pictures as Previews)] {
             for scale in [1.0, 1.5] {
                 // As a terminal does, it keeps the font open while pickers
                 // come and go: loading it again takes over 100 ms.
@@ -118,7 +143,7 @@ fn opening_a_picker_and_going_through_its_list() {
                         times[4].push(start.elapsed());
                         late += usize::from(was_late);
                     }
-                    let whats = ["opened, to the end of its first pass", "to its first preview", "the pass with the key", "a pass after it", "from the key to the preview"];
+                    let whats = ["opened, to the end of its second pass", "to its first preview", "the pass with the key", "a pass after it", "from the key to the preview"];
                     for (part, times) in whats.into_iter().zip(times).filter(|(_, times)| !times.is_empty()) {
                         say(&format!("{what}, {part}"), times);
                     }

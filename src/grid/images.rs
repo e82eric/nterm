@@ -1,7 +1,51 @@
 //! What a grid draws besides its rows: images, each in as many places as it
 //! is wanted. A terminal draws the images of its programs with the same code.
 use super::native;
-use nfm_egui::{Mark, Paint};
+use nfm_egui::{Mark, Paint, figure::Picture};
+use std::sync::{Arc, Weak};
+
+/// The most bytes a grid keeps on the GPU of pictures that are not in its page
+/// but were, so that one that is back is there at once, and the most pictures.
+/// Each grid may have as much.
+const MOST_KEPT: usize = 64 << 20;
+const MOST_PICTURES: usize = 256;
+
+/// The pictures that a grid has on the GPU, those shown last first. Their pixels
+/// are npicker's to keep: one that it lets go of is let go of here with the
+/// next page.
+#[derive(Default)]
+pub(super) struct Recent(Vec<Weak<Picture>>);
+
+impl Recent {
+    /// The ones to keep beside those of `marks`, which are the next page's.
+    pub(super) fn beside(&mut self, marks: &[Mark]) -> Vec<Arc<Picture>> {
+        let mut shown: Vec<&Arc<Picture>> = Vec::new();
+        for picture in pictures(marks) {
+            if !shown.contains(&picture) {
+                shown.push(picture);
+            }
+        }
+        let mut bytes = 0;
+        // One may have been refused since, here or by another grid.
+        let others = self.0.iter().filter_map(Weak::upgrade);
+        let others = others.filter(|picture| picture.refused().is_none() && !shown.contains(&picture));
+        let others = others.take(MOST_PICTURES).take_while(|picture| {
+            bytes += picture.rgba().len();
+            bytes <= MOST_KEPT
+        });
+        let others: Vec<_> = others.collect();
+        self.0 = shown.into_iter().chain(&others).map(Arc::downgrade).collect();
+        others
+    }
+}
+
+/// The pictures of `marks`.
+pub(super) fn pictures(marks: &[Mark]) -> impl Iterator<Item = &Arc<Picture>> {
+    marks.iter().filter_map(|mark| match &mark.paint {
+        Paint::Picture(picture) => Some(picture),
+        Paint::Color(_) => None,
+    })
+}
 
 /// The images there are, and where they are drawn, in that order.
 #[derive(Clone, Copy, Default)]
@@ -59,9 +103,14 @@ impl Images<'_> {
     }
 }
 
+fn image(picture: &Picture) -> Image<'_> {
+    Image { id: picture.id(), generation: 1, size: picture.size().map(|side| side as u32), rgba: picture.rgba() }
+}
+
 /// Call `take` with the images of what a page has besides its cells, for cells
-/// of `cell` pixels. A picture that was refused is left out.
-pub(super) fn with<R>(marks: &[Mark], cell: [u32; 2], take: impl FnOnce(&Images) -> R) -> R {
+/// of `cell` pixels, and those of `kept`, which are nowhere on it. A picture that
+/// was refused is left out.
+pub(super) fn with<R>(marks: &[Mark], kept: &[Arc<Picture>], cell: [u32; 2], take: impl FnOnce(&Images) -> R) -> R {
     /// Numbers from here on are colors. Pictures are counted from 1 up.
     const COLORS: u64 = 1 << 63;
     let number = |mark: &Mark| match &mark.paint {
@@ -69,14 +118,14 @@ pub(super) fn with<R>(marks: &[Mark], cell: [u32; 2], take: impl FnOnce(&Images)
         Paint::Picture(picture) => picture.id(),
     };
     let mut colors: Vec<(u64, [u8; 4])> = Vec::new();
-    let mut images: Vec<Image> = Vec::new();
+    let mut images: Vec<Image> = kept.iter().map(|picture| image(picture)).collect();
     let marks = || marks.iter().filter(|mark| !matches!(&mark.paint, Paint::Picture(picture) if picture.refused().is_some()));
     for mark in marks() {
         let id = number(mark);
         match &mark.paint {
             Paint::Color(color) if colors.iter().all(|(other, _)| *other != id) => colors.push((id, color.to_srgba_unmultiplied())),
             Paint::Picture(picture) if images.iter().all(|other| other.id != id) => {
-                images.push(Image { id, generation: 1, size: picture.size().map(|side| side as u32), rgba: picture.rgba() });
+                images.push(image(picture));
             }
             _ => {}
         }

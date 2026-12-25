@@ -248,7 +248,7 @@ impl nfm_egui::PagePainter for Painter {
         let same = |other: &Option<Asked>| other.as_ref().is_some_and(|other| other.looks_as(&now));
         let pass = ctx.cumulative_pass_nr();
         if pass > std::mem::replace(&mut state.pass, pass) + 1 && !same(&state.shown) {
-            // Something else was in its place since, as a picture is among the
+            // Something else was in its place since, as an error is among the
             // previews of a picker. The page before that is not to be seen
             // after it: whoever looks has left it.
             state.forget();

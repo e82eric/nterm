@@ -38,6 +38,8 @@ impl Shown {
             picker.draw_with(painter_factory);
         }
         let mut shown = Self { picker, ctx, shapes: Vec::new() };
+        // The first one after a scale is set has another screen.
+        shown.pass(&[]);
         shown.pass(&[]);
         shown
     }
@@ -114,16 +116,28 @@ fn lines(row: usize) -> Preview {
     Preview::Text((0..60).map(|line| format!("preview {row}, line {line} => {}\n", "wide ".repeat(60))).collect())
 }
 
-/// Text, then a picture, then text, and an error.
+const PICTURE: [usize; 2] = [40, 30];
+const RED: [u8; 4] = [255, 0, 0, 255];
+
+/// Text, then a picture, then text, then nothing.
 fn mixed(row: usize) -> Preview {
-    match row % 3 {
-        1 => Preview::Image(Arc::new(nfm_egui::preview::PreviewImage::new(egui::ColorImage::filled([40, 30], egui::Color32::RED)))),
+    match row % 4 {
+        1 => Preview::Image(Arc::new(nfm_egui::preview::PreviewImage::new(PICTURE, RED.repeat(PICTURE[0] * PICTURE[1])))),
+        3 => Preview::Empty,
         _ => lines(row),
     }
 }
 
+/// The pictures of a page.
+fn marks(page: Option<Arc<nfm_egui::GridPage>>) -> usize {
+    page.map_or(0, |page| page.marks.iter().filter(|mark| matches!(mark.paint, nfm_egui::Paint::Picture(_))).count())
+}
+
 fn painter_factory(fixture: &Fixture) -> (Rc<App>, PainterFactory) {
-    let app = Rc::new(App::new(""));
+    // Its terminals have the colors of a preview, to be compared with one.
+    let hex = |color: egui::Color32| format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+    let colors = crate::colors::palette();
+    let app = Rc::new(App::new(&format!("background = {}\nforeground = {}", hex(colors.panel_background), hex(colors.text))));
     (app.clone(), PainterFactory::new(app, &fixture.context))
 }
 
@@ -162,10 +176,55 @@ fn a_preview_is_drawn_by_a_grid_and_the_list_is_as_it_was() {
     });
 }
 
-/// While the next preview is made or drawn the last one stands, as in npicker
-/// without a grid. But one that came before a picture is not seen after it.
+/// A picture is in the middle of the pane, in its own colors, as it is when egui
+/// draws it.
 #[test]
-fn a_preview_from_before_a_picture_is_not_seen_after_it() {
+fn a_picture_preview_is_drawn_by_a_grid() {
+    fn picture(_: usize) -> Preview {
+        mixed(1)
+    }
+    on_app_thread(|fixture| {
+        let (_app, painter_factory) = painter_factory(fixture);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut egui = Shown::new(None, 1, scale, picture);
+            egui.until("the picture", |shown| shown.pictures() == 1);
+            let place = egui.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+                Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
+                _ => None,
+            });
+            let mut grid = Shown::new(Some(&painter_factory), 1, scale, picture);
+            grid.until("the picture", |shown| marks(shown.painter().shown()) == 1 && shown.painter().is_shown());
+            assert_eq!(grid.pictures(), 0);
+            let [rect] = grid.grids()[..] else { panic!("{:?}", grid.grids()) };
+            let page = grid.painter().shown().unwrap();
+            let mark = &page.marks[0];
+            assert_eq!(mark.size, PICTURE.map(|side| (side as f32 * scale).round() as u32));
+            // The panes are as large but for the rounding of a row.
+            let middle = |rect: egui::Rect| rect.center() - egui::Pos2::ZERO;
+            let drawn = egui::Rect::from_min_size(rect.min + egui::vec2(mark.at[0] as f32, mark.at[1] as f32) / scale, egui::vec2(mark.size[0] as f32, mark.size[1] as f32) / scale);
+            let apart = middle(drawn) - middle(place.unwrap());
+            assert!(apart.x.abs() < 1.5 && apart.y.abs() < 12.0, "{apart:?} at {scale}");
+
+            let (size, rgba) = grid.painter().read_frame().unwrap();
+            assert_eq!(size, page.size);
+            let background = page.background.to_array();
+            for y in 0..size[1] as i32 {
+                for x in 0..size[0] as i32 {
+                    let within = [x, y].iter().zip(mark.at).zip(mark.size).all(|((at, from), side)| (from..from + side as i32).contains(at));
+                    let pixel = &rgba[((y * size[0] as i32 + x) * 4) as usize..][..4];
+                    assert_eq!(pixel, if within { RED } else { background }, "{x} {y} at {scale}");
+                }
+            }
+        }
+    });
+}
+
+/// While the next preview is made or drawn the last one stands, as in npicker
+/// without a grid, a picture as well as text. But one that came before something
+/// that no grid draws is not seen after it.
+#[test]
+fn the_last_preview_stands_until_the_next_is_drawn() {
     on_app_thread(|fixture| {
         let (_app, painter_factory) = painter_factory(fixture);
         let mut shown = Shown::new(Some(&painter_factory), 6, 1.0, mixed);
@@ -183,20 +242,37 @@ fn a_preview_from_before_a_picture_is_not_seen_after_it() {
         drop(holder);
         texts.until("its frame", |shown| !says(shown.painter().shown().as_deref(), "preview 0,"));
 
-        // From a text to a picture, and on to a text that is not drawn yet.
+        // To a picture, which stands in its turn until the text after it is
+        // drawn. The text before it is not seen again.
         let at = |shown: &Shown| shown.picker.shared.selection().map(|selected| selected.index);
-        let step = if at(&shown) == Some(0) { UP } else { DOWN };
         shown.until_shows("preview 0,");
-        shown.pass(&[step]);
-        shown.until("the picture", |shown| shown.pictures() > 0 && shown.grids().is_empty());
-        assert_eq!(at(&shown).map(|row| row % 3), Some(1));
+        let step = if at(&shown) == Some(0) { UP } else { DOWN };
         let holder = shown.painter().hold();
         shown.pass(&[step]);
-        shown.until("the text after it", |shown| !says(shown.painter().page().as_deref(), "preview 0,") && shown.painter().page().is_some() && shown.pictures() == 0);
+        shown.until("the picture", |shown| marks(shown.painter().page()) == 1);
+        assert_eq!(at(&shown), Some(1));
+        assert!(says(shown.painter().shown().as_deref(), "preview 0,"));
+        drop(holder);
+        shown.until("its frame", |shown| marks(shown.painter().shown()) == 1);
+        assert_eq!((shown.grids().len(), shown.pictures()), (1, 0), "egui draws none");
+        let holder = shown.painter().hold();
+        shown.pass(&[step]);
+        shown.until("the text after it", |shown| says(shown.painter().page().as_deref(), "preview 2,"));
+        assert_eq!((marks(shown.painter().shown()), shown.grids().len()), (1, 1));
+        drop(holder);
+        shown.until_shows("preview 2,");
+
+        // A preview with nothing in it is no page. What was there before that is
+        // not seen while the next is drawn.
+        shown.pass(&[step]);
+        shown.until("nothing", |shown| shown.grids().is_empty());
+        let holder = shown.painter().hold();
+        shown.pass(&[step]);
+        shown.until("the text after it", |shown| says(shown.painter().page().as_deref(), "preview 4,"));
         assert!(shown.painter().shown().is_none() && shown.painter().read_frame().is_none());
         assert_eq!(shown.grids(), []);
         drop(holder);
-        shown.until_shows("preview 2,");
+        shown.until_shows("preview 4,");
         assert_eq!(shown.grids().len(), 1);
     });
 }
@@ -334,6 +410,132 @@ fn a_preview_is_read_as_before() {
             let found = crate::colors::palette().search_match_background;
             let active = crate::colors::palette().match_highlight;
             shown.until("a match", |shown| marked(shown, found) + marked(shown, active) > 0);
+        }
+    });
+}
+
+/// A document with a diagram in its fourth line, laid out for `columns` whatever
+/// the pane has, if that is more.
+fn show_a_diagram(shown: &mut Shown, columns: u16) {
+    use nfm_egui::{preview::{PreviewProvider, PreviewViewport}, styled_document as document};
+    struct Red;
+    impl nfm_egui::figure::Drawing for Red {
+        fn draw(&self, size: [usize; 2]) -> Result<Vec<u8>, String> {
+            Ok(RED.repeat(size[0] * size[1]))
+        }
+    }
+    struct Wide(document::DocumentPreviewProvider<source::Candidate>, u16);
+    impl Wide {
+        fn wider(&self, request: PreviewRequest<source::Candidate>) -> PreviewRequest<source::Candidate> {
+            PreviewRequest { columns: request.columns.max(self.1), ..request }
+        }
+    }
+    impl PreviewProvider<source::Candidate> for Wide {
+        fn preview(&self, request: PreviewRequest<source::Candidate>, cancel: nfm_egui::Cancellation) -> Result<Preview, String> {
+            self.0.preview(self.wider(request), cancel)
+        }
+        fn preview_viewport(&self, request: PreviewRequest<source::Candidate>, cancel: nfm_egui::Cancellation) -> Result<PreviewViewport, String> {
+            self.0.preview_viewport(self.wider(request), cancel)
+        }
+        fn copy_document(&self, version: u64, index: usize) -> Result<Option<Arc<dyn nfm_egui::copy_document::CopyDocument>>, String> {
+            self.0.copy_document(version, index)
+        }
+    }
+    let mut builder = document::DocumentBuilder::default();
+    let plain = document::LineFormat::default();
+    for line in 0..40 {
+        if line == 3 {
+            let hidden = document::ColumnStyleRun { columns: 0..9, style: document::Style { flags: 16, ..Default::default() } };
+            let places: Vec<u32> = (0..9).collect();
+            let figure = nfm_egui::figure::Figure::new(egui::vec2(260.0, 90.0), "a diagram", "", Red);
+            builder.push_figure("a diagram", &places, &[hidden], &plain, figure).unwrap();
+        } else {
+            let text = format!("line {line} {}", "of more text ".repeat(9));
+            let places: Vec<u32> = (0..text.len() as u32).collect();
+            builder.push_line(&text, &places, &[], &plain).unwrap();
+        }
+    }
+    let document = builder.finish();
+    let provider = document::DocumentPreviewProvider::new(move |_| Ok((document.clone(), None)), egui::Color32::BLUE);
+    shown.picker.shared.set_preview_provider(&shown.ctx, Arc::new(Wide(provider, columns)));
+    shown.picker.shared.set_preview_line_numbers(nfm_egui::PreviewLineNumbers::Absolute);
+}
+
+/// A picker's preview with line numbers, a diagram and a selection. While its
+/// next page is drawn, all of the last one stands.
+#[test]
+fn a_late_preview_with_a_diagram_stands_as_it_was() {
+    on_app_thread(|fixture| {
+        let (app, painter_factory) = painter_factory(fixture);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut shown = Shown::new(Some(&painter_factory), 1, scale, lines);
+            show_a_diagram(&mut shown, 0);
+            shown.until("the diagram", |shown| marks(shown.painter().shown()) == 1 && shown.painter().is_shown());
+            assert!(shown.painter().shown().unwrap().leading > 0);
+            let compare = |shown: &Shown, name: &str| crate::grid::tests::pages::compare(fixture, &app, shown.painter(), &shown.ctx, name);
+            compare(&shown, "a preview with a diagram");
+            for key in [FOCUS, DOWN, (Key::V, Modifiers::SHIFT), DOWN, DOWN] {
+                shown.pass(&[key]);
+            }
+            shown.until("its frame", |shown| shown.painter().is_shown());
+            compare(&shown, "selected over the diagram");
+
+            let before = (shown.painter().shown().unwrap(), shown.painter().read_frame(), shown.grids());
+            let holder = shown.painter().hold();
+            let mut others = 0;
+            for _ in 0..18 {
+                shown.pass(&[DOWN]);
+                let page = shown.painter().page().unwrap();
+                others += usize::from(page.cells != before.0.cells && page.marks != before.0.marks);
+                assert!(Arc::ptr_eq(&shown.painter().shown().unwrap(), &before.0));
+                assert!((shown.painter().read_frame(), shown.grids()) == (before.1.clone(), before.2.clone()));
+                assert_eq!(shown.pictures(), 0);
+            }
+            assert!(others > 10, "npicker is further on: {others}");
+            drop(holder);
+            shown.until("its frame", |shown| shown.painter().is_shown());
+            assert!(shown.painter().read_frame() != before.1);
+            compare(&shown, "after it was late");
+        }
+    });
+}
+
+/// A diagram that is moved sideways goes under the line numbers, which stay as
+/// they were, to the pixel.
+#[test]
+fn line_numbers_stay_when_a_diagram_is_moved_sideways() {
+    on_app_thread(|fixture| {
+        let (app, painter_factory) = painter_factory(fixture);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut shown = Shown::new(Some(&painter_factory), 1, scale, lines);
+            show_a_diagram(&mut shown, 130);
+            shown.until("the diagram", |shown| marks(shown.painter().shown()) == 1 && shown.painter().is_shown());
+            shown.pass(&[FOCUS]);
+            shown.until("its frame", |shown| shown.painter().is_shown());
+            let numbers = |shown: &Shown| {
+                let page = shown.painter().shown().unwrap();
+                let (size, rgba) = shown.painter().read_frame().unwrap();
+                let wide = page.leading * (page.cell.x * scale).round() as usize;
+                assert!(wide > 0);
+                let numbers: Vec<u8> = rgba.chunks((size[0] * 4) as usize).flat_map(|row| &row[..wide * 4]).copied().collect();
+                let place = page.marks.iter().find(|mark| matches!(mark.paint, nfm_egui::Paint::Picture(_))).map(|mark| mark.at[0]);
+                (numbers, place.unwrap(), wide as i32)
+            };
+            let (before, place, wide) = numbers(&shown);
+            assert_eq!(place, wide, "it begins where the text does");
+            let mut moved = 0;
+            let mut steps = 0;
+            // Far enough for the pane to follow, a column at a time.
+            while moved < 12 {
+                shown.pass(&[(Key::ArrowRight, Modifiers::NONE)]);
+                shown.until("its frame", |shown| shown.painter().is_shown());
+                let (now, place, _) = numbers(&shown);
+                assert!(now == before, "the numbers are others at {place}");
+                moved += usize::from(place < wide);
+                steps += 1;
+                assert!(steps < 200, "it never moves");
+            }
+            crate::grid::tests::pages::compare(fixture, &app, shown.painter(), &shown.ctx, "moved sideways");
         }
     });
 }

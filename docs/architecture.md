@@ -97,8 +97,8 @@ for the worker to stop reading before releasing the snapshot.
 
 ## Drawing previews and pages
 
-A markdown pane, a picker's preview of text and an `Output` page are drawn by a
-Ghostty grid each, on a thread of its own (`src/grid/page.rs`). NFM lays the page
+A markdown pane, a picker's preview and an `Output` page are drawn by a Ghostty
+grid each, on a thread of its own (`src/grid/page.rs`). NFM lays the page
 out and hands over its cells, with a preview's line numbers as the first columns,
 and its marks: the diagrams, the lines under headings, and what a selection has
 over a diagram and past the last column. The grid draws those between the
@@ -106,13 +106,23 @@ backgrounds of the cells and the text, as it draws a terminal's images, so that
 one frame has all of a page. It is painted pixel for pixel. A frame that is not
 there within 4 ms is painted when it comes, and the last one stands until then.
 The grid is made with the first page of a picker and ends with the picker.
-Previews of pictures, lists and prompts are drawn by egui.
+A preview of a picture is a page with nothing else on it. Lists and prompts are
+drawn by egui.
 
 A diagram that cannot be drawn, or that the GPU does not take, is left out of the
 page, which has its description in its rows. A page whose grid cannot draw is
 drawn by NFM with egui.
 
-The miniature of an open workspace shows a markdown pane's last frame.
+NFM keeps the pixels of diagrams that are out of view, up to 128 MiB of them in
+the process, and those a page still shows, as in a hidden workspace, whatever they
+take. One that it let go of is drawn again when it comes back into view, which
+takes 10 to 60 ms, and its place is empty until then. Of the diagrams it has the
+pixels of, each grid keeps up to 64 MiB on the GPU beside those in view, for one
+that comes back to be in the same frame as its text. That is for each page, with
+no limit for all of them together, and hidden ones keep theirs.
+
+The miniature of an open workspace shows a markdown pane's last frame, with its
+diagrams.
 
 ## Preview documents
 

@@ -284,3 +284,137 @@ fn waits_for_a_diagram(pane: &mut Pane) -> bool {
     std::thread::sleep(Duration::from_millis(30));
     true
 }
+
+/// The process's own memory, in MiB.
+#[cfg(windows)]
+fn private_memory() -> f64 {
+    /// PROCESS_MEMORY_COUNTERS_EX: two numbers of 32 bits, and nine sizes.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        size: u32,
+        faults: u32,
+        sizes: [usize; 9],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn K32GetProcessMemoryInfo(process: *mut std::ffi::c_void, counters: *mut Counters, size: u32) -> i32;
+    }
+    let mut counters = Counters { size: size_of::<Counters>() as u32, ..Default::default() };
+    let process = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+    assert!(unsafe { K32GetProcessMemoryInfo(process, &mut counters, counters.size) } != 0);
+    counters.sizes[8] as f64 / f64::from(1 << 20)
+}
+
+/// What a page takes that has more large diagrams than are in view, once all of
+/// them were, and what it takes to draw one again that was let go of.
+#[test]
+#[ignore = "measures"]
+#[cfg(windows)]
+fn memory_of_diagrams() {
+    let mib = |bytes: u64| bytes as f64 / f64::from(1 << 20);
+    on_app_thread(move |fixture| {
+        println!("adapter: {}, debug build: {}", fixture.gpu.adapter.get_info().name, cfg!(debug_assertions));
+        let app = app("");
+        for (scale, size) in [(1.0, [1000.0, 1000.0]), (1.5, [2560.0 / 1.5, 1440.0 / 1.5]), (2.0, [1920.0, 1080.0])] {
+            for (diagram, count) in [([600, 300], 16), ([900, 700], 16), ([1600, 900], 16), ([900, 700], 48)] {
+                let what = format!("{count} of {}x{} points at {scale}", diagram[0], diagram[1]);
+                let mut text = String::new();
+                for i in 0..count {
+                    text += &format!("{}![diagram {i}]({i}.svg)\n\n", "Some text.\n\n".repeat(20));
+                }
+                text += "the end\n";
+                let mut files = vec![("index.md".to_owned(), text.into_bytes())];
+                // Colors of its own, for no figure to be there from before.
+                files.extend((0..count).map(|i| (format!("{i}.svg"), boxes(i % 8, diagram).replace("box ", &format!("{i} {count} {scale} ")).into_bytes())));
+                let page = Markdown::new(Bundle::of(files).unwrap(), Rc::new(Painter::new(app.clone(), &fixture.context)));
+                assert!(self::text(&page, "the end"));
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(scale);
+                let at = (egui::vec2(41.0, 33.0) / scale).to_pos2();
+                let mut pane = Pane { page, ctx, rect: egui::Rect::from_min_size(at, size.into()), shapes: Vec::new() };
+                (0..2).for_each(|_| drop(pane.frame(&[])));
+                let settle = || drop(fixture.gpu.device.poll(egui_wgpu::wgpu::PollType::wait_indefinitely()));
+                settle();
+                let (gpu, own) = (fixture.context.usage().2, private_memory());
+                let (mut pictures, mut most_gpu, mut in_view) = (std::collections::HashMap::new(), 0, 0);
+                for _ in 0..200 {
+                    pane.frame(&[(Key::PageDown, false, "")]);
+                    while waits_for_a_diagram(&mut pane) {
+                        pane.frame(&[]);
+                    }
+                    let page = pane.page.painter.page().unwrap();
+                    let shown: Vec<_> = page.marks.iter().filter_map(|mark| match &mark.paint {
+                        nfm_egui::Paint::Picture(picture) => Some((picture.id(), (picture.rgba().len() as u64, Arc::downgrade(picture)))),
+                        nfm_egui::Paint::Color(_) => None,
+                    }).collect();
+                    in_view = in_view.max(shown.iter().map(|(_, (bytes, _))| bytes).sum::<u64>());
+                    pictures.extend(shown);
+                    settle();
+                    most_gpu = most_gpu.max(fixture.context.usage().2.saturating_sub(gpu));
+                    if pane.shows("the end") {
+                        break;
+                    }
+                }
+                assert!(pane.shows("the end"));
+                settle();
+                let whole = pictures.values().map(|(bytes, _)| bytes).sum();
+                let alive = pictures.values().filter(|(_, picture)| picture.strong_count() > 0).map(|(bytes, _)| bytes).sum();
+                println!(
+                    "{what}: {} pictures of {:.1} MiB, {:.0} in all, of which {:.0} MiB are there; in view at most {:.0}; GPU over the page alone at most {:.0}; the process {:.0} more",
+                    pictures.len(),
+                    mib(pictures.values().map(|(bytes, _)| *bytes).max().unwrap()),
+                    mib(whole),
+                    mib(alive),
+                    mib(in_view),
+                    mib(most_gpu),
+                    private_memory() - own,
+                );
+                drop(pane);
+            }
+        }
+        // Pages that are open and hidden, each with a diagram in its frame, and
+        // others drawn since.
+        let own = private_memory();
+        let mut hidden = Vec::new();
+        for _ in 0..12 {
+            let (bundle, text) = many_diagrams(1, [900, 700]);
+            let mut pane = Pane::of(fixture, &app, bundle, &text, 2.0, [1000.0, 800.0]);
+            pane.settled();
+            hidden.push(pane);
+        }
+        let before = private_memory();
+        fill_what_is_kept();
+        let held: u64 = hidden.iter().map(|pane| picture(pane).unwrap().rgba().len() as u64).sum();
+        println!("{} hidden pages hold {:.0} MiB of pictures; the process {:.0} more with them, {:.0} after others were drawn and closed", hidden.len(), mib(held), before - own, private_memory() - own);
+        drop(hidden);
+        // What it costs to have one again.
+        let [dark, light] = [egui::Color32::BLACK, egui::Color32::WHITE];
+        let colors = nfm_figure::Colors { background: dark, panel: dark, line: light, text: light, muted: light, a: light, b: light, c: light, warn: light };
+        for side in [[600, 300], [900, 700], [1600, 900]] {
+            for (kind, scale) in [("SVG", 1.0), ("SVG", 1.5), ("SVG", 2.0), ("PNG", 1.0), ("PNG", 1.5)] {
+                let mut times = Vec::new();
+                for i in 0..12 {
+                    let ctx = egui::Context::default();
+                    ctx.set_pixels_per_point(scale);
+                    let figure = if kind == "SVG" {
+                        nfm_figure::svg(&boxes(i % 8, side).replace("box ", &format!("again {i} {scale} ")), "", &colors)
+                    } else {
+                        // Not all of one color, as nothing is.
+                        let rgba = (0..side[0] * side[1]).flat_map(|at| [at as u8, (at >> 8) as u8, (at * 7) as u8, 255]).collect();
+                        nfm_figure::picture(&crate::grid::tests::Image { size: side, rgba }.encode(), "a.png", "", "", &colors)
+                    };
+                    let figure = figure.unwrap();
+                    let start = Instant::now();
+                    let size = egui::vec2(side[0] as f32, side[1] as f32);
+                    while !matches!(figure.look(&ctx, size), nfm_egui::figure::Look::Ready(_)) {
+                        assert!(start.elapsed() < Duration::from_secs(20));
+                        std::thread::sleep(Duration::from_micros(100));
+                    }
+                    times.push(start.elapsed());
+                }
+                say(&format!("{kind}, {}x{} points at {scale}, drawn", side[0], side[1]), times);
+            }
+        }
+    });
+}

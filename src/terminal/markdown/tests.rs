@@ -1,6 +1,6 @@
 use super::*;
-use crate::grid::tests::{App, Fixture, Terminal, on_app_thread};
-use crate::grid::{cells, lines};
+use crate::grid::tests::{App, Fixture, on_app_thread};
+use crate::grid::cells;
 use egui::{Event, Key, Modifiers, Shape};
 use nfm_egui::copy_document::CopyDocument;
 
@@ -257,102 +257,11 @@ const STATES: &[State] = &[
     State { name: "the end", keys: &[(Key::Escape, false, ""), (Key::G, true, "G")], reached: |pane| pane.shows("the end") },
 ];
 
-/// `page` as a program would print it.
-fn printed(page: &lines::Page) -> Vec<u8> {
-    use lines::{Color, Style, Text};
-    use std::fmt::Write as _;
-    let mut out = String::from("\x1b[?25l\x1b[?7l");
-    for (y, line) in page.lines.iter().enumerate() {
-        write!(out, "\x1b[{};1H", y + 1).unwrap();
-        for span in &line.spans {
-            let style = page.style(span).copied().unwrap_or_default();
-            out += "\x1b[0";
-            let flags = [
-                (Style::BOLD, 1),
-                (Style::FAINT, 2),
-                (Style::ITALIC, 3),
-                (Style::INVERSE, 7),
-                (Style::INVISIBLE, 8),
-                (Style::STRIKETHROUGH, 9),
-            ];
-            for (_, code) in flags.iter().filter(|(flag, _)| style.flags & flag != 0) {
-                write!(out, ";{code}").unwrap();
-            }
-            if style.underline == lines::Underline::Single {
-                out += ";4";
-            }
-            for (color, code) in [(style.foreground, 38), (style.background, 48), (style.underline_color, 58)] {
-                match color {
-                    Color::Rgb([r, g, b]) => write!(out, ";{code};2;{r};{g};{b}").unwrap(),
-                    Color::Default => {}
-                    Color::Palette(_) => panic!("npicker's colors are its own"),
-                }
-            }
-            out += "m";
-            match &span.text {
-                Text::Narrow(text) | Text::Wide(text) | Text::Cluster { text, .. } => out += text,
-                Text::Blank(cells) => write!(out, "\x1b[{cells}X\x1b[{cells}C").unwrap(),
-                Text::Filler => panic!("npicker has none"),
-            }
-        }
-    }
-    out.into_bytes()
-}
-
 /// That the frame of `pane` has every pixel that a terminal has, in which the
 /// same rows were printed and the same pictures are shown, and that its text
 /// alone is that of one with the rows alone.
 fn compare(fixture: &Fixture, app: &Rc<App>, pane: &Pane, name: &str) {
-    let scale = pane.ctx.pixels_per_point();
-    let page = pane.page.painter.shown().unwrap();
-    let cell = [page.cell.x, page.cell.y].map(|points| (points * scale).round() as u32);
-    let cells = [page.columns as u32, page.rows as u32];
-    assert!(page.cells == pane.page.painter.page().unwrap().cells, "{name}: it is the page last asked for");
-    let mut text = nfm_egui::GridPage::clone(&page);
-    text.marks.clear();
-    let alone = Painter::new(app.clone(), &fixture.context);
-    {
-        use nfm_egui::PagePainter as _;
-        for _ in 0..2 {
-            assert!(alone.paint(&pane.ctx, pane.rect, Arc::new(text.clone())).is_some());
-            alone.settle();
-        }
-    }
-    for (what, painter, marks) in [("whole", &*pane.page.painter, &page.marks[..]), ("the text alone", &alone, &[])] {
-        let (size, rgba) = painter.read_frame().unwrap();
-        let drawn = crate::grid::tests::Image { size, rgba };
-        assert_eq!(size, page.size, "{name}");
-        let twin = Terminal::bare(app, &fixture.context, scale.into(), size);
-        let rows = cells::rows(&page);
-        twin.write(&printed(&rows));
-        let has = twin.page();
-        assert_eq!((has.columns, has.rows), (rows.columns, rows.rows), "as many whole cells, and no padding");
-        crate::grid::tests::images::print(&twin, marks, cells, cell);
-        let mut expected = twin.draw(true, true);
-        // A terminal has nothing past its last column.
-        for y in 0..size[1] {
-            for x in cells[0] * cell[0]..size[0] {
-                let at = [x as i32, y as i32];
-                let over = |mark: &&nfm_egui::Mark| (0..2).all(|i| (mark.at[i]..mark.at[i] + mark.size[i] as i32).contains(&at[i]));
-                let color = match marks.iter().rev().find(over).map(|mark| &mark.paint) {
-                    Some(nfm_egui::Paint::Color(color)) => *color,
-                    Some(other) => panic!("{name}: {other:?} past the last column"),
-                    None => page.background,
-                };
-                expected.rgba[((y * size[0] + x) * 4) as usize..][..4].copy_from_slice(&color.to_array());
-            }
-        }
-        let (count, first) = drawn.differing(&expected);
-        println!("{name} at {scale}, {what}: {count} of {} pixels differ, {} colors", size[0] * size[1], drawn.colors());
-        if count > 0 {
-            let folder = std::env::temp_dir();
-            std::fs::write(folder.join("nterm-page-drawn.png"), drawn.encode()).unwrap();
-            std::fs::write(folder.join("nterm-page-expected.png"), expected.encode()).unwrap();
-        }
-        assert_eq!((count, first), (0, None), "{name} at {scale}, {what}: see nterm-page-*.png in the folder of temporary files");
-        assert!(drawn.colors() > 8);
-        assert!(drawn.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255), "it is opaque");
-    }
+    crate::grid::tests::pages::compare(fixture, app, &pane.page.painter, &pane.ctx, name);
 }
 
 /// Every pixel of a page is as in a terminal that has the same in it, whatever
@@ -712,6 +621,156 @@ Text after it.
 
 the end
 ";
+
+/// `count` diagrams, each of `size` points and of a color of its own, with text
+/// before each of them that they are not in view with.
+fn many_diagrams(count: usize, [width, height]: [u32; 2]) -> (Bundle, String) {
+    let mut text = String::new();
+    let mut files = Vec::new();
+    for i in 0..count {
+        text += &format!("{}![diagram {i}]({i}.svg)\n\n", "a line\n\n".repeat(12));
+        // Of this test alone: a figure is shared by all that have its source.
+        static TIMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let time = TIMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let picture = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\"><!--{time}--><rect width=\"{width}\" height=\"{height}\" fill=\"#3355{:02x}\"/></svg>", i * 8);
+        files.push((format!("{i}.svg"), picture.into_bytes()));
+    }
+    text += &"a line\n\n".repeat(12);
+    text += "the end\n";
+    files.push(("index.md".to_owned(), text.clone().into_bytes()));
+    (Bundle::of(files).unwrap(), text)
+}
+
+/// The picture in view.
+fn picture(pane: &Pane) -> Option<Arc<nfm_egui::figure::Picture>> {
+    let page = pane.page.painter.shown()?;
+    let mark = pictures(&page).next()?;
+    let nfm_egui::Paint::Picture(picture) = &mark.paint else { unreachable!() };
+    Some(picture.clone())
+}
+
+/// Go to the next diagram that comes into view with `key`, once this one is out
+/// of it. Gives its number.
+fn next_diagram(pane: &mut Pane, key: (Key, bool, &str)) -> u64 {
+    let mut gone = false;
+    for _ in 0..500 {
+        pane.frame(&[key]);
+        pane.settled();
+        match picture(pane) {
+            Some(picture) if gone => return picture.id(),
+            other => gone |= other.is_none(),
+        }
+    }
+    panic!("no other diagram");
+}
+
+/// Have npicker draw more than it keeps, in a window of its own.
+fn fill_what_is_kept() {
+    struct Large;
+    impl nfm_egui::figure::Drawing for Large {
+        fn draw(&self, size: [usize; 2]) -> Result<Vec<u8>, String> {
+            Ok(vec![9; size[0] * size[1] * 4])
+        }
+    }
+    let ctx = egui::Context::default();
+    let input = egui::RawInput { max_texture_side: Some(8192), ..Default::default() };
+    let size = egui::vec2(4096.0, 2048.0);
+    let figures: Vec<_> = (0..7).map(|_| nfm_egui::figure::Figure::new(size, "", "", Large)).collect();
+    // As many passes as the window has had that the others were looked at in.
+    (0..1000).for_each(|_| ctx.run_ui(input.clone(), |_| ()).textures_delta.clear());
+    for figure in &figures {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut ready = false;
+        while !ready {
+            assert!(std::time::Instant::now() < end);
+            ctx.run_ui(input.clone(), |_| ready = matches!(figure.look(&ctx, size), nfm_egui::figure::Look::Ready(_))).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+const J: (Key, bool, &str) = (Key::J, false, "j");
+const K: (Key, bool, &str) = (Key::K, false, "k");
+
+/// A diagram that comes back is still on the GPU, and its pixels are nobody's
+/// but npicker's.
+#[test]
+fn a_diagram_that_is_back_in_view_is_not_uploaded_again() {
+    on_app_thread(|fixture| {
+        let app = app("");
+        let (bundle, text) = many_diagrams(3, [263, 111]);
+        let mut pane = Pane::of(fixture, &app, bundle, &text, 1.0, [620.0, 200.0]);
+        let first = next_diagram(&mut pane, J);
+        let second = next_diagram(&mut pane, J);
+        assert!(first != second);
+        // From here on none of their size can be made.
+        fixture.context.fail_textures(Some([263, 111]));
+        assert_eq!(next_diagram(&mut pane, K), first);
+        assert_eq!(next_diagram(&mut pane, J), second);
+        assert!(picture(&pane).unwrap().refused().is_none());
+        assert_eq!(seen(&pane.page.painter.shown().unwrap(), "the graphics card"), 0);
+        fixture.context.fail_textures(None);
+        compare(fixture, &app, &pane, "back in view");
+
+        // Nothing here keeps the one that is out of view.
+        let held = std::sync::Arc::downgrade(&picture(&pane).unwrap());
+        next_diagram(&mut pane, K);
+        assert!(held.upgrade().is_some());
+        fill_what_is_kept();
+        assert!(held.upgrade().is_none());
+        // It is drawn again.
+        let again = next_diagram(&mut pane, J);
+        assert!(again != second && again != first);
+        compare(fixture, &app, &pane, "drawn again");
+    });
+}
+
+/// A page that nothing looked at for a while, as in a hidden workspace, comes
+/// back as it was, whatever was drawn since.
+#[test]
+fn a_page_that_comes_back_has_its_diagram_all_along() {
+    on_app_thread(|fixture| {
+        let app = app("");
+        let (bundle, text) = many_diagrams(1, [262, 112]);
+        let mut pane = Pane::of(fixture, &app, bundle, &text, 1.0, [620.0, 520.0]);
+        let before = next_diagram(&mut pane, J);
+        let frame = pane.page.painter.read_frame();
+        let drawn = pane.page.painter.drawn();
+        fill_what_is_kept();
+        for _ in 0..5 {
+            pane.pass(&[]);
+            assert_eq!(pictures(&pane.page.painter.page().unwrap()).count(), 1);
+            assert_eq!(picture(&pane).unwrap().id(), before);
+            assert!(pane.page.painter.read_frame() == frame);
+        }
+        assert_eq!(pane.page.painter.drawn(), drawn, "there was nothing to draw");
+    });
+}
+
+/// The GPU has what is in view, and of the rest as much as is kept.
+#[test]
+fn what_a_page_keeps_on_the_gpu_has_a_limit() {
+    on_app_thread(|fixture| {
+        let app = app("");
+        let size = [1501, 1500];
+        let (bundle, text) = many_diagrams(12, size);
+        let mut pane = Pane::of(fixture, &app, bundle, &text, 1.0, [1600.0, 200.0]);
+        let usage = || {
+            let _ = fixture.gpu.device.poll(egui_wgpu::wgpu::PollType::wait_indefinitely());
+            fixture.context.usage().2
+        };
+        let before = usage();
+        let one = u64::from(size[0] * size[1] * 4);
+        let mut most = 0;
+        for i in 1..=12 {
+            next_diagram(&mut pane, (Key::PageDown, false, ""));
+            let used = usage().saturating_sub(before);
+            most = most.max(used);
+            assert!(used < (64 << 20) + one + (4 << 20), "{used} after {i}");
+        }
+        assert!(most > (64 << 20) - one, "it keeps some: {most}");
+    });
+}
 
 /// A picture that cannot be drawn is said in its rows, and the page is drawn
 /// as any other.

@@ -7,7 +7,7 @@
 //! what it is drawing, and hands its grid to `Threads`, which frees it on the
 //! app's thread.
 use super::page::Asked;
-use super::{Renderer, cells, images};
+use super::{Renderer, cells, images::{self, Recent}};
 use crate::painter::Frame;
 use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -207,6 +207,7 @@ fn run(shared: &Shared, returned: &Mutex<Vec<Renderer>>, ctx: &egui::Context) {
         crate::app::wake(ctx);
     };
     let mut renderer: Option<Renderer> = None;
+    let mut recent = Recent::default();
     loop {
         let (job, new) = {
             let mut slot = shared.slot();
@@ -223,17 +224,17 @@ fn run(shared: &Shared, returned: &Mutex<Vec<Renderer>>, ctx: &egui::Context) {
                 slot = shared.asked.wait(slot).unwrap_or_else(|error| error.into_inner());
             }
         };
-        if let Some(new) = new
-            && let Some(old) = renderer.replace(new)
-        {
-            give_back(old);
+        if let Some(new) = new {
+            // It has none of them on the GPU.
+            recent = Recent::default();
+            renderer.replace(new).into_iter().for_each(give_back);
         }
         // It could not draw with what it had. The main thread asks again once
         // it has read so.
         let Some(with) = &mut renderer else { continue };
         #[cfg(test)]
         shared.test.before_drawing();
-        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(shared, with, &job)))
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(shared, with, &mut recent, &job)))
             .unwrap_or_else(|panic| Err(crate::native_error::panic_detail(panic.as_ref())));
 
         let mut slot = shared.slot();
@@ -264,25 +265,21 @@ fn run(shared: &Shared, returned: &Mutex<Vec<Renderer>>, ctx: &egui::Context) {
 
 /// Draw a page. A picture that cannot be drawn is refused, for the next page to
 /// say so in its place, and the page is drawn without it: true if it has one.
-fn draw(shared: &Shared, renderer: &mut Renderer, job: &Job) -> Result<(Frame, bool), String> {
+fn draw(shared: &Shared, renderer: &mut Renderer, recent: &mut Recent, job: &Job) -> Result<(Frame, bool), String> {
     #[cfg(test)]
     shared.test.fails()?;
     let _ = shared;
     let page = &job.asked.page;
     renderer.resize(page.size);
     renderer.show(cells::rows(page))?;
-    let pictures = || {
-        page.marks.iter().filter_map(|mark| match &mark.paint {
-            nfm_egui::Paint::Picture(picture) => Some(picture),
-            nfm_egui::Paint::Color(_) => None,
-        })
-    };
+    let pictures = || images::pictures(&page.marks);
     let largest = renderer.largest_side() as usize;
     for picture in pictures().filter(|picture| picture.size().iter().any(|side| *side > largest)) {
         picture.refuse(format!("it is over {largest} pixels wide or tall"));
     }
+    let kept = recent.beside(&page.marks);
     loop {
-        images::with(&page.marks, job.asked.cell(), |images| renderer.set_images(images))?;
+        images::with(&page.marks, &kept, job.asked.cell(), |images| renderer.set_images(images))?;
         let error = match renderer.draw(true, true) {
             // One that another page had may have been refused there.
             Ok(frame) => return Ok((frame, pictures().any(|picture| picture.refused().is_some()))),

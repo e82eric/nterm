@@ -11,6 +11,7 @@ use std::ffi::{CString, c_char, c_void};
 use std::sync::{Mutex, OnceLock, mpsc};
 
 pub(crate) mod images;
+pub(crate) mod pages;
 mod timing;
 
 #[repr(C)]
