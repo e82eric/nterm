@@ -7,7 +7,7 @@
 //! what it is drawing, and hands its grid to `Threads`, which frees it on the
 //! app's thread.
 use super::page::Asked;
-use super::{Renderer, cells};
+use super::{Renderer, cells, images};
 use crate::painter::Frame;
 use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -85,7 +85,6 @@ struct Slot {
 pub(super) struct Job {
     pub(super) turn: u64,
     pub(super) asked: Asked,
-    pub(super) size: [u32; 2],
 }
 
 /// The frame of a page, and what it was made from.
@@ -241,8 +240,11 @@ fn run(shared: &Shared, returned: &Mutex<Vec<Renderer>>, ctx: &egui::Context) {
         match drawn {
             // A frame that is not wanted is released here, as one is that
             // nobody has taken: no egui frame has sampled either.
-            Ok(frame) if !slot.closing && job.turn >= slot.wanted_from => {
+            Ok((frame, refused)) if !slot.closing && job.turn >= slot.wanted_from => {
                 slot.drawn = Some(Drawn { turn: job.turn, asked: job.asked, frame });
+                // Also when the main thread waits for this one: the page is to
+                // be made again.
+                slot.wake |= refused;
             }
             Ok(_) => {}
             Err(error) => slot.failed = Some((job.turn, error)),
@@ -260,13 +262,38 @@ fn run(shared: &Shared, returned: &Mutex<Vec<Renderer>>, ctx: &egui::Context) {
     }
 }
 
-fn draw(shared: &Shared, renderer: &mut Renderer, job: &Job) -> Result<Frame, String> {
+/// Draw a page. A picture that cannot be drawn is refused, for the next page to
+/// say so in its place, and the page is drawn without it: true if it has one.
+fn draw(shared: &Shared, renderer: &mut Renderer, job: &Job) -> Result<(Frame, bool), String> {
     #[cfg(test)]
     shared.test.fails()?;
     let _ = shared;
-    renderer.resize(job.size);
-    renderer.show(cells::rows(&job.asked.page))?;
-    renderer.draw(true, true)
+    let page = &job.asked.page;
+    renderer.resize(page.size);
+    renderer.show(cells::rows(page))?;
+    let pictures = || {
+        page.marks.iter().filter_map(|mark| match &mark.paint {
+            nfm_egui::Paint::Picture(picture) => Some(picture),
+            nfm_egui::Paint::Color(_) => None,
+        })
+    };
+    let largest = renderer.largest_side() as usize;
+    for picture in pictures().filter(|picture| picture.size().iter().any(|side| *side > largest)) {
+        picture.refuse(format!("it is over {largest} pixels wide or tall"));
+    }
+    loop {
+        images::with(&page.marks, job.asked.cell(), |images| renderer.set_images(images))?;
+        let error = match renderer.draw(true, true) {
+            // One that another page had may have been refused there.
+            Ok(frame) => return Ok((frame, pictures().any(|picture| picture.refused().is_some()))),
+            Err(error) => error,
+        };
+        // Once for each picture there is, at the most.
+        let missing = renderer.missing_image();
+        let Some(picture) = pictures().find(|picture| Some(picture.id()) == missing) else { return Err(error) };
+        crate::error_log::error("page", "A picture is left out of a page", &error);
+        picture.refuse("the graphics card did not take it");
+    }
 }
 
 /// What a test has the thread do, and hears of it.

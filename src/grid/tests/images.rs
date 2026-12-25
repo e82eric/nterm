@@ -74,6 +74,31 @@ fn send(twin: &Terminal, picture: &Picture, [x, y]: [u32; 2], keys: &str) {
     }
 }
 
+/// Have a program show the marks of a page of `cells`, each of `cell` pixels:
+/// where they are, one over the other, and cut off at the edges of the cells,
+/// as a program has nothing past those.
+pub(crate) fn print(twin: &Terminal, marks: &[nfm_egui::Mark], cells: [u32; 2], cell: [u32; 2]) {
+    for (i, mark) in marks.iter().enumerate() {
+        let from = mark.at.map(|at| at.max(0) as u32);
+        let to = [0, 1].map(|i| (mark.at[i] + mark.size[i] as i32).clamp(0, (cells[i] * cell[i]) as i32) as u32);
+        if to[0] <= from[0] || to[1] <= from[1] {
+            continue;
+        }
+        let pixel = |x: u32, y: u32| match &mark.paint {
+            nfm_egui::Paint::Color(color) => color.to_srgba_unmultiplied(),
+            nfm_egui::Paint::Picture(picture) => {
+                assert_eq!(picture.size().map(|side| side as u32), mark.size, "a program cannot stretch it to any size");
+                let [x, y] = [(x as i32 - mark.at[0]) as usize, (y as i32 - mark.at[1]) as usize];
+                picture.rgba()[(y * picture.size()[0] + x) * 4..][..4].try_into().unwrap()
+            }
+        };
+        let rgba = (from[1]..to[1]).flat_map(|y| (from[0]..to[0]).flat_map(move |x| pixel(x, y))).collect();
+        let picture = Picture { id: i as u64 + 1, generation: 1, size: [to[0] - from[0], to[1] - from[1]], rgba };
+        let keys = format!("z={},X={},Y={}", i as i32 - 1000, from[0] % cell[0], from[1] % cell[1]);
+        send(twin, &picture, [from[0] / cell[0], from[1] / cell[1]], &keys);
+    }
+}
+
 /// The Kitty `z` of the layer under the cells' backgrounds.
 const UNDER_CELLS: i32 = i32::MIN / 2 - 1;
 
@@ -274,9 +299,11 @@ fn an_image_that_is_too_large_is_an_error() {
             assert!(give_ghostty(&mut pair.grid.renderer, &[&picture, &large], &places));
             for _ in 0..2 {
                 assert!(pair.grid.renderer.frame(true, true).err().unwrap().contains("ImageNotUploaded"));
+                assert_eq!(pair.grid.renderer.missing_image(), Some(2));
             }
             give(&mut pair.grid.renderer, &[&picture], &places).unwrap();
             pair.compare("once it is gone", true, true);
+            assert_eq!(pair.grid.renderer.missing_image(), None);
             used.push(fixture.context.usage());
         }
         // As large as can be is not too large.

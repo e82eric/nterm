@@ -9,8 +9,6 @@
 //! Ghostty draws in its usual way, and `crate::terminal::trial` shows grids in
 //! the panes of terminals, and compares them with those, when it is asked to.
 pub(crate) mod cells;
-// Until pages have images only the tests give a grid any.
-#[cfg_attr(not(test), allow(dead_code))]
 mod images;
 pub(crate) mod lines;
 mod native;
@@ -203,10 +201,19 @@ impl Renderer {
     }
 
     /// Show `images` from the next frame on, in place of those it had.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn set_images(&mut self, images: &Images) -> Result<(), String> {
-        images.check(self.context.device().limits().max_texture_dimension_2d)?;
+        images.check(self.largest_side())?;
         if unsafe { native::set_images(self.raw, images) } { Ok(()) } else { Err(native_error("take the images of a grid")) }
+    }
+
+    /// The most pixels an image can have along a side.
+    fn largest_side(&self) -> u32 {
+        self.context.device().limits().max_texture_dimension_2d
+    }
+
+    /// The image for which the last draw failed, if it was one.
+    fn missing_image(&self) -> Option<u64> {
+        unsafe { native::missing_image(self.raw) }
     }
 
     /// Draw what it shows. `focused` and `blink_visible` are for the cursor:

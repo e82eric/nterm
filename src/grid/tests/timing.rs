@@ -212,3 +212,49 @@ fn beside_a_terminal_that_is_flooded() {
         drop((grid, flooded));
     });
 }
+
+/// What an image costs the thread that draws: to give it, which copies it, to
+/// draw with it the first time, which uploads it, and once it is there. And
+/// what the GPU then does, which a software adapter does on the CPU.
+#[test]
+#[ignore = "measures"]
+fn images_given_and_drawn() {
+    use crate::grid::images::{Image, Images, Layer, Placement};
+    on_app_thread(|fixture| {
+        println!("adapter: {}, debug build: {}", fixture.gpu.adapter.get_info().name, cfg!(debug_assertions));
+        let app = App::new("");
+        let size = app.size(1.5, 179, 44);
+        let twin = Terminal::new(&app, &fixture.context, 1.5, None, size);
+        twin.write(screen(1, [179, 44]).as_bytes());
+        let mut grid = Grid::new(app.0, &fixture.context, 1.5, None, size).unwrap();
+        show(&mut grid, twin.page());
+        let gpu = || timed(|| settle(fixture));
+        let mut none = Vec::new();
+        for i in 0..40 {
+            show(&mut grid, twin.page());
+            grid.draw(i % 2 == 0, true).unwrap();
+            none.push(gpu());
+        }
+        report("no image: the GPU", none);
+        for size in [[600, 300], [900, 450], [900, 700], [1350, 1050], [2700, 2100]] {
+            let rgba: Vec<u8> = (0..size[0] * size[1] * 4).map(|i| i as u8 | 0x80).collect();
+            let mut times: [Vec<Duration>; 5] = Default::default();
+            for id in 1..=20 {
+                let images = [Image { id, generation: 1, size, rgba: &rgba }];
+                let place = |y| [Placement { image: id, cell: [2, y], offset: [0, 0], size, source: [[0, 0], size], layer: Layer::UnderText }];
+                settle(fixture);
+                times[0].push(timed(|| grid.renderer.set_images(&Images { images: &images, placements: &place(3) }).unwrap()));
+                times[1].push(timed(|| grid.draw(true, true).unwrap()));
+                times[2].push(gpu());
+                times[3].push(timed(|| {
+                    grid.renderer.set_images(&Images { images: &images, placements: &place(2) }).unwrap();
+                    grid.draw(true, true).unwrap();
+                }));
+                times[4].push(gpu());
+            }
+            for (what, times) in ["given", "drawn for the first time", "the GPU then", "moved and drawn", "the GPU then"].into_iter().zip(times) {
+                report(&format!("{}x{}, {what}", size[0], size[1]), times);
+            }
+        }
+    });
+}

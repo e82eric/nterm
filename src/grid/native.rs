@@ -170,6 +170,7 @@ unsafe extern "C" {
         placements: *const Placement,
         placement_count: usize,
     ) -> bool;
+    fn ghostty_grid_missing_image(grid: *mut Grid, id: *mut u64) -> bool;
     pub(crate) fn ghostty_grid_draw(grid: *mut Grid, focused: bool, blink_visible: bool) -> bool;
     pub(crate) fn ghostty_grid_take_frame(grid: *mut Grid, frame: *mut GpuFrame) -> bool;
     fn ghostty_rows_free(rows: *const Rows);
@@ -234,6 +235,15 @@ pub(super) unsafe fn set_images(grid: *mut Grid, images: &super::Images) -> bool
     let list: Vec<Image> = images.images.iter().map(Into::into).collect();
     let placements: Vec<Placement> = images.placements.iter().map(Into::into).collect();
     unsafe { ghostty_grid_set_images(grid, list.as_ptr(), list.len(), placements.as_ptr(), placements.len()) }
+}
+
+/// An image that `grid` was given and has not uploaded.
+///
+/// # Safety
+/// `grid` must be a live grid.
+pub(super) unsafe fn missing_image(grid: *mut Grid) -> Option<u64> {
+    let mut id = 0;
+    unsafe { ghostty_grid_missing_image(grid, &mut id) }.then_some(id)
 }
 
 fn span(span: &lines::Span) -> Span {

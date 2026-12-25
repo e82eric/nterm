@@ -336,9 +336,9 @@ mod tests {
     #[derive(Default)]
     struct Kept(std::cell::RefCell<Option<Arc<GridPage>>>);
     impl nfm_egui::PagePainter for Kept {
-        fn paint(&self, _: &egui::Context, _: egui::Rect, page: Arc<GridPage>) -> Option<nfm_egui::PaintedPage> {
-            *self.0.borrow_mut() = Some(page.clone());
-            Some(nfm_egui::PaintedPage { shape: egui::Shape::Noop, page })
+        fn paint(&self, _: &egui::Context, _: egui::Rect, page: Arc<GridPage>) -> Option<egui::Shape> {
+            *self.0.borrow_mut() = Some(page);
+            Some(egui::Shape::Noop)
         }
     }
 

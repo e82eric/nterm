@@ -5,9 +5,8 @@
 //! workspace is hidden, and a hidden terminal goes on drawing as its shell
 //! writes. The miniature of a workspace is those frames, drawn smaller and
 //! laid out as the workspace lays out its panes. Nothing is drawn again for
-//! it. A markdown pane has the last frame of its text there, without its
-//! diagrams and the lines under its headings, which are not in it. Another
-//! web pane is blank, and so are all of a waiting session's.
+//! it. A markdown pane has the last frame of its page there, with its diagrams.
+//! Another web pane is blank, and so are all of a waiting session's.
 //!
 //! A waiting session has no panes here. Once the selection has rested on
 //! its row, a pane is made for each of its shells that only looks; the

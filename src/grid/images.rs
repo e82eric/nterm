@@ -1,6 +1,7 @@
 //! What a grid draws besides its rows: images, each in as many places as it
 //! is wanted. A terminal draws the images of its programs with the same code.
 use super::native;
+use nfm_egui::{Mark, Paint};
 
 /// The images there are, and where they are drawn, in that order.
 #[derive(Clone, Copy, Default)]
@@ -56,6 +57,45 @@ impl Images<'_> {
             None => Ok(()),
         }
     }
+}
+
+/// Call `take` with the images of what a page has besides its cells, for cells
+/// of `cell` pixels. A picture that was refused is left out.
+pub(super) fn with<R>(marks: &[Mark], cell: [u32; 2], take: impl FnOnce(&Images) -> R) -> R {
+    /// Numbers from here on are colors. Pictures are counted from 1 up.
+    const COLORS: u64 = 1 << 63;
+    let number = |mark: &Mark| match &mark.paint {
+        Paint::Color(color) => COLORS | u64::from(u32::from_le_bytes(color.to_srgba_unmultiplied())),
+        Paint::Picture(picture) => picture.id(),
+    };
+    let mut colors: Vec<(u64, [u8; 4])> = Vec::new();
+    let mut images: Vec<Image> = Vec::new();
+    let marks = || marks.iter().filter(|mark| !matches!(&mark.paint, Paint::Picture(picture) if picture.refused().is_some()));
+    for mark in marks() {
+        let id = number(mark);
+        match &mark.paint {
+            Paint::Color(color) if colors.iter().all(|(other, _)| *other != id) => colors.push((id, color.to_srgba_unmultiplied())),
+            Paint::Picture(picture) if images.iter().all(|other| other.id != id) => {
+                images.push(Image { id, generation: 1, size: picture.size().map(|side| side as u32), rgba: picture.rgba() });
+            }
+            _ => {}
+        }
+    }
+    images.extend(colors.iter().map(|(id, rgba)| Image { id: *id, generation: 1, size: [1, 1], rgba }));
+    let cell = cell.map(|side| side.max(1) as i32);
+    let placements = marks().map(|mark| Placement {
+        image: number(mark),
+        cell: [0, 1].map(|i| mark.at[i].div_euclid(cell[i])),
+        offset: [0, 1].map(|i| mark.at[i].rem_euclid(cell[i]) as u32),
+        size: mark.size,
+        source: [[0, 0], match &mark.paint {
+            Paint::Color(_) => [1, 1],
+            Paint::Picture(picture) => picture.size().map(|side| side as u32),
+        }],
+        layer: Layer::UnderText,
+    });
+    let placements: Vec<Placement> = placements.collect();
+    take(&Images { images: &images, placements: &placements })
 }
 
 impl From<&Image<'_>> for native::Image {

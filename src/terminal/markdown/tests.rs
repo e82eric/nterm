@@ -10,8 +10,13 @@ mod timing;
 const DIAGRAM: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"260\" height=\"110\"><rect width=\"260\" height=\"110\" fill=\"#335577\"/></svg>";
 
 fn bundle(text: &str) -> Bundle {
-    let files = [("index.md", text), ("one.svg", DIAGRAM)];
-    Bundle::of(files.map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))).unwrap()
+    bundle_of(text, "one.svg", DIAGRAM.as_bytes())
+}
+
+/// One with this picture beside the text.
+fn bundle_of(text: &str, name: &str, picture: &[u8]) -> Bundle {
+    let files = [("index.md", text.as_bytes()), (name, picture)];
+    Bundle::of(files.map(|(name, bytes)| (name.to_owned(), bytes.to_vec()))).unwrap()
 }
 
 /// The text its page has once the document last asked for is made.
@@ -63,12 +68,9 @@ fn main() {
 the end
 ";
 
-/// Where a diagram's picture is, if `shape` is one.
-fn picture(shape: &Shape) -> Option<egui::Rect> {
-    match shape {
-        Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
-        _ => None,
-    }
+/// The diagrams that `page` has a picture of.
+fn pictures(page: &nfm_egui::GridPage) -> impl Iterator<Item = &nfm_egui::Mark> {
+    page.marks.iter().filter(|mark| matches!(mark.paint, nfm_egui::Paint::Picture(_)))
 }
 
 /// A markdown pane with no window around it.
@@ -83,7 +85,12 @@ struct Pane {
 impl Pane {
     /// `size` is in points.
     fn new(fixture: &Fixture, app: &Rc<App>, text: &str, scale: f32, size: [f32; 2]) -> Self {
-        let page = Markdown::new(bundle(text), Rc::new(Painter::new(app.clone(), &fixture.context)));
+        Self::of(fixture, app, bundle(text), text, scale, size)
+    }
+
+    /// One of `bundle`, whose text is `text`.
+    fn of(fixture: &Fixture, app: &Rc<App>, bundle: Bundle, text: &str, scale: f32, size: [f32; 2]) -> Self {
+        let page = Markdown::new(bundle, Rc::new(Painter::new(app.clone(), &fixture.context)));
         let last = text.lines().last().unwrap();
         assert!(self::text(&page, last));
         let ctx = egui::Context::default();
@@ -145,11 +152,12 @@ impl Pane {
         panic!("not reached: {}", state.name);
     }
 
-    /// Wait until the diagram is drawn. Gives what is shown then.
+    /// Wait until the diagram is in the page and its frame. Gives what is shown
+    /// then.
     fn diagram_ready(&mut self) -> Vec<egui::epaint::ClippedShape> {
         for _ in 0..400 {
-            let shapes = self.pass(&[]);
-            if shapes.iter().any(|shape| picture(&shape.shape).is_some()) {
+            let shapes = self.frame(&[]);
+            if self.page.painter.shown().is_some_and(|page| pictures(&page).next().is_some()) {
                 return shapes;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -160,6 +168,30 @@ impl Pane {
     /// Whether npicker says `text` over the page.
     fn says(&self, text: &str) -> bool {
         self.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Text(said) if said.galley.text().contains(text)))
+    }
+
+    /// How many runs of cells have their own background over a diagram, as
+    /// labels have.
+    fn labels(&self) -> usize {
+        let page = self.page.painter.page().unwrap();
+        let background = nfm_egui::Paint::Color(page.background);
+        let over = page.marks.iter().skip_while(|mark| !matches!(mark.paint, nfm_egui::Paint::Picture(_)));
+        over.filter(|mark| mark.paint == background).count()
+    }
+
+    /// Wait for the diagram that is in view, if there is one.
+    fn settled(&mut self) {
+        for _ in 0..400 {
+            self.frame(&[]);
+            let page = self.page.painter.page().unwrap();
+            // Its text is on the page, and not seen.
+            let hidden = |cell: &nfm_egui::PreviewCell| cell.invisible && !cell.text.trim().is_empty();
+            if pictures(&page).next().is_some() || !page.cells.iter().any(hidden) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no diagram");
     }
 
     fn callbacks(&self) -> usize {
@@ -225,7 +257,7 @@ const STATES: &[State] = &[
     State {
         name: "quick select",
         keys: &[(Key::Escape, false, ""), (Key::G, false, "g"), (Key::G, false, "g"), (Key::Y, true, "Y")],
-        reached: |pane| pane.says("QUICK SELECT") && pane.callbacks() > 1,
+        reached: |pane| pane.says("QUICK SELECT") && pane.labels() > 0,
     },
     State { name: "the end", keys: &[(Key::Escape, false, ""), (Key::G, true, "G")], reached: |pane| pane.shows("the end") },
 ];
@@ -272,48 +304,88 @@ fn printed(page: &lines::Page) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Every pixel of a page is as in a terminal that its rows were printed in,
-/// whatever padding and opacity terminals have.
-fn compare(settings: &'static str, scales: &'static [f32]) {
+/// That the frame of `pane` has every pixel that a terminal has, in which the
+/// same rows were printed and the same pictures are shown, and that its text
+/// alone is that of one with the rows alone.
+fn compare(fixture: &Fixture, app: &Rc<App>, pane: &Pane, name: &str) {
+    let scale = pane.ctx.pixels_per_point();
+    let page = pane.page.painter.shown().unwrap();
+    let cell = [page.cell.x, page.cell.y].map(|points| (points * scale).round() as u32);
+    let cells = [page.columns as u32, page.rows as u32];
+    assert!(page.cells == pane.page.painter.page().unwrap().cells, "{name}: it is the page last asked for");
+    let mut text = nfm_egui::GridPage::clone(&page);
+    text.marks.clear();
+    let alone = Painter::new(app.clone(), &fixture.context);
+    {
+        use nfm_egui::PagePainter as _;
+        for _ in 0..2 {
+            assert!(alone.paint(&pane.ctx, pane.rect, Arc::new(text.clone())).is_some());
+            alone.settle();
+        }
+    }
+    for (what, painter, marks) in [("whole", &*pane.page.painter, &page.marks[..]), ("the text alone", &alone, &[])] {
+        let (size, rgba) = painter.read_frame().unwrap();
+        let drawn = crate::grid::tests::Image { size, rgba };
+        assert_eq!(size, page.size, "{name}");
+        let twin = Terminal::bare(app, &fixture.context, scale.into(), size);
+        let rows = cells::rows(&page);
+        twin.write(&printed(&rows));
+        let has = twin.page();
+        assert_eq!((has.columns, has.rows), (rows.columns, rows.rows), "as many whole cells, and no padding");
+        crate::grid::tests::images::print(&twin, marks, cells, cell);
+        let mut expected = twin.draw(true, true);
+        // A terminal has nothing past its last column.
+        for y in 0..size[1] {
+            for x in cells[0] * cell[0]..size[0] {
+                let at = [x as i32, y as i32];
+                let over = |mark: &&nfm_egui::Mark| (0..2).all(|i| (mark.at[i]..mark.at[i] + mark.size[i] as i32).contains(&at[i]));
+                let color = match marks.iter().rev().find(over).map(|mark| &mark.paint) {
+                    Some(nfm_egui::Paint::Color(color)) => *color,
+                    Some(other) => panic!("{name}: {other:?} past the last column"),
+                    None => page.background,
+                };
+                expected.rgba[((y * size[0] + x) * 4) as usize..][..4].copy_from_slice(&color.to_array());
+            }
+        }
+        let (count, first) = drawn.differing(&expected);
+        println!("{name} at {scale}, {what}: {count} of {} pixels differ, {} colors", size[0] * size[1], drawn.colors());
+        if count > 0 {
+            let folder = std::env::temp_dir();
+            std::fs::write(folder.join("nterm-page-drawn.png"), drawn.encode()).unwrap();
+            std::fs::write(folder.join("nterm-page-expected.png"), expected.encode()).unwrap();
+        }
+        assert_eq!((count, first), (0, None), "{name} at {scale}, {what}: see nterm-page-*.png in the folder of temporary files");
+        assert!(drawn.colors() > 8);
+        assert!(drawn.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255), "it is opaque");
+    }
+}
+
+/// Every pixel of a page is as in a terminal that has the same in it, whatever
+/// padding and opacity terminals have.
+fn compare_states(settings: &'static str, scales: &'static [f32]) {
     on_app_thread(move |fixture| {
         let around = "window-padding-color = extend\nwindow-padding-balance = true\nbackground-opacity = 0.7";
         let app = app(&format!("{around}\n{settings}"));
         for &scale in scales {
-            let mut pane = Pane::new(fixture, &app, DOCUMENT, scale, [620.0, 520.0]);
+            let mut pane = Pane::new(fixture, &app, DOCUMENT, scale, [623.0, 520.0]);
             for state in STATES {
+                pane.settled();
                 pane.reach(state);
-                let name = state.name;
-                let page = pane.rows();
-                let (size, rgba) = pane.page.painter.read_frame().unwrap();
-                let drawn = crate::grid::tests::Image { size, rgba };
-                let twin = Terminal::bare(&app, &fixture.context, scale.into(), size);
-                twin.write(&printed(&page));
-                let has = twin.page();
-                assert_eq!((has.columns, has.rows), (page.columns, page.rows), "as many whole cells, and no padding");
-                let expected = twin.draw(true, true);
-                let (count, first) = drawn.differing(&expected);
-                println!("{name} at {scale}, {settings:?}: {count} of {} pixels differ, {} colors", size[0] * size[1], drawn.colors());
-                if count > 0 {
-                    let folder = std::env::temp_dir();
-                    std::fs::write(folder.join("nterm-page-drawn.png"), drawn.encode()).unwrap();
-                    std::fs::write(folder.join("nterm-page-expected.png"), expected.encode()).unwrap();
-                }
-                assert_eq!((count, first), (0, None), "{name} at {scale}, {settings:?}: see nterm-page-*.png in the folder of temporary files");
-                assert!(drawn.colors() > 8);
-                assert!(drawn.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255), "it is opaque");
+                pane.settled();
+                compare(fixture, &app, &pane, &format!("{}, {settings:?}", state.name));
             }
         }
     });
 }
 
 #[test]
-fn a_page_is_drawn_as_a_terminal_draws_its_text() {
-    compare("", &[1.0, 1.25, 1.5]);
+fn a_page_is_drawn_as_a_terminal_draws_it() {
+    compare_states("", &[1.0, 1.25, 1.5, 2.0]);
 }
 
 #[test]
-fn a_page_is_drawn_as_a_terminal_draws_its_text_with_native_blending() {
-    compare("alpha-blending = native", &[1.0, 1.5]);
+fn a_page_is_drawn_as_a_terminal_draws_it_with_native_blending() {
+    compare_states("alpha-blending = native", &[1.0, 1.5]);
 }
 
 #[test]
@@ -375,29 +447,29 @@ fn a_page_that_did_not_change_is_neither_drawn_nor_presented_again() {
     on_app_thread(|fixture| {
         let app = app("");
         let mut pane = Pane::new(fixture, &app, DOCUMENT, 1.0, [620.0, 520.0]);
-        // The diagram is drawn on a thread of its own, and comes later: with no
-        // text drawn again, which is not possible here.
-        let holder = pane.page.painter.hold();
+        // The diagram is drawn on a thread of its own, and comes later, with a
+        // frame of its own unless it was there for the first.
         let shapes = pane.diagram_ready();
-        drop(holder);
-        assert_eq!(pane.page.painter.drawn(), 1);
+        let first = pane.page.painter.drawn();
+        assert!((1..=2).contains(&first), "{first}");
+        assert!(pictures(&pane.page.painter.shown().unwrap()).count() == 1);
         assert_eq!(pane.callbacks(), 1);
         for _ in 0..50 {
             // What the window compares to know whether to present.
             assert!(pane.frame(&[]) == shapes);
         }
-        assert_eq!(pane.page.painter.drawn(), 1);
+        assert_eq!(pane.page.painter.drawn(), first);
         let moved = pane.frame(&[(Key::J, false, "j")]);
-        assert_eq!(pane.page.painter.drawn(), 2);
+        assert_eq!(pane.page.painter.drawn(), first + 1);
         assert!(moved != shapes);
         for _ in 0..50 {
             assert!(pane.frame(&[]) == moved);
         }
-        assert_eq!(pane.page.painter.drawn(), 2);
-        // Labels on the diagram are the same frame once more, not another.
+        assert_eq!(pane.page.painter.drawn(), first + 1);
+        // Labels on the diagram are in the one frame there is.
         pane.frame(&[(Key::Y, true, "Y")]);
-        assert!(pane.says("QUICK SELECT") && pane.callbacks() > 1, "a label on the diagram");
-        assert_eq!(pane.page.painter.drawn(), 3);
+        assert!(pane.says("QUICK SELECT") && pane.labels() > 0, "a label on the diagram");
+        assert_eq!((pane.callbacks(), pane.page.painter.drawn()), (1, first + 2));
     });
 }
 
@@ -417,30 +489,54 @@ fn a_page_npicker_draws_has_the_same_cells() {
                 let [drawn, failed] = &mut panes;
                 let name = state.name;
                 drawn.reach(state);
-                // It has no callback to draw labels with again.
-                failed.reach(&State { reached: if name == "quick select" { |pane| pane.says("QUICK SELECT") } else { state.reached }, ..*state });
-                assert!(drawn.callbacks() > 0 && failed.callbacks() == 0, "{name}");
+                drawn.settled();
+                failed.reach(state);
+                failed.settled();
+                assert!(drawn.callbacks() == 1 && failed.callbacks() == 0, "{name}");
                 let (with, without) = (&drawn.shapes, &failed.shapes);
                 let page = drawn.page.painter.page().unwrap();
                 let other = failed.page.painter.page().unwrap();
                 assert_eq!((page.columns, page.rows, page.cell), (other.columns, other.rows, other.cell), "{name}");
                 assert!(page.cells == other.cells, "{name}");
-                // The lines under headings, and what a selected diagram has
-                // over it, are where they were.
+                // The diagrams, the lines under headings and what a selected
+                // diagram has over it are where npicker draws them.
                 let palette = &drawn.page.appearance.palette;
                 let (border, tint) = (crate::colors::palette().border, palette.preview_selection_background.gamma_multiply(0.4));
-                let marks = |shapes: &[egui::epaint::ClippedShape]| -> Vec<egui::Rect> {
-                    let mark = |shape: &egui::epaint::ClippedShape| match &shape.shape {
-                        Shape::LineSegment { points, stroke } if stroke.color == border => Some(egui::Rect::from_two_pos(points[0], points[1])),
-                        Shape::Rect(rect) if rect.fill == tint => Some(rect.rect.intersect(shape.clip_rect)),
-                        _ => None,
+                let origin = drawn.page.rect.min;
+                let mut marks: Vec<(&str, egui::Rect)> = Vec::new();
+                for mark in &page.marks {
+                    let what = match &mark.paint {
+                        nfm_egui::Paint::Picture(_) => "diagram",
+                        nfm_egui::Paint::Color(color) if *color == border => "line",
+                        nfm_egui::Paint::Color(color) if *color == tint => "tint",
+                        nfm_egui::Paint::Color(_) => continue,
                     };
-                    shapes.iter().filter_map(mark).collect()
-                };
-                let (marks, others) = (marks(with), marks(without));
-                assert!(marks.len() == others.len() && (name == "the end" || !marks.is_empty()), "{name}");
-                for (mark, other) in marks.iter().zip(&others) {
-                    assert!((mark.min - other.min).length() < 0.01 && (mark.max - other.max).length() < 0.01, "{name}: {mark:?} {other:?}");
+                    let [at, size] = [mark.at.map(|at| at as f32), mark.size.map(|side| side as f32)].map(egui::Vec2::from);
+                    marks.push((what, egui::Rect::from_min_size(origin + at / scale, size / scale)));
+                }
+                let mut others: Vec<(&str, egui::Rect)> = Vec::new();
+                for shape in without {
+                    let other = match &shape.shape {
+                        Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => ("diagram", mesh.calc_bounds()),
+                        Shape::Rect(rect) if rect.brush.is_some() => ("diagram", rect.rect),
+                        // Its middle is where egui says it is.
+                        Shape::LineSegment { points, stroke } if stroke.color == border => ("line", egui::Rect::from_two_pos(points[0], points[1]).expand2(egui::vec2(0.0, 0.5))),
+                        Shape::Rect(rect) if rect.fill == tint => ("tint", rect.rect),
+                        _ => continue,
+                    };
+                    // It has a diagram once for each of its rows.
+                    if !others.contains(&other) {
+                        others.push(other);
+                    }
+                }
+                others.sort_by_key(|(what, _)| ["diagram", "line", "tint"].iter().position(|kind| kind == what));
+                let kinds = |marks: &[(&str, egui::Rect)]| marks.iter().map(|(what, _)| (*what).to_owned()).collect::<Vec<_>>();
+                assert_eq!(kinds(&marks), kinds(&others), "{name}");
+                assert!(name == "the end" || !marks.is_empty(), "{name}");
+                for ((what, mark), (_, other)) in marks.iter().zip(&others) {
+                    // egui puts a line on whole pixels as it draws it.
+                    let most = if *what == "line" { 1.01 / scale } else { 0.01 };
+                    assert!((mark.min - other.min).length() < most && (mark.max - other.max).length() < most, "{name}: {what} {mark:?} {other:?}");
                 }
                 // Its text is in the cells the grid would have it in.
                 let callback = with.iter().find_map(|shape| match &shape.shape {
@@ -466,6 +562,255 @@ fn a_page_npicker_draws_has_the_same_cells() {
                 assert!(count > 100, "{name}: {count}");
             }
         }
+    });
+}
+
+/// A diagram goes past the bottom edge and then the top one, with nothing on
+/// it, selected and with labels.
+#[test]
+fn a_diagram_is_drawn_as_far_as_it_is_in_view() {
+    on_app_thread(|fixture| {
+        let app = app("");
+        let lines: String = (0..40).map(|line| format!("line {line} https://example.com/{line}\n\n")).collect();
+        let text = format!("{lines}![a diagram](one.svg)\n\n{lines}the end");
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut pane = Pane::new(fixture, &app, &text, scale, [623.0, 240.0]);
+            let (mut below, mut above, mut within) = (0, 0, 0);
+            for _ in 0..200 {
+                pane.frame(&[(Key::J, false, "j")]);
+                pane.settled();
+                let page = pane.page.painter.page().unwrap();
+                let Some(mark) = pictures(&page).next() else {
+                    if above > 0 {
+                        break;
+                    }
+                    continue;
+                };
+                let (top, bottom) = (mark.at[1], mark.at[1] + mark.size[1] as i32);
+                let part = match (top < 0, bottom > page.size[1] as i32) {
+                    (true, _) => &mut above,
+                    (_, true) => &mut below,
+                    _ => &mut within,
+                };
+                *part += 1;
+                // Every other place there is.
+                if *part % 2 == 1 {
+                    compare(fixture, &app, &pane, &format!("a diagram from {top} to {bottom}"));
+                    pane.frame(&[(Key::V, true, "V")]);
+                    pane.frame(&[(Key::K, false, "k")]);
+                    pane.frame(&[(Key::K, false, "k")]);
+                    compare(fixture, &app, &pane, &format!("selected, from {top} to {bottom}"));
+                    pane.frame(&[(Key::Escape, false, "")]);
+                    pane.frame(&[(Key::Y, true, "Y")]);
+                    assert!(pane.says("QUICK SELECT"));
+                    compare(fixture, &app, &pane, &format!("with labels, from {top} to {bottom}"));
+                    pane.frame(&[(Key::Escape, false, "")]);
+                    (0..2).for_each(|_| drop(pane.frame(&[(Key::J, false, "j")])));
+                }
+            }
+            assert!(below > 2 && above > 2 && within > 0, "{below} {within} {above}");
+        }
+    });
+}
+
+/// What egui drew is what is in the frame, without a terminal to say so.
+#[test]
+fn a_diagram_has_its_own_colors_and_a_line_is_under_its_heading() {
+    on_app_thread(|fixture| {
+        let app = app("");
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut pane = Pane::new(fixture, &app, DOCUMENT, scale, [620.0, 520.0]);
+            pane.diagram_ready();
+            let page = pane.page.painter.shown().unwrap();
+            let (size, rgba) = pane.page.painter.read_frame().unwrap();
+            let at = |[x, y]: [i32; 2]| -> [u8; 4] { rgba[((y * size[0] as i32 + x) * 4) as usize..][..4].try_into().unwrap() };
+            let mark = pictures(&page).next().unwrap();
+            assert_eq!(mark.size, [260.0, 110.0].map(|side: f32| (side * scale).round() as u32));
+            let [left, top] = mark.at;
+            let [right, bottom] = [left + mark.size[0] as i32, top + mark.size[1] as i32];
+            for y in top..bottom {
+                for x in left..right {
+                    assert_eq!(at([x, y]), [0x33, 0x55, 0x77, 255], "{x} {y} at {scale}");
+                }
+            }
+            let ground = page.background.to_array();
+            assert_eq!([at([right, top]), at([left, bottom]), at([left, top - 1])], [ground; 3]);
+            // The heading above it is two rows further up.
+            let height = (page.cell.y * scale).round() as i32;
+            let border = crate::colors::palette().border.to_array();
+            let lines: Vec<i32> = (0..size[1] as i32).filter(|y| at([size[0] as i32 / 2, *y]) == border).collect();
+            let thick = scale.round() as usize;
+            assert_eq!(lines.len(), 2 * thick, "{lines:?}");
+            assert!(lines.chunks(thick).all(|line| (line[thick - 1] + 1) % height == 0), "{lines:?}");
+        }
+    });
+}
+
+/// The page is to be made again without a picture that was refused. The window
+/// is woken for that also when it had the frame at once, and waits for nothing.
+#[test]
+fn the_window_is_woken_when_a_picture_is_refused() {
+    use nfm_egui::PagePainter as _;
+    on_app_thread(|fixture| {
+        let app = app("");
+        let limit = fixture.context.device().limits().max_texture_dimension_2d as usize;
+        let painter = Painter::new(app.clone(), &fixture.context);
+        let ctx = egui::Context::default();
+        let cell = crate::grid::Library::cell(&*app, 1.0).unwrap();
+        let pass = |page: Option<&Arc<nfm_egui::GridPage>>| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                if let Some(page) = page {
+                    drop(painter.paint(ui.ctx(), egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)), page.clone()));
+                }
+            });
+            output.textures_delta.clear();
+        };
+        // The thread wakes it right after it has handed the frame over.
+        let woken = |limit: u64| {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(limit);
+            while !ctx.has_requested_repaint() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            ctx.has_requested_repaint()
+        };
+        let mut on_time = [0; 2];
+        for turn in 0..200 {
+            let refused = turn % 2;
+            let side = [10, limit + 1][refused];
+            let picture = nfm_egui::figure::Picture::new([side, 1], vec![255; side * 4]);
+            let page = Arc::new(nfm_egui::GridPage {
+                size: [4 * cell[0], 2 * cell[1]],
+                columns: 4,
+                rows: 2,
+                cell: egui::vec2(cell[0] as f32, cell[1] as f32),
+                marks: vec![nfm_egui::Mark { at: [0, 0], size: [10, 10], paint: nfm_egui::Paint::Picture(picture) }],
+                ..Default::default()
+            });
+            (0..100).take_while(|_| ctx.has_requested_repaint()).for_each(|_| pass(None));
+            assert!(!ctx.has_requested_repaint());
+            pass(Some(&page));
+            if painter.is_shown() {
+                on_time[refused] += 1;
+                assert_eq!(woken([3, 5000][refused]), refused == 1);
+            } else {
+                painter.settle();
+                assert!(woken(5000), "it was late");
+            }
+        }
+        assert!(on_time.iter().all(|count| *count > 10), "{on_time:?}");
+    });
+}
+
+/// The rows of a page that say `text`, as it is seen.
+fn seen(page: &nfm_egui::GridPage, text: &str) -> usize {
+    let cell = |cell: &nfm_egui::PreviewCell| if cell.invisible { " ".into() } else { cell.text.clone() };
+    page.cells.chunks(page.columns).filter(|row| row.iter().map(cell).collect::<String>().contains(text)).count()
+}
+
+const WITH_A_PICTURE: &str = "# A page
+
+Text before it.
+
+![what it shows](one.svg)
+
+Text after it.
+
+the end
+";
+
+/// A picture that cannot be drawn is said in its rows, and the page is drawn
+/// as any other.
+#[test]
+fn a_diagram_that_cannot_be_drawn_is_said_in_its_rows() {
+    on_app_thread(|fixture| {
+        let app = app("");
+        // It has a size, and ends where its pixels should start.
+        let mut png = crate::grid::tests::Image { size: [200, 90], rgba: vec![90; 200 * 90 * 4] }.encode();
+        png.truncate(60);
+        let text = WITH_A_PICTURE.replace("one.svg", "one.png");
+        for scale in [1.0, 1.5] {
+            let mut pane = Pane::of(fixture, &app, bundle_of(&text, "one.png", &png), &text, scale, [620.0, 520.0]);
+            for _ in 0..400 {
+                pane.frame(&[]);
+                if seen(&pane.page.painter.shown().unwrap(), "what it shows") > 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let page = pane.page.painter.shown().unwrap();
+            assert_eq!(["what it shows", "Text before it.", "Text after it."].map(|text| seen(&page, text)), [1; 3]);
+            assert_eq!((pictures(&page).count(), pane.callbacks()), (0, 1));
+            compare(fixture, &app, &pane, "a picture that is cut short");
+            // It is asked for no more.
+            let drawn = pane.page.painter.drawn();
+            (0..20).for_each(|_| drop(pane.frame(&[])));
+            assert_eq!(pane.page.painter.drawn(), drawn);
+        }
+    });
+}
+
+/// A diagram that the GPU never takes is left out, and said in its rows. The
+/// page is a grid's all the time, and so is the diagram beside it.
+#[test]
+fn a_diagram_that_is_never_uploaded_is_said_in_its_rows() {
+    on_app_thread(|fixture| {
+        let app = app("");
+        let other = DIAGRAM.replace("260", "261");
+        let text = format!("{WITH_A_PICTURE}\n```svg\n{}\n```\n\nthe last line\n", DIAGRAM.replace("260", "150"));
+        for scale in [1.0, 1.5] {
+            // Its own, which no other test has.
+            let picture = other.replace("#335577", if scale == 1.0 { "#335578" } else { "#335579" });
+            fixture.context.fail_textures(Some([261.0, 110.0].map(|side: f32| (side * scale).round() as u32)));
+            let mut pane = Pane::of(fixture, &app, bundle_of(&text, "one.svg", picture.as_bytes()), &text, scale, [620.0, 620.0]);
+            for _ in 0..400 {
+                // As the window does, and not more often.
+                if pane.ctx.has_requested_repaint() {
+                    pane.pass(&[]);
+                }
+                assert_eq!(pane.callbacks(), usize::from(pane.page.painter.shown().is_some()), "npicker never draws it");
+                if pane.page.painter.shown().is_some_and(|page| seen(&page, "what it shows") > 0 && pictures(&page).count() == 1) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let page = pane.page.painter.shown().unwrap();
+            assert_eq!(["what it shows", "the graphics card did", "Text after it.", "the last line"].map(|text| seen(&page, text)), [1; 4]);
+            assert_eq!(pictures(&page).count(), 1, "the other diagram");
+            compare(fixture, &app, &pane, "a diagram that is not uploaded");
+            let drawn = pane.page.painter.drawn();
+            (0..20).for_each(|_| drop(pane.frame(&[])));
+            assert_eq!(pane.page.painter.drawn(), drawn);
+            // The page goes on as any other.
+            pane.frame(&[(Key::J, false, "j")]);
+            assert_eq!((pane.page.painter.drawn(), pane.callbacks()), (drawn + 1, 1));
+            // Another page that has it is told as well.
+            fixture.context.fail_textures(None);
+            let mut again = Pane::of(fixture, &app, bundle_of(&text, "one.svg", picture.as_bytes()), &text, scale, [620.0, 620.0]);
+            again.frame(&[]);
+            assert_eq!(seen(&again.page.painter.shown().unwrap(), "what it shows"), 1);
+        }
+    });
+}
+
+/// One of a size that no texture has never comes to the GPU.
+#[test]
+fn a_picture_that_is_too_large_is_left_out() {
+    use nfm_egui::PagePainter as _;
+    on_app_thread(|fixture| {
+        let app = app("");
+        let pane = Pane::new(fixture, &app, DOCUMENT, 1.0, [620.0, 520.0]);
+        let limit = fixture.context.device().limits().max_texture_dimension_2d as usize;
+        let large = nfm_egui::figure::Picture::new([limit + 1, 1], vec![255; (limit + 1) * 4]);
+        let mut page = nfm_egui::GridPage::clone(&pane.page.painter.page().unwrap());
+        page.marks = vec![nfm_egui::Mark { at: [0, 0], size: [100, 100], paint: nfm_egui::Paint::Picture(large.clone()) }];
+        let painter = Painter::new(app.clone(), &fixture.context);
+        let page = Arc::new(page);
+        for _ in 0..2 {
+            assert!(painter.paint(&pane.ctx, pane.rect, page.clone()).is_some());
+            painter.settle();
+        }
+        assert!(painter.read_frame().is_some());
+        assert!(large.refused().unwrap().contains(&limit.to_string()));
     });
 }
 

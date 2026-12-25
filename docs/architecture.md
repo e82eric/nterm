@@ -97,16 +97,22 @@ for the worker to stop reading before releasing the snapshot.
 
 ## Drawing previews and pages
 
-A markdown pane, a picker's preview and an `Output` page have their text drawn
-by a Ghostty grid each, on a thread of its own (`src/grid/page.rs`). NFM lays the
-page out and hands over its cells, with a preview's line numbers as the first
-columns; the frame is then painted pixel for pixel. A frame that is not there
-within 4 ms is painted when it comes, and the last one stands until then. The
-grid is made with the first page of a picker and ends with the picker.
-Pictures, diagrams, lists and prompts are drawn by egui.
+A markdown pane, a picker's preview of text and an `Output` page are drawn by a
+Ghostty grid each, on a thread of its own (`src/grid/page.rs`). NFM lays the page
+out and hands over its cells, with a preview's line numbers as the first columns,
+and its marks: the diagrams, the lines under headings, and what a selection has
+over a diagram and past the last column. The grid draws those between the
+backgrounds of the cells and the text, as it draws a terminal's images, so that
+one frame has all of a page. It is painted pixel for pixel. A frame that is not
+there within 4 ms is painted when it comes, and the last one stands until then.
+The grid is made with the first page of a picker and ends with the picker.
+Previews of pictures, lists and prompts are drawn by egui.
 
-The miniature of an open workspace shows a markdown pane's last frame, without
-its diagrams and the lines under its headings.
+A diagram that cannot be drawn, or that the GPU does not take, is left out of the
+page, which has its description in its rows. A page whose grid cannot draw is
+drawn by NFM with egui.
+
+The miniature of an open workspace shows a markdown pane's last frame.
 
 ## Preview documents
 

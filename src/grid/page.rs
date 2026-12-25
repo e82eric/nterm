@@ -1,17 +1,16 @@
-//! Draws the cells of one of npicker's pages with a grid, as the page's host:
-//! see `nfm_egui::PagePainter`.
+//! Draws one of npicker's pages with a grid, as the page's host: see
+//! `nfm_egui::PagePainter`.
 //!
 //! npicker asks for the page every pass. One that is as it was is neither
 //! made into rows nor drawn again, and is painted by the same callback, by
 //! which the window knows that nothing changed. Any other is drawn by a
 //! thread of the page's own (`thread`). It mostly has it in the same pass,
-//! which waits for it a little. If not, the last frame shows on, with the
-//! page that it was made from, so that diagrams and the lines under headings
-//! go with the text; the window is woken once there is another.
+//! which waits for it a little. If not, the last frame shows on, and the window
+//! is woken once there is another.
 use super::thread::{Drawing, Job, Threads};
 use super::{App, Picture, Renderer};
 use crate::graphics::Context;
-use nfm_egui::{GridPage, PaintedPage};
+use nfm_egui::GridPage;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -86,7 +85,7 @@ struct State {
     said: String,
 }
 
-/// A page, and what else its cells look like depends on.
+/// A page, and what else its looks depend on.
 #[derive(Clone)]
 pub(super) struct Asked {
     pub(super) page: Arc<GridPage>,
@@ -95,35 +94,19 @@ pub(super) struct Asked {
 }
 
 impl Asked {
-    /// Whether the cells are drawn as those of `other` are. What is drawn
-    /// around them, the page has with it.
+    /// Whether it is drawn as `other` is.
     fn looks_as(&self, other: &Self) -> bool {
         let (page, other_page) = (&*self.page, &*other.page);
         (self.scale, self.settings) == (other.scale, other.settings)
-            && (page.columns, page.rows, page.cell) == (other_page.columns, other_page.rows, other_page.cell)
+            && (page.size, page.columns, page.rows, page.cell) == (other_page.size, other_page.columns, other_page.rows, other_page.cell)
             && (page.background, page.foreground) == (other_page.background, other_page.foreground)
+            && page.marks == other_page.marks
             && page.cells == other_page.cells
     }
 
-    /// Its size in pixels.
-    fn size(&self) -> [u32; 2] {
-        let pixels = |cells: usize, points: f32| cells as u32 * (points * self.scale).round() as u32;
-        [pixels(self.page.columns, self.page.cell.x), pixels(self.page.rows, self.page.cell.y)]
-    }
-
-    /// The page as large in points as its frame is at another `scale`: a
-    /// frame is shown pixel for pixel.
-    fn page_at(&self, scale: f32) -> Arc<GridPage> {
-        if self.scale == scale {
-            return self.page.clone();
-        }
-        let by = self.scale / scale;
-        let mut page = GridPage::clone(&self.page);
-        page.cell *= by;
-        for (rect, _) in &mut page.fills {
-            *rect = egui::Rect::from_min_max((rect.min.to_vec2() * by).to_pos2(), (rect.max.to_vec2() * by).to_pos2());
-        }
-        Arc::new(page)
+    /// The size of a cell in pixels.
+    pub(super) fn cell(&self) -> [u32; 2] {
+        [self.page.cell.x, self.page.cell.y].map(|points| (points * self.scale).round() as u32)
     }
 }
 
@@ -169,7 +152,7 @@ impl Painter {
         };
         // A grid has the font and the settings that there were when it was made.
         let made = (asked.scale, asked.settings);
-        let size = asked.size();
+        let size = asked.page.size;
         let renderer = if state.made == Some(made) {
             None
         } else {
@@ -178,7 +161,7 @@ impl Painter {
         state.made = Some(made);
         state.turn += 1;
         state.waits = true;
-        drawing.ask(Job { turn: state.turn, asked, size }, renderer);
+        drawing.ask(Job { turn: state.turn, asked }, renderer);
         Ok(())
     }
 
@@ -252,15 +235,16 @@ impl Painter {
     /// rectangle, and the frame's pixels. `None` before the first.
     pub(crate) fn miniature(&self) -> Option<(crate::painter::PaintCallback, [u32; 2])> {
         let state = self.state.borrow();
-        let size = state.shown.as_ref()?.size();
+        let size = state.shown.as_ref()?.page.size;
         Some((crate::painter::miniature(state.picture.painter.clone(), size), size))
     }
 }
 
 impl nfm_egui::PagePainter for Painter {
-    fn paint(&self, ctx: &egui::Context, rect: egui::Rect, page: Arc<GridPage>) -> Option<PaintedPage> {
+    fn paint(&self, ctx: &egui::Context, rect: egui::Rect, page: Arc<GridPage>) -> Option<egui::Shape> {
         let state = &mut *self.state.borrow_mut();
-        let now = Asked { page: page.clone(), scale: ctx.pixels_per_point(), settings: self.library.settings() };
+        let background = page.background;
+        let now = Asked { page, scale: ctx.pixels_per_point(), settings: self.library.settings() };
         let same = |other: &Option<Asked>| other.as_ref().is_some_and(|other| other.looks_as(&now));
         let pass = ctx.cumulative_pass_nr();
         if pass > std::mem::replace(&mut state.pass, pass) + 1 && !same(&state.shown) {
@@ -280,7 +264,7 @@ impl nfm_egui::PagePainter for Painter {
                 state.forget();
             } else {
                 asks = true;
-                result = self.ask(state, ctx, now.clone());
+                result = self.ask(state, ctx, now);
             }
         }
         if let Err(error) = result.and_then(|()| self.take(state, ctx, asks)) {
@@ -292,17 +276,13 @@ impl nfm_egui::PagePainter for Painter {
         if state.failed {
             return None;
         }
-        let Some(shown) = &state.shown else {
+        if state.shown.is_none() {
             // Nothing is drawn yet: only what is behind the page is seen, and
             // not npicker's drawing for a moment.
-            let shape = egui::Shape::rect_filled(rect, 0.0, page.background);
-            return Some(PaintedPage { shape, page: Arc::default() });
-        };
-        // Once nothing is waited for, the frame has the cells of `page`, whose
-        // diagrams may have become ready since.
-        let page = if state.waits { shown.page_at(now.scale) } else { page };
+            return Some(egui::Shape::rect_filled(rect, 0.0, background));
+        }
         let callback = state.picture.callback();
-        Some(PaintedPage { shape: egui::PaintCallback { rect, callback }.into(), page })
+        Some(egui::PaintCallback { rect, callback }.into())
     }
 }
 
@@ -345,6 +325,11 @@ impl Painter {
             drawing.settle(state.turn);
         }
         state.waits
+    }
+
+    /// Whether the frame painted now is of the page last asked for.
+    pub(crate) fn is_shown(&self) -> bool {
+        !self.state.borrow().waits
     }
 
     /// The frame that is painted now.
