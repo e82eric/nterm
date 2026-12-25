@@ -91,7 +91,7 @@ fn pages_and_the_thread_that_draws_them() {
                 for page in &pages {
                     let _ = fixture.gpu.device.poll(egui_wgpu::wgpu::PollType::wait_indefinitely());
                     let start = Instant::now();
-                    pane.page.painter.paint(&pane.ctx, pane.rect, page.clone()).unwrap();
+                    assert!(pane.page.painter.paint(&pane.ctx, pane.rect, page.clone()).is_some());
                     pane.page.painter.settle();
                     times.push(start.elapsed());
                 }
@@ -108,7 +108,7 @@ fn pages_and_the_thread_that_draws_them() {
             for _ in 0..30 {
                 let painter = Painter::new(app.clone(), &fixture.context);
                 let start = Instant::now();
-                painter.paint(&pane.ctx, pane.rect, first.clone()).unwrap();
+                assert!(painter.paint(&pane.ctx, pane.rect, first.clone()).is_some());
                 times[0].push(start.elapsed());
                 painter.settle();
                 times[1].push(start.elapsed());

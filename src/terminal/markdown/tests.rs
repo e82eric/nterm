@@ -211,11 +211,6 @@ impl Pane {
         let page = self.page.painter.page().unwrap();
         page.cells.chunks(page.columns).any(|row| row.iter().map(|cell| cell.text.as_str()).collect::<String>().contains(text))
     }
-
-    /// The rows it had drawn last.
-    fn rows(&self) -> lines::Page {
-        cells::rows(&self.page.painter.page().unwrap())
-    }
 }
 
 /// What a pane is in the middle of, the keys that lead to it from the state
