@@ -557,6 +557,14 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
             if a[6] != 0 {
                 return boxed(core, Resource::Target(Target::new(width, height, a[3] != 0)));
             }
+            // wgpu only logs one that is too large, and then every frame
+            // that samples it is lost.
+            let limit = core.device.limits().max_texture_dimension_2d;
+            if width > limit || height > limit {
+                let detail = format!("{width} by {height} pixels, of {limit} at the most");
+                crate::error_log::error("graphics", "A texture is too large", &detail);
+                return 0;
+            }
             let texture = make_texture(&core.device, width, height, a[2], a[3] != 0);
             if a[4] != 0 {
                 unsafe { upload(core, &texture, 0, 0, a[0], a[1], a[4], a[5]) };

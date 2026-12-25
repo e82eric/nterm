@@ -2,12 +2,16 @@
 //! and to the pixel as a terminal draws them, with no terminal, surface or
 //! thread behind them.
 //!
-//! See `lines` for the rows, `cells` for those of a page of npicker's, and
+//! See `lines` for the rows, `images` for what is drawn besides, `cells` for
+//! the rows of a page of npicker's, and
 //! `Grid` for what draws them. `Painter` draws a page of npicker's, as a
 //! markdown pane's is, on a thread of its own: see `thread`. `tests` compares a grid with a terminal that
 //! Ghostty draws in its usual way, and `crate::terminal::trial` shows grids in
 //! the panes of terminals, and compares them with those, when it is asked to.
 pub(crate) mod cells;
+// Until pages have images only the tests give a grid any.
+#[cfg_attr(not(test), allow(dead_code))]
+mod images;
 pub(crate) mod lines;
 mod native;
 mod page;
@@ -23,6 +27,7 @@ pub(crate) mod tests;
 use crate::ghostty_ffi::{GpuFrame, native_error};
 use crate::graphics::Context;
 use crate::painter::{Frame, PaintCallback, TerminalPainter};
+use images::Images;
 use lines::Page;
 use std::sync::Arc;
 
@@ -151,8 +156,9 @@ impl Renderer {
         Self::make(app, context, scale, font_size, size, false)
     }
 
-    /// One of cells alone, opaque and with no padding, whatever is
-    /// configured: `size` is that of as many whole cells as its pages have.
+    /// One for a page in a place of its own: opaque and with no padding,
+    /// whatever is configured. What `size` has past the last cell is the
+    /// background.
     fn bare(app: native::App, context: &Context, scale: f64, size: [u32; 2]) -> Result<Self, String> {
         Self::make(app, context, scale, None, size, true)
     }
@@ -194,6 +200,13 @@ impl Renderer {
         }
         self.shown = Some(page);
         Ok(())
+    }
+
+    /// Show `images` from the next frame on, in place of those it had.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn set_images(&mut self, images: &Images) -> Result<(), String> {
+        images.check(self.context.device().limits().max_texture_dimension_2d)?;
+        if unsafe { native::set_images(self.raw, images) } { Ok(()) } else { Err(native_error("take the images of a grid")) }
     }
 
     /// Draw what it shows. `focused` and `blink_visible` are for the cursor:
