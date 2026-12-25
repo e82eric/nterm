@@ -113,8 +113,6 @@ stay, and its row offers to connect again: its shells are still there.
 - `clipboard_read` is `"allow"` or `"deny"`: whether a program in a shell
   there may read this machine's clipboard, as an editor's paste does (see
   [Pasting the clipboard](#pasting-the-clipboard)). Without it, `"deny"`.
-- `web_panes` is `true` or `false`: whether a page a program there asks for
-  is shown (see [Web panes](#web-panes)). Without it, `false`.
 
 A remote cannot be called `local`: that is this machine's name in the
 workspace picker.
@@ -498,83 +496,6 @@ end
 
 Copying still goes by OSC 52, which the window takes from any program.
 
-## Web panes
-
-A program in a shell may ask for a pane that shows a page instead of a
-shell: a design, a diagram, a report, as a folder of HTML, CSS and
-JavaScript with an `index.html`, or one HTML file.
-
-```
-nterm-daemon show PATH [--float] [--title TEXT]   a pane beside the asking one, or a float
-nterm-daemon show PATH --replace PANE             other files in a web pane there is
-nterm-daemon show --close PANE                    close one
-```
-
-With `-` for `PATH` the page is the one HTML file read from the program's
-input, and no file of it is saved anywhere:
-`echo '<h1>Hello</h1>' | nterm-daemon show -`.
-
-It prints the number of the pane, which `--replace` and `--close` take. The
-pane is one of the workspace of the shell that asked (`NTERM_PANE`), in its
-layout as any other pane is, closed with the same key, and there when the
-workspace is attached again, as its daemon holds the files: 32 MiB and 4096
-files at most. A split does not take the focus from the shell that asked; a
-float does, as any float. The shell is told the daemon's program as
-`NTERM_DAEMON_PROGRAM`, for when `nterm-daemon` is not on its `PATH`. Try it
-with `docs/web-pane-demo`.
-
-The page is shown on Windows, in a WebView2; elsewhere the pane says that it
-is not. It reaches its own files and nothing else: no network, no other
-site, no files of the machine, no storage kept, no downloads, no new
-windows, and it cannot leave its page. Scripts run. Keys go to the page
-while its pane is the active one, but for chords with Ctrl or Alt, which are
-nterm's as anywhere; a press on the page makes its pane the active one. What
-the page was doing is not kept when the workspace is attached again: it
-loads anew.
-
-Whether a page is shown is the window's configuration's, by where the shell
-runs. Reloading the configuration applies it to panes not yet shown:
-
-```lua
-return {
-  terminal = { web_panes = false },             -- not those of this machine's shells
-  remotes = { vm = { web_panes = true } },      -- those of the shells on vm
-}
-```
-
-`terminal.web_panes` is `true` without it, and each remote's `false`: a page
-is a program of another machine's running in this window.
-
-### Markdown panes
-
-`show` with a markdown file has nterm lay it out and draw it itself, in the
-terminal's font and colors, with its diagrams and pictures:
-
-```
-nterm-daemon show NOTES.md [--float] [--title TEXT] [--replace PANE]
-nterm-daemon show - --markdown          the markdown read from the program's input
-```
-
-A `.md` or `.markdown` file is markdown, any other file is with
-`--markdown`, and so is a folder with an `index.md` and no `index.html`. The
-pane is as a web pane is in everything above but this: nothing of it runs, so
-`web_panes` says nothing of it, and it is shown on every system.
-
-A fence of `svg` is a diagram, drawn where it is. A picture is one of the
-daemon's machine: an SVG, PNG, JPEG, GIF or WebP by its path from the file's
-folder. The daemon is given those the page names and no other file, and the
-command says which it did not find. Neither a page nor an SVG in it reaches
-the network. An SVG has the theme's colors by the classes and variables that
-`share\nterm\claude\skills\nterm-panes\diagram.md` starts a page with, and
-one that uses none of them is drawn in its own.
-
-The pane that has focus is read with copy mode's keys: `j` and `k`, `Ctrl+D`
-and `Ctrl+U`, `gg` and `G`, `/` to search, `v` and `V` to select, `y` to
-copy. The wheel scrolls it a line at a time. The cursor goes through a
-diagram line by line, with the whole of it outlined, and copying any of it
-copies the SVG. Quick select has no labels on a diagram. Escape leaves a
-selection or a search; the pane is closed as any pane is.
-
 ## A pane beside a program's
 
 A program in a shell may ask for another pane beside its own, running a
@@ -584,9 +505,10 @@ command:
 nterm-daemon split [--float] [--focus] [--cwd DIR] [-- COMMAND ARG...]
 ```
 
-It prints the number of the pane. The pane is after the asking one among the
-panes that one is among, and does not take the focus unless `--focus` says
-so; with `--float` it is a float of its own, which shows. It runs the
+It prints the number of the pane. The shell is told the daemon's program as
+`NTERM_DAEMON_PROGRAM`, for when `nterm-daemon` is not on its `PATH`. The
+pane is after the asking one among the panes that one is among, and does not
+take the focus unless `--focus` says so; with `--float` it is a float of its own, which shows. It runs the
 command with its arguments as they are given, as a program and not through a
 shell, or the usual shell without one, and starts in `DIR`, a whole path, or
 where the asking pane's shell last said it is, as a pane a window adds
@@ -611,19 +533,17 @@ runs the shell it is typed in, or `default` outside a pane, or the one
 named.
 
 ```
-daemon default  pid 11716  me@HOME  c2dcbed 2026-12-17  protocol 50
+daemon default  pid 11716  me@HOME  c2dcbed 2026-12-17  protocol 53
 workspace 18f2429e6b95cc00-6360-1 "nterm"  shown
 *   3  pid 1176  316x78  pwsh -nologo  in E:/src/nterm  "pwsh"
-    5  web  "A design"  2 files, 41 KB, version 3
 *   4  pid 9380  252x62  claude  in E:/src/nterm  (float, showing)
 ```
 
-A pane is its number, its shell's process and grid, what it runs, the folder
-and title its shell last reported, or for a web pane its page; `*` marks the
-pane its group has the focus on, and a float's panes say so. `--json` prints
-all that the daemon says of them, the layout of each workspace too. It asks
-as a window does when it connects, and shows nothing, so nothing changes for
-the windows that do.
+A pane is its number, its shell's process and grid, what it runs, and the
+folder and title its shell last reported; `*` marks the pane its group has the
+focus on, and a float's panes say so. `--json` prints all that the daemon
+says of them, the layout of each workspace too. It asks as a window does when
+it connects, and shows nothing, so nothing changes for the windows that do.
 
 ## Claude Code
 
@@ -635,8 +555,8 @@ A plugin for Claude Code is installed with the daemon, in `share\nterm\claude`
   not to go on with what the session was doing, which a session forked in
   the middle of a turn would otherwise take up.
 - `/sid`, which shows the session's id.
-- What Claude needs to know to show a page (`nterm-daemon show`) or open a
-  pane (`nterm-daemon split`) beside the conversation when asked to.
+- What Claude needs to know to open a pane (`nterm-daemon split`) beside the
+  conversation when asked to.
 
 Claude Code is told of it once on each machine a daemon runs on, by the
 daemon's own program:
