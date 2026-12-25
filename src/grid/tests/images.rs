@@ -273,6 +273,52 @@ fn an_image_that_is_back_before_a_frame_is_drawn_is_drawn() {
     });
 }
 
+/// Only an image whose upload was tried and failed is said to be missing: not
+/// one that is new to a draw that never came to it.
+#[test]
+fn a_draw_that_fails_before_the_images_blames_none() {
+    on_app_thread(|fixture| {
+        let mut pair = Pair::new(fixture, "", 1.0, None);
+        pair.twin.write(case("text"));
+        let (picture, bad) = (Picture::new(1, [200, 120]), Picture::new(2, [31, 17]));
+        let places = [picture.at([4, 3], Layer::UnderText)];
+        send(&pair.twin, &picture, [4, 3], "z=-1");
+        let fails = |size| fixture.context.fail_textures(size);
+        // In the first draw a grid ever has, and in making what it draws to.
+        for size in [[1, 1], pair.size] {
+            give(&mut pair.grid.renderer, &[&picture], &places).unwrap();
+            fails(Some(size));
+            let error = pair.grid.renderer.frame(true, true).err().unwrap();
+            assert!(!error.contains("ImageNotUploaded"), "{error}");
+            assert_eq!(pair.grid.renderer.missing_image(), None, "{size:?}");
+        }
+        // One that returns early, and has no frame.
+        fails(None);
+        pair.grid.resize([0, 0]);
+        let error = pair.grid.renderer.frame(true, true).err().unwrap();
+        assert!(!error.contains("ImageNotUploaded"), "{error}");
+        assert_eq!(pair.grid.renderer.missing_image(), None);
+        pair.grid.resize(pair.size);
+        pair.compare("after they failed", true, true);
+
+        // One that did fail is named until another draw starts, which may fail
+        // before it comes to it again.
+        give(&mut pair.grid.renderer, &[&picture, &bad], &places).unwrap();
+        fails(Some(bad.size));
+        assert!(pair.grid.renderer.frame(true, true).err().unwrap().contains("ImageNotUploaded"));
+        assert_eq!(pair.grid.renderer.missing_image(), Some(2));
+        let other = [pair.size[0] - 8, pair.size[1]];
+        pair.grid.resize(other);
+        fails(Some(other));
+        assert!(!pair.grid.renderer.frame(true, true).err().unwrap().contains("ImageNotUploaded"));
+        assert_eq!(pair.grid.renderer.missing_image(), None);
+        fails(None);
+        pair.grid.resize(pair.size);
+        pair.compare("once it can be uploaded", true, true);
+        assert_eq!(pair.grid.renderer.missing_image(), None);
+    });
+}
+
 #[test]
 fn an_image_that_is_too_large_is_an_error() {
     on_app_thread(|fixture| {

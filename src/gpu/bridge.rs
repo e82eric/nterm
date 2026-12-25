@@ -82,7 +82,7 @@ struct Core {
     /// The handles Zig or the host has yet to release.
     #[cfg(test)]
     live: Mutex<std::collections::HashSet<usize>>,
-    /// No texture of this size is made.
+    /// No texture or target of this size is made.
     #[cfg(test)]
     fails: Mutex<Option<[u32; 2]>>,
 }
@@ -338,7 +338,8 @@ impl Context {
 
 #[cfg(test)]
 impl Context {
-    /// Have it make no texture of this size from now on, or any again.
+    /// Have it make no texture of this size from now on, nor what a frame of it
+    /// is drawn to, or any again.
     pub(crate) fn fail_textures(&self, size: Option<[u32; 2]>) {
         *self.core.fails.lock().unwrap() = size;
     }
@@ -564,6 +565,10 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
         }
         op::CREATE_TEXTURE => {
             let (width, height) = (a[0] as u32, a[1] as u32);
+            #[cfg(test)]
+            if *core.fails.lock().unwrap() == Some([width, height]) {
+                return 0;
+            }
             if a[6] != 0 {
                 return boxed(core, Resource::Target(Target::new(width, height, a[3] != 0)));
             }
@@ -573,10 +578,6 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
             if width > limit || height > limit {
                 let detail = format!("{width} by {height} pixels, of {limit} at the most");
                 crate::error_log::error("graphics", "A texture is too large", &detail);
-                return 0;
-            }
-            #[cfg(test)]
-            if *core.fails.lock().unwrap() == Some([width, height]) {
                 return 0;
             }
             let texture = make_texture(&core.device, width, height, a[2], a[3] != 0);

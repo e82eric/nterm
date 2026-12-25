@@ -787,6 +787,55 @@ fn a_diagram_that_is_never_uploaded_is_said_in_its_rows() {
     });
 }
 
+/// A page that could not be drawn for another reason keeps its new pictures: the
+/// next grid draws them.
+#[test]
+fn a_picture_is_not_refused_for_a_draw_that_failed_before_it() {
+    use nfm_egui::PagePainter as _;
+    on_app_thread(|fixture| {
+        let app = app("");
+        for scale in [1.0, 1.5] {
+            let mut pane = Pane::new(fixture, &app, DOCUMENT, scale, [620.0, 520.0]);
+            pane.diagram_ready();
+            let before = pane.page.painter.page().unwrap();
+            // Two that nothing has uploaded yet.
+            let new = |color: u8| {
+                let size = [90, 40];
+                nfm_egui::figure::Picture::new(size, [color, 80, 120, 255].repeat(size[0] * size[1]))
+            };
+            let pictures = [new(20), new(200)];
+            let mut page = nfm_egui::GridPage::clone(&before);
+            page.marks = pictures.iter().zip([0, 100]).map(|(picture, x)| nfm_egui::Mark { at: [x, 60], size: [90, 40], paint: nfm_egui::Paint::Picture(picture.clone()) }).collect();
+            page.size[1] -= 1;
+            let page = Arc::new(page);
+
+            // What a frame of its size is drawn to cannot be made.
+            fixture.context.fail_textures(Some(page.size));
+            let painter = Painter::new(app.clone(), &fixture.context);
+            for _ in 0..2 {
+                drop(painter.paint(&pane.ctx, pane.rect, page.clone()));
+                painter.settle();
+            }
+            assert!(painter.paint(&pane.ctx, pane.rect, page.clone()).is_none(), "npicker draws it");
+            fixture.context.fail_textures(None);
+            assert!(pictures.iter().all(|picture| picture.refused().is_none()));
+
+            // Another page, and then this one, as a reader comes back to it.
+            for page in [&before, &page] {
+                for _ in 0..2 {
+                    drop(painter.paint(&pane.ctx, pane.rect, page.clone()));
+                    painter.settle();
+                }
+                assert!(painter.paint(&pane.ctx, pane.rect, page.clone()).is_some());
+            }
+            assert!(pictures.iter().all(|picture| picture.refused().is_none()));
+            let (size, rgba) = painter.read_frame().unwrap();
+            let at = |x: u32| -> [u8; 4] { rgba[((61 * size[0] + x) * 4) as usize..][..4].try_into().unwrap() };
+            assert_eq!([at(89), at(189)], [[20, 80, 120, 255], [200, 80, 120, 255]], "both are shown");
+        }
+    });
+}
+
 /// One of a size that no texture has never comes to the GPU.
 #[test]
 fn a_picture_that_is_too_large_is_left_out() {
