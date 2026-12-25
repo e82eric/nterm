@@ -572,8 +572,8 @@ The pane that has focus is read with copy mode's keys: `j` and `k`, `Ctrl+D`
 and `Ctrl+U`, `gg` and `G`, `/` to search, `v` and `V` to select, `y` to
 copy. The wheel scrolls it a line at a time. The cursor goes through a
 diagram line by line, with the whole of it outlined, and copying any of it
-copies the SVG. Escape leaves a selection or a search; the pane is closed as
-any pane is.
+copies the SVG. Quick select has no labels on a diagram. Escape leaves a
+selection or a search; the pane is closed as any pane is.
 
 ## A pane beside a program's
 

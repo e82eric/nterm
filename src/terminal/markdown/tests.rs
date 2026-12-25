@@ -170,13 +170,24 @@ impl Pane {
         self.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Text(said) if said.galley.text().contains(text)))
     }
 
-    /// How many runs of cells have their own background over a diagram, as
-    /// labels have.
-    fn labels(&self) -> usize {
+    /// The row of each cell that a label of quick select is in.
+    fn labels(&self) -> Vec<usize> {
         let page = self.page.painter.page().unwrap();
-        let background = nfm_egui::Paint::Color(page.background);
-        let over = page.marks.iter().skip_while(|mark| !matches!(mark.paint, nfm_egui::Paint::Picture(_)));
-        over.filter(|mark| mark.paint == background).count()
+        let label = |cell: &nfm_egui::PreviewCell| cell.underline && cell.bold && cell.foreground == egui::Color32::from_rgb(0xfa, 0xbd, 0x2f);
+        let cells = page.cells.iter().enumerate().filter(|(_, cell)| label(cell));
+        cells.map(|(at, _)| at / page.columns).collect()
+    }
+
+    /// Whether there are labels, and none on a row that a diagram is on.
+    fn labeled_beside_diagrams(&self) -> bool {
+        let page = self.page.painter.page().unwrap();
+        let height = (page.cell.y * self.ctx.pixels_per_point()).round() as i32;
+        let on = |row: usize| {
+            let (top, bottom) = (row as i32 * height, (row as i32 + 1) * height);
+            pictures(&page).any(|mark| mark.at[1] < bottom && mark.at[1] + mark.size[1] as i32 > top)
+        };
+        let labels = self.labels();
+        !labels.is_empty() && !labels.into_iter().any(on)
     }
 
     /// Wait for the diagram that is in view, if there is one.
@@ -252,7 +263,7 @@ const STATES: &[State] = &[
     State {
         name: "quick select",
         keys: &[(Key::Escape, false, ""), (Key::G, false, "g"), (Key::G, false, "g"), (Key::Y, true, "Y")],
-        reached: |pane| pane.says("QUICK SELECT") && pane.labels() > 0,
+        reached: |pane| pane.says("QUICK SELECT") && pane.labeled_beside_diagrams(),
     },
     State { name: "the end", keys: &[(Key::Escape, false, ""), (Key::G, true, "G")], reached: |pane| pane.shows("the end") },
 ];
@@ -370,9 +381,9 @@ fn a_page_that_did_not_change_is_neither_drawn_nor_presented_again() {
             assert!(pane.frame(&[]) == moved);
         }
         assert_eq!(pane.page.painter.drawn(), first + 1);
-        // Labels on the diagram are in the one frame there is.
+        // Labels are in the one frame there is, and none is on the diagram.
         pane.frame(&[(Key::Y, true, "Y")]);
-        assert!(pane.says("QUICK SELECT") && pane.labels() > 0, "a label on the diagram");
+        assert!(pane.says("QUICK SELECT") && pane.labeled_beside_diagrams());
         assert_eq!((pane.callbacks(), pane.page.painter.drawn()), (1, first + 2));
     });
 }
@@ -507,7 +518,7 @@ fn a_page_npicker_draws_has_the_same_cells() {
 }
 
 /// A diagram goes past the bottom edge and then the top one, with nothing on
-/// it, selected and with labels.
+/// it, selected and with labels beside it.
 #[test]
 fn a_diagram_is_drawn_as_far_as_it_is_in_view() {
     on_app_thread(|fixture| {
@@ -543,7 +554,7 @@ fn a_diagram_is_drawn_as_far_as_it_is_in_view() {
                     compare(fixture, &app, &pane, &format!("selected, from {top} to {bottom}"));
                     pane.frame(&[(Key::Escape, false, "")]);
                     pane.frame(&[(Key::Y, true, "Y")]);
-                    assert!(pane.says("QUICK SELECT"));
+                    assert!(pane.says("QUICK SELECT") && pane.labeled_beside_diagrams(), "from {top} to {bottom} at {scale}");
                     compare(fixture, &app, &pane, &format!("with labels, from {top} to {bottom}"));
                     pane.frame(&[(Key::Escape, false, "")]);
                     (0..2).for_each(|_| drop(pane.frame(&[(Key::J, false, "j")])));
