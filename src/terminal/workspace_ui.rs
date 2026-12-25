@@ -1604,6 +1604,8 @@ impl TerminalView {
                 );
                 action = input.action;
                 p.show_toasts(&ctx, bounds);
+            } else if !windowed && !consumed && !egui::Popup::is_any_open(&ctx) {
+                toasts_dismissed = window_toasts && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             }
             self.run_picker_callback(origin, gl, &ctx);
         }
