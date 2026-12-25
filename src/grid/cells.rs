@@ -7,8 +7,6 @@ use nfm_egui::{GridPage, PreviewCell};
 use std::collections::HashMap;
 
 /// The rows of `page`, whose own cursor is none.
-///
-/// Every row is at the text size: a grid has one size of cell.
 pub(crate) fn rows(page: &GridPage) -> Page {
     let columns = page.columns.clamp(1, usize::from(u16::MAX));
     let rows = page.rows.min(usize::from(u16::MAX));
@@ -19,10 +17,6 @@ pub(crate) fn rows(page: &GridPage) -> Page {
         .take(rows)
         .map(|cells| line(&cells[..columns.min(cells.len())], page.background, &mut styles))
         .collect();
-    if page.cells.iter().skip(page.leading).step_by(page.columns.max(1)).take(rows).any(|first| first.scale > 1.0) {
-        static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| crate::error_log::warning("page", "Larger text is drawn at the usual size", "A page has rows larger than its text"));
-    }
     Page {
         columns: columns as u16,
         rows: rows as u16,
@@ -325,10 +319,6 @@ mod tests {
         assert_eq!((shown.rows, shown.lines.len()), (5, 2));
         short.rows = 1;
         assert_eq!(rows(&short).lines.len(), 1);
-        // Larger rows are rows like any others.
-        short.rows = 2;
-        short.cells[3].scale = 2.0;
-        assert_eq!(rows(&short).lines[1].spans[0].text, narrow("def"));
         assert!(rows(&GridPage::default()).lines.is_empty());
     }
 
@@ -342,24 +332,23 @@ mod tests {
         }
     }
 
-    /// The rows of a markdown page, as npicker gives them to its host.
+    /// The rows of an output page, as npicker gives them to its host.
     #[test]
     fn a_document_has_its_text_where_npicker_puts_it() {
-        let mut writer = nfm_markdown::DocumentWriter::default();
-        let theme = nfm_markdown::Theme { heading_scales: Vec::new(), heading_space: 0.0, ..Default::default() };
-        writer.markdown("# 標題 one\n\n- a list item that goes on\n- **bold** 猫\n\n> quoted 犬 text that goes on\n", &theme);
+        let text = "# 標題 one\n\n- a list item that goes on\n- **bold** 猫\n\n> quoted 犬 text that goes on\n";
         let output = nfm_egui::OutputWriter::new();
-        output.publish(writer.finish());
-        let config = nfm_egui::OutputConfig { from_start: true, ..Default::default() };
-        let mut pane = nfm_egui::Output::new("cells", config, output);
+        output.publish(nfm_output::document(nfm_output::Format::Markdown, text.as_bytes(), &[]));
+        let mut pane = nfm_egui::Output::new("cells", Default::default(), output);
         let kept = std::rc::Rc::new(Kept::default());
         pane.set_page_painter(Some(kept.clone()));
         let appearance = nfm_egui::Appearance::default();
-        let width = 16.0 * appearance.typography.cell_width + 0.1;
+        // With the panel's frame around it.
+        let width = 16.0 * appearance.typography.cell_width + 38.1;
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0));
+        let placement = nfm_egui::Placement { position: nfm_egui::Position::FullPane, ..nfm_egui::Placement::new(rect) };
         let ctx = egui::Context::default();
         for _ in 0..2 {
-            let frame = ctx.run_ui(egui::RawInput::default(), |ui| pane.paint_in(ui, rect, &appearance, false, false));
+            let frame = ctx.run_ui(egui::RawInput::default(), |ui| _ = pane.show(ui.ctx(), placement, &appearance, true));
             frame.drop_without_applying_deltas();
         }
         let page = kept.0.borrow().clone().unwrap();
@@ -379,7 +368,7 @@ mod tests {
         let lines: Vec<String> = shown.lines.iter().map(|line| text(line).trim_end().to_owned()).collect();
         assert_eq!(
             lines,
-            ["標題 one", "• a list item", "  that goes on", "• bold 猫", "│", "│ quoted 犬", "│ text that", "│ goes on", ""],
+            ["標題 one", "", "• a list item", "  that goes on", "• bold 猫", "│", "│ quoted 犬", "│ text that", "│ goes on", ""],
         );
         // Every span starts in the column of the cells it was made of.
         for (line, cells) in shown.lines.iter().zip(page.cells.chunks(page.columns)) {
@@ -397,7 +386,7 @@ mod tests {
             }
             assert!(x <= page.columns);
         }
-        let bold = shown.lines[3].spans.iter().find(|span| text(&Line { spans: vec![(*span).clone()], ..Default::default() }) == "bold");
+        let bold = shown.lines[4].spans.iter().find(|span| text(&Line { spans: vec![(*span).clone()], ..Default::default() }) == "bold");
         assert!(shown.style(bold.unwrap()).unwrap().flags & Style::BOLD != 0);
     }
 }

@@ -1,7 +1,7 @@
 //! What a grid draws besides its rows: images, each in as many places as it
 //! is wanted. A terminal draws the images of its programs with the same code.
 use super::native;
-use nfm_egui::{Mark, Paint, figure::Picture};
+use nfm_egui::{Mark, Paint, Picture};
 use std::sync::{Arc, Weak};
 
 /// The most bytes a grid keeps on the GPU of pictures that are not in its page

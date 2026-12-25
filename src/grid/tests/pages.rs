@@ -2,7 +2,7 @@
 //! that is made by hand.
 use super::*;
 use crate::grid::{Painter, cells};
-use nfm_egui::{GridPage, Mark, PagePainter as _, Paint, figure::Picture};
+use nfm_egui::{GridPage, Mark, PagePainter as _, Paint, Picture};
 use std::rc::Rc;
 use std::sync::Arc;
 

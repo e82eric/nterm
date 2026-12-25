@@ -34,7 +34,7 @@ impl Output {
         let spec = command(&options)?;
         let writer = nfm_egui::OutputWriter::new();
         let lines = match options.line {
-            None => nfm_output::run_with(spec, writer.clone(), options.format, theme()).map(|()| None),
+            None => nfm_output::run(spec, writer.clone(), options.format).map(|()| None),
             Some(filter) => {
                 let (send, receive) = std::sync::mpsc::channel();
                 let wake = ctx.clone();
@@ -51,7 +51,7 @@ impl Output {
             context: ctx,
             shared: nfm_egui::Output::new(
                 ("nterm-output", id),
-                nfm_egui::OutputConfig { rows: options.rows, ..Default::default() },
+                nfm_egui::OutputConfig { rows: options.rows },
                 writer,
             ),
             position: options.position,
@@ -115,19 +115,6 @@ impl Output {
             Some(nfm_egui::OutputEvent::Cancelled) => Some(Action::Cancel),
             None => None,
         }
-    }
-}
-
-/// How markdown is laid out here: as in a markdown pane, a heading is no
-/// larger than the text and has no room of its own under it, but a line, and
-/// there are diagrams.
-fn theme() -> nfm_output::Theme {
-    nfm_output::Theme {
-        heading_scales: Vec::new(),
-        heading_space: 0.0,
-        heading_line: Some(egui::Color32::from_rgb(0x66, 0x5c, 0x54)),
-        figures: Some(Default::default()),
-        ..Default::default()
     }
 }
 
@@ -224,9 +211,8 @@ impl Lines {
             }
         }
         if (self.text.len(), self.notes.len()) != before {
-            self.writer.publish(nfm_output::document_with(
+            self.writer.publish(nfm_output::document(
                 self.format,
-                &theme(),
                 self.text.as_bytes(),
                 &self.notes,
             ));
@@ -434,6 +420,7 @@ mod tests {
             rows,
             [
                 "Borrowing",
+                "",
                 "\u{2022} one bold",
                 "",
                 "That is all.",
