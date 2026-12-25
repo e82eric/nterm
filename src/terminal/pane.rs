@@ -474,13 +474,6 @@ impl PaneController {
         self.later.ask(command, Some(self.terminal.session()), ctx)
     }
 
-    /// Whether the pane shows something that may be drawn beyond its
-    /// terminal, over another pane: a picker, or quick select. Its toasts
-    /// are drawn within it.
-    pub(super) fn covers(&self) -> bool {
-        !self.pages.is_empty() || self.quick_select.is_some()
-    }
-
     /// Whether a picker or a page is open over the pane.
     pub(super) fn has_pages(&self) -> bool {
         !self.pages.is_empty()

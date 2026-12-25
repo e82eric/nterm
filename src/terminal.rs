@@ -21,8 +21,6 @@ pub(crate) use surface::wake_from_session as wake_pane_from_session;
 mod move_keys;
 mod shown;
 pub(crate) mod trial;
-mod markdown;
-mod web;
 pub(crate) mod workspace;
 pub(crate) mod workspace_picker;
 pub(crate) mod workspace_ui;
@@ -698,7 +696,6 @@ impl TerminalView {
         panes: &[(nterm_session::protocol::PaneId, egui::Rect)],
         focus: Option<nterm_session::protocol::PaneId>,
         marked: bool,
-        webs: &[web::WebShown],
     ) {
         let Some(floating) = self.workspaces.visible_float() else {
             return;
@@ -721,7 +718,7 @@ impl TerminalView {
             .interactable(false)
             .show(ui.ctx(), |floating_ui| {
                 floating_ui.set_min_size(content.size());
-                let painter = &floating_ui.painter().clone();
+                let painter = floating_ui.painter();
                 let palette = crate::colors::palette();
                 // Move mode darkens what is behind the float further.
                 let dim = if overlay.is_none() {
@@ -747,9 +744,6 @@ impl TerminalView {
                             rect: style.content_rect(*pane_rect),
                             callback: terminal.terminal().paint_callback(),
                         });
-                    }
-                    if let Some(web) = webs.iter().find(|web| web.at == (workspace::PaneAt { workspace, pane: *id })) {
-                        web.paint(floating_ui);
                     }
                     let waiting = self.workspaces.waiting(workspace::PaneAt { workspace, pane: *id });
                     if let Some(says) = waiting.and_then(|waiting| waiting.says()) {
@@ -955,13 +949,6 @@ impl TerminalView {
                 None => self.empty_status(),
             },
         };
-        // A web pane has no shell to say anything of: it is said to be
-        // one, and what it is called.
-        let web = self.workspaces.active_pane().and_then(|at| self.web(at)).map(|web| (web.is_markdown(), web.title().to_owned()));
-        if let Some((markdown, title)) = web {
-            status.label = if markdown { "MARKDOWN" } else { "WEB" };
-            status.detail = Some(title).filter(|title| !title.is_empty());
-        }
         if let Some(label) = self.pages.label() {
             status.label = label;
         }

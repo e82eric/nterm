@@ -228,15 +228,12 @@ pub(crate) struct Workspace {
     /// for one made while every number was taken, or whose number another
     /// was given.
     pub index: Option<usize>,
-    /// Each of its panes that is a shell's, the tiled ones and its floats',
+    /// Each of its panes, the tiled ones and its floats',
     /// by the number its daemon knows the pane by: its terminal, once its
     /// shell runs. See `ShellPane`. They are the workspace's: they
     /// leave the window with it, through `ShownWorkspaces::release`, which
     /// destroys their terminals; a terminal is not destroyed by being dropped.
     pub(super) terminals: std::collections::BTreeMap<PaneId, ShellPane>,
-    /// Its web panes, which have no terminal: each pane of it is in one
-    /// of the two. They leave the window with it too.
-    pub(super) webs: std::collections::BTreeMap<PaneId, super::web::Web>,
     /// How its daemon last said the workspace is laid out: its tiled
     /// panes, its floats and which of them shows, what it is called and
     /// how it is drawn are read from this, and nothing of them is kept
@@ -419,7 +416,7 @@ pub(super) struct Waiting {
 }
 
 impl Waiting {
-    /// None for a pane that has a shell or a page. `since` is when the
+    /// None for a pane that has a shell. `since` is when the
     /// pane began to wait for its shell.
     pub(super) fn of(adopt: &crate::session::Adopt, since: Instant) -> Option<Self> {
         let info = &adopt.info;
@@ -499,8 +496,6 @@ impl Workspace {
             id,
             index,
             terminals: Default::default(),
-            webs: Default::default(),
-
             layout,
             session: session.into(),
             place: Default::default(),
@@ -702,7 +697,7 @@ impl Workspace {
     /// Whether the connection to its daemon that a pane of it was taken
     /// over is lost: see `ShownWorkspaces::close_lost`.
     pub(super) fn lost(&self) -> bool {
-        self.terminals.values().any(|pane| pane.lost(&self.place)) || self.webs.values().any(|web| web.lost(&self.place))
+        self.terminals.values().any(|pane| pane.lost(&self.place))
     }
 
     /// The terminal of a pane of it, if the pane has one.
@@ -1037,7 +1032,7 @@ mod tests {
             change(&mut info);
             Waiting::of(&crate::session::Adopt::of(info, 1), Instant::now().checked_sub(QUIET).unwrap())
         };
-        // One with a shell or a page is not one of these.
+        // One with a shell is not one of these.
         assert!(told(&|_| ()).is_none());
         // One that is starting says so, and where if a folder was named.
         let starting = told(&|info| info.starting = true).expect("one that is starting");

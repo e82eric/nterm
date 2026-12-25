@@ -3,11 +3,11 @@
 //! thread behind them.
 //!
 //! See `lines` for the rows, `images` for what is drawn besides, `cells` for
-//! the rows of a page of npicker's, and
-//! `Grid` for what draws them. `Painter` draws a page of npicker's, as a
-//! markdown pane's is, on a thread of its own: see `thread`. `tests` compares a grid with a terminal that
-//! Ghostty draws in its usual way, and `crate::terminal::trial` shows grids in
-//! the panes of terminals, and compares them with those, when it is asked to.
+//! the rows of a page of npicker's, and `Grid` for what draws them. `Painter`
+//! draws a page of npicker's, a preview or an output page, on a thread of its
+//! own: see `thread`. `tests` compares a grid with a terminal that Ghostty draws
+//! in its usual way, and `crate::terminal::trial` shows grids in the panes of
+//! terminals, and compares them with those, when it is asked to.
 pub(crate) mod cells;
 mod images;
 pub(crate) mod lines;

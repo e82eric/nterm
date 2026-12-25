@@ -148,7 +148,6 @@ impl ShownWorkspaces {
                     terminal.destroy();
                 }
             }
-            workspace.webs.clear();
         }
     }
 
@@ -497,16 +496,11 @@ impl ShownWorkspaces {
             }
             let workspace = &mut self.workspaces[at];
             let terminals = std::mem::take(&mut workspace.terminals);
-            let webs = std::mem::take(&mut workspace.webs);
-            let place = workspace.place.clone();
             workspace.layout = Workspace::no_layout();
             workspace.told = None;
             workspace.unshown = Some(workspace::Unshown::Failed(LOST.into()));
             // Their terminals are destroyed after this frame's paint.
             self.closed.extend(terminals.into_values().filter_map(workspace::ShellPane::close));
-            for (pane, web) in webs {
-                web.close(&place, pane);
-            }
             lost = true;
         }
         lost
@@ -570,9 +564,6 @@ impl ShownWorkspaces {
             crate::session::change_layout(&workspace.place, self.asks_as, workspace.session.clone(), Change::Leave);
         }
         self.closed.extend(workspace.terminals.into_values().filter_map(workspace::ShellPane::close));
-        for (pane, web) in workspace.webs {
-            web.close(&workspace.place, pane);
-        }
     }
 
     /// Workspaces whose daemon says they have no tiled pane go: one with
@@ -821,13 +812,13 @@ impl ShownWorkspaces {
         for adopt in described {
             let number = adopt.info.pane;
             debug_assert!(members.contains(&number));
-            // One this window has a terminal or a page for is taken
+            // One this window has a terminal for is taken
             // already: every pane is described each time, and nothing of
             // what is said of one that runs is news to its terminal.
             // Nor is one that could not be shown tried again.
             let workspace = &self.workspaces[at];
             let not_shown = matches!(workspace.terminals.get(&number), Some(workspace::ShellPane::Waiting(waiting)) if waiting.is_not_shown());
-            if workspace.terminal(number).is_some() || workspace.webs.contains_key(&number) || not_shown {
+            if workspace.terminal(number).is_some() || not_shown {
                 continue;
             }
             // One whose shell is being started, or could not be, has no
@@ -842,12 +833,6 @@ impl ShownWorkspaces {
             };
             if let Some(waiting) = workspace::Waiting::of(&adopt, began.unwrap_or_else(std::time::Instant::now)) {
                 self.workspaces[at].terminals.insert(number, workspace::ShellPane::Waiting(waiting));
-                continue;
-            }
-            // One with no shell has no terminal: it is a web pane, and
-            // its page is asked for.
-            if adopt.info.web.is_some() {
-                self.workspaces[at].webs.insert(number, super::web::Web::adopt(&adopt, &place));
                 continue;
             }
             let not_shown = |why: String| workspace::Waiting::not_shown(&adopt, why);
@@ -874,24 +859,16 @@ impl ShownWorkspaces {
                 }
             }
         }
-        let workspace = &self.workspaces[at];
-        let shown: Vec<PaneId> = workspace.terminals.keys().chain(workspace.webs.keys()).copied().collect();
-        // A pane of the layout its daemon described nothing of is a web
-        // pane that went as this was said: it has nothing here, and what
-        // says it has gone follows and takes it from the layout.
+        let shown: Vec<PaneId> = self.workspaces[at].terminals.keys().copied().collect();
         // Its tiled panes and its floats, which of them shows, what it is
         // called and how it is drawn: what its daemon says, whole.
         self.workspaces[at].layout = layout.clone();
 
         // The terminals of the workspace that are a pane of it no more
         // are destroyed: its panes are those its groups have.
-        // And so with its web panes, which have none.
         for gone in shown.iter().filter(|pane| !members.contains(pane)) {
             let pane = self.workspaces[at].terminals.remove(gone);
             self.closed.extend(pane.and_then(workspace::ShellPane::close));
-            if let Some(web) = self.workspaces[at].webs.remove(gone) {
-                web.close(&place, *gone);
-            }
         }
     }
 }

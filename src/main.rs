@@ -26,10 +26,6 @@ mod session;
 mod terminal;
 mod themes;
 mod toast;
-#[cfg(windows)]
-mod composition;
-#[cfg(windows)]
-mod web_pane;
 mod worker;
 
 use std::ffi::CString;

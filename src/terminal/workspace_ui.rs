@@ -1320,9 +1320,7 @@ impl TerminalView {
         }
         // Leaving the window leaves a key table, so returning to it does not
         // swallow typing unexpectedly.
-        // A page that has the keyboard has it within this window.
-        let web_focused = self.web_focused();
-        if !web_focused && ui.input(|i| i.viewport().focused == Some(false)) {
+        if ui.input(|i| i.viewport().focused == Some(false)) {
             self.key_table = None;
         }
         let (shortcut, consumed) = if let Some(table) = self.key_table.clone() {
@@ -1371,7 +1369,7 @@ impl TerminalView {
         let style = floating_style.tiled(shown.tiled().panes.len());
         let scale = ctx.pixels_per_point();
         let floating_active = self.workspaces.visible_float().is_some();
-        let focused_window = web_focused || ui.input(|i| i.viewport().focused.unwrap_or(false));
+        let focused_window = ui.input(|i| i.viewport().focused.unwrap_or(false));
         let picker_active = !self.pages.is_empty();
         let rects = shown.tiled().rectangles(content, false, &style);
         let framed = shown.tiled().spaced(content, false, &style);
@@ -1434,7 +1432,6 @@ impl TerminalView {
         // highlights no pane.
         let marked = focused_window && overlay.is_none();
         let painter_factory = PainterFactory::new(self.app.clone(), gl);
-        let webs = self.place_webs(&ctx, &painter_factory, shown_id, &rects, &float_rects, &style, &floating_style, picker_active);
         if unanswered {
             ui.painter().rect_filled(content, 0.0, crate::colors::palette().background);
         }
@@ -1485,9 +1482,6 @@ impl TerminalView {
                     }
                 }
                 ui.painter().add(egui::PaintCallback { rect: inner, callback });
-            }
-            if let Some(web) = webs.iter().find(|web| web.at == (PaneAt { workspace: shown_id, pane: *id })) {
-                web.paint(ui);
             }
             // One with no shell yet, or that will have none, says so.
             if let Some(says) = self.workspaces.waiting(PaneAt { workspace: shown_id, pane: *id }).and_then(|waiting| waiting.says()) {
@@ -1610,11 +1604,6 @@ impl TerminalView {
                 );
                 action = input.action;
                 p.show_toasts(&ctx, bounds);
-            } else if !windowed && !consumed && !egui::Popup::is_any_open(&ctx) {
-                toasts_dismissed = window_toasts && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                if let Some(web) = self.web(origin) {
-                    web.keys(&ctx);
-                }
             }
             self.run_picker_callback(origin, gl, &ctx);
         }
@@ -1644,7 +1633,6 @@ impl TerminalView {
             &float_rects,
             float_focus,
             marked,
-            &webs,
         );
         for p in self.workspaces.terminals_mut() {
             p.terminal().drain_clipboard(&ctx);
