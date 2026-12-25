@@ -377,7 +377,70 @@ fn a_page_that_did_not_change_is_neither_drawn_nor_presented_again() {
     });
 }
 
-/// Where a page's text cannot be drawn, npicker draws it in the same places.
+/// The places of what a page has besides its cells, in pixels, worked out by
+/// hand and not with the code that places them. The rows are the title, a line,
+/// a blank one, six that the diagram is in the middle of, a blank one and the
+/// second heading.
+#[test]
+fn marks_are_where_they_were_measured() {
+    struct Places {
+        scale: f32,
+        cell: [f32; 2],
+        diagram: [i32; 4],
+        /// Along the bottom of the first row and of the eleventh.
+        lines: [[i32; 4]; 2],
+    }
+    const PLACES: [Places; 4] = [
+        // 110 of 126 pixels, from the 63rd on.
+        Places { scale: 1.0, cell: [10.0, 21.0], diagram: [0, 71, 260, 110], lines: [[0, 20, 590, 1], [0, 230, 590, 1]] },
+        // 137.5 of 156, from the 78th on.
+        Places { scale: 1.25, cell: [12.0, 26.0], diagram: [0, 87, 325, 138], lines: [[0, 25, 732, 1], [0, 285, 732, 1]] },
+        // 165 of 192, from the 96th on.
+        Places { scale: 1.5, cell: [14.0, 32.0], diagram: [0, 110, 390, 165], lines: [[0, 30, 882, 2], [0, 350, 882, 2]] },
+        // 220 of 252, from the 126th on.
+        Places { scale: 2.0, cell: [19.0, 42.0], diagram: [0, 142, 520, 220], lines: [[0, 40, 1178, 2], [0, 460, 1178, 2]] },
+    ];
+    on_app_thread(|fixture| {
+        let app = app("");
+        for Places { scale, cell, diagram, lines } in PLACES {
+            let mut pane = Pane::new(fixture, &app, "# Title\n\nabove\n\n![one](one.svg)\n\n## Second\n\nthe end", scale, [620.0, 520.0]);
+            pane.diagram_ready();
+            let palette = &pane.page.appearance.palette;
+            let (border, tint) = (crate::colors::palette().border, palette.preview_selection_background.gamma_multiply(0.4));
+            let places = |page: &nfm_egui::GridPage, wanted: &dyn Fn(&nfm_egui::Paint) -> bool| {
+                let marks = page.marks.iter().filter(|mark| wanted(&mark.paint));
+                marks.map(|mark| [mark.at[0], mark.at[1], mark.size[0] as i32, mark.size[1] as i32]).collect::<Vec<_>>()
+            };
+            let is = |color: egui::Color32| move |paint: &nfm_egui::Paint| *paint == nfm_egui::Paint::Color(color);
+            let page = pane.page.painter.shown().unwrap();
+            assert_eq!([page.cell.x, page.cell.y].map(|side| (side * scale).round()), cell);
+            assert_eq!(places(&page, &|paint| matches!(paint, nfm_egui::Paint::Picture(_))), [diagram], "{scale}");
+            assert_eq!(places(&page, &is(border)), lines, "{scale}");
+            assert_eq!(page.marks.len(), 3);
+
+            // It is there in the frame, and not a pixel further.
+            let (size, rgba) = pane.page.painter.read_frame().unwrap();
+            let pixel = |x: i32, y: i32| &rgba[((y * size[0] as i32 + x) * 4) as usize..][..3];
+            let [left, top, width, height] = diagram;
+            let (right, bottom) = (left + width, top + height);
+            for (x, y) in [(left, top + 1), (right - 2, top + 1), (left, bottom - 2), (right - 2, bottom - 2)] {
+                assert_eq!(pixel(x, y), [0x33, 0x55, 0x77], "{x} {y} at {scale}");
+            }
+            for (x, y) in [(left, top - 1), (left, bottom), (right, top + 1), (right, bottom - 2)] {
+                assert_eq!(pixel(x, y), &page.background.to_array()[..3], "{x} {y} at {scale}");
+            }
+
+            // Selected, all of it has a color over it.
+            for key in [(Key::J, false, "j"), (Key::V, true, "V"), (Key::J, false, "j"), (Key::J, false, "j")] {
+                pane.frame(&[key]);
+            }
+            assert_eq!(places(&pane.page.painter.shown().unwrap(), &is(tint)), [diagram], "{scale}");
+        }
+    });
+}
+
+/// Where a page's text cannot be drawn, npicker draws it in the same places. A
+/// diagram has its description there, and nothing is drawn of it.
 #[test]
 fn a_page_npicker_draws_has_the_same_cells() {
     on_app_thread(|fixture| {
@@ -402,46 +465,9 @@ fn a_page_npicker_draws_has_the_same_cells() {
                 let other = failed.page.painter.page().unwrap();
                 assert_eq!((page.columns, page.rows, page.cell), (other.columns, other.rows, other.cell), "{name}");
                 assert!(page.cells == other.cells, "{name}");
-                // The diagrams, the lines under headings and what a selected
-                // diagram has over it are where npicker draws them.
-                let palette = &drawn.page.appearance.palette;
-                let (border, tint) = (crate::colors::palette().border, palette.preview_selection_background.gamma_multiply(0.4));
-                let origin = drawn.page.rect.min;
-                let mut marks: Vec<(&str, egui::Rect)> = Vec::new();
-                for mark in &page.marks {
-                    let what = match &mark.paint {
-                        nfm_egui::Paint::Picture(_) => "diagram",
-                        nfm_egui::Paint::Color(color) if *color == border => "line",
-                        nfm_egui::Paint::Color(color) if *color == tint => "tint",
-                        nfm_egui::Paint::Color(_) => continue,
-                    };
-                    let [at, size] = [mark.at.map(|at| at as f32), mark.size.map(|side| side as f32)].map(egui::Vec2::from);
-                    marks.push((what, egui::Rect::from_min_size(origin + at / scale, size / scale)));
-                }
-                let mut others: Vec<(&str, egui::Rect)> = Vec::new();
-                for shape in without {
-                    let other = match &shape.shape {
-                        Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => ("diagram", mesh.calc_bounds()),
-                        Shape::Rect(rect) if rect.brush.is_some() => ("diagram", rect.rect),
-                        // Its middle is where egui says it is.
-                        Shape::LineSegment { points, stroke } if stroke.color == border => ("line", egui::Rect::from_two_pos(points[0], points[1]).expand2(egui::vec2(0.0, 0.5))),
-                        Shape::Rect(rect) if rect.fill == tint => ("tint", rect.rect),
-                        _ => continue,
-                    };
-                    // It has a diagram once for each of its rows.
-                    if !others.contains(&other) {
-                        others.push(other);
-                    }
-                }
-                others.sort_by_key(|(what, _)| ["diagram", "line", "tint"].iter().position(|kind| kind == what));
-                let kinds = |marks: &[(&str, egui::Rect)]| marks.iter().map(|(what, _)| (*what).to_owned()).collect::<Vec<_>>();
-                assert_eq!(kinds(&marks), kinds(&others), "{name}");
-                assert!(name == "the end" || !marks.is_empty(), "{name}");
-                for ((what, mark), (_, other)) in marks.iter().zip(&others) {
-                    // egui puts a line on whole pixels as it draws it.
-                    let most = if *what == "line" { 1.01 / scale } else { 0.01 };
-                    assert!((mark.min - other.min).length() < most && (mark.max - other.max).length() < most, "{name}: {what} {mark:?} {other:?}");
-                }
+                assert!(!without.iter().any(|shape| matches!(&shape.shape, Shape::Mesh(_)) || matches!(&shape.shape, Shape::Rect(rect) if rect.brush.is_some())), "{name}");
+                let line = crate::colors::palette().border;
+                assert!(!without.iter().any(|shape| matches!(&shape.shape, Shape::LineSegment { stroke, .. } if stroke.color == line)), "{name}");
                 // Its text is in the cells the grid would have it in.
                 let callback = with.iter().find_map(|shape| match &shape.shape {
                     Shape::Callback(callback) => Some(callback.rect),
@@ -453,6 +479,7 @@ fn a_page_npicker_draws_has_the_same_cells() {
                     _ => None,
                 });
                 let mut count = 0;
+                let mut said = String::new();
                 for text in texts {
                     let column = (text.pos.x - origin.x) / page.cell.x;
                     assert!((column - column.round()).abs() < 0.01, "{name}: column {column}");
@@ -461,9 +488,19 @@ fn a_page_npicker_draws_has_the_same_cells() {
                     assert!((row - row.round()).abs() < 0.1, "{name}: row {row}");
                     let cell = &page.cells[row.round() as usize * page.columns + column.round() as usize];
                     assert_eq!(cell.text, text.galley.text(), "{name}");
+                    if cell.invisible {
+                        said += &cell.text;
+                    }
                     count += 1;
                 }
                 assert!(count > 100, "{name}: {count}");
+                // A diagram is its description, from its first row on, and not
+                // its code or an empty place.
+                let begins = pictures(&page).any(|mark| mark.at[1] >= 0);
+                assert_eq!(!said.is_empty(), begins, "{name}: {said}");
+                if name == "at the top" {
+                    assert_eq!(said.replace(' ', ""), "onehttps://example.com/twothree");
+                }
             }
         }
     });

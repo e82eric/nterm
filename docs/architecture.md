@@ -111,7 +111,7 @@ drawn by egui.
 
 A diagram that cannot be drawn, or that the GPU does not take, is left out of the
 page, which has its description in its rows. A page whose grid cannot draw is
-drawn by NFM with egui.
+drawn by NFM with egui, which has a description in place of every diagram.
 
 NFM keeps the pixels of diagrams that are out of view, up to 128 MiB of them in
 the process, and those a page still shows, as in a hidden workspace, whatever they

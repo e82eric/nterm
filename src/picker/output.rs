@@ -119,9 +119,16 @@ impl Output {
 }
 
 /// How markdown is laid out here: as in a markdown pane, a heading is no
-/// larger than the text and has no room of its own under it.
+/// larger than the text and has no room of its own under it, but a line, and
+/// there are diagrams.
 fn theme() -> nfm_output::Theme {
-    nfm_output::Theme { heading_scales: Vec::new(), heading_space: 0.0, ..Default::default() }
+    nfm_output::Theme {
+        heading_scales: Vec::new(),
+        heading_space: 0.0,
+        heading_line: Some(egui::Color32::from_rgb(0x66, 0x5c, 0x54)),
+        figures: Some(Default::default()),
+        ..Default::default()
+    }
 }
 
 /// The most lines taken while drawing one frame, so a program that prints

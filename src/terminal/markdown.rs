@@ -154,7 +154,7 @@ fn theme(colors: &UiPalette) -> nfm_markdown::Theme {
         quote: colors.muted_text,
         marker: colors.muted_text,
         alerts: [colors.link, colors.success, colors.accent, colors.warning, colors.error],
-        figures: nfm_figure::Colors {
+        figures: Some(nfm_figure::Colors {
             background: colors.background,
             panel: colors.panel_background,
             line: colors.border,
@@ -164,7 +164,7 @@ fn theme(colors: &UiPalette) -> nfm_markdown::Theme {
             b: colors.success,
             c: colors.warning,
             warn: colors.error,
-        },
+        }),
         ..Default::default()
     }
 }
