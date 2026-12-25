@@ -108,24 +108,14 @@ pub fn text(listing: &Listing) -> String {
 fn line(info: &PaneInfo, place: &str, focused: bool) -> String {
     let mark = if focused { '*' } else { ' ' };
     let mut parts = vec![format!("{mark}{:>4}", info.pane)];
-    match &info.web {
-        Some(web) => {
-            parts.push(if web.markdown { "markdown" } else { "web" }.into());
-            parts.extend(info.title.as_ref().map(|title| format!("\"{title}\"")));
-            let files = if web.files == 1 { "file" } else { "files" };
-            parts.push(format!("{} {files}, {}, version {}", web.files, size(web.bytes), web.version));
-        }
-        None => {
-            parts.push(match info.exited {
-                Some(code) => format!("exited {code}"),
-                None => format!("pid {}", info.pid),
-            });
-            parts.push(format!("{}x{}", info.size.cols, info.size.rows));
-            parts.push(if info.command.trim().is_empty() { "(shell)".into() } else { info.command.clone() });
-            parts.extend(info.pwd.as_ref().filter(|pwd| !pwd.is_empty()).map(|pwd| format!("in {}", folder(pwd))));
-            parts.extend(info.title.as_ref().filter(|title| !title.is_empty()).map(|title| format!("\"{title}\"")));
-        }
-    }
+    parts.push(match info.exited {
+        Some(code) => format!("exited {code}"),
+        None => format!("pid {}", info.pid),
+    });
+    parts.push(format!("{}x{}", info.size.cols, info.size.rows));
+    parts.push(if info.command.trim().is_empty() { "(shell)".into() } else { info.command.clone() });
+    parts.extend(info.pwd.as_ref().filter(|pwd| !pwd.is_empty()).map(|pwd| format!("in {}", folder(pwd))));
+    parts.extend(info.title.as_ref().filter(|title| !title.is_empty()).map(|title| format!("\"{title}\"")));
     if !place.is_empty() {
         parts.push(format!("({place})"));
     }
@@ -144,19 +134,10 @@ fn folder(reported: &str) -> &str {
     }
 }
 
-/// A number of bytes, as a person reads it.
-fn size(bytes: u64) -> String {
-    match bytes {
-        0..1024 => format!("{bytes} B"),
-        1024..1_048_576 => format!("{} KB", bytes.div_ceil(1024)),
-        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nterm_session::protocol::{Size, WebInfo};
+    use nterm_session::protocol::Size;
 
     #[test]
     fn a_pane_is_a_line_of_what_is_known_of_it() {
@@ -170,16 +151,12 @@ mod tests {
             exited: None,
             title: Some("vim".into()),
             pwd: Some("kitty-shell-cwd://host/E:/src/a b".into()),
-            web: None,
             starting: false,
             failed: None,
         };
         assert_eq!(line(&shell, "", true), "*   3  pid 77  80x24  (shell)  in E:/src/a b  \"vim\"");
-        let ended = PaneInfo { exited: Some(1), command: "cmd.exe /c x".into(), pwd: None, title: None, ..shell.clone() };
+        let ended = PaneInfo { exited: Some(1), command: "cmd.exe /c x".into(), pwd: None, title: None, ..shell };
         assert_eq!(line(&ended, "float", false), "    3  exited 1  80x24  cmd.exe /c x  (float)");
-        let web = Some(WebInfo { files: 1, bytes: 2000, version: 2, markdown: false });
-        let page = PaneInfo { pane: 12, web, title: Some("A design".into()), ..shell };
-        assert_eq!(line(&page, "", false), "   12  web  \"A design\"  1 file, 2 KB, version 2");
         assert_eq!((folder("file://host/home/me"), folder(r"C:\a"), folder("x://host")), ("/home/me", r"C:\a", ""));
     }
 }

@@ -1521,7 +1521,6 @@ name = "nterm-session"
 version = "0.1.0"
 dependencies = [
  "libc",
- "pulldown-cmark",
  "regex",
  "serde",
  "serde_json",
