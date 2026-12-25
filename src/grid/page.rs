@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 /// the frames it has asked for. A page that differs by a line or by all of its
 /// text takes 1 to 3 ms, up to the size of a whole screen, and one with many
 /// characters that nothing has drawn before takes tens of them, which is not
-/// worth waiting for: see `markdown::tests::timing`.
+/// worth waiting for: see `tests::page_timing`.
 pub(crate) const WAIT: Duration = Duration::from_millis(4);
 
 /// What a painter has of the app, and keeps for as long as it has a grid.

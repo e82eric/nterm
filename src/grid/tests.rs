@@ -10,7 +10,9 @@ use lines::{Color, CursorShape, Page, Text};
 use std::ffi::{CString, c_char, c_void};
 use std::sync::{Mutex, OnceLock, mpsc};
 
+mod drawing_thread;
 pub(crate) mod images;
+mod page_timing;
 pub(crate) mod pages;
 mod timing;
 
