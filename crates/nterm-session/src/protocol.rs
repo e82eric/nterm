@@ -474,10 +474,10 @@ pub enum Control {
         /// nothing it was told of it before. One a `Make`, `AddPane` or
         /// `AddFloat` has just added is starting, and has no shell yet
         /// (see `PaneInfo::starting`). The session is told of again, with
-        /// no `request`, when something of a pane
-        /// changes and nothing of the layout: its shell runs now, started
-        /// at the size the pane has where the UI shows the session (see
-        /// `Space`), or could not be started (see `PaneInfo::failed`).
+        /// no `request`, when something of a pane changes and nothing of
+        /// the layout: its shell runs now, started at the size the pane
+        /// has where the UI shows the session (see `Space`), or could not
+        /// be started (see `PaneInfo::failed`).
         /// One whose shell has ended is among them, and news that it has
         /// gone from the layout follows. The window takes each that has
         /// a shell, and that it has not taken, with `Ready`.

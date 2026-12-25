@@ -627,9 +627,9 @@ impl Session {
     /// its workspace now. Nothing is held while the folder is looked at
     /// and the shell started: one on a disk that is slow to answer is
     /// waited for here, by whoever calls this, and by nothing else. Then
-    /// the window that shows the pane's workspace is told
-    /// what became of it: its shell runs, or could not be started and
-    /// why, which the pane says from then on. A pane that was closed
+    /// the window that shows the pane's workspace is told what became of
+    /// it: its shell runs, or could not be started and why, which the pane
+    /// says from then on. A pane that was closed
     /// meanwhile, or went with its workspace, is in no layout: its shell
     /// is ended, and nobody is told. Why its shell did not start, if it
     /// did not.

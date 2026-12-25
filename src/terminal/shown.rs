@@ -51,7 +51,6 @@ pub(super) enum Heard {
     Note(crate::session::Note),
     /// What could not be done, to say over the window.
     Error { title: &'static str, message: String },
-
     /// What the window shows has changed, and is to be drawn again.
     Changed,
 }
@@ -64,7 +63,6 @@ pub(super) struct ShownWorkspaces {
     /// What `change_layout` gave for each close a daemon has been asked
     /// for and has not answered: one it refuses is logged and not said.
     closing: std::collections::HashSet<Ticket>,
-
     /// Where the window last drew a workspace. Where any workspace would
     /// be shown is worked out from it: see `space_of`.
     drawn: Option<workspace::Drawn>,
@@ -102,7 +100,6 @@ impl ShownWorkspaces {
             workspaces: Workspaces::default(),
             asks_as: crate::session::window_opened(),
             closing: Default::default(),
-
             drawn: None,
             drawn_as: Default::default(),
             cells_differ: None,
@@ -812,10 +809,10 @@ impl ShownWorkspaces {
         for adopt in described {
             let number = adopt.info.pane;
             debug_assert!(members.contains(&number));
-            // One this window has a terminal for is taken
-            // already: every pane is described each time, and nothing of
-            // what is said of one that runs is news to its terminal.
-            // Nor is one that could not be shown tried again.
+            // One this window has a terminal for is taken already: every
+            // pane is described each time, and nothing of what is said of
+            // one that runs is news to its terminal. Nor is one that could
+            // not be shown tried again.
             let workspace = &self.workspaces[at];
             let not_shown = matches!(workspace.terminals.get(&number), Some(workspace::ShellPane::Waiting(waiting)) if waiting.is_not_shown());
             if workspace.terminal(number).is_some() || not_shown {

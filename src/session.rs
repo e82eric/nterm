@@ -497,7 +497,6 @@ pub(crate) struct LayoutNews {
     pub(crate) layout: nterm_session::layout::Workspace,
     /// What `change_layout` gave for the change that was asked for.
     pub(crate) request: Option<Ticket>,
-
     /// Every pane of the layout as its daemon says it is now, each to be
     /// taken over the connection the news came on if it has not been.
     pub(crate) panes: Vec<Adopt>,

@@ -395,11 +395,11 @@ impl ShellPane {
 /// A pane with no terminal here: one its daemon described as starting,
 /// which it tells of again once its shell runs, one whose shell could
 /// not be started, or one whose shell runs and for which this window
-/// could make no terminal. It is a pane of its workspace as
-/// any other is, laid out, focused and closed as they are, and where a
-/// terminal would be drawn it says which of the two it is: what was
-/// asked for is there from when it was asked for, and what went wrong
-/// with it is said where it was to be.
+/// could make no terminal. It is a pane of its workspace as any other is,
+/// laid out, focused and closed as they are, and where a terminal would be
+/// drawn it says which of the three it is: what was asked for is there from
+/// when it was asked for, and what went wrong with it is said where it was
+/// to be.
 pub(super) struct Waiting {
     /// When it began to wait for its shell: it says nothing of that for
     /// the first `QUIET` of it.
@@ -416,8 +416,8 @@ pub(super) struct Waiting {
 }
 
 impl Waiting {
-    /// None for a pane that has a shell. `since` is when the
-    /// pane began to wait for its shell.
+    /// None for a pane that has a shell. `since` is when the pane began to
+    /// wait for its shell.
     pub(super) fn of(adopt: &crate::session::Adopt, since: Instant) -> Option<Self> {
         let info = &adopt.info;
         (info.starting || info.failed.is_some()).then(|| Self {
