@@ -271,6 +271,20 @@ fn a_page_that_failed_is_tried_again_with_the_next_change() {
     });
 }
 
+/// wgpu would only log it, and nothing in the window would be drawn.
+#[test]
+fn a_page_larger_than_a_frame_can_be_is_left_to_npicker() {
+    on_app_thread(|fixture| {
+        let limit = fixture.context.device().limits().max_texture_dimension_2d;
+        let mut pane = Pane::new(fixture, &app(""), 1.0, [limit as f32, 60.0]);
+        assert_eq!(callbacks(&pane.frame()), 1);
+        pane.rect.set_width(limit as f32 + 1.0);
+        assert_eq!(callbacks(&pane.frame()), 0);
+        pane.rect.set_width(600.0);
+        assert_eq!(callbacks(&pane.frame()), 1);
+    });
+}
+
 #[test]
 fn a_page_that_is_closed_leaves_nothing_on_the_gpu() {
     on_app_thread(|fixture| {

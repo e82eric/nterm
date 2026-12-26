@@ -140,6 +140,13 @@ impl Painter {
 
     /// Ask the thread for a page.
     fn ask(&self, state: &mut State, ctx: &egui::Context, asked: Asked) -> Result<(), String> {
+        // wgpu only logs one that is too large, and then nothing in the window
+        // is drawn.
+        let limit = self.context.device().limits().max_texture_dimension_2d;
+        let [width, height] = asked.page.size;
+        if width.max(height) > limit {
+            return Err(format!("{width} by {height} pixels, of {limit} at the most"));
+        }
         let drawing = match &mut state.drawing {
             Some(drawing) => drawing,
             none => none.insert(Drawing::start(self.library.threads(), ctx)?),
