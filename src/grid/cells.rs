@@ -1,7 +1,7 @@
 //! A page of npicker's cells as the rows a grid draws. Its colors are already
 //! resolved, and what is marked in it, the cursor and the selection among
 //! it, is in the cells' own colors.
-use super::lines::{Color, Colors, Cursor, CursorShape, Line, Page, Prompt, Span, Style, Text, Underline};
+use super::lines::{Color, Colors, Cursor, CursorShape, Line, Page, Span, Style, Text, Underline};
 use egui::Color32;
 use nfm_egui::{GridPage, PreviewCell};
 use std::collections::HashMap;

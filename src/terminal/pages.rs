@@ -5,6 +5,7 @@
 use super::pane::{Ended, PendingCallback};
 pub(super) use super::stack::PickerOpen;
 use super::stack::{Around, Stack};
+use super::rows::Held;
 use super::surface::Terminal;
 use crate::grid::PainterFactory;
 use crate::picker::{Action, Page};
@@ -161,31 +162,26 @@ impl Pages {
     /// are given it once it has it, or why it could not be had. Nothing
     /// while it is still asked for.
     fn ask_copy(&mut self, terminal: &mut Terminal) {
-        if !self.stack.iter().any(|page| page.reads_copy() && page.generation().is_none()) {
+        if !self.stack.iter().any(|page| page.waits_for_copy()) {
             return;
         }
         let Some(generation) = terminal.read_held() else {
             return;
         };
-        let copy = generation.and_then(|generation| {
-            terminal.view(generation)
-                .map(|view| crate::picker::TerminalCopy { generation, rows: view.total_rows })
-                .ok_or_else(|| "Unable to read the scrollback snapshot".to_owned())
+        let copy = generation.and_then(|_| {
+            terminal.held_copy().cloned().ok_or_else(|| "Unable to read the scrollback snapshot".to_owned())
         });
         for picker in self.stack.iter_mut().filter_map(Page::picker_mut) {
             picker.give(copy.clone());
         }
     }
 
-    /// Before the held copy is laid out again: every page that reads it
-    /// gets ready, not only the one showing. Whether one is still capturing
-    /// it, which they cannot be ready for.
-    pub(super) fn prepare_resize(&mut self) -> bool {
-        let mut capturing = false;
+    /// The held copy was laid out again, as `held`: every page that reads it
+    /// is told, not only the one showing.
+    pub(super) fn reflowed(&mut self, held: &Held) {
         for picker in self.stack.iter_mut().filter_map(Page::picker_mut) {
-            capturing |= picker.prepare_snapshot_resize();
+            picker.reflowed(held);
         }
-        capturing
     }
 
     /// Show `page`: alone when the user opened it, and otherwise on top of
@@ -415,7 +411,8 @@ impl Pages {
             ctx: terminal.context(),
             cwd: terminal.pwd(),
             cursor_row: here.cursor_row,
-            held: Some((terminal.held_copies(), terminal.held())),
+            over_pane: true,
+            held: terminal.held_copy().cloned(),
             prompts: &prompts,
         };
         if let Err(error) = self.stack.open(page, open, around) {

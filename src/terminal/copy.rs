@@ -5,10 +5,11 @@
 #[path = "command_blocks.rs"]
 mod command_blocks;
 use super::pane::{Ended, Over};
+use super::rows::HeldRows;
 use super::surface::Terminal;
 use crate::actions::AppAction;
 use crate::ghostty_ffi::{
-    self, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
+    SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
     SnapshotView, SnapshotViewportOptions,
 };
 use crate::picker::config::Bindings;
@@ -55,9 +56,6 @@ pub(super) struct On {
     /// The search bar over copy mode; closed while not `active`.
     bar: SearchUi,
     worker: SnapshotSearchAdapter,
-    /// Ghostty's cursor over the held copy that copy mode's searches, the
-    /// bar's included, read with; made the first time one runs.
-    cursor: Option<ghostty_ffi::SnapshotCursor>,
     /// Copy mode's search, which a resize runs again: the query, whether it
     /// is a regex, and whether n goes forward.
     query: Option<(String, bool, bool)>,
@@ -392,12 +390,11 @@ impl Copy {
         if let Some(text) = on.mode.reflow_selection_text() {
             return text.to_owned();
         }
-        let document = SnapshotNavigationDocument::new(terminal, on.generation, on.mode.total_rows());
         let selection =
             on.mode.visual_selection_to(on.mode.cursor, |row| terminal.row(on.generation, row));
-        use nfm_egui::copy_controller::CopyNavigationDocument;
         selection
-            .and_then(|selection| document.selection_text(&selection).ok())
+            .zip(terminal.rows(on.generation))
+            .and_then(|(selection, rows)| selection_text(rows, &selection).ok())
             .unwrap_or_default()
     }
 
@@ -419,16 +416,14 @@ impl Copy {
     /// copy mode keeps, for the reflow to carry; see `reflowed`.
     pub(super) fn cells(
         &mut self,
-        terminal: &Terminal,
-        rows: u64,
+        rows: &HeldRows,
         cells: &mut Vec<SnapshotCell>,
     ) -> Result<Option<Anchors>, String> {
         let Self::On(on) = self else {
             return Ok(None);
         };
-        on.forget_search_cursor();
-        let document = SnapshotNavigationDocument::new(terminal, on.generation, rows);
-        capture(&on.mode, &document, cells).map(Some)
+        on.worker.cancel();
+        capture(&on.mode, rows, cells).map(Some)
     }
 
     /// After a reflow to `view`: put back what `cells` carried, forget the
@@ -447,8 +442,8 @@ impl Copy {
         let Self::On(on) = self else {
             return Ok(());
         };
-        let document = SnapshotNavigationDocument::new(terminal, on.generation, view.total_rows);
-        restore(&mut on.mode, anchors, cells, view, &document)?;
+        let rows = terminal.rows(on.generation).ok_or("Resized snapshot unavailable")?;
+        restore(&mut on.mode, anchors, cells, view, rows)?;
         on.boundaries.clear();
         on.bar.selected = None;
         on.bar.opened_top = None;
@@ -469,12 +464,6 @@ impl Copy {
     pub(super) fn draw(&self, terminal: &Terminal, reveal: bool) -> Option<bool> {
         let Self::On(on) = self else { return None };
         Some(on.draw(terminal, reveal))
-    }
-}
-
-impl Drop for On {
-    fn drop(&mut self) {
-        self.forget_search_cursor();
     }
 }
 
@@ -505,7 +494,6 @@ impl On {
             boundaries: Default::default(),
             bar,
             worker: SnapshotSearchAdapter::new(terminal.context().clone()),
-            cursor: None,
             query: None,
             refresh: None,
             wheel,
@@ -544,17 +532,13 @@ impl On {
         ask: impl FnOnce(CopyController<'_, SnapshotNavigationDocument<'_>>) -> Result<CopyUpdate, String>,
     ) -> Result<bool, Ended> {
         let patterns = terminal.session().prompts();
-        let update = terminal
-            .view(self.generation)
+        let update = (terminal.view(self.generation).zip(terminal.rows(self.generation)))
             .ok_or_else(|| expired.to_owned())
-            .and_then(|view| {
+            .and_then(|(view, rows)| {
                 let document = SnapshotNavigationDocument {
-                    commands: Some(command_blocks::Commands {
-                        boundaries: &self.boundaries,
-                        patterns: &patterns,
-                        columns: view.columns,
-                    }),
-                    ..SnapshotNavigationDocument::new(terminal, self.generation, view.total_rows)
+                    rows,
+                    generation: self.generation,
+                    commands: command_blocks::Commands { boundaries: &self.boundaries, patterns: &patterns },
                 };
                 ask(CopyController::new(&mut self.mode, &document, view))
             });
@@ -630,12 +614,9 @@ impl On {
                     let Some((bindings, over)) = &mut open else {
                         continue;
                     };
-                    let picker = match terminal.view(self.generation) {
-                        // The picker reads the held copy as it goes.
-                        Some(view) => crate::picker::Picker::start_line_split(
-                            terminal.held_copies(),
-                            self.generation,
-                            view,
+                    let picker = match terminal.held_copy() {
+                        Some(held) => crate::picker::Picker::start_line_split(
+                            held.clone(),
                             cursor.y,
                             ctx.clone(),
                             bindings.builtin_pickers,
@@ -680,11 +661,10 @@ impl On {
     /// Move to the prompt `count` commands after the cursor, or before it.
     fn next_command(&mut self, terminal: &mut Terminal, forward: bool, count: u32) -> Result<(), Ended> {
         let patterns = terminal.session().prompts();
-        let total = self.mode.total_rows();
-        let Some(boundaries) = self.boundaries.get(terminal, self.generation, total, &patterns)
-        else {
+        let Some(rows) = terminal.rows(self.generation) else {
             return Ok(());
         };
+        let boundaries = self.boundaries.get(rows, self.generation, &patterns);
         match command_blocks::jump_target(&boundaries, self.mode.cursor.y, forward, count) {
             // All configured prompt patterns are anchored at column zero. Reset
             // the preferred column just as a row-start motion does.
@@ -693,20 +673,10 @@ impl On {
         }
     }
 
-    /// Ghostty's cursor that copy mode's searches read the held copy with,
-    /// made the first time.
-    fn search_cursor(&mut self, terminal: &Terminal) -> Result<usize, String> {
-        if self.cursor.is_none() {
-            self.cursor = terminal.search_cursor(self.generation);
-        }
-        self.cursor.as_ref().map(ghostty_ffi::SnapshotCursor::raw).ok_or_else(|| "Unable to create snapshot cursor".into())
-    }
-
-    /// Stop searching and let go of the search cursor, which a reflow
-    /// would leave pointing at the old rows.
-    fn forget_search_cursor(&mut self) {
-        self.worker.cancel_and_wait();
-        self.cursor = None;
+    /// Search the held copy for `query`: the number its result comes with.
+    fn submit(&mut self, terminal: &Terminal, query: String, regex: bool) -> Result<u64, String> {
+        let rows = terminal.rows(self.generation).ok_or("Unable to read the saved terminal view")?;
+        self.worker.submit(self.generation, rows.clone(), query, regex)
     }
 
     /// Open the search bar; `backward` searches toward older output from
@@ -780,10 +750,7 @@ impl On {
     /// Search for the bar's query, or close the bar and say why it cannot.
     fn queue_search(&mut self, terminal: &mut Terminal) {
         let (query, regex) = (self.bar.query.clone(), self.bar.regex);
-        let submitted = self
-            .search_cursor(terminal)
-            .and_then(|cursor| self.worker.submit(self.generation, query, regex, cursor));
-        match submitted {
+        match self.submit(terminal, query, regex) {
             Ok(revision) => {
                 self.bar.query_revision = revision;
                 self.bar.waiting = true;
@@ -879,10 +846,7 @@ impl On {
     ) {
         self.query = Some((pattern.clone(), regex, forward));
         self.refresh = None;
-        let submitted = self
-            .search_cursor(terminal)
-            .and_then(|cursor| self.worker.submit(self.generation, pattern, regex, cursor));
-        let query_revision = match submitted {
+        let query_revision = match self.submit(terminal, pattern, regex) {
             Ok(revision) => revision,
             Err(error) => {
                 self.mode.cancel_pending_search();
@@ -897,8 +861,7 @@ impl On {
     /// Find copy mode's search again, after a resize or the bar, without
     /// moving its cursor: see `search_result`.
     fn restart_search(&mut self, terminal: &Terminal, pattern: String, regex: bool) -> Result<(), String> {
-        let cursor = self.search_cursor(terminal)?;
-        self.refresh = Some(self.worker.submit(self.generation, pattern, regex, cursor)?);
+        self.refresh = Some(self.submit(terminal, pattern, regex)?);
         Ok(())
     }
 
@@ -1108,20 +1071,12 @@ fn copy_decoration_layers(
     layers
 }
 
-/// Synchronous copy-controller access; the pane keeps the snapshot alive for
-/// this input call. Native pointers are never sent to an asynchronous worker.
+/// The held copy as copy mode's controller reads it, which `ic`/`ac` select
+/// commands of.
 struct SnapshotNavigationDocument<'a> {
-    terminal: &'a Terminal,
+    rows: &'a HeldRows,
     generation: u64,
-    rows: u64,
-    /// Present when copy mode's controller runs, where `ic`/`ac` select
-    /// commands.
-    commands: Option<command_blocks::Commands<'a>>,
-}
-impl<'a> SnapshotNavigationDocument<'a> {
-    fn new(terminal: &'a Terminal, generation: u64, rows: u64) -> Self {
-        Self { terminal, generation, rows, commands: None }
-    }
+    commands: command_blocks::Commands<'a>,
 }
 impl nfm_egui::copy_controller::CopyNavigationDocument for SnapshotNavigationDocument<'_> {
     fn host_object(
@@ -1131,40 +1086,28 @@ impl nfm_egui::copy_controller::CopyNavigationDocument for SnapshotNavigationDoc
         count: u32,
         cursor: SnapshotCell,
     ) -> Result<Option<CopySelection>, String> {
-        match (&self.commands, key) {
-            (Some(commands), command_blocks::OBJECT_KEY) => commands.selection(
-                self.terminal,
-                self.generation,
-                self.rows,
-                object,
-                count,
-                cursor.y,
-            ),
-            _ => Ok(None),
-        }
+        Ok((key == command_blocks::OBJECT_KEY)
+            .then(|| self.commands.selection(self.rows, self.generation, object, count, cursor.y))
+            .flatten())
     }
     fn text_row(&self, row: u64) -> Result<Option<TextRow>, String> {
-        if row >= self.rows {
-            return Ok(None);
-        }
-        self.terminal
-            .row(self.generation, row)
-            .map(Some)
-            .ok_or_else(|| "Unable to read copy-mode snapshot row".into())
+        Ok(self.rows.row(row))
     }
     fn resolve_cell(&self, cell: SnapshotCell, right: bool) -> Result<SnapshotCell, String> {
-        self.terminal
-            .resolve(self.generation, cell, right)
-            .ok_or_else(|| "Unable to resolve copy-mode snapshot cell".into())
+        self.rows.resolve(cell, right).ok_or_else(|| "Unable to resolve copy-mode snapshot cell".into())
     }
     fn selection_text(&self, selection: &CopySelection) -> Result<String, String> {
-        let bytes = self.terminal.copied_text(self.generation, selection.range, selection.trim, selection.rectangle)?;
-        let mut text = String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())?;
-        if selection.linewise {
-            text.push('\n');
-        }
-        Ok(text)
+        selection_text(self.rows, selection)
     }
+}
+
+fn selection_text(rows: &HeldRows, selection: &CopySelection) -> Result<String, String> {
+    let mut text = (rows.text(selection.range, selection.trim, selection.rectangle))
+        .ok_or("The selected text is no longer available")?;
+    if selection.linewise {
+        text.push('\n');
+    }
+    Ok(text)
 }
 
 pub(super) struct Anchors {
@@ -1174,9 +1117,9 @@ pub(super) struct Anchors {
     text: Option<String>,
 }
 
-fn capture<D: nfm_egui::copy_controller::CopyNavigationDocument>(
+fn capture(
     mode: &CopyMode,
-    document: &D,
+    rows: &HeldRows,
     cells: &mut Vec<SnapshotCell>,
 ) -> Result<Anchors, String> {
     let offset = cells.len();
@@ -1184,17 +1127,7 @@ fn capture<D: nfm_egui::copy_controller::CopyNavigationDocument>(
     if let Some(anchor) = mode.visual_anchor {
         cells.push(anchor);
     }
-    let mut read_error = None;
-    let selection = mode.visual_selection_to(mode.cursor, |row| match document.text_row(row) {
-        Ok(row) => row,
-        Err(error) => {
-            read_error = Some(error);
-            None
-        }
-    });
-    if let Some(error) = read_error {
-        return Err(error);
-    }
+    let selection = mode.visual_selection_to(mode.cursor, |row| rows.row(row));
     if mode.visual_anchor.is_some() && selection.is_none() {
         return Err("Unable to preserve selection during resize".into());
     }
@@ -1202,7 +1135,7 @@ fn capture<D: nfm_egui::copy_controller::CopyNavigationDocument>(
         Some(text) => Some(text.to_owned()),
         None => selection
             .as_ref()
-            .map(|s| document.selection_text(s))
+            .map(|selection| selection_text(rows, selection))
             .transpose()?,
     };
     let ranges = if let Some(ranges) = mode.reflow_selection_ranges() {
@@ -1227,12 +1160,12 @@ fn capture<D: nfm_egui::copy_controller::CopyNavigationDocument>(
     })
 }
 
-fn restore<D: nfm_egui::copy_controller::CopyNavigationDocument>(
+fn restore(
     mode: &mut CopyMode,
     anchors: Anchors,
     cells: &[SnapshotCell],
     view: SnapshotView,
-    document: &D,
+    rows: &HeldRows,
 ) -> Result<(), String> {
     let cursor = cells[anchors.offset];
     let anchor = anchors.has_anchor.then(|| cells[anchors.offset + 1]);
@@ -1254,20 +1187,8 @@ fn restore<D: nfm_egui::copy_controller::CopyNavigationDocument>(
         // Reflow tracks text positions, so a pin in old trailing blanks can
         // land at the last text cell. Linewise highlighting still covers the
         // entire logical line, including all of its new wrapped rows.
-        let mut read_error = None;
-        let expanded = mode.linewise_range_between(range.start, range.end, |row| {
-            match document.text_row(row) {
-                Ok(row) => row,
-                Err(error) => {
-                    read_error = Some(error);
-                    None
-                }
-            }
-        });
-        if let Some(error) = read_error {
-            return Err(error);
-        }
-        let expanded = expanded.ok_or("Unable to restore linewise selection after resize")?;
+        let expanded = (mode.linewise_range_between(range.start, range.end, |row| rows.row(row)))
+            .ok_or("Unable to restore linewise selection after resize")?;
         let text = mode.reflow_selection_text().map(str::to_owned);
         mode.apply_reflow(view, cursor, anchor, vec![expanded], text);
     }
@@ -1356,25 +1277,7 @@ mod tests {
 #[cfg(test)]
 mod resize_tests {
     use super::*;
-    use nfm_egui::copy_controller::CopyNavigationDocument;
     use nfm_egui::copy_mode::{CopyAction, Motion};
-
-    struct Document;
-    impl CopyNavigationDocument for Document {
-        fn text_row(&self, y: u64) -> Result<Option<TextRow>, String> {
-            Ok((y < 3).then(|| TextRow {
-                text: "abcdefgh".into(),
-                columns: (0..8).collect(),
-                wraps_to_next: false,
-            }))
-        }
-        fn resolve_cell(&self, cell: SnapshotCell, _: bool) -> Result<SnapshotCell, String> {
-            Ok(cell)
-        }
-        fn selection_text(&self, _: &CopySelection) -> Result<String, String> {
-            Ok("bcd\nbcd\nbcd".into())
-        }
-    }
 
     #[test]
     fn snapshot_resize_captures_every_block_segment_and_restores_exact_text() {
@@ -1390,26 +1293,28 @@ mod resize_tests {
         mode.toggle_visual(VisualMode::Blockwise);
         mode.moved(Motion::CharacterJump, SnapshotCell { x: 3, y: 2 });
         let mut cells = Vec::new();
-        let anchors = capture(&mode, &Document, &mut cells).unwrap();
+        let rows = HeldRows::of(8, &["abcdefgh"; 3]);
+        let anchors = capture(&mode, &rows, &mut cells).unwrap();
         assert_eq!(anchors.range_count, 3);
         assert_eq!(anchors.text.as_deref(), Some("bcd\nbcd\nbcd"));
         // Cursor/anchor duplicate two of the six row-segment endpoints.
         assert_eq!(cells.len(), 8);
+        let narrow = rows.rewrapped(4, 6);
         for cell in &mut cells {
-            cell.y += 10;
+            *cell = narrow.carried(&rows, *cell).unwrap();
         }
         let resized = SnapshotView {
-            total_rows: 20,
+            total_rows: 6,
             columns: 4,
             ..view
         };
-        restore(&mut mode, anchors, &cells, resized, &Document).unwrap();
-        assert_eq!(mode.cursor, SnapshotCell { x: 3, y: 12 });
-        assert_eq!(mode.visual_anchor, Some(SnapshotCell { x: 1, y: 10 }));
+        restore(&mut mode, anchors, &cells, resized, &narrow).unwrap();
+        assert_eq!(mode.cursor, SnapshotCell { x: 3, y: 4 });
+        assert_eq!(mode.visual_anchor, Some(SnapshotCell { x: 1, y: 0 }));
         assert_eq!(mode.reflow_selection_text(), Some("bcd\nbcd\nbcd"));
         assert_eq!(mode.reflow_selection_ranges().unwrap().len(), 3);
         let mut next = Vec::new();
-        let second = capture(&mode, &Document, &mut next).unwrap();
+        let second = capture(&mode, &narrow, &mut next).unwrap();
         assert_eq!(second.text.as_deref(), Some("bcd\nbcd\nbcd"));
     }
 
@@ -1428,12 +1333,22 @@ mod resize_tests {
         mode.toggle_visual(VisualMode::Blockwise);
         mode.moved(Motion::CharacterJump, SnapshotCell { x: 3, y: 1 });
         let mut cells = Vec::new();
-        let anchors = capture(&mode, &Document, &mut cells).unwrap();
+        let rows = HeldRows::of(4, &["abcd"; 3]);
+        let anchors = capture(&mode, &rows, &mut cells).unwrap();
         let widened = SnapshotView { columns: 8, ..view };
-        restore(&mut mode, anchors, &cells, widened, &Document).unwrap();
+        let rows = rows.rewrapped(8, 3);
+        restore(&mut mode, anchors, &cells, widened, &rows).unwrap();
+        let document = SnapshotNavigationDocument {
+            rows: &rows,
+            generation: 1,
+            commands: command_blocks::Commands {
+                boundaries: &Default::default(),
+                patterns: &std::sync::Arc::new(crate::config::prompts::Patterns::none()),
+            },
+        };
         assert!(mode.reflow_selection_ranges().is_some());
         for motion in [Motion::Down, Motion::Left] {
-            CopyController::new(&mut mode, &Document, widened)
+            CopyController::new(&mut mode, &document, widened)
                 .execute(CopyAction::Motion {
                     motion,
                     count: 1,
@@ -1442,7 +1357,7 @@ mod resize_tests {
                 .unwrap();
             assert_eq!(mode.visual_mode, VisualMode::Blockwise);
             let selection = mode
-                .visual_selection_to(mode.cursor, |row| Document.text_row(row).unwrap())
+                .visual_selection_to(mode.cursor, |row| rows.row(row))
                 .unwrap();
             assert!(selection.rectangle);
             assert_eq!(selection.range.start, SnapshotCell { x: 1, y: 0 });
@@ -1453,22 +1368,6 @@ mod resize_tests {
 
     #[test]
     fn snapshot_resize_linewise_selection_expands_translated_text_to_full_wrapped_rows() {
-        struct WrappedDocument;
-        impl CopyNavigationDocument for WrappedDocument {
-            fn text_row(&self, y: u64) -> Result<Option<TextRow>, String> {
-                Ok((y < 3).then(|| TextRow {
-                    text: "abc".into(),
-                    columns: vec![0, 1, 2],
-                    wraps_to_next: y < 2,
-                }))
-            }
-            fn resolve_cell(&self, cell: SnapshotCell, _: bool) -> Result<SnapshotCell, String> {
-                Ok(cell)
-            }
-            fn selection_text(&self, _: &CopySelection) -> Result<String, String> {
-                Ok("original selected text\n".into())
-            }
-        }
         let mut mode = CopyMode::default();
         let view = SnapshotView {
             cursor: SnapshotCell { x: 1, y: 0 },
@@ -1480,6 +1379,8 @@ mod resize_tests {
         mode.start(1, view);
         mode.toggle_visual(VisualMode::Linewise);
         for columns in [4, 16, 6] {
+            // One line of three rows.
+            let rows = HeldRows::of(columns as u16, &[&"x".repeat(2 * columns as usize + 3)]);
             // Simulate translated endpoints landing inside a wrapped logical
             // line and at its last text cell instead of the row's right edge.
             let cells = [
@@ -1498,13 +1399,11 @@ mod resize_tests {
                 },
                 &cells,
                 SnapshotView { columns, ..view },
-                &WrappedDocument,
+                &rows,
             )
             .unwrap();
             assert_eq!(
-                mode.visual_selection_to(mode.cursor, |row| {
-                    WrappedDocument.text_row(row).unwrap()
-                })
+                mode.visual_selection_to(mode.cursor, |row| rows.row(row))
                 .unwrap()
                 .range,
                 SnapshotCellRange {
@@ -1520,7 +1419,7 @@ mod resize_tests {
                 Some("original selected text\n")
             );
             let mut next = Vec::new();
-            capture(&mode, &WrappedDocument, &mut next).unwrap();
+            capture(&mode, &rows, &mut next).unwrap();
             assert_eq!(next[2], SnapshotCell { x: 0, y: 0 });
             assert_eq!(
                 next[3],
@@ -1529,15 +1428,11 @@ mod resize_tests {
                     y: 2
                 }
             );
-            mode.moved_with_rows(Motion::Down, SnapshotCell { x: 1, y: 2 }, |row| {
-                WrappedDocument.text_row(row).unwrap()
-            });
+            mode.moved_with_rows(Motion::Down, SnapshotCell { x: 1, y: 2 }, |row| rows.row(row));
             assert_eq!(mode.visual_mode, VisualMode::Linewise);
             assert_eq!(mode.cursor, SnapshotCell { x: 1, y: 2 });
             assert_eq!(
-                mode.visual_selection_to(mode.cursor, |row| {
-                    WrappedDocument.text_row(row).unwrap()
-                })
+                mode.visual_selection_to(mode.cursor, |row| rows.row(row))
                 .unwrap()
                 .range
                 .start,
@@ -1560,7 +1455,7 @@ mod resize_tests {
         mode.toggle_visual(VisualMode::Characterwise);
         mode.moved(Motion::Right, SnapshotCell { x: 3, y: 0 });
         let mut cells = Vec::new();
-        capture(&mode, &Document, &mut cells).unwrap();
+        capture(&mode, &HeldRows::of(8, &["abcdefgh"; 3]), &mut cells).unwrap();
         assert_eq!(cells.len(), 4);
         assert_eq!(cells[0], cells[3]);
         assert_eq!(cells[1], cells[2]);

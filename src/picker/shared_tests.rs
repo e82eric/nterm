@@ -2,6 +2,7 @@ use super::*;
 use nfm_search_core::{
     snapshot_store::SnapshotStore, store::PublishingStreamingItemStoreWithPayload,
 };
+use crate::terminal::HeldRows;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -126,6 +127,9 @@ fn padding_too_big_for_the_pane_leaves_room_for_the_picker() {
 #[test]
 fn scrollback_resize_retains_loaded_document_query_and_selection() {
     let ctx = egui::Context::default();
+    // A line of 1000 cells, 10 to a row and then 25.
+    let listed = Arc::new(HeldRows::of(10, &[&"x".repeat(1000)]));
+    let resized = Held { generation: 1, rows: Arc::new(listed.rewrapped(25, 40)) };
     let store = Arc::new(SnapshotStore::new());
     let range = SnapshotCellRange {
         start: SnapshotCell { x: 2, y: 50 },
@@ -136,6 +140,8 @@ fn scrollback_resize_retains_loaded_document_query_and_selection() {
     publisher.complete();
     let mut picker = items(&ctx);
     picker.source = PickerSource::test_scrollback(store);
+    picker.source.lists(listed.clone());
+    picker.held = Some(Held { generation: 1, rows: listed });
     let document = nfm_egui::styled_document::DocumentBuilder::default().finish();
     assert!(picker.source.document().set(document.clone()).is_ok());
     picker.shared = nfm_egui::Picker::new(
@@ -147,21 +153,18 @@ fn scrollback_resize_retains_loaded_document_query_and_selection() {
     assert_eq!(wait_selection(&ctx, &mut picker).item.range, Some(range));
     picker.shared.set_query("chosen");
     wait_selection(&ctx, &mut picker);
-    assert!(!picker.prepare_snapshot_resize());
+    let chosen = picker.shared.selection().unwrap().item;
+    assert_eq!(picker.selected_range(&chosen), Some(range));
+    picker.reflowed(&resized);
     assert_eq!(picker.shared.query(), "chosen");
-    assert_eq!(picker.shared.selection().unwrap().item.range, Some(range));
+    let chosen = picker.shared.selection().unwrap().item;
+    assert_eq!(chosen.range, Some(range));
+    let now = SnapshotCellRange { start: SnapshotCell { x: 2, y: 20 }, end: SnapshotCell { x: 17, y: 20 } };
+    assert_eq!(picker.selected_range(&chosen), Some(now));
     assert!(Arc::ptr_eq(
         picker.source.document().get().unwrap(),
         &document
     ));
-}
-
-#[test]
-fn scrollback_resize_closes_an_unfinished_capture() {
-    let ctx = egui::Context::default();
-    let mut picker = items(&ctx);
-    picker.source = PickerSource::test_scrollback(Arc::new(SnapshotStore::new()));
-    assert!(picker.prepare_snapshot_resize());
 }
 
 #[test]
@@ -191,7 +194,6 @@ fn text_preview_wrap_copy_preserves_hard_breaks_and_unicode() {
         let ctx = egui::Context::default();
         let text = "a猫e\u{301}".repeat(80) + "\nsecond";
         let mut picker = Picker::start(
-            None,
             None,
             ctx.clone(),
             config::Options {
@@ -313,7 +315,6 @@ fn git_module_preview(
     });
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        None,
         None,
         ctx.clone(),
         config::Options {
@@ -450,7 +451,6 @@ fn lua_preview_worker_cancels_busy_lua_and_retains_helpers_and_closures() {
     });
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        None,
         None,
         ctx.clone(),
         config::Options {
@@ -590,7 +590,6 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
 fn dynamic_preview_survives_stream_publications_before_completion() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        None,
         None,
         ctx.clone(),
         config::Options {
@@ -736,7 +735,6 @@ fn command_preview_runs_through_nfm_using_the_accepted_value_and_cwd() {
     let cwd = std::env::temp_dir().display().to_string();
     let mut picker = Picker::start(
         None,
-        None,
         ctx.clone(),
         config::Options {
             source: config::Source::Items(config::ItemsOptions {
@@ -781,7 +779,6 @@ fn lua_command_preview_resolves_once_and_nfm_owns_centering_paging_and_selection
     end"#,
     );
     let mut picker = Picker::start(
-        None,
         None,
         ctx.clone(),
         config::Options {
@@ -844,7 +841,6 @@ fn lua_command_preview_resolves_once_and_nfm_owns_centering_paging_and_selection
 fn items(ctx: &egui::Context) -> Picker {
     Picker::start(
         None,
-        None,
         ctx.clone(),
         config::Options {
             source: config::Source::Items(config::ItemsOptions {
@@ -899,7 +895,6 @@ fn unicode_display_copy_and_insert_value_survive_migration() {
 fn complete_preview_uses_accepted_value_and_nfm_paging_and_copy() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1012,7 +1007,6 @@ fn native_file_preview_callback_centers_pages_caches_and_copies_original_text() 
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
         None,
-        None,
         ctx.clone(),
         config::Options {
             source: config::Source::Items(config::ItemsOptions {
@@ -1089,7 +1083,6 @@ fn dynamic_preview_switches_between_native_file_image_and_text_and_caches_comman
     );
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1199,7 +1192,6 @@ fn floating_palette_selection_returns_id_instead_of_display_label() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
         None,
-        None,
         ctx.clone(),
         config::Options {
             source: config::Source::CommandPalette(vec![
@@ -1229,7 +1221,6 @@ fn floating_palette_selection_returns_id_instead_of_display_label() {
 fn structured_command_palette_returns_typed_action() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1270,7 +1261,7 @@ fn workspace_picker_uses_workspace_bottom_and_returns_stable_targets() {
     assert_eq!(options.scope, config::Scope::Workspace);
     assert!(matches!(options.position, config::Position::Bottom));
     options.params.insert("query".into(), "2".into());
-    let mut picker = Picker::start(None, None, ctx.clone(), options);
+    let mut picker = Picker::start(None, ctx.clone(), options);
     let selected = wait_selection(&ctx, &mut picker);
     assert!(selected.text.contains("2"));
     assert_eq!(picker.source.label(), "WORKSPACES");
@@ -1541,7 +1532,6 @@ fn replace_picker_from_accept_and_local_key_resets_source_and_callbacks() {
         .unwrap();
         let mut replacement = Picker::start_replacing(
             None,
-            None,
             ctx.clone(),
             target,
             &crate::config::prompts::Patterns::none(),
@@ -1566,7 +1556,6 @@ fn command_palette_reload_entry_returns_reload_action() {
     let ctx = egui::Context::default();
     let entries = crate::actions::catalog(&config::Bindings::default(), false);
     let mut picker = Picker::start(
-        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1721,7 +1710,6 @@ fn command_source_order_survives_shared_search_and_navigation() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
         None,
-        None,
         ctx.clone(),
         config::Options {
             source: config::Source::Command(config::CommandOptions {
@@ -1787,7 +1775,6 @@ fn file_source_reads_newest_first_and_accepts_joined_continuations() {
     .unwrap();
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        None,
         None,
         ctx.clone(),
         config::Options {
@@ -1881,7 +1868,6 @@ fn scrollback_selection_retains_owned_cell_range_across_publication() {
 fn preview_toggle_and_help_use_shared_control() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
-        None,
         None,
         ctx.clone(),
         config::Options {
@@ -2028,7 +2014,6 @@ fn filesystem_picker_accepts_path_without_terminal_snapshot() {
     let ctx = egui::Context::default();
     let mut picker = Picker::start(
         None,
-        None,
         ctx.clone(),
         config::Options {
             source: config::Source::FileSystem(config::FileOptions {
@@ -2140,7 +2125,6 @@ fn preview_line_numbers_apply_when_a_picker_opens_or_is_replaced() {
     let start = |line_numbers, previous| {
         Picker::start_replacing(
             None,
-            None,
             ctx.clone(),
             options(line_numbers),
             &crate::config::prompts::Patterns::none(),
@@ -2190,7 +2174,6 @@ fn workspace_rows(remote: &str) -> Vec<crate::actions::Entry> {
 }
 fn workspace_picker(ctx: &egui::Context, rows: Vec<crate::actions::Entry>) -> Picker {
     Picker::start(
-        None,
         None,
         ctx.clone(),
         config::Options {
@@ -2275,15 +2258,16 @@ fn a_folders_row_is_gone_into_with_tab_and_out_of_with_ctrl_u() {
 #[test]
 fn a_scrollback_picker_is_given_the_terminal_once_or_why_not() {
     let ctx = egui::Context::default();
-    let start = || {
+    let start_over = |held| {
         let source = config::Source::Scrollback {
             regex: regex::Regex::new(r"\S+").unwrap(),
             unique: false,
             prompts: false,
         };
         let options = config::Options { source, ..Default::default() };
-        Picker::start(None, None, ctx.clone(), options)
+        Picker::start(held, ctx.clone(), options)
     };
+    let start = || start_over(None);
     let said = |picker: &Picker| {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -2303,6 +2287,12 @@ fn a_scrollback_picker_is_given_the_terminal_once_or_why_not() {
     picker.give(Err("again".into()));
     assert_eq!(said(picker), "refused");
     assert!(!page.reads_copy());
+    // Also one opened over a copy that is held already has yet to be given it.
+    let held = Held { generation: 1, rows: Arc::new(HeldRows::of(10, &["text"])) };
+    let mut page = Page::Picker(start_over(Some(held.clone())));
+    assert!(page.waits_for_copy());
+    page.picker_mut().unwrap().give(Ok(held));
+    assert!(!page.waits_for_copy() && page.reads_copy());
     // Closed while it waits, it does not wait to close.
     let picker = start();
     let closed = Instant::now();
@@ -2310,5 +2300,5 @@ fn a_scrollback_picker_is_given_the_terminal_once_or_why_not() {
     assert!(closed.elapsed() < Duration::from_secs(1));
     // Other pickers wait for nothing.
     let options = config::Options { source: config::Source::CommandPalette(Vec::new()), ..Default::default() };
-    assert!(!Page::Picker(Picker::start(None, None, ctx.clone(), options)).reads_copy());
+    assert!(!Page::Picker(Picker::start(None, ctx.clone(), options)).reads_copy());
 }

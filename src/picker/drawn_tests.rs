@@ -28,7 +28,7 @@ impl Shown {
         ctx.set_pixels_per_point(scale);
         let values = (0..rows).map(|row| wire::Item { text: format!("row {row}"), value: row.to_string() }).collect();
         let source = config::Source::Items(config::ItemsOptions { values, provider: None });
-        let mut picker = Picker::start(None, None, ctx.clone(), config::Options { source, ..Default::default() });
+        let mut picker = Picker::start(None, ctx.clone(), config::Options { source, ..Default::default() });
         let provider = move |request: PreviewRequest<source::Candidate>, _: nfm_egui::Cancellation| Ok(preview(request.selection.index));
         picker.shared.set_preview_provider(&ctx, Arc::new(provider));
         picker.shared.set_external_preview(false);
@@ -300,7 +300,7 @@ fn a_picker_in_the_place_of_another_has_its_grid() {
         };
         let none = crate::config::prompts::Patterns::none();
         let ctx = shown.ctx.clone();
-        let mut picker = Picker::start_replacing(None, None, ctx, options, &none, Some(shown.picker));
+        let mut picker = Picker::start_replacing(None, ctx, options, &none, Some(shown.picker));
         picker.draw_with(&painter_factory);
         let mut shown = Shown { picker, ctx: shown.ctx, shapes: Vec::new() };
         assert!(Rc::ptr_eq(shown.picker.painter.as_ref().unwrap(), &before));

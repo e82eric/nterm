@@ -15,6 +15,7 @@ mod pages;
 mod stack;
 mod pane;
 mod quick_select;
+mod rows;
 mod spawn;
 mod surface;
 pub(crate) use surface::wake_from_session as wake_pane_from_session;
@@ -26,7 +27,7 @@ pub(crate) mod workspace_picker;
 pub(crate) mod workspace_ui;
 use pane::PaneController;
 use surface::Terminal;
-pub(crate) use surface::HeldCopies;
+pub(crate) use rows::{Held, HeldRows};
 
 pub(crate) struct TerminalView {
     /// The window's workspaces, and what it has asked of the daemons
@@ -753,7 +754,6 @@ impl TerminalView {
         };
         self.close_window_picker();
         let mut picker = crate::picker::Picker::start_replacing(
-            None,
             None,
             ctx.clone(),
             options,

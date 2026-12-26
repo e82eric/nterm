@@ -265,7 +265,7 @@ impl Open {
         if read.is_none() {
             terminal.show_error(failure, "Unable to read the selected text".into());
         }
-        read.map(|(range, text)| (range, String::from_utf8_lossy(&text).into_owned()))
+        read
     }
 
     /// What a chosen label does: a linewise yank lands in copy mode, Shift
@@ -280,14 +280,14 @@ impl Open {
 
     /// The hint starting at `target` and its text, as Ghostty formats a
     /// selection: Unicode, and soft-wrapped rows joined.
-    fn text(&self, terminal: &Terminal, target: SnapshotCell) -> Option<(SnapshotCellRange, Vec<u8>)> {
+    fn text(&self, terminal: &Terminal, target: SnapshotCell) -> Option<(SnapshotCellRange, String)> {
         let range = self
             .state
             .hints
             .iter()
             .find(|hint| hint.range.start == target)?
             .range;
-        let text = terminal.copied_text(self.state.generation, range, false, false).ok()?;
+        let text = terminal.rows(self.state.generation)?.text(range, false, false)?;
         Some((range, text))
     }
 

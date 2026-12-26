@@ -7,7 +7,7 @@ pub(super) use held::WAIT_SHOWN;
 use held::Snapshot;
 
 use crate::app::UserEvent;
-use crate::ghostty_ffi::{self, GpuFrame, Host, SnapshotCell, SnapshotCellRange, SnapshotView};
+use crate::ghostty_ffi::{self, GpuFrame, Host, SnapshotCell};
 use nfm_egui::copy_mode::TextRow;
 use crate::graphics as glow;
 use crate::painter::TerminalPainter;
@@ -152,58 +152,6 @@ pub(crate) fn wake_from_session(wake: *mut c_void) {
     let _ = state.proxy.send_event(UserEvent::PickerWake { window_id: state.window_id });
 }
 
-/// A terminal's held copies, to read: what a picker, and the threads that
-/// read for it, are given of the terminal. Nothing through it begins, ends,
-/// draws on, reflows or scrolls a held copy, or writes to the terminal. A
-/// read of a copy that has gone answers None, as Ghostty does.
-#[derive(Clone, Copy)]
-pub(crate) struct HeldCopies(*mut Host);
-
-// Ghostty reads a held copy under its own lock, from any thread: what a
-// picker's reader thread does with it.
-unsafe impl Send for HeldCopies {}
-
-impl HeldCopies {
-    /// The held copy `generation`: its size and where it is scrolled to.
-    pub(crate) fn view(self, generation: u64) -> Option<SnapshotView> {
-        ghostty_ffi::snapshot_view(self.0, generation)
-    }
-
-    /// Row `row` of the held copy `generation`, with its styles if `styles`.
-    pub(crate) fn row(self, generation: u64, row: u64, styles: bool) -> Option<ghostty_ffi::SnapshotRowData> {
-        ghostty_ffi::read_snapshot_row(self.0, generation, row, styles)
-    }
-
-    /// `cell` of the held copy `generation`, moved off the second half of a
-    /// wide character: to its first half, or past it if `snap_right`.
-    pub(crate) fn resolve(self, generation: u64, cell: SnapshotCell, snap_right: bool) -> Option<SnapshotCell> {
-        ghostty_ffi::resolve_snapshot_cell(self.0, generation, cell, snap_right)
-    }
-
-    /// Where `cell` of the held copy `generation` is in its lines of text.
-    pub(crate) fn logical_position(
-        self,
-        generation: u64,
-        cell: SnapshotCell,
-    ) -> Option<ghostty_ffi::SnapshotLogicalPosition> {
-        let mut position = ghostty_ffi::SnapshotLogicalPosition::default();
-        unsafe { ghostty_ffi::nterm_host_snapshot_logical_position(self.0, generation, cell, &mut position) }
-            .then_some(position)
-    }
-
-    /// The cells of the held copy `generation` that `range` of its lines of
-    /// text covers.
-    pub(crate) fn resolve_logical_range(
-        self,
-        generation: u64,
-        range: ghostty_ffi::SnapshotLogicalRange,
-    ) -> Option<SnapshotCellRange> {
-        let mut resolved = SnapshotCellRange::default();
-        unsafe { ghostty_ffi::nterm_host_snapshot_resolve_logical_range(self.0, generation, range, &mut resolved) }
-            .then_some(resolved)
-    }
-}
-
 /// A terminal: its surface, the shell in the session daemon it mirrors,
 /// and what is drawn and said over it. A terminal is let go only by
 /// `destroy`, after the frame whose paint may still draw it.
@@ -302,54 +250,16 @@ impl Terminal {
         })
     }
 
-    /// The surface, for a picker, which holds it to read the held copy with
-    /// as it goes, and for the picker font. Everything else reads the held
-    /// copy through the methods below.
-    /// The held copies, for a picker to read.
-    pub(super) fn held_copies(&self) -> HeldCopies {
-        HeldCopies(self.host)
-    }
-
-    /// The held copy `generation`: its size and where it is scrolled to. None
-    /// once it has gone.
-    pub(super) fn view(&self, generation: u64) -> Option<SnapshotView> {
-        self.held_copies().view(generation)
-    }
-
     /// Row `row` of the held copy `generation`.
     pub(super) fn row(&self, generation: u64, row: u64) -> Option<TextRow> {
-        self.prompt_row(generation, row).map(|(row, _)| row)
-    }
-
-    /// Row `row` of the held copy `generation`, and what it says of a prompt.
-    pub(super) fn prompt_row(&self, generation: u64, row: u64) -> Option<(TextRow, ghostty_ffi::RowPrompt)> {
-        let data = self.held_copies().row(generation, row, false)?;
-        let text = String::from_utf8(data.text).ok()?;
-        Some((TextRow { text, columns: data.columns, wraps_to_next: data.wraps_to_next }, data.prompt))
+        self.rows(generation)?.row(row)
     }
 
     /// `cell` of the held copy `generation`, moved off the second half of a
     /// wide character: to its first cell, or to the one after it if
     /// `snap_right`.
     pub(super) fn resolve(&self, generation: u64, cell: SnapshotCell, snap_right: bool) -> Option<SnapshotCell> {
-        self.held_copies().resolve(generation, cell, snap_right)
-    }
-
-    /// The text of `range` in the held copy `generation`, as Ghostty formats
-    /// a selection: trimmed and as a rectangle if asked.
-    pub(super) fn copied_text(
-        &self,
-        generation: u64,
-        range: SnapshotCellRange,
-        trim: bool,
-        rectangle: bool,
-    ) -> Result<Vec<u8>, &'static str> {
-        ghostty_ffi::snapshot_selection_text(self.host, generation, range, trim, rectangle)
-    }
-
-    /// A cursor over the held copy `generation` for a search to read it with.
-    pub(super) fn search_cursor(&self, generation: u64) -> Option<ghostty_ffi::SnapshotCursor> {
-        ghostty_ffi::SnapshotCursor::new(self.host, generation)
+        self.rows(generation)?.resolve(cell, snap_right)
     }
 
     /// The window's context, which a frame is asked of.

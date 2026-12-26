@@ -1430,8 +1430,9 @@ pub(crate) enum Event {
     /// the number `ask`.
     AtCursor { ask: u64, at: nterm_session::protocol::AtCursor },
     /// The pane's whole terminal, history included, asked for with the
-    /// number `ask`: see `Link::ask_snapshot`.
-    Snapshot { ask: u64, bytes: Vec<u8> },
+    /// number `ask`: see `Link::ask_snapshot`. Its `rows` are a
+    /// `lines::History` as it is sent.
+    Snapshot { ask: u64, bytes: Vec<u8>, rows: Vec<u8> },
     /// The session daemon has a note to show over the pane: what a
     /// function of its file asked to be said, or, with `error`, what it
     /// could not do for one.
@@ -1760,10 +1761,10 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     Err(error) => report("What a waiting shell shows cannot be read", &error),
                 }
             }
-            Frame::Snapshot { request, bytes, rows: _ } => {
+            Frame::Snapshot { request, bytes, rows } => {
                 let ask = daemon.snapshots.lock().unwrap().remove(&request);
                 if let Some(ask) = ask {
-                    answer(&daemon, ask, Event::Snapshot { ask, bytes });
+                    answer(&daemon, ask, Event::Snapshot { ask, bytes, rows });
                 }
             }
             Frame::Control(Control::Sessions { sessions }) => {
@@ -2902,11 +2903,11 @@ mod tests {
         // The pane's whole terminal comes to the link that asked for it, as
         // the answer to its ask, and nothing waits for it meanwhile.
         let Some(Ok(ask)) = after.ask_snapshot() else { panic!("the snapshot is asked for") };
-        let (answered, bytes) = until("the snapshot", || match after.request() {
-            Some(Event::Snapshot { ask, bytes }) => Some((ask, bytes)),
+        let (answered, bytes, rows) = until("the snapshot", || match after.request() {
+            Some(Event::Snapshot { ask, bytes, rows }) => Some((ask, bytes, rows)),
             _ => None,
         });
-        assert!(answered == ask && !bytes.is_empty());
+        assert!(answered == ask && !bytes.is_empty() && lines::History::decode(&rows).is_ok());
         assert!(daemon_now.snapshots.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
         // A link another has taken the place of takes nothing from that
         // one as it goes. And a link that goes says nothing to the

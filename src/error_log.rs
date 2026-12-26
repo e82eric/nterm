@@ -187,7 +187,6 @@ mod tests {
         let ctx = egui::Context::default();
         let mut picker = crate::picker::Picker::start(
             None,
-            None,
             ctx.clone(),
             options,
         );

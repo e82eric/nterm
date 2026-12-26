@@ -146,7 +146,7 @@ mod tests {
         };
         assert_eq!(items.values[0].text, format!("window · {}", nterm_session::REVISION));
         assert!(options.preview_visible && matches!(options.enter_action, crate::picker::config::EnterAction::Close));
-        let picker = crate::picker::Picker::start(None, None, egui::Context::default(), options);
+        let picker = crate::picker::Picker::start(None, egui::Context::default(), options);
         assert_eq!(picker.label(), "ABOUT");
     }
 

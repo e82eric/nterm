@@ -1,8 +1,8 @@
 //! Copy-mode command objects (`ic`/`ac`) and prompt jumps over the first rows
-//! of each command, as `prompts::boundaries` finds them in a snapshot.
+//! of each command, as `HeldRows::commands` finds them.
 
 use crate::config::prompts::Patterns;
-use crate::terminal::surface::Terminal;
+use crate::terminal::rows::HeldRows;
 use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
 use nfm_egui::copy_mode::{CopyMode, CopySelection, WordObject};
 use std::cell::RefCell;
@@ -29,22 +29,19 @@ pub(super) struct Boundaries(RefCell<Option<(u64, Arc<Patterns>, Rc<[u64]>)>>);
 impl Boundaries {
     pub(super) fn get(
         &self,
-        terminal: &Terminal,
+        rows: &HeldRows,
         generation: u64,
-        rows: u64,
         patterns: &Arc<Patterns>,
-    ) -> Option<Rc<[u64]>> {
+    ) -> Rc<[u64]> {
         if let Some((cached, found_with, boundaries)) = &*self.0.borrow()
             && *cached == generation
             && Arc::ptr_eq(found_with, patterns)
         {
-            return Some(boundaries.clone());
+            return boundaries.clone();
         }
-        let boundaries: Rc<[u64]> =
-            crate::config::prompts::boundaries(patterns, rows, |row| terminal.prompt_row(generation, row))?
-        .into();
+        let boundaries: Rc<[u64]> = rows.commands(patterns).into();
         *self.0.borrow_mut() = Some((generation, patterns.clone(), boundaries.clone()));
-        Some(boundaries)
+        boundaries
     }
 
     pub(super) fn clear(&self) {
@@ -56,34 +53,21 @@ impl Boundaries {
 pub(super) struct Commands<'a> {
     pub(super) boundaries: &'a Boundaries,
     pub(super) patterns: &'a Arc<Patterns>,
-    pub(super) columns: u32,
 }
 
 impl Commands<'_> {
     /// The linewise selection for `ic`/`ac` at `cursor_row`, if it is in a command.
     pub(super) fn selection(
         &self,
-        terminal: &Terminal,
+        rows: &HeldRows,
         generation: u64,
-        rows: u64,
         object: WordObject,
         count: u32,
         cursor_row: u64,
-    ) -> Result<Option<CopySelection>, String> {
-        let boundaries = self
-            .boundaries
-            .get(terminal, generation, rows, self.patterns)
-            .ok_or("Unable to read command boundaries")?;
-        Ok(
-            object_range(&boundaries, cursor_row, rows, self.columns, object, count).map(|range| {
-                CopySelection {
-                    range,
-                    linewise: true,
-                    trim: true,
-                    rectangle: false,
-                }
-            }),
-        )
+    ) -> Option<CopySelection> {
+        let boundaries = self.boundaries.get(rows, generation, self.patterns);
+        let range = object_range(&boundaries, cursor_row, rows.len(), rows.columns(), object, count)?;
+        Some(CopySelection { range, linewise: true, trim: true, rectangle: false })
     }
 }
 

@@ -494,42 +494,6 @@ bool nterm_host_snapshot_resize(NtermHost *host, uint64_t generation,
     ghostty_clear_error();
     return ghostty_surface_snapshot_resize(host->surface, generation, cells, count);
 }
-bool nterm_host_snapshot_selection_text(
-    NtermHost *host, uint64_t generation,
-    ghostty_snapshot_cell_range_s range, bool trim, bool rectangle,
-    ghostty_snapshot_selection_text_s *result
-) {
-    ghostty_clear_error(); bool succeeded = ghostty_surface_snapshot_selection_text(host->surface, generation, range, trim, rectangle, result); runtime_error(host, "nterm_host_snapshot_selection_text"); return succeeded; }
-void nterm_host_snapshot_selection_text_free(
-    ghostty_snapshot_selection_text_s *result
-) { ghostty_surface_snapshot_selection_text_free(result); }
-ghostty_snapshot_text_cursor_t nterm_host_snapshot_cursor_new(
-    NtermHost *host, uint64_t generation
-) { return ghostty_surface_snapshot_text_cursor_new(host->surface, generation); }
-void nterm_host_snapshot_cursor_free(ghostty_snapshot_text_cursor_t cursor) {
-    ghostty_surface_snapshot_text_cursor_free(cursor);
-}
-bool nterm_host_snapshot_cursor_reset(ghostty_snapshot_text_cursor_t cursor) {
-    return ghostty_surface_snapshot_text_cursor_reset(cursor);
-}
-int nterm_host_snapshot_cursor_next(
-    ghostty_snapshot_text_cursor_t cursor, ghostty_snapshot_text_chunk_s *chunk
-) { return ghostty_surface_snapshot_text_cursor_next(cursor, chunk); }
-bool nterm_host_snapshot_row(
-    NtermHost *host, uint64_t generation, uint64_t row, bool styles,
-    ghostty_snapshot_row_s *result
-) {
-    ghostty_clear_error(); bool succeeded = ghostty_surface_snapshot_row(host->surface, generation, row, styles, result); runtime_error(host, "nterm_host_snapshot_row"); return succeeded; }
-void nterm_host_snapshot_row_free(ghostty_snapshot_row_s *result) {
-    ghostty_surface_snapshot_row_free(result);
-}
-
-bool nterm_host_snapshot_logical_position(NtermHost *host, uint64_t generation, ghostty_snapshot_cell_s cell, ghostty_snapshot_logical_position_s *result) {
-    return ghostty_surface_snapshot_logical_position(host->surface, generation, cell, result);
-}
-bool nterm_host_snapshot_resolve_logical_range(NtermHost *host, uint64_t generation, ghostty_snapshot_logical_range_s range, ghostty_snapshot_resolved_range_s *result) {
-    return ghostty_surface_snapshot_resolve_logical_range(host->surface, generation, range, result);
-}
 void nterm_host_live_cursor(NtermHost *host, ghostty_live_cursor_s *result) {
     ghostty_surface_live_cursor(host->surface, result);
 }

@@ -14,9 +14,9 @@ mod shared_tests;
 mod source;
 pub(crate) mod wire;
 
-use crate::ghostty_ffi::{self, SnapshotCell, SnapshotCellRange};
+use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
 use crate::grid::{Painter, PainterFactory};
-use crate::terminal::HeldCopies;
+use crate::terminal::Held;
 pub(crate) use fed::{Accept, Fed};
 pub(crate) use output::Output;
 pub(crate) use page::Page;
@@ -31,20 +31,12 @@ use std::sync::{
 
 type Items = nfm_search_core::store::StreamingItemSnapshotWithPayload<SnapshotCellRange>;
 
-/// The pane's terminal, frozen, which a scrollback picker reads its rows
-/// from: see `Picker::give`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct TerminalCopy {
-    pub(crate) generation: u64,
-    /// How many rows it has, history included.
-    pub(crate) rows: u64,
-}
 const RESULT_ROWS: usize = 7;
 /// About how many rows a picker takes besides its results and its preview:
 /// the query, the column headings and the gaps between the parts.
 const FRAME_ROWS: usize = 4;
 
-/// Ghostty owns source readers, terminal snapshots and Lua callbacks.
+/// Ghostty owns source readers and Lua callbacks.
 /// The shared NFM control owns query input, streaming search and picker drawing.
 pub(crate) struct Picker {
     context: egui::Context,
@@ -56,7 +48,9 @@ pub(crate) struct Picker {
     position: config::Position,
     pub(crate) scope: config::Scope,
     anchor_bounds: Option<egui::Rect>,
-    pub(crate) generation: Option<u64>,
+    /// The pane's held copy, as it is laid out now, which a scrollback picker
+    /// reads; none over the window.
+    held: Option<Held>,
     pub(crate) typography: font::Typography,
     /// What draws the text of its previews, once it has been shown: see
     /// `draw_with`.
@@ -93,10 +87,7 @@ pub(crate) struct Picker {
     label: Option<&'static str>,
     /// Where a scrollback picker is given the pane's terminal, until it is:
     /// see `give`. None for any other picker.
-    terminal: Option<std::sync::mpsc::Sender<Result<TerminalCopy, String>>>,
-    /// The pane's held copies, which a scrollback picker reads; none over
-    /// the window.
-    copies: Option<HeldCopies>,
+    terminal: Option<std::sync::mpsc::Sender<Result<Held, String>>>,
     #[cfg(test)]
     session_id: u64,
     error: Arc<std::sync::Mutex<Option<String>>>,
@@ -139,14 +130,19 @@ impl Picker {
     /// Give a scrollback picker the pane's terminal, `copy`, or why it did
     /// not come: it lists nothing until then, and then lists its rows, or
     /// says why. Once only.
-    pub(crate) fn give(&mut self, copy: Result<TerminalCopy, String>) {
+    pub(crate) fn give(&mut self, copy: Result<Held, String>) {
         let Some(terminal) = self.terminal.take() else {
             return;
         };
-        if let Ok(copy) = &copy {
-            self.generation = Some(copy.generation);
+        if let Ok(held) = &copy {
+            self.held = Some(held.clone());
+            self.source.lists(held.rows.clone());
         }
         let _ = terminal.send(copy);
+    }
+    /// The held copy it was opened over or given, by its generation.
+    pub(crate) fn generation(&self) -> Option<u64> {
+        self.held.as_ref().map(|held| held.generation)
     }
     /// Have the text of its previews drawn as a terminal's is, from now on.
     pub(crate) fn draw_with(&mut self, painter_factory: &PainterFactory) {
@@ -239,14 +235,12 @@ impl Picker {
     /// only OSC 133 marked commands: a line split's, and a test's. A pane
     /// and the window use `start_replacing`.
     pub(crate) fn start(
-        copies: Option<HeldCopies>,
-        generation: Option<u64>,
+        held: Option<Held>,
         ctx: egui::Context,
         options: config::Options,
     ) -> Self {
         Self::start_replacing(
-            copies,
-            generation,
+            held,
             ctx,
             options,
             &crate::config::prompts::Patterns::none(),
@@ -255,8 +249,7 @@ impl Picker {
     }
 
     pub(crate) fn start_replacing(
-        copies: Option<HeldCopies>,
-        generation: Option<u64>,
+        held: Option<Held>,
         ctx: egui::Context,
         mut options: config::Options,
         prompt_patterns: &crate::config::prompts::Patterns,
@@ -278,7 +271,6 @@ impl Picker {
             (None, None)
         };
         let (source, error) = PickerSource::start(
-            copies,
             copy,
             ctx.clone(),
             &mut options,
@@ -435,7 +427,7 @@ impl Picker {
             layout: options.layout,
             scope: options.scope,
             anchor_bounds: None,
-            generation,
+            held,
             typography: font::Typography::default(),
             painter,
             snapshot_preview,
@@ -458,31 +450,20 @@ impl Picker {
             line_split: false,
             label: options.label,
             terminal,
-            copies,
             #[cfg(test)]
             session_id,
             error,
         }
     }
-    /// Returns true when resize must close an unfinished native capture.
-    pub(crate) fn prepare_snapshot_resize(&mut self) -> bool {
-        if !self.source.is_scrollback() {
-            return false;
+    /// The held copy was laid out again, as `held`. What was listed of it
+    /// stays, and is found in it: see `selected_range`.
+    pub(crate) fn reflowed(&mut self, held: &Held) {
+        if self.held.is_some() {
+            self.held = Some(held.clone());
         }
-        let loading = self.source.document().get().is_none()
-            || self
-                .split_parent
-                .as_ref()
-                .is_some_and(|(parent, _)| parent.document().get().is_none());
-        if loading {
-            self.source.stop_scrollback_reader();
-            if let Some((parent, _)) = &mut self.split_parent {
-                parent.stop_scrollback_reader();
-            }
-        } else {
+        if self.source.is_scrollback() {
             self.shared.reset_preview_layout(&self.context);
         }
-        loading
     }
 
     pub(crate) fn set_cursor_scroll_padding(&mut self, rows: u32) {
@@ -541,24 +522,13 @@ impl Picker {
     pub(crate) fn show_background_in_bounds(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
         self.show_in_bounds_mode(ctx, bounds, false);
     }
+    /// Where the candidate is in the held copy as it is laid out now, which
+    /// may not be how it was when the candidate was listed.
     fn selected_range(&self, candidate: &source::Candidate) -> Option<SnapshotCellRange> {
-        if self.source.is_scrollback() {
-            let range = candidate.range?;
-            let Some(logical) = self.source.logical_range(range) else {
-                *self.error.lock().unwrap() = Some("Scrollback document unavailable".into());
-                return None;
-            };
-            let generation = self.generation?;
-            let resolved = self.copies.and_then(|copies| copies.resolve_logical_range(generation, logical));
-            if resolved.is_some() {
-                resolved
-            } else {
-                *self.error.lock().unwrap() = Some("Unable to resolve scrollback selection".into());
-                None
-            }
-        } else {
-            None
-        }
+        let listed = self.source.listed()?;
+        let rows = &self.held.as_ref()?.rows;
+        let range = candidate.range?;
+        Some(SnapshotCellRange { start: rows.carried(listed, range.start)?, end: rows.carried(listed, range.end)? })
     }
     fn show_in_bounds_mode(
         &mut self,
@@ -641,22 +611,8 @@ impl Picker {
                 && ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::B))
             {
                 if let Some(selection) = self.shared.selection() {
-                    if let (Some(generation), Some(range)) =
-                        (self.generation, self.selected_range(&selection.item))
-                    {
-                        let Some((copies, view)) =
-                            self.copies.and_then(|copies| Some((copies, copies.view(generation)?)))
-                        else {
-                            *self.error.lock().unwrap() = Some("Snapshot unavailable".into());
-                            return None;
-                        };
-                        match PickerSource::split_line(
-                            copies,
-                            generation,
-                            range.start.y,
-                            view.total_rows,
-                            view.columns as usize,
-                        ) {
+                    if let (Some(held), Some(range)) = (&self.held, self.selected_range(&selection.item)) {
+                        match PickerSource::split_line(&held.rows, range.start.y) {
                             Ok(source) => {
                                 self.enter_line_split(ctx, source);
                             }
@@ -891,25 +847,16 @@ impl Picker {
     }
 
     pub(crate) fn start_line_split(
-        copies: HeldCopies,
-        generation: u64,
-        view: ghostty_ffi::SnapshotView,
+        held: Held,
         row: u64,
         ctx: egui::Context,
         builtin_pickers: config::BuiltinPickers,
     ) -> Result<Self, String> {
-        let source = PickerSource::split_line(
-            copies,
-            generation,
-            row,
-            view.total_rows,
-            view.columns as usize,
-        )?;
+        let source = PickerSource::split_line(&held.rows, row)?;
         // An empty source avoids starting a whole-scrollback scan. The completed
         // split source uses the same frozen snapshot and preview lifetime.
         let mut picker = Self::start(
-            Some(copies),
-            Some(generation),
+            Some(held),
             ctx.clone(),
             config::Options {
                 keys: Vec::new(),

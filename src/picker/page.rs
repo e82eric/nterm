@@ -60,11 +60,15 @@ impl Page {
     }
     /// The terminal snapshot the page reads, if it reads one.
     pub(crate) fn generation(&self) -> Option<u64> {
-        self.picker().and_then(|picker| picker.generation)
+        self.picker().and_then(Picker::generation)
     }
     /// Whether the page reads the terminal snapshot, or waits for it.
     pub(crate) fn reads_copy(&self) -> bool {
-        self.picker().is_some_and(|picker| picker.generation.is_some() || picker.terminal.is_some())
+        self.picker().is_some_and(|picker| picker.held.is_some() || picker.terminal.is_some())
+    }
+    /// Whether it has yet to be given the snapshot.
+    pub(crate) fn waits_for_copy(&self) -> bool {
+        self.picker().is_some_and(|picker| picker.terminal.is_some())
     }
     pub(crate) fn label(&self) -> &str {
         match self {

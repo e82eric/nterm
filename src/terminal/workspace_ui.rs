@@ -377,7 +377,6 @@ impl TerminalView {
     fn place_listing(&mut self, ctx: &egui::Context, alone: bool, rows: Vec<crate::actions::Entry>, mut listing: Listing) {
         let mut picker = crate::picker::Picker::start_replacing(
             None,
-            None,
             ctx.clone(),
             entry_picker(rows),
             &crate::config::prompts::Patterns::none(),

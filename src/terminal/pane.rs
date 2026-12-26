@@ -574,7 +574,7 @@ impl PaneController {
                 Event::Note(note) => self.terminal.daemon_note(note),
                 // The pane's whole terminal, or the daemon's refusal to send it:
                 // the terminal holds it, and what waits for it reads it there.
-                Event::Snapshot { ask, bytes } => self.terminal.held_came(ask, Ok(bytes)),
+                Event::Snapshot { ask, bytes, rows } => self.terminal.held_came(ask, Ok((bytes, rows))),
                 Event::Refused { ask, message } if self.terminal.asked() == Some(ask) => {
                     self.terminal.held_came(ask, Err(message));
                 }
@@ -772,27 +772,21 @@ impl PaneController {
         if before.columns == u32::from(columns) && before.viewport_rows == u32::from(rows) {
             return Ok(());
         }
-        // Every page that reads the snapshot gets ready, not only the one
-        // showing; one still capturing it closes them all.
-        if self.pages.prepare_resize() {
-            self.pages.close();
-            if !self.snapshot_read() {
-                return Ok(());
-            }
-        }
         let mut cells = Vec::new();
-        let anchors = match &mut self.copy {
-            Some(copy) => copy.cells(&self.terminal, before.total_rows, &mut cells)?,
-            None => None,
+        let anchors = match (&mut self.copy, self.terminal.rows(generation)) {
+            (Some(copy), Some(rows)) => copy.cells(rows, &mut cells)?,
+            _ => None,
         };
         let purpose = self.quick_select.as_ref().and_then(QuickSelect::origin).map(|origin| {
             let index = cells.len();
             cells.push(origin);
             index
         });
-        // Ghostty carries every retained position through the reflow in place.
         if !self.terminal.reflow_held(&mut cells) {
             return Err("Unable to reflow snapshot".into());
+        }
+        if let Some(held) = self.terminal.held_copy() {
+            self.pages.reflowed(held);
         }
         let Some(view) = self.terminal.view(generation) else {
             return Err("Resized snapshot unavailable".into());

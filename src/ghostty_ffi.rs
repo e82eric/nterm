@@ -159,20 +159,6 @@ pub(crate) use nfm_egui::copy_mode::{
     CellPosition as SnapshotCell, CellRange as SnapshotCellRange, View as SnapshotView,
 };
 
-/// Stable snapshot text position, independent of presentation width.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SnapshotLogicalPosition {
-    pub line: u64,
-    pub byte: u64,
-}
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SnapshotLogicalRange {
-    pub start: SnapshotLogicalPosition,
-    pub end: SnapshotLogicalPosition,
-}
-
 #[cfg(all(test, target_pointer_width = "64"))]
 mod copy_mode_abi_tests {
     use super::{SnapshotCell, SnapshotCellRange, SnapshotView};
@@ -186,38 +172,14 @@ mod copy_mode_abi_tests {
         assert_eq!(offset_of!(SnapshotCell, y), 8);
         assert_eq!(size_of::<SnapshotCellRange>(), 32);
         assert_eq!(offset_of!(SnapshotCellRange, end), 16);
-        assert_eq!(size_of::<super::SnapshotLogicalPosition>(), 16);
-        assert_eq!(size_of::<super::SnapshotLogicalRange>(), 32);
-        assert_eq!(offset_of!(super::SnapshotLogicalRange, end), 16);
         assert_eq!(size_of::<SnapshotView>(), 40);
         assert_eq!(offset_of!(SnapshotView, cursor), 0);
         assert_eq!(offset_of!(SnapshotView, viewport_top), 16);
         assert_eq!(offset_of!(SnapshotView, total_rows), 24);
         assert_eq!(offset_of!(SnapshotView, viewport_rows), 32);
         assert_eq!(offset_of!(SnapshotView, columns), 36);
-        assert_eq!(size_of::<super::SnapshotStyleRun>(), 24);
-        assert_eq!(offset_of!(super::SnapshotStyleRun, flags), 20);
-        assert_eq!(size_of::<super::SnapshotRow>(), 64);
-        assert_eq!(offset_of!(super::SnapshotRow, widths), 24);
-        assert_eq!(offset_of!(super::SnapshotRow, cell_count), 32);
-        assert_eq!(offset_of!(super::SnapshotRow, style_runs), 40);
-        assert_eq!(offset_of!(super::SnapshotRow, wraps_to_next), 56);
-        assert_eq!(offset_of!(super::SnapshotRow, semantic_prompt), 57);
-        assert_eq!(offset_of!(super::SnapshotRow, input_column), 60);
         assert_eq!(size_of::<super::LiveCursor>(), 8);
         assert_eq!(offset_of!(super::LiveCursor, in_viewport), 4);
-    }
-
-    #[test]
-    fn resolve_cell_snaps_off_the_second_half_of_wide_characters() {
-        use super::resolve_cell_in_row;
-        let widths = [1, 2, 0, 1];
-        let cell = |x| SnapshotCell { x, y: 4 };
-        assert_eq!(resolve_cell_in_row(&widths, cell(0), false), Some(cell(0)));
-        assert_eq!(resolve_cell_in_row(&widths, cell(2), false), Some(cell(1)));
-        assert_eq!(resolve_cell_in_row(&widths, cell(2), true), Some(cell(3)));
-        assert_eq!(resolve_cell_in_row(&widths, cell(4), false), None);
-        assert_eq!(resolve_cell_in_row(&[2, 0], cell(1), true), Some(cell(0)));
     }
 }
 
@@ -259,165 +221,12 @@ pub(crate) struct SnapshotCellText {
     pub(crate) bold: bool,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SnapshotTextPoint {
-    pub(crate) x: u16,
-    pub(crate) y: u32,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub(crate) struct SnapshotTextChunk {
-    pub(crate) text: *const u8,
-    pub(crate) points: *const SnapshotTextPoint,
-    pub(crate) len: usize,
-    pub(crate) row_base: u64,
-    pub(crate) start_y: u16,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct SnapshotStyleRun {
-    pub start: u32,
-    pub end: u32,
-    pub foreground: u32,
-    pub background: u32,
-    pub underline_color: u32,
-    pub flags: u8,
-    pub underline: u8,
-    pub reserved: u16,
-}
-
-#[repr(C)]
-pub(crate) struct SnapshotRow {
-    pub(crate) text: *const u8,
-    pub(crate) columns: *const u32,
-    pub(crate) len: usize,
-    pub(crate) widths: *const u8,
-    pub(crate) cell_count: u32,
-    pub(crate) style_runs: *const SnapshotStyleRun,
-    pub(crate) style_run_count: usize,
-    pub(crate) wraps_to_next: bool,
-    /// OSC 133 state: 0 none, 1 primary prompt, 2 prompt continuation.
-    pub(crate) semantic_prompt: u8,
-    /// First cell marked as input by OSC 133, or u32::MAX.
-    pub(crate) input_column: u32,
-}
-
-impl Default for SnapshotRow {
-    fn default() -> Self {
-        Self {
-            text: std::ptr::null(),
-            columns: std::ptr::null(),
-            len: 0,
-            widths: std::ptr::null(),
-            cell_count: 0,
-            style_runs: std::ptr::null(),
-            style_run_count: 0,
-            wraps_to_next: false,
-            semantic_prompt: 0,
-            input_column: u32::MAX,
-        }
-    }
-}
-
-/// What OSC 133 shell integration marks say about a snapshot row.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct RowPrompt {
-    /// The row starts a prompt (OSC 133;A), not a continuation line.
-    pub(crate) primary: bool,
-    /// The row has prompt cells, primary or continuation.
-    pub(crate) marked: bool,
-    /// First cell of the command typed at the prompt (after OSC 133;B).
-    pub(crate) input_column: Option<u32>,
-}
-
-/// An owned copy of one frozen snapshot row.
-pub(crate) struct SnapshotRowData {
-    pub(crate) text: Vec<u8>,
-    pub(crate) columns: Vec<u32>,
-    /// Display width of each cell: 2 for a wide character, 0 for the cell it
-    /// covers, and 1 otherwise.
-    pub(crate) widths: Vec<u8>,
-    pub(crate) style_runs: Vec<SnapshotStyleRun>,
-    pub(crate) wraps_to_next: bool,
-    pub(crate) prompt: RowPrompt,
-}
-
-/// Read one row of a frozen snapshot, optionally with its style runs.
-pub(crate) fn read_snapshot_row(
-    host: *mut Host,
-    generation: u64,
-    row: u64,
-    styles: bool,
-) -> Option<SnapshotRowData> {
-    let mut result = SnapshotRow::default();
-    if !unsafe { nterm_host_snapshot_row(host, generation, row, styles, &mut result) } {
-        return None;
-    }
-    // Every buffer is owned by the native result until it is freed below.
-    let copy = |ptr: *const u8, len: usize| {
-        if len == 0 || ptr.is_null() {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()
-        }
-    };
-    let data = SnapshotRowData {
-        text: copy(result.text, result.len),
-        columns: if result.len == 0 || result.columns.is_null() {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(result.columns, result.len) }.to_vec()
-        },
-        widths: copy(result.widths, result.cell_count as usize),
-        style_runs: if result.style_run_count == 0 || result.style_runs.is_null() {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(result.style_runs, result.style_run_count) }
-                .to_vec()
-        },
-        wraps_to_next: result.wraps_to_next,
-        prompt: RowPrompt {
-            primary: result.semantic_prompt == 1,
-            marked: result.semantic_prompt != 0,
-            input_column: (result.input_column != u32::MAX).then_some(result.input_column),
-        },
-    };
-    unsafe { nterm_host_snapshot_row_free(&mut result) };
-    Some(data)
-}
-
-/// The held copy `generation`: its size and where it is scrolled to. None
-/// once it has gone.
-pub(crate) fn snapshot_view(host: *mut Host, generation: u64) -> Option<SnapshotView> {
-    let mut view = SnapshotView::default();
-    unsafe { nterm_host_snapshot_view(host, generation, &mut view) }.then_some(view)
-}
-
 /// The text selected on the live terminal, as Ghostty formats a selection.
 /// None when nothing is selected.
 pub(crate) fn selection_text(host: *mut Host) -> Option<Vec<u8>> {
     let mut result = SnapshotSelectionText::default();
     let copied = unsafe { nterm_host_selection_text(host, &mut result) };
     take_text(copied, result, nterm_host_selection_text_free).ok()
-}
-
-/// The text of `range` in the held copy `generation`, as Ghostty formats a
-/// selection: trimmed and as a rectangle if asked.
-pub(crate) fn snapshot_selection_text(
-    host: *mut Host,
-    generation: u64,
-    range: SnapshotCellRange,
-    trim: bool,
-    rectangle: bool,
-) -> Result<Vec<u8>, &'static str> {
-    let mut result = SnapshotSelectionText::default();
-    let copied = unsafe {
-        nterm_host_snapshot_selection_text(host, generation, range, trim, rectangle, &mut result)
-    };
-    take_text(copied, result, nterm_host_snapshot_selection_text_free)
 }
 
 /// The text Ghostty copied into `result`, if it did, owned here; the
@@ -439,59 +248,6 @@ fn take_text(
     };
     unsafe { free(&mut result) };
     text
-}
-
-/// Ghostty's cursor over the held copy, which a search reads it with;
-/// freed when dropped. Its worker must have stopped by then.
-pub(crate) struct SnapshotCursor(std::ptr::NonNull<c_void>);
-
-impl SnapshotCursor {
-    pub(crate) fn new(host: *mut Host, generation: u64) -> Option<Self> {
-        std::ptr::NonNull::new(unsafe { nterm_host_snapshot_cursor_new(host, generation) }).map(Self)
-    }
-
-    /// What a search worker reads with.
-    pub(crate) fn raw(&self) -> usize {
-        self.0.as_ptr() as usize
-    }
-}
-
-impl Drop for SnapshotCursor {
-    fn drop(&mut self) {
-        unsafe { nterm_host_snapshot_cursor_free(self.0.as_ptr()) };
-    }
-}
-
-/// Move a cell that lands on the second half of a wide character to the
-/// character's first cell, or to the cell after it when moving right.
-pub(crate) fn resolve_snapshot_cell(
-    host: *mut Host,
-    generation: u64,
-    cell: SnapshotCell,
-    snap_right: bool,
-) -> Option<SnapshotCell> {
-    let row = read_snapshot_row(host, generation, cell.y, false)?;
-    resolve_cell_in_row(&row.widths, cell, snap_right)
-}
-
-fn resolve_cell_in_row(
-    widths: &[u8],
-    cell: SnapshotCell,
-    snap_right: bool,
-) -> Option<SnapshotCell> {
-    let x = usize::try_from(cell.x).ok()?;
-    if *widths.get(x)? != 0 {
-        return Some(cell);
-    }
-    let x = if snap_right && x + 1 < widths.len() {
-        x + 1
-    } else {
-        x.saturating_sub(1)
-    };
-    Some(SnapshotCell {
-        x: x as u32,
-        y: cell.y,
-    })
 }
 
 #[repr(C)]
@@ -549,42 +305,6 @@ unsafe extern "C" {
         generation: u64,
         cells: *mut SnapshotCell,
         count: usize,
-    ) -> bool;
-    fn nterm_host_snapshot_selection_text(
-        host: *mut Host,
-        generation: u64,
-        range: SnapshotCellRange,
-        trim: bool,
-        rectangle: bool,
-        result: *mut SnapshotSelectionText,
-    ) -> bool;
-    fn nterm_host_snapshot_selection_text_free(result: *mut SnapshotSelectionText);
-    fn nterm_host_snapshot_cursor_new(host: *mut Host, generation: u64) -> *mut c_void;
-    fn nterm_host_snapshot_cursor_free(cursor: *mut c_void);
-    pub(crate) fn nterm_host_snapshot_cursor_reset(cursor: *mut c_void) -> bool;
-    pub(crate) fn nterm_host_snapshot_cursor_next(
-        cursor: *mut c_void,
-        chunk: *mut SnapshotTextChunk,
-    ) -> i32;
-    fn nterm_host_snapshot_row(
-        host: *mut Host,
-        generation: u64,
-        row: u64,
-        styles: bool,
-        result: *mut SnapshotRow,
-    ) -> bool;
-    fn nterm_host_snapshot_row_free(result: *mut SnapshotRow);
-    pub(crate) fn nterm_host_snapshot_logical_position(
-        host: *mut Host,
-        generation: u64,
-        cell: SnapshotCell,
-        result: *mut SnapshotLogicalPosition,
-    ) -> bool;
-    pub(crate) fn nterm_host_snapshot_resolve_logical_range(
-        host: *mut Host,
-        generation: u64,
-        range: SnapshotLogicalRange,
-        result: *mut SnapshotCellRange,
     ) -> bool;
     pub(crate) fn nterm_host_live_cursor(host: *mut Host, result: *mut LiveCursor);
     pub(crate) fn nterm_host_snapshot_apply_cell_text(

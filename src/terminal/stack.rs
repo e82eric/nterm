@@ -38,9 +38,10 @@ pub(super) struct Around<'a> {
     pub(super) cwd: Option<String>,
     /// The row a page shown at the cursor goes by.
     pub(super) cursor_row: Option<u32>,
-    /// The held copies of a pane's terminal, and the one held now: a
-    /// scrollback picker reads them. None of a holder with no terminal.
-    pub(super) held: Option<(super::HeldCopies, Option<u64>)>,
+    /// Whether its holder has a terminal, which a scrollback picker reads.
+    pub(super) over_pane: bool,
+    /// The copy held of that terminal now.
+    pub(super) held: Option<super::Held>,
     pub(super) prompts: &'a crate::config::prompts::Patterns,
 }
 
@@ -209,19 +210,14 @@ impl<F: Default> Stack<F> {
                 if options.source.opens_on_window() {
                     return Err("The command palette, the theme picker and the messages picker open over the window by their own actions, not as a page".into());
                 }
-                if options.source.reads_terminal() && around.held.is_none() {
+                if options.source.reads_terminal() && !around.over_pane {
                     return Err("It reads a pane's terminal: it opens over a pane".into());
                 }
                 options.default_cwd(around.cwd);
                 let cursor_row = around.cursor_row.filter(|_| options.position == Position::Cursor);
                 let previous = if replaces { self.back().and_then(Page::into_picker) } else { None };
-                let (copies, generation) = match around.held {
-                    Some((copies, generation)) => (Some(copies), generation),
-                    None => (None, None),
-                };
                 let mut picker = crate::picker::Picker::start_replacing(
-                    copies,
-                    generation,
+                    around.held,
                     around.ctx.clone(),
                     options,
                     around.prompts,
@@ -378,7 +374,7 @@ mod tests {
         use crate::picker::config::{Options, PageOptions, Source};
         let ctx = egui::Context::default();
         let patterns = crate::config::prompts::Patterns::none();
-        let around = || Around { ctx: &ctx, cwd: None, cursor_row: None, held: None, prompts: &patterns };
+        let around = || Around { ctx: &ctx, cwd: None, cursor_row: None, over_pane: false, held: None, prompts: &patterns };
         let mut stack = Stack::<()>::default();
         let daemon = Options { source: Source::Daemon("Files".into()), ..Options::default() };
         let why = stack.open(PageOptions::Picker(daemon), PickerOpen::Direct, around()).unwrap_err();
