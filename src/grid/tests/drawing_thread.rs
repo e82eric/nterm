@@ -4,7 +4,7 @@ use super::pages::{Pane, SIZE, app, callbacks, pictures};
 use super::*;
 use crate::grid::Painter;
 use egui::{Shape, epaint::ClippedShape};
-use nfm_egui::{GridPage, PagePainter as _, Paint};
+use nfm_egui::{GridPage, PagePainter as _};
 use std::sync::Arc;
 
 /// Where the frame is, which has all of the page.
@@ -27,7 +27,7 @@ fn a_page_that_is_late_stands_as_it_was() {
             let before = pane.frame();
             let shown = pane.painter.shown().unwrap();
             let image = pane.painter.read_frame();
-            assert!(pictures(&shown).count() == 1 && shown.marks.len() > 1);
+            assert_eq!(pictures(&shown).count(), 1);
 
             let holder = pane.painter.hold();
             for _ in 0..3 {
@@ -69,8 +69,8 @@ fn no_frame_is_of_two_pages() {
                 (pane.top, pane.leading) = (turn, 5 + turn as usize % 2);
                 pages.push(pane.page(scale));
             }
-            let selected = Paint::Color(nfm_egui::Palette::default().preview_selection_background);
-            assert!(pages.iter().all(|page| page.marks.iter().any(|mark| mark.paint == selected)));
+            let selected = nfm_egui::Palette::default().preview_selection_background;
+            assert!(pages.iter().all(|page| page.cells.iter().any(|cell| cell.background == selected)));
             assert!(pages.iter().all(|page| pictures(page).next().is_some()));
             let read = |painter: &Painter| painter.read_frame();
             let alone: Vec<_> = pages

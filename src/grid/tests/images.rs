@@ -84,13 +84,11 @@ pub(crate) fn print(twin: &Terminal, marks: &[nfm_egui::Mark], cells: [u32; 2], 
         if to[0] <= from[0] || to[1] <= from[1] {
             continue;
         }
-        let pixel = |x: u32, y: u32| match &mark.paint {
-            nfm_egui::Paint::Color(color) => color.to_srgba_unmultiplied(),
-            nfm_egui::Paint::Picture(picture) => {
-                assert_eq!(picture.size().map(|side| side as u32), mark.size, "a program cannot stretch it to any size");
-                let [x, y] = [(x as i32 - mark.at[0]) as usize, (y as i32 - mark.at[1]) as usize];
-                picture.rgba()[(y * picture.size()[0] + x) * 4..][..4].try_into().unwrap()
-            }
+        let size = mark.picture.size();
+        assert_eq!(size.map(|side| side as u32), mark.size, "a program cannot stretch it to any size");
+        let pixel = |x: u32, y: u32| -> [u8; 4] {
+            let [x, y] = [(x as i32 - mark.at[0]) as usize, (y as i32 - mark.at[1]) as usize];
+            mark.picture.rgba()[(y * size[0] + x) * 4..][..4].try_into().unwrap()
         };
         let rgba = (from[1]..to[1]).flat_map(|y| (from[0]..to[0]).flat_map(move |x| pixel(x, y))).collect();
         let picture = Picture { id: i as u64 + 1, generation: 1, size: [to[0] - from[0], to[1] - from[1]], rgba };

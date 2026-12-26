@@ -2,7 +2,7 @@
 //! that is made by hand.
 use super::*;
 use crate::grid::{Painter, cells};
-use nfm_egui::{GridPage, Mark, PagePainter as _, Paint, Picture};
+use nfm_egui::{GridPage, Mark, PagePainter as _, Picture};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -76,17 +76,10 @@ pub(crate) fn compare(fixture: &Fixture, app: &Rc<App>, painter: &Painter, ctx: 
         assert_eq!((has.columns, has.rows), (rows.columns, rows.rows), "as many whole cells, and no padding");
         images::print(&twin, marks, cells, cell);
         let mut expected = twin.draw(true, true);
-        // A terminal has nothing past its last column.
+        // A terminal has nothing past its last column, and nor does a page.
         for y in 0..size[1] {
             for x in cells[0] * cell[0]..size[0] {
-                let at = [x as i32, y as i32];
-                let over = |mark: &&nfm_egui::Mark| (0..2).all(|i| (mark.at[i]..mark.at[i] + mark.size[i] as i32).contains(&at[i]));
-                let color = match marks.iter().rev().find(over).map(|mark| &mark.paint) {
-                    Some(nfm_egui::Paint::Color(color)) => *color,
-                    Some(other) => panic!("{name}: {other:?} past the last column"),
-                    None => page.background,
-                };
-                expected.rgba[((y * size[0] + x) * 4) as usize..][..4].copy_from_slice(&color.to_array());
+                expected.rgba[((y * size[0] + x) * 4) as usize..][..4].copy_from_slice(&page.background.to_array());
             }
         }
         let (count, first) = drawn.differing(&expected);
@@ -122,10 +115,7 @@ pub(crate) fn picture(size: [usize; 2], rgba: [u8; 4]) -> Arc<Picture> {
 
 /// The pictures of a page.
 pub(crate) fn pictures(page: &GridPage) -> impl Iterator<Item = &Arc<Picture>> {
-    page.marks.iter().filter_map(|mark| match &mark.paint {
-        Paint::Picture(picture) => Some(picture),
-        Paint::Color(_) => None,
-    })
+    page.marks.iter().map(|mark| &mark.picture)
 }
 
 /// A page made by hand and what draws it, with no npicker and no window around
@@ -237,10 +227,6 @@ impl Pane {
             }
             if SELECTED.contains(&line) {
                 row[self.leading..].iter_mut().for_each(|cell| cell.background = selected);
-                let past = columns as i32 * pixels[0];
-                if width as i32 > past {
-                    marks.push(Mark { at: [past, y * pixels[1]], size: [width - past as u32, cell[1]], paint: Paint::Color(selected) });
-                }
             }
             cells.append(&mut row);
         }
@@ -251,7 +237,7 @@ impl Pane {
                 self.picture = Some((scale, picture(size, [0x33, 0x55, 0x77, 255])));
             }
             let (_, picture) = self.picture.clone().unwrap();
-            marks.push(Mark { at, size: size.map(|side| side as u32), paint: Paint::Picture(picture) });
+            marks.push(Mark { at, size: size.map(|side| side as u32), picture });
         }
         Arc::new(GridPage {
             size: [width, rows as u32 * cell[1]],
@@ -303,7 +289,7 @@ fn compare_places(settings: &'static str, scales: &'static [f32]) {
                 pane.frame();
                 let page = pane.painter.shown().unwrap();
                 pane.compare(fixture, &format!("from line {top}, {settings:?}"));
-                for mark in page.marks.iter().filter(|mark| matches!(mark.paint, Paint::Picture(_))) {
+                for mark in &page.marks {
                     let part = match (mark.at[1] < 0, mark.at[1] + mark.size[1] as i32 > page.size[1] as i32) {
                         (true, _) => &mut above,
                         (_, true) => &mut below,
@@ -397,7 +383,7 @@ fn the_window_is_woken_when_a_picture_is_refused() {
                 columns: 4,
                 rows: 2,
                 cell: egui::vec2(cell[0] as f32, cell[1] as f32),
-                marks: vec![Mark { at: [0, 0], size: [10, 10], paint: Paint::Picture(picture([[10, limit + 1][refused], 1], [255; 4])) }],
+                marks: vec![Mark { at: [0, 0], size: [10, 10], picture: picture([[10, limit + 1][refused], 1], [255; 4]) }],
                 ..Default::default()
             });
             (0..100).take_while(|_| ctx.has_requested_repaint()).for_each(|_| pass(None));
@@ -424,7 +410,7 @@ fn a_picture_that_is_too_large_is_left_out() {
         let limit = fixture.context.device().limits().max_texture_dimension_2d as usize;
         let large = picture([limit + 1, 1], [255; 4]);
         let mut page = GridPage::clone(&pane.page(1.0));
-        page.marks = vec![Mark { at: [0, 0], size: [100, 100], paint: Paint::Picture(large.clone()) }];
+        page.marks = vec![Mark { at: [0, 0], size: [100, 100], picture: large.clone() }];
         let painter = Painter::new(app, &fixture.context);
         assert!(painted(&painter, &Arc::new(page)).is_some());
         assert!(painter.read_frame().is_some());
@@ -442,7 +428,7 @@ fn a_picture_is_not_refused_for_a_draw_that_failed_before_it() {
         // Two that nothing has uploaded yet.
         let new = [20, 200].map(|color| picture([90, 40], [color, 80, 120, 255]));
         let mut page = GridPage::clone(&before);
-        page.marks = new.iter().zip([0, 100]).map(|(picture, x)| Mark { at: [x, 60], size: [90, 40], paint: Paint::Picture(picture.clone()) }).collect();
+        page.marks = new.iter().zip([0, 100]).map(|(picture, x)| Mark { at: [x, 60], size: [90, 40], picture: picture.clone() }).collect();
         page.cells.iter_mut().for_each(|cell| cell.text = " ".into());
         page.size[1] -= 1;
         let page = Arc::new(page);
@@ -467,7 +453,7 @@ fn a_picture_is_not_refused_for_a_draw_that_failed_before_it() {
 
 /// `page` with this picture alone.
 fn with_picture(page: &GridPage, picture: &Arc<Picture>) -> Arc<GridPage> {
-    let mark = Mark { at: [0, 0], size: [50, 50], paint: Paint::Picture(picture.clone()) };
+    let mark = Mark { at: [0, 0], size: [50, 50], picture: picture.clone() };
     Arc::new(GridPage { marks: vec![mark], ..page.clone() })
 }
 

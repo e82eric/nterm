@@ -63,10 +63,7 @@ impl Shown {
         let marker = marker(row);
         if let Some(painter) = &self.picker.painter {
             let page = painter.shown();
-            let picture = page.as_ref().and_then(|page| page.marks.iter().find_map(|mark| match &mark.paint {
-                nfm_egui::Paint::Picture(picture) => Some(picture.size()[0]),
-                nfm_egui::Paint::Color(_) => None,
-            }));
+            let picture = page.as_ref().and_then(|page| page.marks.first()).map(|mark| mark.picture.size()[0]);
             return picture.map_or_else(|| says(page.as_deref(), marker.trim_end()), |picture| picture == wide(row));
         }
         let picture = self.shapes.iter().find_map(|shape| match &shape.shape {

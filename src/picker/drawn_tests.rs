@@ -134,7 +134,7 @@ fn mixed(row: usize) -> Preview {
 
 /// The pictures of a page.
 fn marks(page: Option<Arc<nfm_egui::GridPage>>) -> usize {
-    page.map_or(0, |page| page.marks.iter().filter(|mark| matches!(mark.paint, nfm_egui::Paint::Picture(_))).count())
+    page.map_or(0, |page| page.marks.len())
 }
 
 fn painter_factory(fixture: &Fixture) -> (Rc<App>, PainterFactory) {
