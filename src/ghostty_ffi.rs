@@ -225,29 +225,13 @@ pub(crate) struct SnapshotCellText {
 /// None when nothing is selected.
 pub(crate) fn selection_text(host: *mut Host) -> Option<Vec<u8>> {
     let mut result = SnapshotSelectionText::default();
-    let copied = unsafe { nterm_host_selection_text(host, &mut result) };
-    take_text(copied, result, nterm_host_selection_text_free).ok()
-}
-
-/// The text Ghostty copied into `result`, if it did, owned here; the
-/// native buffer is freed with `free`.
-fn take_text(
-    copied: bool,
-    mut result: SnapshotSelectionText,
-    free: unsafe extern "C" fn(*mut SnapshotSelectionText),
-) -> Result<Vec<u8>, &'static str> {
-    if !copied {
-        return Err("The selected text is no longer available");
+    if !unsafe { nterm_host_selection_text(host, &mut result) } {
+        return None;
     }
-    let text = if result.len == 0 {
-        Ok(Vec::new())
-    } else if result.text.is_null() {
-        Err("Unable to read selected text")
-    } else {
-        Ok(unsafe { std::slice::from_raw_parts(result.text, result.len) }.to_vec())
-    };
-    unsafe { free(&mut result) };
-    text
+    // Its bytes are there, and a zero after them, also when it is empty.
+    let text = unsafe { std::slice::from_raw_parts(result.text, result.len) }.to_vec();
+    unsafe { nterm_host_selection_text_free(&mut result) };
+    Some(text)
 }
 
 #[repr(C)]

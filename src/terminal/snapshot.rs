@@ -5,7 +5,6 @@ use crate::ghostty_ffi::{
     self, Host, SnapshotCell, SnapshotCellText, SnapshotDecorationLayer, SnapshotView, SnapshotViewportOptions,
 };
 use crate::terminal::rows::{Held, HeldRows};
-use nterm_session::lines;
 use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Instant;
@@ -119,13 +118,11 @@ impl Terminal {
     /// The held copy asked for with `ask` has come, `bytes` and its `rows`,
     /// or will not, and why: it is read when next it is. One no longer asked
     /// for is dropped unread.
-    pub(in crate::terminal) fn held_came(&mut self, ask: u64, copy: Result<(Vec<u8>, Vec<u8>), String>) {
+    pub(in crate::terminal) fn held_came(&mut self, ask: u64, copy: Result<(Vec<u8>, HeldRows), String>) {
         if self.asked() != Some(ask) {
             return;
         }
         let held = copy.and_then(|(bytes, rows)| {
-            let (colors, pages) = lines::decode_history(&rows)?;
-            let rows = HeldRows::new(&colors, pages)?;
             let mut generation = 0;
             unsafe { nterm_host_snapshot_begin_from(self.host, bytes.as_ptr(), bytes.len(), &mut generation) }
                 .then_some((generation, rows))

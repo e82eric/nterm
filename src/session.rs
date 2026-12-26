@@ -15,6 +15,7 @@
 //! each of them.
 
 use crate::ghostty_ffi::{self, Host, HostSettings};
+use crate::terminal::HeldRows;
 use crossbeam_channel::{Receiver, Sender};
 use nfm_egui::fed::{Asked, Feed, Found, Page, Row, Rows};
 use nterm_session::{
@@ -1430,9 +1431,8 @@ pub(crate) enum Event {
     /// the number `ask`.
     AtCursor { ask: u64, at: nterm_session::protocol::AtCursor },
     /// The pane's whole terminal, history included, asked for with the
-    /// number `ask`: see `Link::ask_snapshot`. Its `rows` are a
-    /// history as `lines::encode_history` packs it.
-    Snapshot { ask: u64, bytes: Vec<u8>, rows: Vec<u8> },
+    /// number `ask`: see `Link::ask_snapshot`.
+    Snapshot { ask: u64, bytes: Vec<u8>, rows: HeldRows },
     /// The session daemon has a note to show over the pane: what a
     /// function of its file asked to be said, or, with `error`, what it
     /// could not do for one.
@@ -1763,8 +1763,19 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             }
             Frame::Snapshot { request, bytes, rows } => {
                 let ask = daemon.snapshots.lock().unwrap().remove(&request);
+                // A long history takes a while to unpack, which neither what
+                // else the daemon sends nor the window waits for.
                 if let Some(ask) = ask {
-                    answer(&daemon, ask, Event::Snapshot { ask, bytes, rows });
+                    let (daemon, failed) = (daemon.clone(), daemon.clone());
+                    let unpack = move || {
+                        let event = match HeldRows::unpack(&rows) {
+                            Ok(rows) => Event::Snapshot { ask, bytes, rows },
+                            Err(message) => Event::Refused { ask, message },
+                        };
+                        answer(&daemon, ask, event);
+                    };
+                    let failure = move |message| answer(&failed, ask, Event::Refused { ask, message });
+                    crate::worker::spawn("unpacking a history", unpack, failure);
                 }
             }
             Frame::Control(Control::Sessions { sessions }) => {
@@ -2907,7 +2918,7 @@ mod tests {
             Some(Event::Snapshot { ask, bytes, rows }) => Some((ask, bytes, rows)),
             _ => None,
         });
-        assert!(answered == ask && !bytes.is_empty() && lines::decode_history(&rows).is_ok());
+        assert!(answered == ask && !bytes.is_empty() && rows.len() > 0);
         assert!(daemon_now.snapshots.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
         // A link another has taken the place of takes nothing from that
         // one as it goes. And a link that goes says nothing to the

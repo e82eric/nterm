@@ -75,25 +75,31 @@ Both paths limit a logical line to 4 MiB and search results to 200,000 matches;
 exceeding either bound reports a search error. NFM's `SearchSession` handles
 copy-mode query revisions and navigation queued while a search is pending.
 NFM's `SearchService` owns the reusable worker, superseded-query cancellation,
-stale-result filtering, completion notifications, and worker recovery. Ghostty
-supplies a guarded snapshot cursor through `SearchDocument::visit_text`, using
-chunked reads rather than one native call per row, and retains terminal search
-UI and snapshot lifetime management. Cancellation waits for the worker to release
-the document before Ghostty invalidates the cursor lease and frees the cursor.
+stale-result filtering, completion notifications, and worker recovery. nterm
+supplies the held rows through `SearchDocument::visit_text` and retains the
+terminal search UI.
 
 Scrollback picker previews also support Ctrl+W copy-mode focus. NFM reads the
-original Ghostty snapshot lazily through a host-backed document adapter, so
-motions, wide-cell resolution, search, and yanks can extend beyond the displayed
-page. Full-history preview search runs on a cancellable worker. The preview
-lease closes before its native terminal host is destroyed.
+picker's own document, so motions, wide-cell resolution, search, and yanks can
+extend beyond the displayed page. Full-history preview search runs on a
+cancellable worker.
 
-Search matching runs on a dedicated Rust worker thread. It reads the frozen
-Ghostty snapshot one page-sized text chunk at a time. Each chunk includes the
-corresponding terminal cell for every UTF-8 byte, so the worker can return cell
-ranges directly without exporting or indexing the complete scrollback text.
-Snapshot generations and per-query revisions prevent completed work for an
-older snapshot or query from replacing current results. Closing search waits
-for the worker to stop reading before releasing the snapshot.
+Search matching runs on a dedicated Rust worker thread. It is given the held
+rows a logical line at a time, with the terminal cell of every UTF-8 byte, so the
+worker can return cell ranges directly. The rows never change, and the worker
+keeps those it searches: nothing waits for it when search closes, the pane is
+resized or the copy is let go. Snapshot generations and per-query revisions
+prevent completed work for an older snapshot or query from replacing current
+results.
+
+## The held copy
+
+What copy mode, search, quick select and the scrollback pickers read of a pane is
+`HeldRows` (`src/terminal/rows.rs`): every row of the history and the screen, as
+plain data. The session daemon sends them, with a Ghostty snapshot of the same
+moment, and they are unpacked on a thread of their own. Lines are kept whole, with
+a list of where each row starts. The frozen terminal made of the snapshot only
+draws.
 
 ## Drawing previews and pages
 
@@ -119,8 +125,8 @@ document. No preview terminal is cloned or reflowed, and selection changes do
 not acquire Ghostty's renderer mutex.
 
 The initial document load runs on the scrollback worker before candidates are
-published. Pane resize cancels an unfinished capture and closes the picker;
-loaded pickers retain their document and results. Old
+published. A pane resize leaves it alone: loading goes on, and loaded pickers
+retain their document and results. Old
 immutable documents can safely outlive the host. Command/Lua previews resolve an owned
 command specification on a dedicated Lua worker. NFM's shared command executor runs
 it with concurrent bounded stdout/stderr reads and cancellation, then retains
@@ -140,25 +146,22 @@ joined continuation records are limited to 4 MiB, and retained stderr to 16 KiB.
 
 Snapshot resize is coordinated by Rust. The pane retains a single frozen
 terminal: live output stays independent, while that terminal reflows in place.
-Before reflow, Rust drains search readers and closes unfinished scrollback captures.
-The resize API returns an owned translation map built during Ghostty's existing
-reflow pass. Sorted old-row/column segments and a row-offset table let Rust
-translate all retained pane cursor and selection cells with local
-indexed lookups. The map is released after translation. Zig also preserves the
-viewport's top-cell anchor. No original pane layout or permanent pane row table
-is retained.
+Rust wraps the held rows at the new width itself, which makes a new list of where
+rows start and shares the text. A cell is carried by its line and how many cells
+of the line are before it, which are the same at every width; so are the cursor
+and the selection. Both must wrap alike while the frozen terminal draws, and a
+test compares them (`src/terminal/rows/tests.rs`). Zig preserves the viewport's
+top-cell anchor.
 
 Rust updates copy-mode dimensions and saved search-origin state, clears prompt
 caches and yank flashes, restarts search, and rebuilds quick-select hints with
 an empty prefix. Loaded scrollback pickers and line splitters retain their
 document, query, results, and selected item. Preview copy mode resets and the
-preview wraps at its new width. Native candidate positions remain in their
-capture layout; navigation, positional callbacks, and splitting a selected line
-derive logical document positions and resolve them against the current snapshot
-on demand. A scan counts hard line breaks and formats only the target logical
-lines to map UTF-8 offsets to cells. No per-candidate position table is added.
-Standalone line splitters retain their window's logical origin. An unfinished capture (including a retained line-split
-parent) is cancelled and the picker closes instead of reloading.
+preview wraps at its new width. Candidates keep the cells of the rows they were
+listed from, which the picker holds; navigation, positional callbacks, and
+splitting a selected line carry them to the rows as they are now. No
+per-candidate position table is added. A picker that is still loading goes on,
+over the rows it was given.
 
 Selections retain their exact copied text through repeated resizes. Block
 selections translate one range per selected row, so their highlights can become

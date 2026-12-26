@@ -75,6 +75,8 @@ impl Twin {
     fn new(columns: u16, rows: u16, output: &str) -> Self {
         let twin = Self(unsafe { ghostty_snapshot_twin_new(columns, rows) });
         assert!(!twin.0.is_null());
+        // A surface's has colors of its own, which are set here.
+        let output = format!("\x1b]10;#dddddd\x07\x1b]11;#111111\x07{output}");
         unsafe { ghostty_snapshot_twin_write(twin.0, output.as_ptr(), output.len()) };
         twin
     }
@@ -90,9 +92,7 @@ impl Twin {
             let rows = unsafe { native::Taken::new(rows, ghostty_rows_free) }?;
             Some((rows.count(), rows))
         };
-        let bytes = lines::encode_history(read, native::Taken::page).unwrap();
-        let (colors, pages) = lines::decode_history(&bytes).unwrap();
-        HeldRows::new(&colors, pages).unwrap()
+        HeldRows::unpack(&lines::encode_history(read, native::Taken::page).unwrap()).unwrap()
     }
 
     fn row(&self, y: u64) -> TwinRow {

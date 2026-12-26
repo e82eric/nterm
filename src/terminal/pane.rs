@@ -175,8 +175,7 @@ impl PaneController {
     }
 
     pub(super) fn resize(&mut self, rect: egui::Rect, scale: f32) -> bool {
-        // Resize the live surface, then coordinate frozen-terminal reflow.
-        // Readers are stopped before any frozen pages change.
+        // Resize the live surface, then lay the held copy out again.
         let resized = self.terminal.resize(rect, scale);
         if resized
             && let Err(error) = self.resize_snapshot()

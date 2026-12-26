@@ -744,54 +744,46 @@ const KIND_LOOKED: u8 = 9;
 impl Frame {
     /// The frame as it travels, length first.
     pub fn encode(&self) -> Vec<u8> {
-        let (kind, id, bytes): (u8, Option<u32>, std::borrow::Cow<'_, [u8]>) = match self {
-            Self::Control(control) => (
-                KIND_CONTROL,
-                None,
-                serde_json::to_vec(control).expect("control messages serialize").into(),
-            ),
-            Self::Output { pane, bytes } => (KIND_OUTPUT, Some(*pane), bytes.as_slice().into()),
-            Self::Input { pane, bytes } => (KIND_INPUT, Some(*pane), bytes.as_slice().into()),
-            Self::Screen { pane, bytes } => (KIND_SCREEN, Some(*pane), bytes.as_slice().into()),
-            Self::Resized { pane, cols, rows } => (
-                KIND_RESIZED,
-                Some(*pane),
-                [cols.to_le_bytes(), rows.to_le_bytes()].concat().into(),
-            ),
-            Self::Shell { channel, bytes } => (KIND_SHELL, Some(*channel), bytes.as_slice().into()),
+        // What is made here comes first, and then what is there already and
+        // can be long, which is copied only once.
+        let (kind, id, head, rest): (u8, Option<u32>, Vec<u8>, [&[u8]; 2]) = match self {
+            Self::Control(control) => {
+                (KIND_CONTROL, None, serde_json::to_vec(control).expect("control messages serialize"), [&[], &[]])
+            }
+            Self::Output { pane, bytes } => (KIND_OUTPUT, Some(*pane), Vec::new(), [bytes, &[]]),
+            Self::Input { pane, bytes } => (KIND_INPUT, Some(*pane), Vec::new(), [bytes, &[]]),
+            Self::Screen { pane, bytes } => (KIND_SCREEN, Some(*pane), Vec::new(), [bytes, &[]]),
+            Self::Resized { pane, cols, rows } => {
+                (KIND_RESIZED, Some(*pane), [cols.to_le_bytes(), rows.to_le_bytes()].concat(), [&[], &[]])
+            }
+            Self::Shell { channel, bytes } => (KIND_SHELL, Some(*channel), Vec::new(), [bytes, &[]]),
             Self::Previewed { picker, request, kind, line, bytes } => {
-                let mut body = Vec::with_capacity(13 + bytes.len());
-                body.extend_from_slice(&request.to_le_bytes());
-                body.push(kind.byte());
                 // No line is line nothing: they are counted from one.
-                body.extend_from_slice(&line.unwrap_or(0).to_le_bytes());
-                body.extend_from_slice(bytes);
-                (KIND_PREVIEWED, Some(*picker), body.into())
+                let line = line.unwrap_or(0).to_le_bytes();
+                let head = [request.to_le_bytes().as_slice(), &[kind.byte()], &line].concat();
+                (KIND_PREVIEWED, Some(*picker), head, [bytes, &[]])
             }
             Self::Snapshot { request, bytes, rows } => {
-                let length = (bytes.len() as u32).to_le_bytes();
-                (KIND_SNAPSHOT, Some(*request), [&length, bytes.as_slice(), rows].concat().into())
+                (KIND_SNAPSHOT, Some(*request), (bytes.len() as u32).to_le_bytes().to_vec(), [bytes, rows])
             }
-            Self::Looked { look, bytes } => (KIND_LOOKED, Some(*look), bytes.as_slice().into()),
+            Self::Looked { look, bytes } => (KIND_LOOKED, Some(*look), Vec::new(), [bytes, &[]]),
             Self::File { request, extension, bytes } => {
                 // The extension's length, the extension, the bytes. One
                 // longer than a byte can say is cut: the daemon refuses it.
                 let extension = &extension.as_bytes()[..extension.len().min(255)];
-                let mut body = Vec::with_capacity(1 + extension.len() + bytes.len());
-                body.push(extension.len() as u8);
-                body.extend_from_slice(extension);
-                body.extend_from_slice(bytes);
-                (KIND_FILE, Some(*request), body.into())
+                let head = [&[extension.len() as u8], extension].concat();
+                (KIND_FILE, Some(*request), head, [bytes, &[]])
             }
         };
-        let len = 1 + id.map_or(0, |_| 4) + bytes.len();
+        let len = 1 + id.map_or(0, |_| 4) + head.len() + rest[0].len() + rest[1].len();
         let mut out = Vec::with_capacity(4 + len);
         out.extend_from_slice(&(len as u32).to_le_bytes());
         out.push(kind);
         if let Some(id) = id {
             out.extend_from_slice(&id.to_le_bytes());
         }
-        out.extend_from_slice(&bytes);
+        out.extend_from_slice(&head);
+        rest.iter().for_each(|bytes| out.extend_from_slice(bytes));
         out
     }
 
@@ -817,19 +809,19 @@ impl Frame {
         let (id, bytes) = rest
             .split_first_chunk::<4>()
             .ok_or_else(|| invalid("short frame"))?;
-        let (id, bytes) = (u32::from_le_bytes(*id), bytes.to_vec());
+        let id = u32::from_le_bytes(*id);
         match kind {
-            KIND_OUTPUT => Ok(Self::Output { pane: id, bytes }),
-            KIND_INPUT => Ok(Self::Input { pane: id, bytes }),
-            KIND_SCREEN => Ok(Self::Screen { pane: id, bytes }),
+            KIND_OUTPUT => Ok(Self::Output { pane: id, bytes: bytes.to_vec() }),
+            KIND_INPUT => Ok(Self::Input { pane: id, bytes: bytes.to_vec() }),
+            KIND_SCREEN => Ok(Self::Screen { pane: id, bytes: bytes.to_vec() }),
             KIND_SNAPSHOT => {
                 let (length, rest) = bytes.split_first_chunk::<4>().ok_or_else(|| invalid("snapshot frame"))?;
                 let length = u32::from_le_bytes(*length) as usize;
                 let (bytes, rows) = rest.split_at_checked(length).ok_or_else(|| invalid("snapshot frame"))?;
                 Ok(Self::Snapshot { request: id, bytes: bytes.to_vec(), rows: rows.to_vec() })
             }
-            KIND_LOOKED => Ok(Self::Looked { look: id, bytes }),
-            KIND_RESIZED => match bytes.as_slice() {
+            KIND_LOOKED => Ok(Self::Looked { look: id, bytes: bytes.to_vec() }),
+            KIND_RESIZED => match bytes {
                 [c0, c1, r0, r1] => Ok(Self::Resized {
                     pane: id,
                     cols: u16::from_le_bytes([*c0, *c1]),
@@ -837,7 +829,7 @@ impl Frame {
                 }),
                 _ => Err(invalid("resized frame")),
             },
-            KIND_SHELL => Ok(Self::Shell { channel: id, bytes }),
+            KIND_SHELL => Ok(Self::Shell { channel: id, bytes: bytes.to_vec() }),
             KIND_PREVIEWED => {
                 let (request, rest) = bytes.split_first_chunk::<8>().ok_or_else(|| invalid("previewed frame"))?;
                 let (kind, bytes) = rest.split_first().ok_or_else(|| invalid("previewed frame"))?;

@@ -188,6 +188,12 @@ impl Line {
 }
 
 impl HeldRows {
+    /// The rows of a history as `lines::encode_history` packs it.
+    pub(crate) fn unpack(history: &[u8]) -> Result<Self, String> {
+        let (colors, pages) = lines::decode_history(history)?;
+        Self::new(&colors, pages)
+    }
+
     /// The rows of these pages, as the terminal they are of wrapped them. A
     /// long history is large while it is in pages, so each is let go before
     /// the next is taken.
@@ -467,7 +473,8 @@ impl nfm_egui::search_service::SearchDocument for HeldRows {
     }
 }
 
-/// `style` as a preview has it, whose own the default colors are.
+/// `style` as a preview has it. Its background is only one of its own: the
+/// default one is the preview's.
 fn resolved(style: &lines::Style, colors: &Colors) -> Style {
     let color = |color| {
         let [r, g, b] = match color {
@@ -477,6 +484,7 @@ fn resolved(style: &lines::Style, colors: &Colors) -> Style {
         };
         Some(egui::Color32::from_rgb(r, g, b))
     };
+    let [r, g, b] = colors.foreground;
     let flags = [
         lines::Style::BOLD,
         lines::Style::ITALIC,
@@ -486,7 +494,7 @@ fn resolved(style: &lines::Style, colors: &Colors) -> Style {
         lines::Style::FAINT,
     ];
     Style {
-        foreground: color(style.foreground),
+        foreground: color(style.foreground).or(Some(egui::Color32::from_rgb(r, g, b))),
         background: color(style.background),
         underline_color: color(style.underline_color),
         flags: flags.iter().zip(0..).map(|(flag, bit)| u8::from(style.flags & flag != 0) << bit).sum(),

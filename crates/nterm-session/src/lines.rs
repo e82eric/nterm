@@ -3,8 +3,8 @@
 //! change without the rows. How many cells a character takes is said by
 //! whoever made the rows, and is never worked out from the text again.
 //!
-//! `Page::encode` is how they are sent, and `native` reads Ghostty's. A
-//! `History` is all that a terminal has.
+//! `Page::encode` is how they are sent, and `native` reads Ghostty's. All
+//! that a terminal has is sent with `encode_history`.
 
 pub mod native;
 
