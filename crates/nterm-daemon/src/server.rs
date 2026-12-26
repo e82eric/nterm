@@ -1939,9 +1939,11 @@ fn converse(
                     continue;
                 };
                 // A snapshot is at a point in the pane's output: nothing of
-                // the pane is sent between taking it and sending it.
+                // the pane is sent between taking it and sending it, and its
+                // rows are taken at the same one.
                 let mut state = pane.state.lock().unwrap();
-                let _ = outbox.send(Frame::Snapshot { request, bytes: state.terminal.snapshot() }.encode());
+                let (bytes, rows) = (state.terminal.snapshot(), state.terminal.history());
+                let _ = outbox.send(Frame::Snapshot { request, bytes, rows }.encode());
             }
 
             Control::EndSession { request, session: name, window } => {

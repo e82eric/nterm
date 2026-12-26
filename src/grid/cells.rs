@@ -91,7 +91,7 @@ fn line(cells: &[PreviewCell], background: Color32, styles: &mut Styles) -> Line
             push(&mut spans, style, Text::Blank(rest as u16 - 1));
         }
     }
-    Line { spans, wraps: false, prompt: Prompt::None, input_column: None }
+    Line { spans, ..Line::default() }
 }
 
 /// Add `text` to the last span if it is of the same kind and style.

@@ -3,7 +3,8 @@
 //! change without the rows. How many cells a character takes is said by
 //! whoever made the rows, and is never worked out from the text again.
 //!
-//! `Page::encode` is how they are sent, and `native` reads Ghostty's.
+//! `Page::encode` is how they are sent, and `native` reads Ghostty's. A
+//! `History` is all that a terminal has.
 
 pub mod native;
 
@@ -33,6 +34,8 @@ pub struct Line {
     /// Whether the next row goes on with this one's text.
     pub wraps: bool,
     pub prompt: Prompt,
+    /// Whether a cell of it is a prompt's.
+    pub prompt_cells: bool,
     /// The first cell of what was typed at a prompt.
     pub input_column: Option<u16>,
 }
@@ -219,6 +222,64 @@ impl Page {
     }
 }
 
+/// Every row of a terminal, those of its history first: pages with tables of
+/// their own, so that they are read, sent and taken in one after the other.
+#[derive(Debug, PartialEq)]
+pub struct History {
+    pub colors: Colors,
+    /// The cursor is on the one that has it `at` a place.
+    pub pages: Vec<Page>,
+}
+
+impl History {
+    /// How many rows each of its pages has, but the last: few, so that little
+    /// memory is used at a time, and no more than can all be of other styles.
+    pub fn step(columns: u16) -> u16 {
+        (u16::MAX / columns.max(1)).min(64)
+    }
+
+    /// The rows as they are sent, of which `read` gives a page each time,
+    /// from this row on, and one with no rows after the last. None if it
+    /// gives none.
+    pub fn encode(mut read: impl FnMut(u64) -> Option<Page>) -> Option<Vec<u8>> {
+        let mut page = read(0)?;
+        let colors = page.colors.as_ref()?;
+        let mut bytes = [&[colors.foreground, colors.background], colors.palette.as_slice()].concat().concat();
+        let mut first = 0;
+        while page.rows > 0 {
+            let start = bytes.len();
+            bytes.extend([0; 4]);
+            form().serialize_into(&mut bytes, &page).expect("a page serializes");
+            let length = (bytes.len() - start - 4) as u32;
+            bytes[start..start + 4].copy_from_slice(&length.to_le_bytes());
+            first += u64::from(page.rows);
+            page = read(first)?;
+        }
+        Some(bytes)
+    }
+
+    /// The rows `encode` gave these bytes for: see `Page::decode`.
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let (colors, mut rest) = bytes.split_at_checked(3 * 258).ok_or("a history without colors")?;
+        let (colors, _) = colors.as_chunks::<3>();
+        let colors = Colors {
+            foreground: colors[0],
+            background: colors[1],
+            palette: std::array::from_fn(|index| colors[2 + index]),
+        };
+        let mut pages: Vec<Page> = Vec::new();
+        while let Some((length, after)) = rest.split_first_chunk() {
+            let (page, after) = after.split_at_checked(u32::from_le_bytes(*length) as usize).ok_or("a page cut short")?;
+            pages.push(Page::decode(page)?);
+            rest = after;
+        }
+        if !rest.is_empty() || pages.is_empty() || pages.iter().any(|page| page.columns != pages[0].columns) {
+            return Err("pages that are not of one history".into());
+        }
+        Ok(Self { colors, pages })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +298,7 @@ mod tests {
                 ],
                 wraps: true,
                 prompt: Prompt::Primary,
+                prompt_cells: true,
                 input_column: Some(2),
             },
             Line::default(),
@@ -289,6 +351,27 @@ mod tests {
         assert_eq!(refused(&|page| page.lines[1].input_column = Some(312)), "a row wider than the page");
         assert_eq!(refused(&|page| page.lines[0].spans[0].style = 3), "a style or a link that is not there");
         assert_eq!(refused(&|page| page.links.clear()), "a style or a link that is not there");
+    }
+
+    #[test]
+    fn a_history_is_the_same_once_it_was_sent() {
+        let palette = std::array::from_fn(|index| [index as u8, 1, 2]);
+        let colors = Colors { foreground: [1, 2, 3], background: [4, 5, 6], palette };
+        let pages = vec![page(), Page { rows: 40, ..page() }, Page { rows: 30, ..page() }];
+        let read = |first: u64| {
+            let mut from = 0;
+            let next = pages.iter().find(|page| {
+                from += u64::from(page.rows);
+                from > first
+            });
+            let end = Page { rows: 0, lines: Vec::new(), ..page() };
+            Some(Page { colors: Some(colors.clone()), ..next.cloned().unwrap_or(end) })
+        };
+        let bytes = History::encode(read).unwrap();
+        for end in [0, 773, 774, 777, 790, bytes.len() - 1] {
+            assert!(History::decode(&bytes[..end]).is_err(), "cut at {end}");
+        }
+        assert_eq!(History::decode(&bytes), Ok(History { colors, pages }));
     }
 
     /// Whatever the bytes are, reading them ends with a page or an error.

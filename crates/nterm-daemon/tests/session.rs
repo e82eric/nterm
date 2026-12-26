@@ -5,7 +5,7 @@
 
 use nterm_daemon::vt::Terminal;
 use nterm_session::{
-    GHOSTTY_REVISION,
+    GHOSTTY_REVISION, lines,
     pipe::{self, Connection, Writer},
     relay,
     protocol::{
@@ -610,7 +610,13 @@ impl Ui {
     fn snapshot(&mut self, pane: PaneId) -> Terminal {
         self.send(Control::Snapshot { request: 42, pane });
         match self.frame(|frame| matches!(frame, Frame::Snapshot { request: 42, .. })) {
-            Frame::Snapshot { bytes, .. } => Terminal::decode(&bytes).expect("snapshot decodes"),
+            Frame::Snapshot { bytes, rows, .. } => {
+                let mut terminal = Terminal::decode(&bytes).expect("snapshot decodes");
+                let rows = lines::History::decode(&rows).expect("its rows decode");
+                let count: usize = rows.pages.iter().map(|page| usize::from(page.rows)).sum();
+                assert_eq!(count, terminal.total_rows(), "as many rows as the snapshot has");
+                terminal
+            }
             _ => unreachable!(),
         }
     }

@@ -48,11 +48,13 @@ struct Cell {
 const WIDE: u8 = 1;
 const TAIL: u8 = 2;
 const FILLER: u8 = 3;
-/// A cell's `content` for what was typed at a prompt.
+/// A cell's `content` for what was typed at a prompt, and for the prompt.
 const INPUT: u8 = 1;
+const PROMPT: u8 = 2;
 
 #[repr(C)]
 struct RowInfo {
+    cells: u16,
     wraps: bool,
     prompt: u8,
 }
@@ -160,14 +162,16 @@ unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
 /// `rows` must be null or have come from that library and not been freed.
 pub unsafe fn take(rows: *const Rows, free: unsafe extern "C" fn(*const Rows)) -> Option<lines::Page> {
     let raw = unsafe { rows.as_ref() }?;
-    let columns = usize::from(raw.columns);
-    let cells = unsafe { slice(raw.cells, columns * usize::from(raw.rows)) };
     let info = unsafe { slice(raw.row_info, usize::from(raw.rows)) };
+    let mut cells = unsafe { slice(raw.cells, info.iter().map(|row| usize::from(row.cells)).sum()) };
     let extra = unsafe { slice(raw.extra, raw.extra_len) };
     let page = lines::Page {
         columns: raw.columns,
         rows: raw.rows,
-        lines: cells.chunks_exact(columns).zip(info).map(|(cells, info)| line(cells, info, extra)).collect(),
+        lines: info
+            .iter()
+            .map(|info| line(cells.split_off(..usize::from(info.cells)).unwrap_or_default(), info, extra))
+            .collect(),
         styles: unsafe { slice(raw.styles, raw.style_count) }.iter().map(Into::into).collect(),
         links: unsafe { slice(raw.links, raw.link_count) }
             .iter()
@@ -194,39 +198,34 @@ pub unsafe fn take(rows: *const Rows, free: unsafe extern "C" fn(*const Rows)) -
 
 fn line(cells: &[Cell], info: &RowInfo, extra: &[u32]) -> lines::Line {
     use lines::{Span, Text};
-    let character = |codepoint| char::from_u32(codepoint).unwrap_or(char::REPLACEMENT_CHARACTER);
+    let character = |cell: &Cell| char::from_u32(cell.codepoint).unwrap_or(char::REPLACEMENT_CHARACTER);
+    // What makes cells next to each other one span, but for a character of
+    // several codepoints, which is one alone.
+    let kind = |cell: &Cell| (cell.style, cell.link, cell.width, cell.codepoint == 0, cell.extra_len > 0);
+    // The second cell of a wide character is part of its text.
+    let mut rest = cells.iter().filter(|cell| cell.width != TAIL).peekable();
     let mut spans: Vec<Span> = Vec::new();
-    for cell in cells {
-        // The second cell of a wide character is part of its text.
-        if cell.width == TAIL {
-            continue;
-        }
-        let last = spans.last_mut().filter(|span| (span.style, span.link) == (cell.style, cell.link)).map(|span| &mut span.text);
+    while let Some(cell) = rest.next() {
+        let mut alike = std::iter::from_fn(|| rest.next_if(|next| kind(next) == kind(cell)));
         let text = if cell.width == FILLER {
             Text::Filler
         } else if cell.codepoint == 0 {
-            if let Some(Text::Blank(count)) = last {
-                *count += 1;
-                continue;
-            }
-            Text::Blank(1)
+            Text::Blank(1 + alike.count() as u16)
         } else if cell.extra_len > 0 {
             let start = cell.extra_start as usize;
-            let rest = &extra[start..start + usize::from(cell.extra_len)];
+            let more = &extra[start..start + usize::from(cell.extra_len)];
             Text::Cluster {
-                text: std::iter::once(&cell.codepoint).chain(rest).map(|cp| character(*cp)).collect(),
+                text: std::iter::once(cell.codepoint)
+                    .chain(more.iter().copied())
+                    .map(|codepoint| char::from_u32(codepoint).unwrap_or(char::REPLACEMENT_CHARACTER))
+                    .collect(),
                 cells: if cell.width == WIDE { 2 } else { 1 },
             }
         } else {
-            let c = character(cell.codepoint);
-            match (last, cell.width == WIDE) {
-                (Some(Text::Narrow(text)), false) | (Some(Text::Wide(text)), true) => {
-                    text.push(c);
-                    continue;
-                }
-                (_, false) => Text::Narrow(c.into()),
-                (_, true) => Text::Wide(c.into()),
-            }
+            let mut text = String::with_capacity(16);
+            text.push(character(cell));
+            text.extend(alike.by_ref().map(character));
+            if cell.width == WIDE { Text::Wide(text) } else { Text::Narrow(text) }
         };
         spans.push(Span { style: cell.style, link: cell.link, text });
     }
@@ -241,6 +240,7 @@ fn line(cells: &[Cell], info: &RowInfo, extra: &[u32]) -> lines::Line {
             2 => lines::Prompt::Continuation,
             _ => lines::Prompt::None,
         },
+        prompt_cells: cells.iter().any(|cell| cell.content == PROMPT),
         input_column: cells.iter().position(|cell| cell.content == INPUT).map(|x| x as u16),
     }
 }
@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(size_of::<super::lines::Colors>(), 774);
         assert_eq!(size_of::<super::Cursor>(), 14);
         assert_eq!(size_of::<super::Cell>(), 16);
-        assert_eq!(size_of::<super::RowInfo>(), 2);
+        assert_eq!(size_of::<super::RowInfo>(), 4);
         assert_eq!(offset_of!(super::Rows, colors), 72);
         assert_eq!(offset_of!(super::Rows, cursor), 846);
     }

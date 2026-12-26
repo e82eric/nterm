@@ -1760,7 +1760,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     Err(error) => report("What a waiting shell shows cannot be read", &error),
                 }
             }
-            Frame::Snapshot { request, bytes } => {
+            Frame::Snapshot { request, bytes, rows: _ } => {
                 let ask = daemon.snapshots.lock().unwrap().remove(&request);
                 if let Some(ask) = ask {
                     answer(&daemon, ask, Event::Snapshot { ask, bytes });

@@ -173,6 +173,7 @@ unsafe extern "C" {
         cell_height_px: u32,
     ) -> i32;
     fn ghostty_terminal_rows(terminal: Raw) -> *const lines::native::Rows;
+    fn ghostty_terminal_screen_rows(terminal: Raw, first: u64, count: u16) -> *const lines::native::Rows;
     fn ghostty_rows_free(rows: *const lines::native::Rows);
     fn ghostty_snapshot_encode(terminal: Raw, writer: Writer) -> i32;
     fn ghostty_snapshot_decoder_new_buf(
@@ -641,6 +642,15 @@ impl Terminal {
     /// has no memory for them.
     pub fn page(&mut self) -> Option<Page> {
         unsafe { lines::native::take(ghostty_terminal_rows(self.raw), ghostty_rows_free) }
+    }
+
+    /// Every row, history included, as `lines::History` is sent.
+    pub fn history(&mut self) -> Vec<u8> {
+        let step = lines::History::step(self.grid().0);
+        lines::History::encode(|first| unsafe {
+            lines::native::take(ghostty_terminal_screen_rows(self.raw, first, step), ghostty_rows_free)
+        })
+        .expect("ghostty_terminal_screen_rows failed")
     }
 
     /// Rebuild a terminal from `snapshot` or `screen` bytes.
@@ -1379,6 +1389,34 @@ mod tests {
         let mut mirror = Terminal::decode(&terminal.screen()).unwrap();
         assert_eq!(mirror.grid(), (120, 24));
         assert_eq!(mirror.text().trim_end(), "x".repeat(100));
+    }
+
+    #[test]
+    fn a_history_is_every_row_and_says_where_the_cursor_is() {
+        let mut terminal = Terminal::new(size(80, 24), &TerminalSettings::default()).unwrap();
+        for line in 0..1000 {
+            let _ = terminal.feed(format!("\x1b[3{}m{line}\x1b[0m 中文 e\u{301}\r\n", line % 8).as_bytes());
+        }
+        let _ = terminal.feed(b"\x1b[2;5H");
+        let history = lines::History::decode(&terminal.history()).unwrap();
+        assert_eq!(Some(&history.colors), terminal.page().unwrap().colors.as_ref());
+        let rows: Vec<(&Page, usize)> =
+            history.pages.iter().flat_map(|page| (0..usize::from(page.rows)).map(move |y| (page, y))).collect();
+        assert_eq!(rows.len(), 1001);
+        assert!(history.pages.len() > 5);
+        for (line, (page, at)) in rows.iter().take(1000).enumerate() {
+            let text = &page.lines[*at].spans[0];
+            assert_eq!(text.text, lines::Text::Narrow(line.to_string()));
+            assert_eq!(page.style(text).unwrap().foreground, lines::Color::Palette((line % 8) as u8));
+        }
+        let mut above = 0;
+        let cursors: Vec<_> = (history.pages.iter())
+            .filter_map(|page| {
+                above += usize::from(page.rows);
+                page.cursor.at.map(|[x, y]| (x, above - usize::from(page.rows) + usize::from(y)))
+            })
+            .collect();
+        assert_eq!(cursors, [(4, 1001 - 24 + 1)]);
     }
 
     /// What a window draws of a terminal it only looks at is what its own

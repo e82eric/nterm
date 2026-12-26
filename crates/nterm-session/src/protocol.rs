@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 54;
+pub const PROTOCOL_VERSION: u32 = 55;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -688,8 +688,10 @@ pub enum Frame {
     /// the output after. A UI resizes its copy at the same point, which
     /// keeps the two the same.
     Resized { pane: PaneId, cols: u16, rows: u16 },
-    /// A whole ghostty snapshot, answering `Control::Snapshot`.
-    Snapshot { request: u32, bytes: Vec<u8> },
+    /// A whole ghostty snapshot, answering `Control::Snapshot`, and every row
+    /// of the same moment, which `lines::History::encode` gave. The snapshot
+    /// is only for drawing them until rows are drawn.
+    Snapshot { request: u32, bytes: Vec<u8>, rows: Vec<u8> },
     /// The rows a pane shows, answering `Control::Peek` with its `look`:
     /// `lines::Page::encode` gave the bytes, and whoever looks decodes them.
     /// They have no colors of their own, as a pane has its window's. They
@@ -766,8 +768,9 @@ impl Frame {
                 body.extend_from_slice(bytes);
                 (KIND_PREVIEWED, Some(*picker), body.into())
             }
-            Self::Snapshot { request, bytes } => {
-                (KIND_SNAPSHOT, Some(*request), bytes.as_slice().into())
+            Self::Snapshot { request, bytes, rows } => {
+                let length = (bytes.len() as u32).to_le_bytes();
+                (KIND_SNAPSHOT, Some(*request), [&length, bytes.as_slice(), rows].concat().into())
             }
             Self::Looked { look, bytes } => (KIND_LOOKED, Some(*look), bytes.as_slice().into()),
             Self::File { request, extension, bytes } => {
@@ -819,7 +822,12 @@ impl Frame {
             KIND_OUTPUT => Ok(Self::Output { pane: id, bytes }),
             KIND_INPUT => Ok(Self::Input { pane: id, bytes }),
             KIND_SCREEN => Ok(Self::Screen { pane: id, bytes }),
-            KIND_SNAPSHOT => Ok(Self::Snapshot { request: id, bytes }),
+            KIND_SNAPSHOT => {
+                let (length, rest) = bytes.split_first_chunk::<4>().ok_or_else(|| invalid("snapshot frame"))?;
+                let length = u32::from_le_bytes(*length) as usize;
+                let (bytes, rows) = rest.split_at_checked(length).ok_or_else(|| invalid("snapshot frame"))?;
+                Ok(Self::Snapshot { request: id, bytes: bytes.to_vec(), rows: rows.to_vec() })
+            }
             KIND_LOOKED => Ok(Self::Looked { look: id, bytes }),
             KIND_RESIZED => match bytes.as_slice() {
                 [c0, c1, r0, r1] => Ok(Self::Resized {
@@ -898,7 +906,7 @@ mod tests {
         let runs = Some("claude --resume a".to_owned());
         round_trip(Control::Split { pane: 2, float: false, focus: true, command: runs, cwd: Some(r"C:\a".into()) }.into());
         round_trip(Control::SplitAdded { pane: 6 }.into());
-        round_trip(Frame::Snapshot { request: 9, bytes: vec![255; 300] });
+        round_trip(Frame::Snapshot { request: 9, bytes: vec![255; 300], rows: vec![1, 2] });
         round_trip(Frame::Previewed { picker: 4, request: u64::MAX - 1, kind: PreviewKind::Image, line: None, bytes: vec![0, 137, 80] });
         round_trip(Frame::Previewed { picker: 4, request: 2, kind: PreviewKind::Ansi, line: Some(70_000), bytes: vec![] });
         round_trip(Frame::File { request: 3, extension: "png".into(), bytes: vec![137, 80, 0, 255] });
