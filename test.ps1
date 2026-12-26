@@ -23,9 +23,16 @@ Set-StrictMode -Version Latest
 # others: it only has none beside it.
 $drawing = 'grid::tests::', 'picker::drawn_tests::'
 
-# Take away a daemon that was put beside a test program. One that still runs,
-# as after a run that was interrupted, cannot be deleted but renamed.
+# Take away a daemon that was put beside a test program. One that a run left
+# when it was interrupted has a shell, and never ends by itself. Were it to run
+# all the same, its program could not be deleted but renamed.
 function Remove-Daemon([string] $Path) {
+    # Only those of this very file: others are somebody's sessions.
+    $name = [System.IO.Path]::GetFileNameWithoutExtension($Path)
+    $left = @(Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Path })
+    $left | Stop-Process -Force -ErrorAction SilentlyContinue
+    # Wait-Process does not wait in a script that is being interrupted.
+    $left | ForEach-Object { $null = $_.WaitForExit(5000) }
     Remove-Item -Path "$Path.old-*" -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $Path) {
         try {
