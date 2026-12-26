@@ -308,6 +308,39 @@ fn a_picker_in_the_place_of_another_has_its_grid() {
     });
 }
 
+#[test]
+fn a_line_far_wider_than_the_pane_is_a_frame_no_wider_than_it() {
+    on_app_thread(|fixture| {
+        let (_app, painter_factory) = painter_factory(fixture);
+        // Twice as wide as the largest texture of most graphics cards.
+        let minified = |row: usize| Preview::Text(format!("preview {row} {}\n", "abcdefg ".repeat(500)));
+        for numbers in [nfm_egui::PreviewLineNumbers::Off, nfm_egui::PreviewLineNumbers::Absolute] {
+            let mut shown = Shown::new(Some(&painter_factory), 2, 1.0, minified);
+            shown.picker.shared.set_preview_line_numbers(numbers);
+            shown.picker.shared.set_preview_wrap(&shown.ctx, false);
+            // It is one row once it is not wrapped.
+            shown.until("one row", |shown| {
+                let last = shown.painter().page().unwrap();
+                says(Some(&last), "preview 0 abcdefg") && !last.cells[last.columns..].iter().any(|cell| cell.text == "a")
+            });
+            for focused in [false, true] {
+                if focused {
+                    shown.pass(&[FOCUS]);
+                }
+                assert_eq!(shown.picker.shared.preview_focused(), focused);
+                shown.until("the page", |shown| {
+                    let (page, last) = (shown.painter().shown(), shown.painter().page());
+                    let size = |page: Option<Arc<nfm_egui::GridPage>>| page.map(|page| (page.size, page.leading));
+                    size(page) == size(last) && !shown.grids().is_empty()
+                });
+                let page = shown.painter().page().unwrap();
+                assert!(page.size[0] <= 1000, "{:?}, of {} columns", page.size, page.columns);
+                assert!(!shown.painter().has_failed());
+            }
+        }
+    });
+}
+
 /// Line numbers, a page wider than its pane, a selection and a search, each
 /// seen in the cells that the grid is given.
 #[test]
