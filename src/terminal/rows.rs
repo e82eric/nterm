@@ -9,7 +9,7 @@ use crate::config::prompts::{LinePrompt, Patterns};
 use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
 use nfm_egui::copy_mode::TextRow;
 use nfm_egui::styled_document::{ColumnStyleRun, Style};
-use nterm_session::lines::{self, Color, Colors, History, Prompt, Text, Underline};
+use nterm_session::lines::{self, Color, Colors, Page, Prompt, Text, Underline};
 use std::collections::HashMap;
 use std::iter::repeat_n;
 use std::sync::Arc;
@@ -188,20 +188,27 @@ impl Line {
 }
 
 impl HeldRows {
-    /// The rows of `history`, as the terminal it is of wrapped them.
-    pub(crate) fn new(history: &History) -> Self {
-        let columns = u32::from(history.pages[0].columns);
+    /// The rows of these pages, as the terminal they are of wrapped them. A
+    /// long history is large while it is in pages, so each is let go before
+    /// the next is taken.
+    pub(crate) fn new(colors: &Colors, pages: impl Iterator<Item = Result<Page, String>>) -> Result<Self, String> {
+        let mut columns = 0;
         let plain = lines::Style::default();
-        let mut styles = vec![resolved(&plain, &history.colors)];
+        let mut styles = vec![resolved(&plain, colors)];
         let mut known = HashMap::from([(plain, 0)]);
         let mut lines: Vec<Line> = Vec::new();
         let mut starts = Vec::new();
         let mut wrapped = false;
-        for page in &history.pages {
+        for page in pages {
+            let page = page?;
+            if !starts.is_empty() && columns != u32::from(page.columns) {
+                return Err("pages that are not of one history".into());
+            }
+            columns = u32::from(page.columns);
             let ids: Vec<usize> = (page.styles.iter())
                 .map(|style| {
                     *known.entry(*style).or_insert_with(|| {
-                        styles.push(resolved(style, &history.colors));
+                        styles.push(resolved(style, colors));
                         styles.len() - 1
                     })
                 })
@@ -236,7 +243,10 @@ impl HeldRows {
                 line.input = line.input.or(row.input_column.map(|column| place.cell + u32::from(column)));
             }
         }
-        Self { lines: Arc::new(Lines { lines, styles }), columns, starts }
+        if starts.is_empty() {
+            return Err("a history without rows".into());
+        }
+        Ok(Self { lines: Arc::new(Lines { lines, styles }), columns, starts })
     }
 
     /// The same text `columns` wide, in `rows` rows: blank ones are added at

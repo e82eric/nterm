@@ -1431,7 +1431,7 @@ pub(crate) enum Event {
     AtCursor { ask: u64, at: nterm_session::protocol::AtCursor },
     /// The pane's whole terminal, history included, asked for with the
     /// number `ask`: see `Link::ask_snapshot`. Its `rows` are a
-    /// `lines::History` as it is sent.
+    /// history as `lines::encode_history` packs it.
     Snapshot { ask: u64, bytes: Vec<u8>, rows: Vec<u8> },
     /// The session daemon has a note to show over the pane: what a
     /// function of its file asked to be said, or, with `error`, what it
@@ -2907,7 +2907,7 @@ mod tests {
             Some(Event::Snapshot { ask, bytes, rows }) => Some((ask, bytes, rows)),
             _ => None,
         });
-        assert!(answered == ask && !bytes.is_empty() && lines::History::decode(&rows).is_ok());
+        assert!(answered == ask && !bytes.is_empty() && lines::decode_history(&rows).is_ok());
         assert!(daemon_now.snapshots.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
         // A link another has taken the place of takes nothing from that
         // one as it goes. And a link that goes says nothing to the

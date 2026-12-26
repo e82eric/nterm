@@ -222,62 +222,80 @@ impl Page {
     }
 }
 
-/// Every row of a terminal, those of its history first: pages with tables of
-/// their own, so that they are read, sent and taken in one after the other.
-#[derive(Debug, PartialEq)]
-pub struct History {
-    pub colors: Colors,
-    /// The cursor is on the one that has it `at` a place.
-    pub pages: Vec<Page>,
+/// How many rows each page of a history has, but the last: few, so that
+/// little memory is used at a time, and no more than can all be of other
+/// styles.
+pub fn history_step(columns: u16) -> u16 {
+    (u16::MAX / columns.max(1)).min(64)
 }
 
-impl History {
-    /// How many rows each of its pages has, but the last: few, so that little
-    /// memory is used at a time, and no more than can all be of other styles.
-    pub fn step(columns: u16) -> u16 {
-        (u16::MAX / columns.max(1)).min(64)
-    }
-
-    /// The rows as they are sent, of which `read` gives a page each time,
-    /// from this row on, and one with no rows after the last. None if it
-    /// gives none.
-    pub fn encode(mut read: impl FnMut(u64) -> Option<Page>) -> Option<Vec<u8>> {
-        let mut page = read(0)?;
-        let colors = page.colors.as_ref()?;
-        let mut bytes = [&[colors.foreground, colors.background], colors.palette.as_slice()].concat().concat();
+/// Every row of a terminal, those of its history first, as they are sent: the
+/// colors, and pages with tables of their own, so that they are read, packed
+/// and taken in one after the other. `read` gives a part of them each time, from
+/// this row on, and how many it has: none after the last. `page` makes a
+/// page of one, on another thread, while the next is read. None if it
+/// has nothing to give.
+pub fn encode_history<P: Send>(
+    mut read: impl FnMut(u64) -> Option<(u16, P)>,
+    page: impl Fn(P) -> Page + Send,
+) -> Option<Vec<u8>> {
+    std::thread::scope(|scope| {
+        // Reading waits when it is this many ahead.
+        let (give, parts) = std::sync::mpsc::sync_channel(8);
+        let packed = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            for part in parts {
+                let page = page(part);
+                if bytes.is_empty() {
+                    let colors = page.colors.as_ref()?;
+                    bytes = [&[colors.foreground, colors.background], colors.palette.as_slice()].concat().concat();
+                }
+                let start = bytes.len();
+                bytes.extend([0; 4]);
+                form().serialize_into(&mut bytes, &page).expect("a page serializes");
+                let length = (bytes.len() - start - 4) as u32;
+                bytes[start..start + 4].copy_from_slice(&length.to_le_bytes());
+            }
+            Some(bytes)
+        });
         let mut first = 0;
-        while page.rows > 0 {
-            let start = bytes.len();
-            bytes.extend([0; 4]);
-            form().serialize_into(&mut bytes, &page).expect("a page serializes");
-            let length = (bytes.len() - start - 4) as u32;
-            bytes[start..start + 4].copy_from_slice(&length.to_le_bytes());
-            first += u64::from(page.rows);
-            page = read(first)?;
+        loop {
+            let (rows, part) = read(first)?;
+            if rows == 0 {
+                break;
+            }
+            first += u64::from(rows);
+            give.send(part).ok()?;
         }
-        Some(bytes)
-    }
+        drop(give);
+        packed.join().ok()?
+    })
+}
 
-    /// The rows `encode` gave these bytes for: see `Page::decode`.
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let (colors, mut rest) = bytes.split_at_checked(3 * 258).ok_or("a history without colors")?;
-        let (colors, _) = colors.as_chunks::<3>();
-        let colors = Colors {
-            foreground: colors[0],
-            background: colors[1],
-            palette: std::array::from_fn(|index| colors[2 + index]),
-        };
-        let mut pages: Vec<Page> = Vec::new();
-        while let Some((length, after)) = rest.split_first_chunk() {
-            let (page, after) = after.split_at_checked(u32::from_le_bytes(*length) as usize).ok_or("a page cut short")?;
-            pages.push(Page::decode(page)?);
-            rest = after;
+/// The colors and the pages `encode_history` gave these bytes for: see
+/// `Page::decode`. The cursor is on the page that has it `at` a place.
+pub fn decode_history(bytes: &[u8]) -> Result<(Colors, impl Iterator<Item = Result<Page, String>>), String> {
+    let (colors, mut rest) = bytes.split_at_checked(3 * 258).ok_or("a history without colors")?;
+    let (colors, _) = colors.as_chunks::<3>();
+    let colors = Colors {
+        foreground: colors[0],
+        background: colors[1],
+        palette: std::array::from_fn(|index| colors[2 + index]),
+    };
+    let pages = std::iter::from_fn(move || {
+        let all = std::mem::take(&mut rest);
+        let page = all.split_first_chunk().and_then(|(length, after)| {
+            after.split_at_checked(u32::from_le_bytes(*length) as usize)
+        });
+        match page {
+            Some((page, after)) => {
+                rest = after;
+                Some(Page::decode(page))
+            }
+            None => (!all.is_empty()).then(|| Err("a page cut short".into())),
         }
-        if !rest.is_empty() || pages.is_empty() || pages.iter().any(|page| page.columns != pages[0].columns) {
-            return Err("pages that are not of one history".into());
-        }
-        Ok(Self { colors, pages })
-    }
+    });
+    Ok((colors, pages))
 }
 
 #[cfg(test)]
@@ -365,13 +383,18 @@ mod tests {
                 from > first
             });
             let end = Page { rows: 0, lines: Vec::new(), ..page() };
-            Some(Page { colors: Some(colors.clone()), ..next.cloned().unwrap_or(end) })
+            let page = Page { colors: Some(colors.clone()), ..next.cloned().unwrap_or(end) };
+            Some((page.rows, page))
         };
-        let bytes = History::encode(read).unwrap();
-        for end in [0, 773, 774, 777, 790, bytes.len() - 1] {
-            assert!(History::decode(&bytes[..end]).is_err(), "cut at {end}");
+        let bytes = encode_history(read, |page| page).unwrap();
+        let decode = |end| {
+            let (colors, pages) = decode_history(&bytes[..end])?;
+            Ok::<_, String>((colors, pages.collect::<Result<Vec<_>, _>>()?))
+        };
+        for end in [0, 773, 777, 790, bytes.len() - 1] {
+            assert!(decode(end).is_err(), "cut at {end}");
         }
-        assert_eq!(History::decode(&bytes), Ok(History { colors, pages }));
+        assert_eq!(decode(bytes.len()), Ok((colors, pages)));
     }
 
     /// Whatever the bytes are, reading them ends with a page or an error.

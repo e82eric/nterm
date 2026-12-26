@@ -5,7 +5,7 @@ use crate::ghostty_ffi::{
     self, Host, SnapshotCell, SnapshotCellText, SnapshotDecorationLayer, SnapshotView, SnapshotViewportOptions,
 };
 use crate::terminal::rows::{Held, HeldRows};
-use nterm_session::lines::History;
+use nterm_session::lines;
 use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Instant;
@@ -98,14 +98,14 @@ impl Terminal {
                 Some(Err(why)) => Snapshot::Failed(why.to_owned()),
                 None => {
                     // Its rows are those it shows.
-                    let history = self.page().and_then(|mut page| {
-                        Some(History { colors: page.colors.take()?, pages: vec![page] })
+                    let rows = self.page().and_then(|mut page| {
+                        HeldRows::new(&page.colors.take()?, std::iter::once(Ok(page))).ok()
                     });
                     let mut generation = 0;
-                    let held = history
+                    let held = rows
                         .filter(|_| unsafe { nterm_host_snapshot_begin(self.host, &mut generation) })
                         .ok_or_else(|| "Unable to freeze the terminal".to_owned());
-                    self.held_from(held.map(|history| (generation, history)))
+                    self.held_from(held.map(|rows| (generation, rows)))
                 }
             };
         }
@@ -124,10 +124,11 @@ impl Terminal {
             return;
         }
         let held = copy.and_then(|(bytes, rows)| {
-            let history = History::decode(&rows)?;
+            let (colors, pages) = lines::decode_history(&rows)?;
+            let rows = HeldRows::new(&colors, pages)?;
             let mut generation = 0;
             unsafe { nterm_host_snapshot_begin_from(self.host, bytes.as_ptr(), bytes.len(), &mut generation) }
-                .then_some((generation, history))
+                .then_some((generation, rows))
                 .ok_or_else(|| "Unable to read the session daemon's terminal".to_owned())
         });
         self.snapshot = self.held_from(held);
@@ -137,10 +138,9 @@ impl Terminal {
     /// What is held once the surface shows a copy, as this generation, of
     /// which these are the rows. It shows it at its own size, which may not
     /// be the daemon's yet.
-    fn held_from(&self, held: Result<(u64, History), String>) -> Snapshot {
+    fn held_from(&self, held: Result<(u64, HeldRows), String>) -> Snapshot {
         match held {
-            Ok((generation, history)) => {
-                let rows = HeldRows::new(&history);
+            Ok((generation, rows)) => {
                 let rows = view(self.host, generation).map(|view| laid_out(&rows, view)).unwrap_or(rows);
                 Snapshot::At(Held { generation, rows: Arc::new(rows) }, Cell::default())
             }

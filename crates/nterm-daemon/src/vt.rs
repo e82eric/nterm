@@ -4,7 +4,7 @@
 //! writes, holds the history, and is the terminal the program talks to: every
 //! reply to a query comes from here, whether or not a UI is attached.
 
-use nterm_session::lines::{self, Page};
+use nterm_session::lines::{self, Page, native::Taken};
 use nterm_session::protocol::{AtCursor, CursorStyle, Identity, Size, TerminalSettings};
 use std::ffi::c_void;
 
@@ -644,12 +644,14 @@ impl Terminal {
         unsafe { lines::native::take(ghostty_terminal_rows(self.raw), ghostty_rows_free) }
     }
 
-    /// Every row, history included, as `lines::History` is sent.
+    /// Every row, history included, packed to be sent.
     pub fn history(&mut self) -> Vec<u8> {
-        let step = lines::History::step(self.grid().0);
-        lines::History::encode(|first| unsafe {
-            lines::native::take(ghostty_terminal_screen_rows(self.raw, first, step), ghostty_rows_free)
-        })
+        let step = lines::history_step(self.grid().0);
+        let read = |first| {
+            let rows = unsafe { Taken::new(ghostty_terminal_screen_rows(self.raw, first, step), ghostty_rows_free) }?;
+            Some((rows.count(), rows))
+        };
+        lines::encode_history(read, Taken::page)
         .expect("ghostty_terminal_screen_rows failed")
     }
 
@@ -1398,19 +1400,21 @@ mod tests {
             let _ = terminal.feed(format!("\x1b[3{}m{line}\x1b[0m 中文 e\u{301}\r\n", line % 8).as_bytes());
         }
         let _ = terminal.feed(b"\x1b[2;5H");
-        let history = lines::History::decode(&terminal.history()).unwrap();
-        assert_eq!(Some(&history.colors), terminal.page().unwrap().colors.as_ref());
+        let history = terminal.history();
+        let (colors, pages) = lines::decode_history(&history).unwrap();
+        let pages: Vec<Page> = pages.map(Result::unwrap).collect();
+        assert_eq!(Some(&colors), terminal.page().unwrap().colors.as_ref());
         let rows: Vec<(&Page, usize)> =
-            history.pages.iter().flat_map(|page| (0..usize::from(page.rows)).map(move |y| (page, y))).collect();
+            pages.iter().flat_map(|page| (0..usize::from(page.rows)).map(move |y| (page, y))).collect();
         assert_eq!(rows.len(), 1001);
-        assert!(history.pages.len() > 5);
+        assert!(pages.len() > 5);
         for (line, (page, at)) in rows.iter().take(1000).enumerate() {
             let text = &page.lines[*at].spans[0];
             assert_eq!(text.text, lines::Text::Narrow(line.to_string()));
             assert_eq!(page.style(text).unwrap().foreground, lines::Color::Palette((line % 8) as u8));
         }
         let mut above = 0;
-        let cursors: Vec<_> = (history.pages.iter())
+        let cursors: Vec<_> = (pages.iter())
             .filter_map(|page| {
                 above += usize::from(page.rows);
                 page.cursor.at.map(|[x, y]| (x, above - usize::from(page.rows) + usize::from(y)))

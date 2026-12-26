@@ -689,7 +689,7 @@ pub enum Frame {
     /// keeps the two the same.
     Resized { pane: PaneId, cols: u16, rows: u16 },
     /// A whole ghostty snapshot, answering `Control::Snapshot`, and every row
-    /// of the same moment, which `lines::History::encode` gave. The snapshot
+    /// of the same moment, which `lines::encode_history` gave. The snapshot
     /// is only for drawing them until rows are drawn.
     Snapshot { request: u32, bytes: Vec<u8>, rows: Vec<u8> },
     /// The rows a pane shows, answering `Control::Peek` with its `look`:

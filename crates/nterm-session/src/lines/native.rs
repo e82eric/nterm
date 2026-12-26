@@ -155,17 +155,54 @@ unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
     if len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(ptr, len) } }
 }
 
-/// The page that `rows` are, which are freed with `free`, the
-/// `ghostty_rows_free` of the library they are of. None for null rows.
+/// The page that `rows` are: see `Taken`. None for null rows.
 ///
 /// # Safety
-/// `rows` must be null or have come from that library and not been freed.
+/// As for `Taken::new`.
 pub unsafe fn take(rows: *const Rows, free: unsafe extern "C" fn(*const Rows)) -> Option<lines::Page> {
-    let raw = unsafe { rows.as_ref() }?;
+    unsafe { Taken::new(rows, free) }.map(Taken::page)
+}
+
+/// Rows that no page was made of yet.
+pub struct Taken {
+    rows: *const Rows,
+    free: unsafe extern "C" fn(*const Rows),
+}
+
+// Nothing else has them, and they have no part in the terminal they are of.
+unsafe impl Send for Taken {}
+
+impl Taken {
+    /// `rows`, which are freed with `free`, the `ghostty_rows_free` of the
+    /// library they are of. None for null rows.
+    ///
+    /// # Safety
+    /// `rows` must be null or have come from that library and not been freed.
+    pub unsafe fn new(rows: *const Rows, free: unsafe extern "C" fn(*const Rows)) -> Option<Self> {
+        (!rows.is_null()).then_some(Self { rows, free })
+    }
+
+    /// How many there are.
+    pub fn count(&self) -> u16 {
+        unsafe { (*self.rows).rows }
+    }
+
+    pub fn page(self) -> lines::Page {
+        page(unsafe { &*self.rows })
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        unsafe { (self.free)(self.rows) };
+    }
+}
+
+fn page(raw: &Rows) -> lines::Page {
     let info = unsafe { slice(raw.row_info, usize::from(raw.rows)) };
     let mut cells = unsafe { slice(raw.cells, info.iter().map(|row| usize::from(row.cells)).sum()) };
     let extra = unsafe { slice(raw.extra, raw.extra_len) };
-    let page = lines::Page {
+    lines::Page {
         columns: raw.columns,
         rows: raw.rows,
         lines: info
@@ -191,9 +228,7 @@ pub unsafe fn take(rows: *const Rows, free: unsafe extern "C" fn(*const Rows)) -
             password_input: raw.cursor.password_input,
             color: raw.cursor.has_color.then_some(raw.cursor.color),
         },
-    };
-    unsafe { free(rows) };
-    Some(page)
+    }
 }
 
 fn line(cells: &[Cell], info: &RowInfo, extra: &[u32]) -> lines::Line {

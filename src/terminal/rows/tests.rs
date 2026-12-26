@@ -84,11 +84,15 @@ impl Twin {
     }
 
     /// Read as the session daemon reads its own.
-    fn history(&self, columns: u16) -> History {
-        let read = |first| unsafe {
-            native::take(ghostty_snapshot_twin_rows(self.0, first, History::step(columns)), ghostty_rows_free)
+    fn held(&self, columns: u16) -> HeldRows {
+        let read = |first| {
+            let rows = unsafe { ghostty_snapshot_twin_rows(self.0, first, lines::history_step(columns)) };
+            let rows = unsafe { native::Taken::new(rows, ghostty_rows_free) }?;
+            Some((rows.count(), rows))
         };
-        History::decode(&History::encode(read).unwrap()).unwrap()
+        let bytes = lines::encode_history(read, native::Taken::page).unwrap();
+        let (colors, pages) = lines::decode_history(&bytes).unwrap();
+        HeldRows::new(&colors, pages).unwrap()
     }
 
     fn row(&self, y: u64) -> TwinRow {
@@ -283,7 +287,7 @@ fn rows_are_wrapped_and_read_as_ghostty_does() {
             let mut numbers = Numbers(seed);
             let columns = [80, 13, 40, 7][seed as usize % 4];
             let twin = Twin::new(columns, 11, &numbers.output(150, columns));
-            let mut rows = HeldRows::new(&twin.history(columns));
+            let mut rows = twin.held(columns);
             same(&twin, &rows, &mut numbers, &format!("{seed}: as it came"));
             for step in 0..8 {
                 let (columns, height) = (2 + numbers.below(120) as u16, 2 + numbers.below(40) as u16);
@@ -308,31 +312,29 @@ fn rows_are_wrapped_and_read_as_ghostty_does() {
 impl HeldRows {
     /// Lines of narrow characters, wrapped at `columns`.
     pub(crate) fn of(columns: u16, lines: &[&str]) -> Self {
-        let history = History {
-            colors: Colors { foreground: [255; 3], background: [0; 3], palette: [[0; 3]; 256] },
-            pages: vec![lines::Page {
-                columns: u16::MAX,
-                rows: lines.len() as u16,
-                lines: (lines.iter())
-                    .map(|line| lines::Line {
-                        spans: vec![lines::Span { style: 0, link: 0, text: Text::Narrow((*line).into()) }],
-                        ..lines::Line::default()
-                    })
-                    .collect(),
-                styles: Vec::new(),
-                links: Vec::new(),
-                colors: None,
-                cursor: lines::Cursor {
-                    at: None,
-                    shape: lines::CursorShape::Block,
-                    visible: true,
-                    blinking: false,
-                    password_input: false,
-                    color: None,
-                },
-            }],
+        let colors = Colors { foreground: [255; 3], background: [0; 3], palette: [[0; 3]; 256] };
+        let page = lines::Page {
+            columns: u16::MAX,
+            rows: lines.len() as u16,
+            lines: (lines.iter())
+                .map(|line| lines::Line {
+                    spans: vec![lines::Span { style: 0, link: 0, text: Text::Narrow((*line).into()) }],
+                    ..lines::Line::default()
+                })
+                .collect(),
+            styles: Vec::new(),
+            links: Vec::new(),
+            colors: None,
+            cursor: lines::Cursor {
+                at: None,
+                shape: lines::CursorShape::Block,
+                visible: true,
+                blinking: false,
+                password_input: false,
+                color: None,
+            },
         };
         let cells: usize = lines.iter().map(|line| line.len().div_ceil(usize::from(columns)).max(1)).sum();
-        Self::new(&history).rewrapped(columns.into(), cells)
+        Self::new(&colors, std::iter::once(Ok(page))).unwrap().rewrapped(columns.into(), cells)
     }
 }
