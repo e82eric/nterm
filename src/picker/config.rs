@@ -1242,7 +1242,7 @@ pub(crate) enum BindingTarget {
 #[derive(Clone, Default)]
 pub(crate) struct KeyTable {
     pub(crate) keys: Vec<KeyBinding>,
-    /// `far`: unset keeps the built-in table's, `NONE` turns it off.
+    /// `far`: `NONE` is the same as unset.
     pub(crate) far: Option<egui::Modifiers>,
 }
 
@@ -1318,7 +1318,7 @@ impl CompiledTable {
                 && action != binding.action
             {
                 return Err(format!(
-                    "key table {name:?}: {key:?} with {} is bound, so far = {:?} never applies to {key:?}; unbind it with action = \"None\" or pick another far",
+                    "key table {name:?}: {key:?} with {} is bound, so far = {:?} never applies to {key:?}; leave that binding out or pick another far",
                     modifiers_name(binding.mods),
                     modifiers_name(self.modifiers.far.unwrap_or_default()),
                 ));
@@ -1873,37 +1873,19 @@ impl Bindings {
         // User bindings come first so the palette lists their shortcuts first.
         // A user binding on a default's chord replaces that default, and
         // `action = "None"` there removes it.
-        let merge =
-            |user: &[KeyBinding], defaults: Vec<KeyBinding>| {
-                let mut merged = user.to_vec();
-                if !keys.disable_defaults {
-                    merged.extend(defaults.into_iter().filter(|default| {
-                        !user.iter().any(|binding| same_chord(binding, default))
-                    }));
-                }
-                merged
-            };
+        let mut merged = keys.bindings.clone();
+        if !keys.disable_defaults {
+            merged.extend(default_keys().into_iter().filter(|default| {
+                !keys.bindings.iter().any(|binding| same_chord(binding, default))
+            }));
+        }
         check_chords(&keys.bindings, "application bindings")?;
-        let mut default_tables = if keys.disable_defaults {
-            BTreeMap::new()
-        } else {
-            crate::terminal::workspace_ui::default_key_tables()
-        };
-        let mut tables = BTreeMap::new();
         for (name, table) in &keys.tables {
             if name.trim().is_empty() {
                 return Err("key table names must not be empty".into());
             }
             check_chords(&table.keys, &format!("key table {name:?}"))?;
-            let defaults = default_tables.remove(name).unwrap_or_default();
-            // Modifiers left unset keep the built-in table's.
-            let merged = KeyTable {
-                keys: merge(&table.keys, defaults.keys),
-                far: table.far.or(defaults.far),
-            };
-            tables.insert(name.clone(), merged);
         }
-        tables.extend(default_tables);
         // Each binding's target as an action, or `None` when it unbinds.
         let resolve = |binding: KeyBinding| -> Result<Option<Binding>, String> {
             let action = match binding.action {
@@ -1914,7 +1896,7 @@ impl Bindings {
                             return Err(format!("unknown action {name:?} in key binding"));
                         }
                         crate::actions::AppAction::EnterKeyTable(name)
-                            if !tables.contains_key(name) =>
+                            if !keys.tables.contains_key(name) =>
                         {
                             return Err(format!("unknown key table {name:?} in key binding"));
                         }
@@ -1937,11 +1919,11 @@ impl Bindings {
             }))
         };
         let mut bindings: Vec<Binding> = Vec::new();
-        for binding in merge(&keys.bindings, default_keys()) {
+        for binding in merged {
             bindings.extend(resolve(binding)?);
         }
         let mut key_tables = BTreeMap::new();
-        for (name, table) in &tables {
+        for (name, table) in &keys.tables {
             let mut bindings = Vec::new();
             for binding in table.keys.iter().cloned() {
                 bindings.extend(resolve(binding)?);
@@ -2146,27 +2128,6 @@ impl Bindings {
     /// The configured `key_tables`, by name.
     pub(crate) fn key_table_names(&self) -> impl Iterator<Item = &str> {
         self.key_tables.keys().map(String::as_str)
-    }
-
-    /// Whether key table `name` has any move keys, so the pane they move is
-    /// worth marking while it is active.
-    pub(crate) fn key_table_moves(&self, name: &str) -> bool {
-        self.key_table_has(
-            name,
-            crate::terminal::workspace_ui::WorkspaceAction::is_move,
-        )
-    }
-
-    fn key_table_has(
-        &self,
-        name: &str,
-        kind: fn(crate::terminal::workspace_ui::WorkspaceAction) -> bool,
-    ) -> bool {
-        self.key_tables.get(name).is_some_and(|table| {
-            table.bindings.iter().any(|binding| {
-                matches!(binding.action, crate::actions::AppAction::Workspace(action) if kind(action))
-            })
-        })
     }
 
     /// The keys in key table `name` and the actions they run, for hints:

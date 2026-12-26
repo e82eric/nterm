@@ -167,6 +167,12 @@ floating panes, copy mode, and pickers remain available.
 | Ctrl+Alt+T/M/Y/U | Tile / monocle / deck / grid |
 | Ctrl+Alt+Shift+Y | Horizontal grid (two rows, all panes visible) |
 
+Moving a pane swaps it with the neighbour the layout puts that way, so it
+changes the pane's place in the layout. `MoveFarLeft`, `MoveFarDown`,
+`MoveFarUp` and `MoveFarRight`, which have no default key, repeat that until
+nothing lies further; in Monocle they move the pane to the start or end of the
+stack, and in Deck they are the same as one move. With a float of several panes
+shown, the panes inside it are moved.
 
 `FloatOrTilePane` (Ctrl+Alt+F) moves a terminal between the tiled layout and the
 workspace's floating panes without restarting it. A tiled pane becomes the
@@ -266,65 +272,34 @@ resized.
 
 A key table is a named set of keys that becomes the only active keys until you
 leave it, like a mode. The action `EnterKeyTable:<name>` enters one.
-
-nterm has one built-in table, `move`, entered with **Ctrl+Shift+R**:
-
-| Keys | Action |
-|---|---|
-| `h` `j` `k` `l`, or the arrows | `MoveLeft`, `MoveDown`, `MoveUp`, `MoveRight`: swap the focused pane with its neighbour that way |
-| the same with Shift (the table's `far` modifier) | `MoveFarLeft`, `MoveFarDown`, `MoveFarUp`, `MoveFarRight`: move the pane as far as it goes |
-| the same with Alt | `FocusLeft`, `FocusDown`, `FocusUp`, `FocusRight`: pick another pane; with a float shown, one of its panes, or with none that way the next or previous float |
-| `Enter` or `Escape` | leave the table |
-
-Moving a pane swaps it with the neighbour the layout puts that way, as the
-`Move*` shortcuts always have, so it changes the pane's place in the layout.
-Moving as far as it goes repeats that until nothing lies further; in Monocle
-it moves the pane to the start or end of the stack, and in Deck it is the same
-as one move. With a float of several panes shown, the keys move the panes
-inside it.
-
-Tables in `key_tables` use the same fields as `keys`, and merge with the
-built-in table the same way: a table named `move` adds its keys to the
-built-in one, replaces any built-in key it also binds, and removes one with
-`action = "None"`. Other names make new tables. `disable_default_keys = true`
-leaves out the built-in table and the Ctrl+Shift+R binding too.
+There are none until the configuration's `key_tables` names them, each with a
+list of keys that uses the same fields as `keys`:
 
 ```lua
 key_tables = {
-  -- Add w/a/s/d to the built-in move table and drop Enter.
-  move = {
-    {key="w", action="MoveUp"},   {key="s", action="MoveDown"},
-    {key="a", action="MoveLeft"}, {key="d", action="MoveRight"},
-    {key="Enter", action="None"},
+  -- Move the focused pane with the arrows, and pick another with Alt.
+  panes = {
+    far = "SHIFT",
+    {key="ArrowLeft", action="MoveLeft"}, {key="ArrowRight", action="MoveRight"},
+    {key="ArrowUp", action="MoveUp"},     {key="ArrowDown", action="MoveDown"},
+    {key="ArrowLeft", mods="ALT", action="FocusLeft"},
+    {key="ArrowRight", mods="ALT", action="FocusRight"},
+    {key="ArrowUp", mods="ALT", action="FocusUp"},
+    {key="ArrowDown", mods="ALT", action="FocusDown"},
+    {key="Enter", action="ExitKeyTable"},
   },
 },
 keys = {
-  -- Enter move mode with Alt+R instead of Ctrl+Shift+R.
-  {key="r", mods="ALT", action="EnterKeyTable:move"},
-  {key="r", mods="CTRL|SHIFT", action="None"},
+  {key="r", mods="ALT", action="EnterKeyTable:panes"},
 },
 ```
 
-A table can also name a `far` modifier. Held with a key the table does not
-bind with that modifier, it runs the `Far` version of the key's `Move*`
-action. Other actions are left alone. The built-in table uses `far = "SHIFT"`,
-which is all its Shift keys are. A configured table of the same name keeps
-that unless it sets its own, and `"NONE"` turns it off. A key bound with the
-modifier itself is an error when the modifier would change that key's action,
-since it could never take effect: unbind the key, or pick another modifier.
-
-```lua
-key_tables = {
-  -- Shift+Alt moves as far as it goes in the move table.
-  move = { far = "SHIFT|ALT" },
-},
-```
-
-While a table with move keys is active, the focused pane is the only thing in
-focus: everything else is darkened, and the pane sits on a slightly larger
-backdrop tinted with the theme's warning colour. Its border is drawn in a
-dimmed warning colour, in place of the focus highlight, and an arrow sits on
-each side the pane can move toward.
+A table can also name a `far` modifier, as `panes` does. Held with a key the
+table does not bind with that modifier, it runs the `Far` version of the key's
+`Move*` action: Shift+Left there runs `MoveFarLeft`. Other actions are left
+alone. A key bound with the modifier itself is an error when the modifier would
+change that key's action, since it could never take effect: leave that binding
+out, or pick another modifier.
 
 While a table is active, the status bar's mode chip shows its name, followed by
 hints for its keys: moving, moving as far as it goes, the keys that move

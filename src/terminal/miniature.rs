@@ -14,7 +14,7 @@
 //! selection left is drawn until each has a frame. The daemon does not count
 //! any of it as showing the session.
 
-use super::{TerminalView, shown::ShownWorkspaces, workspace_paint::{self, Painting}};
+use super::{TerminalView, shown::ShownWorkspaces, workspace_paint::Painting};
 use crate::actions::AppAction;
 use crate::grid::{Painter, PainterFactory};
 use crate::painter::{PaintCallback, Shrunk};
@@ -300,7 +300,7 @@ fn draw(
     let painter = painter.with_clip_rect(content);
     painting.tiled(&painter, picture);
     painting.tiled_dots(&painter);
-    painting.float(&painter, workspace_paint::DIM, picture);
+    painting.float(&painter, picture);
     let to_frame = egui::emath::TSTransform::new(frame.min - content.min * shrink, shrink);
     ctx.transform_layer_shapes(layer, to_frame);
 }

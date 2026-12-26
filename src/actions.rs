@@ -403,7 +403,6 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         ("w", "CTRL|SHIFT", "ClosePane"),
         ("/", "CTRL|SHIFT", "OpenSearch"),
         ("m", "CTRL|SHIFT", "EnterCopyMode"),
-        ("r", "CTRL|SHIFT", "EnterKeyTable:move"),
         ("Space", "ALT", "OpenQuickSelect"),
         ("ArrowUp", "CTRL|SHIFT", "PreviousCommand"),
         ("ArrowDown", "CTRL|SHIFT", "NextCommand"),

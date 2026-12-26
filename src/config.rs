@@ -1220,26 +1220,15 @@ fn prepare_args(args: Vec<String>) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn copied_workspace_configuration_keeps_the_default_move_table() {
+    fn copied_workspace_configuration_compiles_with_its_keys() {
         let config = AppConfig::parse(
             include_str!("../nterm.workspaces.lua"),
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/nterm.workspaces.lua")),
         )
         .unwrap();
         let bindings = try_compile(config).unwrap();
-        let enter = crate::actions::AppAction::EnterKeyTable("move".into());
-        assert_eq!(bindings.shortcut_for(&enter).as_deref(), Some("Ctrl+Shift+R"));
-        let mut events = vec![egui::Event::Key {
-            key: egui::Key::ArrowLeft,
-            physical_key: None,
-            modifiers: egui::Modifiers::SHIFT,
-            pressed: true,
-            repeat: false,
-        }];
-        assert_eq!(
-            bindings.consume_table("move", &mut events).action,
-            crate::actions::AppAction::from_name("MoveFarLeft")
-        );
+        let step = crate::actions::AppAction::from_name("MoveLeft").unwrap();
+        assert_eq!(bindings.shortcut_for(&step).as_deref(), Some("Shift+Alt+H, Ctrl+Shift+Alt+H"));
     }
 
     #[test]
@@ -2325,77 +2314,51 @@ mod tests {
     }
 
     #[test]
-    fn default_move_table_merges_with_configured_tables() {
+    fn key_tables_are_the_configured_ones() {
         use egui::{Key, Modifiers};
         let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
-        let action = |b: &_, key, mods| table_action(b, "move", key, mods);
-        // With no config, Ctrl+Shift+R enters the built-in move table.
+        let action = |b: &_, key, mods| table_action(b, "panes", key, mods);
+        // With no config there are none.
         let defaults = try_compile(parse("return {}").unwrap()).unwrap();
-        assert_eq!(defaults.key_table_names().collect::<Vec<_>>(), ["move"]);
-        let enter = |name: &str| crate::actions::AppAction::EnterKeyTable(name.into());
-        assert_eq!(defaults.shortcut_for(&enter("move")).as_deref(), Some("Ctrl+Shift+R"));
-        let alt = Modifiers::ALT;
+        assert_eq!(defaults.key_table_names().count(), 0);
+        let configured = try_compile(
+            parse(
+                "return {
+                    keys={{key='r', mods='ALT', action='EnterKeyTable:panes'}},
+                    key_tables={
+                        panes={
+                            far='SHIFT',
+                            {key='h', action='MoveLeft'},
+                            {key='h', mods='ALT', action='FocusLeft'},
+                            {key='q', action='ExitKeyTable'},
+                        },
+                        layouts={{key='m', action='SetMonocle'}},
+                    },
+                }",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(configured.key_table_names().collect::<Vec<_>>(), ["layouts", "panes"]);
+        let enter = crate::actions::AppAction::EnterKeyTable("panes".into());
+        assert_eq!(configured.shortcut_for(&enter).as_deref(), Some("Alt+R"));
         for (key, mods, expected) in [
-            (Key::H, none, "MoveLeft"),
-            (Key::L, shift, "MoveFarRight"),
-            (Key::ArrowDown, none, "MoveDown"),
-            (Key::ArrowUp, shift, "MoveFarUp"),
-            (Key::K, alt, "FocusUp"),
-            (Key::Enter, none, "ExitKeyTable"),
+            (Key::H, none, Some("MoveLeft")),
+            (Key::H, shift, Some("MoveFarLeft")),
+            (Key::H, Modifiers::ALT, Some("FocusLeft")),
+            (Key::Q, none, Some("ExitKeyTable")),
+            (Key::L, none, None),
         ] {
-            assert_eq!(action(&defaults, key, mods).as_deref(), Some(expected));
+            assert_eq!(action(&configured, key, mods).as_deref(), expected);
         }
-        assert!(defaults.key_table_moves("move"));
-        // A configured table of the same name adds keys, replaces the
-        // defaults it shares a key with, and `None` removes a default.
-        let merged = try_compile(
-            parse(
-                "return {key_tables={move={
-                    {key='w', action='MoveUp'},
-                    {key='h', action='MoveRight'},
-                    {key='j', action='None'},
-                }}}",
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(action(&merged, Key::W, none).as_deref(), Some("MoveUp"));
-        assert_eq!(action(&merged, Key::H, none).as_deref(), Some("MoveRight"));
-        assert_eq!(action(&merged, Key::J, none), None);
-        assert_eq!(action(&merged, Key::K, none).as_deref(), Some("MoveUp"));
-        // The far modifier follows the key's own action, rebound or not.
-        assert_eq!(action(&merged, Key::H, shift).as_deref(), Some("MoveFarRight"));
-        // A table can set its far modifier; unset keeps the built-in
-        // table's, and NONE turns it off.
-        let ctrl = Modifiers::CTRL;
-        let rebound = try_compile(parse("return {key_tables={move={far='CTRL|SHIFT'}}}").unwrap()).unwrap();
-        assert_eq!(action(&rebound, Key::H, ctrl | shift).as_deref(), Some("MoveFarLeft"));
-        assert_eq!(action(&rebound, Key::H, ctrl), None);
-        assert_eq!(action(&rebound, Key::H, shift), None);
-        let off = try_compile(parse("return {key_tables={move={far='NONE'}}}").unwrap()).unwrap();
-        assert_eq!(action(&off, Key::H, shift), None);
-        // Other names are new tables beside the default one.
-        let added = try_compile(
-            parse("return {key_tables={swap={{key='h', action='MoveLeft'}}}}").unwrap(),
-        )
-        .unwrap();
-        assert_eq!(added.key_table_names().collect::<Vec<_>>(), ["move", "swap"]);
-        assert_eq!(table_action(&added, "swap", Key::H, none).as_deref(), Some("MoveLeft"));
-        // Only tables with move keys mark the pane those keys move.
-        assert!(added.key_table_moves("swap"));
-        assert!(!added.key_table_moves("missing"));
-        // Without default keys there is no default table or shortcut.
-        let bare = try_compile(parse("return {disable_default_keys=true}").unwrap()).unwrap();
-        assert_eq!(bare.key_table_names().count(), 0);
-        let only = try_compile(
-            parse(
-                "return {disable_default_keys=true, key_tables={move={{key='h', action='MoveLeft'}}}}",
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(action(&only, Key::H, none).as_deref(), Some("MoveLeft"));
-        assert_eq!(action(&only, Key::L, none), None);
+        assert_eq!(table_action(&configured, "layouts", Key::M, none).as_deref(), Some("SetMonocle"));
+        // Without a far modifier, or with NONE, Shift makes nothing of a key.
+        for far in ["", "far='NONE', "] {
+            let source = format!("return {{key_tables={{panes={{{far}{{key='h', action='MoveLeft'}}}}}}}}");
+            let off = try_compile(parse(&source).unwrap()).unwrap();
+            assert_eq!(action(&off, Key::H, none).as_deref(), Some("MoveLeft"));
+            assert_eq!(action(&off, Key::H, shift), None);
+        }
         // Tables are checked like keys: unknown names, actions, duplicates.
         // An action that is no more is unknown: panes are not resized.
         for (source, message) in [
@@ -2408,7 +2371,7 @@ mod tests {
                 "unknown key table \"other\"",
             ),
             (
-                "return {disable_default_keys=true, keys={{key='r',mods='CTRL',action='EnterKeyTable:move'}}}",
+                "return {keys={{key='r',mods='CTRL',action='EnterKeyTable:move'}}}",
                 "unknown key table \"move\"",
             ),
             (
@@ -2428,16 +2391,16 @@ mod tests {
                 "unknown action \"RemoveWorkspace\"",
             ),
             (
-                "return {key_tables={move={far='ALT'}}}",
-                "\"move\": H with ALT is bound, so far = \"ALT\" never applies",
+                "return {key_tables={t={far='ALT',{key='h',action='MoveLeft'},{key='h',mods='ALT',action='FocusLeft'}}}}",
+                "\"t\": H with ALT is bound, so far = \"ALT\" never applies",
             ),
             (
-                "return {key_tables={move={nudge='ALT'}}}",
-                "key_tables.move: unknown field nudge",
+                "return {key_tables={t={nudge='ALT'}}}",
+                "key_tables.t: unknown field nudge",
             ),
             (
-                "return {key_tables={move={far='HYPER'}}}",
-                "key_tables.move.far: unknown modifier HYPER",
+                "return {key_tables={t={far='HYPER'}}}",
+                "key_tables.t.far: unknown modifier HYPER",
             ),
         ] {
             let error = parse(source).and_then(try_compile).err().unwrap();

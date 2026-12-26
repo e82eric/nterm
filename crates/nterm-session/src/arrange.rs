@@ -551,11 +551,6 @@ impl Group {
         self.reveal();
         moved
     }
-    /// Which ways the move keys can move the focused pane, given this
-    /// group's current `rects`: left, right, up and down.
-    pub fn sides(&self, rects: &[(PaneId, Rect)]) -> [bool; 4] {
-        [Motion::Left, Motion::Right, Motion::Up, Motion::Down].map(|motion| self.clone().step(motion, true, rects))
-    }
     /// Moves the focused pane as far as it goes toward `motion`, laid out
     /// `within`: in Monocle to the start or end of the stack, in Deck one
     /// step as `step` does, and otherwise swap after swap until nothing

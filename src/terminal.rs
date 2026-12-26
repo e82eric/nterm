@@ -2,7 +2,6 @@ use crate::actions::AppAction;
 use crate::app::UserEvent;
 use crate::graphics as glow;
 use ghostty_app::GhosttyApp;
-use layout::Laid as _;
 
 mod empty;
 pub(crate) mod floating;
@@ -19,7 +18,7 @@ mod quick_select;
 mod spawn;
 mod surface;
 pub(crate) use surface::wake_from_session as wake_pane_from_session;
-mod move_keys;
+mod key_hints;
 mod shown;
 pub(crate) mod trial;
 pub(crate) mod workspace;
@@ -641,11 +640,12 @@ impl TerminalView {
         content: egui::Rect,
         rect: egui::Rect,
         style: &workspace::Appearance,
-        overlay: &move_keys::KeyOverlay,
         marked: bool,
     ) {
         let Some(shown) = self.workspaces.current() else { return };
-        let Some(floating) = shown.visible_float() else { return };
+        if shown.visible_float().is_none() {
+            return;
+        }
         let layer_id = egui::LayerId::new(egui::Order::Middle, egui::Id::new("floating-terminal"));
         egui::Area::new(layer_id.id)
             .order(layer_id.order)
@@ -655,10 +655,8 @@ impl TerminalView {
             .show(ui.ctx(), |floating_ui| {
                 floating_ui.set_min_size(content.size());
                 let painter = floating_ui.painter();
-                // Move mode darkens what is behind the float further.
-                let dim = if overlay.is_none() { workspace_paint::DIM } else { move_keys::DIM };
                 let painting = workspace_paint::Painting { layout: &shown.layout, style, content, float: rect, marked };
-                painting.float(painter, dim, |painter, pane, inner, radius| {
+                painting.float(painter, |painter, pane, inner, radius| {
                     if let Some(terminal) = shown.terminal(pane) {
                         terminal.terminal().set_corner_radius(radius * painter.pixels_per_point());
                         painter.add(egui::PaintCallback { rect: inner, callback: terminal.terminal().paint_callback() });
@@ -668,12 +666,6 @@ impl TerminalView {
                         empty::say(painter, inner, &says);
                     }
                 });
-                // The overlay, drawn last, over the terminal: on the float
-                // when the keys act on it, or else on the pane they act on.
-                let group = &floating.arranged;
-                let panes = group.rectangles(rect, true, style);
-                let acts_on = panes.iter().find(|(id, _)| group.focused == Some(*id)).map_or(rect, |(_, pane_rect)| *pane_rect);
-                overlay.paint(painter, acts_on, style.corner_radius, style.border_width);
             });
         ui.ctx().move_to_top(layer_id);
     }
@@ -788,7 +780,7 @@ impl TerminalView {
         &mut self,
         ui: &mut egui::Ui,
         rect: egui::Rect,
-        hints: &[move_keys::KeyHint],
+        hints: &[key_hints::KeyHint],
     ) {
         // Paint the background before the clickable status indicator.
         ui.painter()
@@ -1039,7 +1031,7 @@ impl TerminalView {
             }
         }
         if table.is_some() {
-            move_keys::paint_hints(&painter, hints, label_rect, hints_right, scale);
+            key_hints::paint_hints(&painter, hints, label_rect, hints_right, scale);
         }
         // The folder follows the label, where a key table's hints or the
         // search field are otherwise. One too long for the room loses its

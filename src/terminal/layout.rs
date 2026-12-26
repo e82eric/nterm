@@ -33,9 +33,6 @@ fn told(rects: &[(PaneId, Rect)]) -> Vec<(PaneId, arrange::Rect)> {
 pub(super) trait Laid {
     /// Where each visible pane goes. A single pane fills the area.
     fn rectangles(&self, bounds: Rect, float: bool, style: &Appearance) -> Vec<(PaneId, Rect)>;
-    /// Which ways the move keys can move the focused pane: left, right, up
-    /// and down.
-    fn move_sides(&self, bounds: Rect, float: bool, style: &Appearance) -> [bool; 4];
     /// Whether there is space around its panes, where their frames are
     /// painted: not around one tiled pane, whatever gaps `style` has.
     fn spaced(&self, bounds: Rect, float: bool, style: &Appearance) -> bool;
@@ -47,9 +44,6 @@ pub(super) trait Laid {
 impl Laid for Group {
     fn rectangles(&self, bounds: Rect, float: bool, style: &Appearance) -> Vec<(PaneId, Rect)> {
         self.rects(&within(self, bounds, float, style)).into_iter().map(|(id, rect)| (id, seen(rect))).collect()
-    }
-    fn move_sides(&self, bounds: Rect, float: bool, style: &Appearance) -> [bool; 4] {
-        self.sides(&self.rects(&within(self, bounds, float, style)))
     }
     fn spaced(&self, bounds: Rect, float: bool, style: &Appearance) -> bool {
         let within = within(self, bounds, float, style);

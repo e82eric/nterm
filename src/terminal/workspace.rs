@@ -1240,19 +1240,6 @@ mod tests {
         assert_eq!(w.panes, [3, 1, 2, 4]);
     }
     #[test]
-    fn move_sides_are_the_ways_a_move_would_change_something() {
-        let style = Appearance::default();
-        let sides = |w: &Group| w.move_sides(screen(), false, &style);
-        // The main pane in Tile only has the stack to its right.
-        assert_eq!(sides(&panes(Layout::Tile, 1)), [false, true, false, false]);
-        // A middle stack pane can go left, up and down.
-        assert_eq!(sides(&panes(Layout::Tile, 3)), [true, false, true, true]);
-        // Checking does not move anything.
-        let w = panes(Layout::Tile, 3);
-        sides(&w);
-        assert_eq!(w.panes, [1, 2, 3, 4]);
-    }
-    #[test]
     fn horizontal_grid_displays_every_pane_in_two_rows() {
         let mut w = Group::default();
         w.layout = Layout::HorizontalGrid;

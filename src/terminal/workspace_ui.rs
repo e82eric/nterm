@@ -1,6 +1,6 @@
 use super::{
     TerminalView,
-    move_keys::{self, KeyOverlay},
+    key_hints,
     workspace::{self, FloatAt, Layout, PaneAt, Request},
 };
 use super::{Browse, Kept, Listing};
@@ -206,21 +206,6 @@ impl WorkspaceAction {
             _ => return None,
         })
     }
-    /// Whether this is one of the `Move*` or `MoveFar*` actions.
-    pub(crate) fn is_move(self) -> bool {
-        use WorkspaceAction::*;
-        matches!(
-            self,
-            MoveLeft
-                | MoveRight
-                | MoveUp
-                | MoveDown
-                | MoveFarLeft
-                | MoveFarRight
-                | MoveFarUp
-                | MoveFarDown
-        )
-    }
     /// Whether holding the key runs the action again on each auto-repeat.
     /// Navigation repeats; creating, closing and switching do
     /// not. Every variant is listed so a new action must choose.
@@ -317,42 +302,6 @@ pub(crate) fn default_bindings() -> Vec<crate::picker::config::KeyBinding> {
         add(&index.to_string(), false, SelectWorkspace(index));
     }
     keys
-}
-/// The default `key_tables`: `move`, entered with Ctrl+Shift+R, which
-/// leaves on Enter or Escape. A config's table of the same name merges
-/// over it.
-///
-/// In it h/j/k/l or the arrows move like `Move*`, swapping the focused
-/// pane with its neighbour; with Shift, its `far` modifier, `MoveFar*`
-/// moves it as far as it goes. Alt with those keys moves focus like
-/// `Focus*`, to pick another pane, or with a float shown, cycles the
-/// floats.
-pub(crate) fn default_key_tables()
--> std::collections::BTreeMap<String, crate::picker::config::KeyTable> {
-    use crate::config::keybindings::{BindingTrigger, KeyBinding, parse_key};
-    use crate::picker::config::{BindingTarget, KeyTable};
-    use WorkspaceAction::*;
-    let binding = |key: &str, mods: egui::Modifiers, action: AppAction| KeyBinding {
-        trigger: BindingTrigger::Key(parse_key(key).unwrap()),
-        mods,
-        description: String::new(),
-        action: BindingTarget::Action(action),
-    };
-    let none = egui::Modifiers::NONE;
-    let alt = egui::Modifiers::ALT;
-    let mut moving = vec![binding("Enter", none, AppAction::ExitKeyTable)];
-    for (keys, focus, step) in [
-        (["h", "Left"], FocusLeft, MoveLeft),
-        (["j", "Down"], FocusDown, MoveDown),
-        (["k", "Up"], FocusUp, MoveUp),
-        (["l", "Right"], FocusRight, MoveRight),
-    ] {
-        for key in keys {
-            moving.push(binding(key, none, AppAction::Workspace(step)));
-            moving.push(binding(key, alt, AppAction::Workspace(focus)));
-        }
-    }
-    [("move".to_owned(), KeyTable { keys: moving, far: Some(egui::Modifiers::SHIFT) })].into()
 }
 pub(crate) fn install_lua_helpers(lua: &mlua::Lua, nterm: &mlua::Table) -> mlua::Result<()> {
     nterm.set(
@@ -1403,25 +1352,6 @@ impl TerminalView {
                 }
             }
         }
-        // A key table that moves marks what its keys act on, the focused
-        // pane of the shown float or of the tiled panes, with the sides it
-        // can move toward.
-        let focused_rect = rects.iter().find(|(id, _)| focus == Some(*id));
-        let overlay = if self.key_table_moves() {
-            let sides = if floating_active {
-                self.workspaces.active_group().map(|group| group.move_sides(floating_rect, true, &floating_style))
-            } else {
-                self.workspaces.current().map(|shown| shown.tiled().move_sides(content, false, &style))
-            };
-            let sides = sides.unwrap_or_default();
-            KeyOverlay::Move { sides }
-        } else {
-            KeyOverlay::None
-        };
-        // The move overlay replaces the focus highlight, which is the same colour
-        // in some themes and would compete with them. A window without focus
-        // highlights no pane.
-        let marked = focused_window && overlay.is_none();
         let painter_factory = PainterFactory::new(self.app.clone(), gl);
         if unanswered {
             ui.painter().rect_filled(content, 0.0, crate::colors::palette().background);
@@ -1452,7 +1382,8 @@ impl TerminalView {
             }
         }
         let Some(shown) = self.workspaces.current() else { return };
-        let painting = Painting { layout: &shown.layout, style: &floating_style, content, float: floating_rect, marked };
+        // A window without focus highlights no pane.
+        let painting = Painting { layout: &shown.layout, style: &floating_style, content, float: floating_rect, marked: focused_window };
         painting.tiled(ui.painter(), |painter, pane, inner, radius| {
             let at = PaneAt { workspace: shown_id, pane };
             if let Some(p) = self.workspaces.terminal(at) {
@@ -1484,17 +1415,8 @@ impl TerminalView {
                 trial.check(&self.app, gl, p.terminal(), page);
             }
         }
-        if !overlay.is_none()
-            && !floating_active
-            && let Some((id, r)) = focused_rect
-        {
-            // Everything else recedes behind the pane the keys act on.
-            let others = rects.iter().filter(|(i, _)| i != id).map(|(_, r)| *r);
-            move_keys::dim_others(ui.painter(), others, style.corner_radius);
-            overlay.paint(ui.painter(), *r, style.corner_radius, style.border_width);
-        }
         let key_hints = self.key_table.as_deref().map_or_else(Vec::new, |name| {
-            move_keys::hints(&self.picker_bindings.key_table_keys(name))
+            key_hints::hints(&self.picker_bindings.key_table_keys(name))
         });
         painting.tiled_dots(ui.painter());
         for (id, r) in &rects {
@@ -1595,19 +1517,7 @@ impl TerminalView {
         // The selected workspace, small, in the picker's preview.
         self.show_miniature(&ctx, content, gl);
         self.show_mode_status(ui, status, &key_hints);
-        let float_overlay = if floating_active {
-            overlay
-        } else {
-            KeyOverlay::None
-        };
-        self.show_floating(
-            ui,
-            content,
-            floating_rect,
-            &floating_style,
-            &float_overlay,
-            marked,
-        );
+        self.show_floating(ui, content, floating_rect, &floating_style, focused_window);
         for p in self.workspaces.terminals_mut() {
             p.terminal().drain_clipboard(&ctx);
         }

@@ -9,7 +9,7 @@ use egui::{Painter, Rect};
 use nterm_session::{layout::Workspace as Saved, protocol::PaneId};
 
 /// How much of the background is laid over what is behind a float.
-pub(super) const DIM: f32 = 90.0 / 255.0;
+const DIM: f32 = 90.0 / 255.0;
 
 /// A workspace to paint.
 pub(super) struct Painting<'a> {
@@ -49,12 +49,12 @@ impl Painting<'_> {
     }
 
     /// Paint the float that shows, if one does, over the tiled panes, which it
-    /// dims by `dim`. `picture` is as for `tiled`.
-    pub(super) fn float(&self, painter: &Painter, dim: f32, mut picture: impl FnMut(&Painter, PaneId, Rect, f32)) {
+    /// dims. `picture` is as for `tiled`.
+    pub(super) fn float(&self, painter: &Painter, mut picture: impl FnMut(&Painter, PaneId, Rect, f32)) {
         let Some(shown) = self.layout.visible_float() else { return };
         let (group, style, rect) = (&shown.arranged, self.style, self.float);
         let background = crate::colors::palette().background;
-        painter.rect_filled(self.content, 0.0, background.gamma_multiply(dim));
+        painter.rect_filled(self.content, 0.0, background.gamma_multiply(DIM));
         // With several panes the highlight is on the one with focus, also when
         // the layout shows one of them at a time.
         let several = group.panes.len() > 1;
