@@ -121,6 +121,9 @@ checkout or machine-specific path override is required.
 
 ## Testing
 
-Run `cargo test --workspace` after building. There is no scripted check of the
-windows themselves: open one and try it.
+Run `cargo test --workspace` after building. `test.ps1` runs the tests of the
+`nterm` package alone, in a fraction of the time: those that draw run in
+several processes at a time. It takes parts of the tests' names, as
+`cargo test` does, and `-Parts` for how many draw at a time. There is no
+scripted check of the windows themselves: open one and try it.
 
