@@ -1888,20 +1888,23 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
 }
 
 #[test]
-fn a_look_is_sent_the_screen_and_takes_nothing() {
+fn a_look_is_sent_the_rows_and_takes_nothing() {
     let session = session("look");
     let mut first = Ui::connect(&session);
     let mut second = Ui::connect(&session);
     let pane = first.spawn(SHELL, size(80, 24));
 
-    // The screen comes, and again when asked again.
+    // What it shows comes, and again when asked again, to be drawn in the
+    // asker's colors.
     // It comes as what looks asked for it, and not as the pane's own
     // screen: the UI that shows the pane, asking to look at it too, is
     // sent nothing that would start its copy of the pane again.
     for look in [5, 6] {
         second.send(Control::Peek { pane: pane.pane, look });
         let sent = second.frame(|frame| matches!(frame, Frame::Looked { .. } | Frame::Screen { .. }));
-        assert!(matches!(sent, Frame::Looked { look: of, .. } if of == look), "not what was asked for");
+        let Frame::Looked { look: of, bytes } = sent else { panic!("not what was asked for") };
+        let page = nterm_session::lines::Page::decode(&bytes).unwrap();
+        assert_eq!((of, page.columns, page.rows, page.colors), (look, 80, 24, None));
     }
     // The pane is as it was: its size.
     let listed = second.panes();

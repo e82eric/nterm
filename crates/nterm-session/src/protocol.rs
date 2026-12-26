@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 53;
+pub const PROTOCOL_VERSION: u32 = 54;
 
 /// A snapshot with a very long history is the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -254,7 +254,7 @@ pub enum Control {
     /// there is no such pane or the asker does not show its session: a
     /// UI is told of both as news of the session.
     Ready { pane: PaneId },
-    /// Send the pane's screen once, as it is, in `Frame::Looked` with
+    /// Send the rows the pane shows once, as they are, in `Frame::Looked` with
     /// this `look`: the asker's own number for what looks, which may be
     /// one of several that look at the pane, and is not what shows it.
     /// The pane is not resized, its output does not follow, and the asker
@@ -690,9 +690,10 @@ pub enum Frame {
     Resized { pane: PaneId, cols: u16, rows: u16 },
     /// A whole ghostty snapshot, answering `Control::Snapshot`.
     Snapshot { request: u32, bytes: Vec<u8> },
-    /// A pane's screen as `Screen` has it, answering `Control::Peek` with
-    /// its `look`. It is for what looks, and nothing of the pane's own:
-    /// no output follows it.
+    /// The rows a pane shows, answering `Control::Peek` with its `look`:
+    /// `lines::Page::encode` gave the bytes, and whoever looks decodes them.
+    /// They have no colors of their own, as a pane has its window's. They
+    /// are for what looks, and nothing of the pane's own: no output follows.
     Looked { look: u32, bytes: Vec<u8> },
     /// To a UI: what shows for the row it asked of with `request`, where
     /// that is not text: see `Control::PickerPreviewed`. It is content,

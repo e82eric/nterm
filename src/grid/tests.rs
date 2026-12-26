@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock, mpsc};
 mod drawing_thread;
 mod page_timing;
 pub(crate) mod pages;
+mod rows;
 mod timing;
 
 #[repr(C)]
@@ -148,9 +149,10 @@ impl super::Library for App {
         self.2.get()
     }
 
-    fn cell(&self, scale: f32) -> Option<[u32; 2]> {
-        let cells = self.cells(scale.into());
-        Some([cells.cell_width, cells.cell_height])
+    fn cells(&self, scale: f32) -> Option<nterm_session::arrange::Cells> {
+        let crate::ghostty_ffi::AppCells { cell_width, cell_height, edges } = self.cells(scale.into());
+        let (edge_x, edge_y) = (edges.left + edges.right, edges.top + edges.bottom);
+        Some(nterm_session::arrange::Cells { scale, cell_width, cell_height, edge_x, edge_y, padding: 0.0 })
     }
 
     fn threads(&self) -> &super::Threads {

@@ -190,9 +190,8 @@ impl crate::grid::Library for GhosttyApp {
         self.settings()
     }
 
-    fn cell(&self, scale: f32) -> Option<[u32; 2]> {
-        let cells = self.cells(scale, 0.0)?;
-        Some([cells.cell_width, cells.cell_height])
+    fn cells(&self, scale: f32) -> Option<nterm_session::arrange::Cells> {
+        self.cells(scale, 0.0)
     }
 
     fn threads(&self) -> &crate::grid::Threads {

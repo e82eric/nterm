@@ -1,5 +1,6 @@
 //! Draws one of npicker's pages with a grid, as the page's host: see
-//! `nfm_egui::PagePainter`.
+//! `nfm_egui::PagePainter`. And small, the rows a terminal elsewhere shows: see
+//! `Painter::small`.
 //!
 //! npicker asks for the page every pass. One that is as it was is neither
 //! made into rows nor drawn again, and is painted by the same callback, by
@@ -8,9 +9,11 @@
 //! which waits for it a little. If not, the last frame shows on, and the window
 //! is woken once there is another.
 use super::thread::{Drawing, Job, Threads};
-use super::{App, Picture, Renderer};
+use super::{App, Picture, Renderer, lines};
 use crate::graphics::Context;
+use crate::painter::PaintCallback;
 use nfm_egui::GridPage;
+use nterm_session::arrange::Cells;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,8 +31,8 @@ pub(crate) trait Library {
     fn app(&self) -> App;
     /// Another number once the font or the configuration is another.
     fn settings(&self) -> u64;
-    /// The pixels of a cell, across and down, at `scale` pixels to a point.
-    fn cell(&self, scale: f32) -> Option<[u32; 2]>;
+    /// How a terminal fits cells, at `scale` pixels to a point.
+    fn cells(&self, scale: f32) -> Option<Cells>;
     /// The threads that draw with this app: it waits for them before it goes.
     fn threads(&self) -> &Threads;
 }
@@ -85,10 +88,21 @@ struct State {
     said: String,
 }
 
+/// What there is to draw.
+#[derive(Clone)]
+pub(super) enum Source {
+    /// A page of npicker's, in a place of its own.
+    Page(Arc<GridPage>),
+    /// What a terminal elsewhere shows, as a pane without focus draws it.
+    Rows(Arc<lines::Page>),
+}
+
 /// A page, and what else its looks depend on.
 #[derive(Clone)]
 pub(super) struct Asked {
-    pub(super) page: Arc<GridPage>,
+    pub(super) source: Source,
+    /// In pixels.
+    pub(super) size: [u32; 2],
     scale: f32,
     settings: u64,
 }
@@ -96,11 +110,16 @@ pub(super) struct Asked {
 impl Asked {
     /// Whether it is drawn as `other` is.
     fn looks_as(&self, other: &Self) -> bool {
-        let (page, other_page) = (&*self.page, &*other.page);
-        (self.scale, self.settings) == (other.scale, other.settings)
-            && (page.size, page.columns, page.rows, page.cell) == (other_page.size, other_page.columns, other_page.rows, other_page.cell)
-            && (page.background, page.foreground) == (other_page.background, other_page.foreground)
-            && page.cells == other_page.cells
+        (self.size, self.scale, self.settings) == (other.size, other.scale, other.settings)
+            && match (&self.source, &other.source) {
+                (Source::Page(page), Source::Page(other)) => {
+                    (page.columns, page.rows, page.cell) == (other.columns, other.rows, other.cell)
+                        && (page.background, page.foreground) == (other.background, other.foreground)
+                        && page.cells == other.cells
+                }
+                (Source::Rows(rows), Source::Rows(other)) => Arc::ptr_eq(rows, other),
+                _ => false,
+            }
     }
 }
 
@@ -134,8 +153,8 @@ impl Painter {
     /// The size of a cell in points, of as many whole pixels as a terminal's
     /// at `scale`.
     pub(crate) fn cell(&self, scale: f32) -> Option<egui::Vec2> {
-        let [width, height] = self.library.cell(scale)?;
-        Some(egui::vec2(width as f32, height as f32) / scale)
+        let cells = self.library.cells(scale)?;
+        Some(egui::vec2(cells.cell_width as f32, cells.cell_height as f32) / scale)
     }
 
     /// Ask the thread for a page.
@@ -143,7 +162,7 @@ impl Painter {
         // wgpu only logs one that is too large, and then nothing in the window
         // is drawn.
         let limit = self.context.device().limits().max_texture_dimension_2d;
-        let [width, height] = asked.page.size;
+        let [width, height] = asked.size;
         if width.max(height) > limit {
             return Err(format!("{width} by {height} pixels, of {limit} at the most"));
         }
@@ -153,11 +172,11 @@ impl Painter {
         };
         // A grid has the font and the settings that there were when it was made.
         let made = (asked.scale, asked.settings);
-        let size = asked.page.size;
-        let renderer = if state.made == Some(made) {
-            None
-        } else {
-            Some(Renderer::bare(self.library.app(), &self.context, asked.scale.into(), size)?)
+        let (app, scale) = (self.library.app(), asked.scale.into());
+        let renderer = match asked.source {
+            _ if state.made == Some(made) => None,
+            Source::Page(_) => Some(Renderer::bare(app, &self.context, scale, asked.size)?),
+            Source::Rows(_) => Some(Renderer::new(app, &self.context, scale, None, asked.size)?),
         };
         state.made = Some(made);
         state.turn += 1;
@@ -166,8 +185,10 @@ impl Painter {
         Ok(())
     }
 
-    /// Take what the thread has drawn, waiting for what it was just asked for.
-    fn take(&self, state: &mut State, ctx: &egui::Context, mut waits_for_it: bool) -> Result<(), String> {
+    /// Take what the thread has drawn. `waits` for what it was just asked for,
+    /// which it was if `asks`.
+    fn take(&self, state: &mut State, ctx: &egui::Context, asks: bool, waits: bool) -> Result<(), String> {
+        let mut waits_for_it = asks && waits;
         while state.waits {
             let Some(drawing) = &state.drawing else { break };
             let limit = if waits_for_it { left_to_wait(ctx) } else { Duration::ZERO };
@@ -177,8 +198,11 @@ impl Painter {
                 waited(ctx, start.elapsed());
             }
             if let Some(drawn) = answer.drawn {
-                state.picture.set_fill(drawn.asked.page.background);
                 state.picture.show(drawn.frame);
+                match &drawn.asked.source {
+                    Source::Page(page) => state.picture.set_fill(page.background),
+                    Source::Rows(_) => state.picture.fit(drawn.asked.size),
+                }
                 state.waits = drawn.turn < state.turn;
                 state.shown = Some(drawn.asked);
                 state.failed = false;
@@ -193,9 +217,59 @@ impl Painter {
             self.say(state, &error);
             let asked = state.asked.clone().expect("it waits for a page");
             self.ask(state, ctx, asked)?;
-            waits_for_it = true;
+            waits_for_it = waits;
         }
         Ok(())
+    }
+
+    /// Have `now` drawn unless it is, and take what there is. `waits` for it a
+    /// little.
+    fn update(&self, state: &mut State, ctx: &egui::Context, now: Asked, waits: bool) {
+        let same = |other: &Option<Asked>| other.as_ref().is_some_and(|other| other.looks_as(&now));
+        let pass = ctx.cumulative_pass_nr();
+        if pass > std::mem::replace(&mut state.pass, pass) + 1 && !same(&state.shown) {
+            // Something else was in its place since, as an error is among the
+            // previews of a picker. The page before that is not to be seen
+            // after it: whoever looks has left it.
+            state.forget();
+            state.picture.clear();
+            (state.asked, state.shown) = (None, None);
+        }
+        let mut result = Ok(());
+        let mut asks = false;
+        if !same(&state.asked) {
+            state.asked = Some(now.clone());
+            if !state.failed && same(&state.shown) {
+                // It is as it was before what is being drawn.
+                state.forget();
+            } else {
+                asks = true;
+                result = self.ask(state, ctx, now);
+            }
+        }
+        if let Err(error) = result.and_then(|()| self.take(state, ctx, asks, waits)) {
+            self.say(state, &error);
+            state.forget();
+            state.picture.clear();
+            (state.shown, state.failed) = (None, true);
+        }
+    }
+
+    /// Draw `rows`, which a terminal elsewhere shows, as its pane here would be
+    /// drawn without focus. What paints the frame last drawn of them scaled to
+    /// the place it is given, the same until there is another frame, and that
+    /// frame's pixels. The thread is not waited for: it wakes the window.
+    pub(crate) fn small(&self, ctx: &egui::Context, rows: Arc<lines::Page>) -> Option<(PaintCallback, [u32; 2])> {
+        let state = &mut *self.state.borrow_mut();
+        let scale = ctx.pixels_per_point();
+        let cells = self.library.cells(scale)?;
+        let size = [
+            u32::from(rows.columns) * cells.cell_width + cells.edge_x,
+            u32::from(rows.rows) * cells.cell_height + cells.edge_y,
+        ];
+        self.update(state, ctx, Asked { source: Source::Rows(rows), size, scale, settings: self.library.settings() }, false);
+        let shown = state.shown.as_ref()?;
+        Some((state.picture.callback(), shown.size))
     }
 
     /// Log `error` unless it was the last one that was.
@@ -235,35 +309,9 @@ impl nfm_egui::PagePainter for Painter {
     fn paint(&self, ctx: &egui::Context, rect: egui::Rect, page: Arc<GridPage>) -> Option<egui::Shape> {
         let state = &mut *self.state.borrow_mut();
         let background = page.background;
-        let now = Asked { page, scale: ctx.pixels_per_point(), settings: self.library.settings() };
-        let same = |other: &Option<Asked>| other.as_ref().is_some_and(|other| other.looks_as(&now));
-        let pass = ctx.cumulative_pass_nr();
-        if pass > std::mem::replace(&mut state.pass, pass) + 1 && !same(&state.shown) {
-            // Something else was in its place since, as an error is among the
-            // previews of a picker. The page before that is not to be seen
-            // after it: whoever looks has left it.
-            state.forget();
-            state.picture.clear();
-            (state.asked, state.shown) = (None, None);
-        }
-        let mut result = Ok(());
-        let mut asks = false;
-        if !same(&state.asked) {
-            state.asked = Some(now.clone());
-            if !state.failed && same(&state.shown) {
-                // It is as it was before what is being drawn.
-                state.forget();
-            } else {
-                asks = true;
-                result = self.ask(state, ctx, now);
-            }
-        }
-        if let Err(error) = result.and_then(|()| self.take(state, ctx, asks)) {
-            self.say(state, &error);
-            state.forget();
-            state.picture.clear();
-            (state.shown, state.failed) = (None, true);
-        }
+        let size = page.size;
+        let now = Asked { source: Source::Page(page), size, scale: ctx.pixels_per_point(), settings: self.library.settings() };
+        self.update(state, ctx, now, true);
         if state.failed {
             return None;
         }
@@ -274,6 +322,14 @@ impl nfm_egui::PagePainter for Painter {
         }
         let callback = state.picture.callback();
         Some(egui::PaintCallback { rect, callback }.into())
+    }
+}
+
+#[cfg(test)]
+impl Asked {
+    fn page(&self) -> Arc<GridPage> {
+        let Source::Page(page) = &self.source else { panic!("a page of npicker's") };
+        page.clone()
     }
 }
 
@@ -330,12 +386,12 @@ impl Painter {
 
     /// The page last asked for.
     pub(crate) fn page(&self) -> Option<Arc<GridPage>> {
-        self.state.borrow().asked.as_ref().map(|asked| asked.page.clone())
+        self.state.borrow().asked.as_ref().map(Asked::page)
     }
 
     /// The page that the frame painted now was made from.
     pub(crate) fn shown(&self) -> Option<Arc<GridPage>> {
-        self.state.borrow().shown.as_ref().map(|asked| asked.page.clone())
+        self.state.borrow().shown.as_ref().map(Asked::page)
     }
 
     /// The error last logged.

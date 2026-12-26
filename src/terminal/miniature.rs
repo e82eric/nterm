@@ -8,32 +8,29 @@
 //! it.
 //!
 //! A waiting session has no panes here. Once the selection has rested on
-//! its row, a pane is made for each of its shells that only looks; the
-//! preview of the session whose row it left is drawn until those have
-//! frames. A looking pane only looks: it is the size the shell's terminal
-//! has in the daemon, it is given that terminal's screen,
-//! and it asks for the screen again every so often. It has no shell, takes
-//! no input, and the daemon does not count it as showing the session. Its
-//! frames are drawn like any other pane's.
+//! its row, its daemon is asked for the rows that each of its shells shows,
+//! and again every so often. A grid draws them as a pane of this window would
+//! be drawn, on a thread of its own; the preview of the session whose row the
+//! selection left is drawn until each has a frame. The daemon does not count
+//! any of it as showing the session.
 
-use super::{
-    Terminal, TerminalView,
-    layout::Laid as _,
-    shown::{Make, ShownWorkspaces},
-};
+use super::{TerminalView, layout::Laid as _, shown::ShownWorkspaces};
 use crate::actions::AppAction;
+use crate::grid::{Painter, PainterFactory};
+use crate::painter::PaintCallback;
 use nterm_session::{layout::Workspace as Saved, protocol::PaneId};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Session `id` of `listing`, waiting in its daemon: how its daemon last
 /// said it is laid out, and the shells to look at to draw it, which are
 /// the tiled ones and those of the float that shows. `None` when it is
 /// not waiting.
-fn to_look_at(listing: &crate::session::Listing, id: &str) -> Option<(Saved, Vec<crate::session::Look>)> {
+fn to_look_at(listing: &crate::session::Listing, id: &str) -> Option<(Saved, Vec<PaneId>)> {
     let saved = listing.sessions.iter().find(|session| session.id == id).and_then(super::workspace_picker::waits)?;
     let float = saved.visible.and_then(|id| saved.floats.iter().find(|float| float.id == id));
     let inside: &[PaneId] = float.map_or(&[], |float| &float.arranged.panes);
-    let shells = saved.tiled.arranged.panes.iter().chain(inside).filter_map(|pane| listing.look(*pane)).collect();
+    let shells = saved.tiled.arranged.panes.iter().chain(inside).copied().filter(|pane| listing.has_shell(*pane)).collect();
     Some((saved.clone(), shells))
 }
 
@@ -41,62 +38,47 @@ fn to_look_at(listing: &crate::session::Listing, id: &str) -> Option<(Saved, Vec
 const MARGIN: f32 = 6.0;
 /// How much of what is behind a floating pane still shows, as in the window.
 const DIM: f32 = 90.0 / 255.0;
-/// How often a waiting session's screens are asked for again.
+/// How often what a waiting session shows is asked for again.
 const REFRESH: Duration = Duration::from_secs(1);
-/// How long the selection rests on a row before panes are made to look at
-/// its session, and before those that looked at the row it left are
-/// destroyed. Both are done where the window draws, and take that much of a
-/// frame for each shell: a selection that is moving does neither.
+/// How long the selection rests on a row before its session is looked at. A
+/// grid is made for each shell where the window draws, and takes that much of
+/// a frame: a selection that is moving makes none.
 const REST: Duration = Duration::from_millis(100);
 /// How long the preview of the row the selection left is still drawn while
 /// the next is not ready. One that never is must not leave it there.
 const STALE: Duration = Duration::from_secs(1);
-/// The pixels a looking pane is given until it has said how big its cells
-/// are. Any size with room for a grid does.
-const FIRST: [u32; 2] = [640, 480];
 
-/// The waiting session whose row is selected, and the panes looking at it.
+/// The waiting session whose row is selected, and what its shells show.
 struct Peek {
-    /// How its daemon said the session is laid out when the panes were
-    /// made. None for one that waited no more by then, which has no
-    /// panes either.
+    /// How its daemon said the session is laid out when it was first looked
+    /// at. None for one that waited no more by then, which has no panes
+    /// either.
     layout: Option<Saved>,
-    /// A pane for each shell of its tiled panes and of the float that
-    /// shows.
+    /// Each shell of its tiled panes and of the float that shows.
     panes: Vec<Looking>,
     asked: Instant,
 }
 
 impl Peek {
-    /// Whether every pane has a frame of the size it is drawn at, so that
-    /// drawing this shows the session. One with no panes waits for nothing.
+    /// Whether every pane has a frame, so that drawing this shows the
+    /// session. One with no panes waits for nothing.
     fn ready(&self) -> bool {
-        self.panes.iter().all(|looking| {
-            let size = looking.pane.miniature().map(|(_, size)| size);
-            looking.pixels.is_some() && size == looking.pixels
-        })
+        self.panes.iter().all(|looking| looking.drawn.is_some())
     }
 
-    fn into_panes(self) -> impl Iterator<Item = Terminal> {
-        self.panes.into_iter().map(|looking| looking.pane)
-    }
-
-    /// Panes that look at each shell a waiting session shows, made with
-    /// `make`. One that cannot be looked at comes back with no panes, so
-    /// that it is not asked about again every frame.
-    fn open(held: &crate::session::Held, make: Make) -> Self {
+    /// Look at each shell a waiting session shows. One that cannot be looked
+    /// at comes back with no panes, so that it is not asked about again every
+    /// frame.
+    fn open(held: &crate::session::Held, painters: &PainterFactory) -> Self {
         // One that waits no more has nothing to look at.
         let listing = crate::session::sessions(&held.place);
-        let (layout, shells) = listing.and_then(|listing| to_look_at(&listing, &held.id)).unzip();
-        let mut panes = Vec::new();
-        for shell in shells.unwrap_or_default() {
-            let number = shell.info().pane;
-            let grid = [shell.info().size.cols, shell.info().size.rows];
-            let look = crate::session::Start::Look(Box::new(shell));
-            let Ok(pane) = make(&look, &held.place) else { continue };
-            panes.push(Looking { number, grid, pixels: None, pane });
-        }
-        Self { layout, panes, asked: Instant::now() }
+        let looked_at = listing.and_then(|listing| {
+            let (layout, shells) = to_look_at(&listing, &held.id)?;
+            let look = |pane| Some(Looking { look: listing.look(pane)?, painter: painters.painter(), drawn: None });
+            Some((layout, shells.into_iter().filter_map(look).collect()))
+        });
+        let (layout, panes) = looked_at.unzip();
+        Self { layout, panes: panes.unwrap_or_default(), asked: Instant::now() }
     }
 }
 
@@ -113,21 +95,19 @@ fn shown<'a, T>(new: Option<&'a T>, ready: bool, old: Option<&'a T>) -> Option<&
 }
 
 /// Where the selection is among the waiting sessions, and since when: what
-/// decides when panes are made to look at one. With it, what is kept of the
-/// rows the selection has left.
+/// decides when one is looked at. With it, what is kept of the row the
+/// selection has left.
 struct Rest {
     selected: Option<crate::session::Held>,
     since: Instant,
     /// The preview of the row the selection left, drawn until the next one
     /// is ready.
     left: Option<Peek>,
-    /// Panes that are destroyed once the selection rests.
-    closing: Vec<Terminal>,
 }
 
 impl Default for Rest {
     fn default() -> Self {
-        Self { selected: None, since: Instant::now(), left: None, closing: Vec::new() }
+        Self { selected: None, since: Instant::now(), left: None }
     }
 }
 
@@ -145,17 +125,12 @@ impl Rest {
     }
 }
 
-/// A pane that looks at one of a waiting session's shells.
+/// One of a waiting session's shells, looked at.
 struct Looking {
-    /// The daemon's number for the pane looked at.
-    number: u32,
-    /// The grid that pane's terminal has.
-    grid: [u16; 2],
-    /// The pixels this pane needs to have that grid, once its cells' size
-    /// is known. It takes them some time after it is given them, and its
-    /// frames before then are not shown.
-    pixels: Option<[u32; 2]>,
-    pane: Terminal,
+    look: crate::session::Look,
+    painter: Rc<Painter>,
+    /// What paints the last frame of it, and that frame's pixels.
+    drawn: Option<(PaintCallback, [u32; 2])>,
 }
 
 /// The largest rectangle shaped like `content` that fits the middle of
@@ -199,10 +174,10 @@ pub(super) struct Style<'a> {
     pub(super) floating_padding: Option<crate::config::FloatingPadding>,
 }
 
-/// The preview of the picker of workspaces: the panes that look at the
-/// waiting session whose row is selected, and what is kept of the rows the
-/// selection has left. A workspace of the window needs nothing kept: it is
-/// drawn by the frames its own terminals have.
+/// The preview of the picker of workspaces: what the waiting session shows
+/// whose row is selected, and what is kept of the row the selection has left.
+/// A workspace of the window needs nothing kept: it is drawn by the frames its
+/// own terminals have.
 #[derive(Default)]
 pub(super) struct Miniature {
     peek: Option<Peek>,
@@ -214,62 +189,52 @@ impl Miniature {
     /// action of its row and where its preview is, draw it small in the
     /// middle of the preview: one of the window's `workspaces`, or a
     /// waiting session. `content` is where the window lays out its panes.
-    /// Called every frame: it also makes, with `make`, and drops the panes
-    /// that look at a waiting session as the selection changes.
+    /// Called every frame: it also looks at a waiting session, and no more, as
+    /// the selection changes. `painters` make what draws one.
     pub(super) fn show(
         &mut self,
         ctx: &egui::Context,
         content: egui::Rect,
         selected: Option<(AppAction, egui::Rect)>,
-        workspaces: &mut ShownWorkspaces,
+        workspaces: &ShownWorkspaces,
         style: &Style,
-        make: Make,
+        painters: &PainterFactory,
     ) {
         let session = match &selected {
             Some((AppAction::AttachSession(held), _)) => Some(held),
             _ => None,
         };
-        // Making the panes that look at a session, and destroying those
-        // that looked at the last, is work done here, in the frame. So it
-        // waits until the selection rests: a row passed over costs nothing.
+        // What draws a session is made here, in the frame. So it waits until
+        // the selection rests: a row passed over costs nothing.
         let (moved, wait) = self.rest.on(session, Instant::now());
         if moved {
-            let rest = &mut self.rest;
             // What was drawn for the row left stays to be drawn until the
             // next session's is ready. One that had not come that far does
             // not, and neither does any when the row is not a session's:
             // such a row has its own preview, or none, at once.
-            let mut gone = Vec::new();
-            match self.peek.take() {
-                Some(peek) if peek.ready() => gone.extend(rest.left.replace(peek)),
-                Some(peek) => gone.push(peek),
-                None => {}
+            if let Some(peek) = self.peek.take().filter(Peek::ready) {
+                self.rest.left = Some(peek);
             }
             if session.is_none() {
-                gone.extend(rest.left.take());
+                self.rest.left = None;
             }
-            rest.closing.extend(gone.into_iter().flat_map(Peek::into_panes));
         }
         if !wait.is_zero() {
             ctx.request_repaint_after(wait);
-        } else {
-            workspaces.destroy_later(self.rest.closing.drain(..));
-            if self.peek.is_none() {
-                self.peek = session.map(|held| Peek::open(held, make));
-            }
+        } else if self.peek.is_none() {
+            self.peek = session.map(|held| Peek::open(held, painters));
         }
+        self.refresh(ctx);
         // The one left goes when the next can be drawn in its place, or has
         // had long enough to.
         if self.rest.left.is_some() {
             let stale = STALE.saturating_sub(self.rest.since.elapsed());
             if stale.is_zero() || self.peek.as_ref().is_some_and(Peek::ready) {
-                let left = self.rest.left.take();
-                workspaces.destroy_later(left.into_iter().flat_map(Peek::into_panes));
+                self.rest.left = None;
             } else {
                 ctx.request_repaint_after(stale);
             }
         }
-        self.refresh(ctx);
         let Some((action, preview)) = selected else { return };
         let Some(frame) = fit(preview, content.size()) else { return };
         // Above the picker, which is drawn in its own layer.
@@ -280,50 +245,33 @@ impl Miniature {
             // keep.
             AppAction::SelectWorkspaceId(id) => {
                 let Some(workspace) = workspaces.by_id(id) else { return };
-                let terminal = |pane| Some((workspace.terminal(pane)?.terminal(), None));
-                draw(&painter, content, frame, &workspace.layout, style, terminal);
+                let drawn = |pane| workspace.terminal(pane)?.terminal().miniature();
+                draw(&painter, content, frame, &workspace.layout, style, drawn);
             }
-            // A waiting session, by those of the panes looking at it.
+            // A waiting session, by those of the grids that draw it.
             AppAction::AttachSession(_) => {
                 let new = self.peek.as_ref();
                 let ready = new.is_some_and(Peek::ready);
                 let peek = shown(new, ready, self.rest.left.as_ref());
                 let Some(peek) = peek.filter(|peek| !peek.panes.is_empty()) else { return };
                 let Some(layout) = &peek.layout else { return };
-                // Each only at the size of the pane it looks at: a frame
-                // of another is from before it had that size, and one
-                // with no pixels yet has no frame to show either.
-                let terminal = |number| {
-                    let looking = peek.panes.iter().find(|looking| looking.number == number)?;
-                    Some((&looking.pane, Some(looking.pixels.unwrap_or_default())))
-                };
-                draw(&painter, content, frame, layout, style, terminal);
+                let drawn = |pane| peek.panes.iter().find(|looking| looking.look.pane == pane)?.drawn.clone();
+                draw(&painter, content, frame, layout, style, drawn);
             }
             _ => {}
         }
     }
 
-    /// Keep the looking panes at their sizes, which is also what lets each
-    /// ask for its first screen, and ask for the screens again when due.
+    /// Have what the daemon sent since drawn, and ask for it again when due.
     fn refresh(&mut self, ctx: &egui::Context) {
         let Some(peek) = &mut self.peek else { return };
-        let scale = ctx.pixels_per_point();
         let again = peek.asked.elapsed() >= REFRESH;
-        for Looking { grid, pixels, pane, .. } in &mut peek.panes {
-            let [width, height] = pixels.unwrap_or(FIRST);
-            let size = egui::vec2(width as f32, height as f32) / scale;
-            pane.resize(egui::Rect::from_min_size(egui::Pos2::ZERO, size), scale);
-            if pixels.is_none()
-                && let Some((extra, cell)) = pane.pixel_metrics()
-            {
-                *pixels = Some([
-                    u32::from(grid[0]) * cell[0] + extra[0],
-                    u32::from(grid[1]) * cell[1] + extra[1],
-                ]);
-                ctx.request_repaint();
+        for Looking { look, painter, drawn } in &mut peek.panes {
+            if let Some(page) = look.page() {
+                *drawn = painter.small(ctx, page);
             }
             if again {
-                pane.look_again();
+                look.again();
             }
         }
         if again {
@@ -333,38 +281,18 @@ impl Miniature {
             ctx.request_repaint_after(REFRESH);
         }
     }
-
-    /// Stop looking at a waiting session. Its panes are destroyed with the
-    /// others of `workspaces` that have closed.
-    pub(super) fn close(&mut self, workspaces: &mut ShownWorkspaces) {
-        // And what is kept from the rows the selection left.
-        let peeks = self.peek.take().into_iter().chain(self.rest.left.take());
-        workspaces.destroy_later(peeks.flat_map(Peek::into_panes));
-        workspaces.destroy_later(self.rest.closing.drain(..));
-    }
-
-    /// Take the latest frame of each looking pane. True if any had one.
-    pub(super) fn acquire_frames(&mut self) -> bool {
-        let Some(peek) = &mut self.peek else { return false };
-        let mut acquired = false;
-        for looking in &mut peek.panes {
-            acquired |= looking.pane.acquire_frame();
-        }
-        acquired
-    }
 }
 
 /// Draw a workspace laid out as `layout` small: what the window
-/// draws in `content`, in `frame`. `terminal` gives the terminal
-/// whose last frame is drawn for a pane, and the only size of frame
-/// that is to be drawn for it, if only one is.
-fn draw<'a>(
+/// draws in `content`, in `frame`. `drawn` gives what paints a pane's last
+/// frame, and that frame's pixels.
+fn draw(
     painter: &egui::Painter,
     content: egui::Rect,
     frame: egui::Rect,
     layout: &Saved,
     style: &Style,
-    terminal: impl Fn(PaneId) -> Option<(&'a Terminal, Option<[u32; 2]>)>,
+    drawn: impl Fn(PaneId) -> Option<(PaintCallback, [u32; 2])>,
 ) {
     let palette = crate::colors::palette();
     let outline = |rect: egui::Rect, focused: bool| {
@@ -374,10 +302,7 @@ fn draw<'a>(
     // A pane's frame keeps its own shape wherever it is put. A pane
     // that has never been shown has nothing to draw.
     let draw = |pane: PaneId, rect: egui::Rect| {
-        let Some((terminal, wanted)) = terminal(pane) else { return };
-        if let Some((callback, size)) = terminal.miniature()
-            && wanted.is_none_or(|wanted| wanted == size)
-        {
+        if let Some((callback, size)) = drawn(pane) {
             painter.add(egui::PaintCallback { rect: keep_shape(rect, size), callback });
         }
     };
@@ -442,8 +367,7 @@ mod tests {
         assert_eq!(layout, saved);
         // The shells of the tiled panes and of the float that shows,
         // which its daemon says by its group, and not the hidden one's.
-        let looked = |shells: &[crate::session::Look]| shells.iter().map(|shell| shell.info().pane).collect::<Vec<_>>();
-        assert_eq!(looked(&shells), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(shells, [1, 2, 3, 4, 5, 6]);
         // Drawn as the session says, where it says and that can be drawn.
         let drawn = super::super::workspace::appearance;
         assert_eq!(drawn(&layout).map(|appearance| appearance.inner_gap), Some(20.0));
@@ -452,7 +376,7 @@ mod tests {
         // With no float showing none is drawn, and its shells are not
         // looked at.
         let (hidden, shells) = of(&Saved { visible: None, ..saved.clone() }, false).unwrap();
-        assert_eq!((hidden.visible, looked(&shells)), (None, vec![1, 2, 3, 4]));
+        assert_eq!((hidden.visible, shells), (None, vec![1, 2, 3, 4]));
         // One a window shows is not waiting, and neither is one not there.
         assert!(of(&saved, true).is_none());
         assert!(to_look_at(&crate::session::Listing::of(Vec::new()), "a").is_none());
@@ -477,7 +401,7 @@ mod tests {
         let (one, two) = (Held::from("one"), Held::from("two"));
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        let mut rest = Rest { selected: None, since: start, left: None, closing: Vec::new() };
+        let mut rest = Rest { selected: None, since: start, left: None };
         // Onto a row: it has moved, and has all the rest to wait.
         assert_eq!(rest.on(Some(&one), at(0)), (true, REST));
         // Still there: it has not moved, and waits what is left, then nothing.
@@ -488,10 +412,6 @@ mod tests {
         assert_eq!(rest.on(Some(&two), at(5010)), (true, REST));
         assert_eq!(rest.on(Some(&one), at(5050)), (true, REST));
         assert_eq!(rest.on(Some(&one), at(5149)), (false, Duration::from_millis(1)));
-        // Onto a row that is no session's, which is waited on as well:
-        // the panes that looked at the one before go when it has rested.
-        assert_eq!(rest.on(None, at(6000)), (true, REST));
-        assert_eq!(rest.on(None, at(6100)), (false, Duration::ZERO));
     }
 
     #[test]

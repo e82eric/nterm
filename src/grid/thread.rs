@@ -6,7 +6,7 @@
 //! closed. Nothing waits for one that is closed: it ends once it has drawn
 //! what it is drawing, and hands its grid to `Threads`, which frees it on the
 //! app's thread.
-use super::page::Asked;
+use super::page::{Asked, Source};
 use super::{Renderer, cells};
 use crate::painter::Frame;
 use std::cell::RefCell;
@@ -262,10 +262,13 @@ fn draw(shared: &Shared, renderer: &mut Renderer, job: &Job) -> Result<Frame, St
     #[cfg(test)]
     shared.test.fails()?;
     let _ = shared;
-    let page = &job.asked.page;
-    renderer.resize(page.size);
-    renderer.show(cells::rows(page))?;
-    renderer.draw(true, true)
+    renderer.resize(job.asked.size);
+    let (rows, focused) = match &job.asked.source {
+        Source::Page(page) => (cells::rows(page), true),
+        Source::Rows(rows) => ((**rows).clone(), false),
+    };
+    renderer.show(rows)?;
+    renderer.draw(focused, true)
 }
 
 /// What a test has the thread do, and hears of it.

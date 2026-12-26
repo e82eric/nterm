@@ -57,8 +57,7 @@ pub(crate) struct TerminalView {
     app: std::rc::Rc<GhosttyApp>,
     /// Set by the status bar's close button; the app then closes this window.
     close_requested: bool,
-    /// The waiting session whose row the picker has selected, and the
-    /// panes that look at it.
+    /// The preview of the workspace whose row the picker has selected.
     miniature: miniature::Miniature,
     /// The `key_tables` entry whose keys are active, if any.
     key_table: Option<String>,
@@ -266,7 +265,6 @@ impl TerminalView {
         for pane in self.workspaces.terminals_mut() {
             acquired |= pane.acquire_frame();
         }
-        acquired |= self.miniature.acquire_frames();
         acquired
     }
 
@@ -775,8 +773,8 @@ impl TerminalView {
     /// every frame.
     fn apply_layout_changes(&mut self, gl: &glow::Context) {
         let (app, context, proxy, window) = (&self.app, &self.context, &self.proxy, self.window);
-        let make = |start: &crate::session::Start, place: &crate::session::Place| {
-            Terminal::create(app, context, gl, proxy.clone(), window, start, place).map_err(|e| e.to_string())
+        let make = |shell: &crate::session::Adopt, place: &crate::session::Place| {
+            Terminal::create(app, context, gl, proxy.clone(), window, shell, place).map_err(|e| e.to_string())
         };
         for heard in self.workspaces.take_up(&make) {
             match heard {
@@ -790,12 +788,9 @@ impl TerminalView {
     /// picker's preview: see `Miniature::show`. Called every frame.
     fn show_miniature(&mut self, ctx: &egui::Context, content: egui::Rect, gl: &glow::Context) {
         let selected = self.workspaces_picker().and_then(|picker| picker.previewed().cloned());
-        let (app, context, proxy, window) = (&self.app, &self.context, &self.proxy, self.window);
-        let make = |start: &crate::session::Start, place: &crate::session::Place| {
-            Terminal::create(app, context, gl, proxy.clone(), window, start, place).map_err(|e| e.to_string())
-        };
+        let painter_factory = crate::grid::PainterFactory::new(self.app.clone(), gl);
         let style = miniature::Style { configured: &self.picker_bindings.workspace_appearance, floating_padding: self.floating_padding };
-        self.miniature.show(ctx, content, selected, &mut self.workspaces, &style, &make);
+        self.miniature.show(ctx, content, selected, &self.workspaces, &style, &painter_factory);
     }
     pub(crate) fn update(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         self.update_workspaces(ui, gl);
@@ -1185,7 +1180,6 @@ impl TerminalView {
     /// them.
     pub(crate) fn destroy(&mut self) {
         self.trial = None;
-        self.miniature.close(&mut self.workspaces);
         self.workspaces.destroy();
     }
 }

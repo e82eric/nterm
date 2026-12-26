@@ -14,11 +14,12 @@
 //! not: the shells stay in the daemon, and the next nterm opens a pane on
 //! each of them.
 
-use crate::ghostty_ffi::{self, Host, HostSettings, SurfaceSize};
+use crate::ghostty_ffi::{self, Host, HostSettings};
 use crossbeam_channel::{Receiver, Sender};
 use nfm_egui::fed::{Asked, Feed, Found, Page, Row, Rows};
 use nterm_session::{
     DEFAULT_SESSION, GHOSTTY_REVISION,
+    lines,
     pipe::{self, Connection},
     protocol::{
         Control, CursorStyle, Frame, Identity, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid,
@@ -296,36 +297,68 @@ pub(crate) fn remotes() -> Vec<Remote> {
     REMOTES.lock().unwrap().clone()
 }
 
-/// The shell a pane being made shows. A pane starts none: its daemon
-/// starts a shell as it adds the pane to a workspace, and a pane is made
-/// here for one that runs.
-#[derive(Clone, Debug)]
-pub(crate) enum Start {
-    /// Take this one, which the daemon is running and has told this
-    /// window of with the layout it is in: see `Control::LayoutChanged`.
-    Adopt(Box<Adopt>),
-    /// Only look at this one, which the daemon is running: the pane is
-    /// given its screen, and again when it asks. It has no shell, sends
-    /// nothing typed, and the daemon does not count it as showing the
-    /// shell. Its terminal sizes itself, as nothing is to stay in step.
-    Look(Box<Look>),
+/// A shell that is only looked at: the rows it shows, which its daemon sends
+/// each time it is asked. Nothing follows them, nothing is sent to the shell,
+/// and the daemon does not count this as showing it.
+pub(crate) struct Look {
+    daemon: Arc<Daemon>,
+    pub(crate) pane: PaneId,
+    /// What the daemon answers this look by: several may look at one pane, a
+    /// window each.
+    number: u32,
+    seen: Arc<Mutex<Seen>>,
 }
 
-/// A shell to look at, as a listing describes it. A listing is no word
-/// that a window may take the shell, so this is not what takes one: see
-/// `Adopt`.
-#[derive(Clone, Debug)]
-pub(crate) struct Look(Adopt);
+/// What a look was last sent.
+#[derive(Default)]
+struct Seen {
+    bytes: Vec<u8>,
+    page: Option<Arc<lines::Page>>,
+}
 
-impl Look {
-    /// The shell as it was listed.
-    pub(crate) fn info(&self) -> &PaneInfo {
-        &self.0.info
+impl Seen {
+    /// Take what the daemon sent. Whether there is something else to draw: it
+    /// is asked over and over, and mostly sends what it sent before.
+    fn take(&mut self, bytes: Vec<u8>) -> bool {
+        if self.bytes == bytes {
+            return false;
+        }
+        let page = lines::Page::decode(&bytes);
+        self.bytes = bytes;
+        match page {
+            Ok(page) => self.page = Some(Arc::new(page)),
+            Err(error) => {
+                report("What a waiting shell shows cannot be read", &error);
+                return false;
+            }
+        }
+        true
     }
 }
 
-/// A shell to take, as its daemon described it in the news of the layout
-/// it is in: see `Control::LayoutChanged`.
+impl Look {
+    /// Ask for what it shows now.
+    pub(crate) fn again(&self) {
+        self.daemon.control(Control::Peek { pane: self.pane, look: self.number });
+    }
+
+    /// The rows last sent, the same ones until there are others. None before
+    /// the first.
+    pub(crate) fn page(&self) -> Option<Arc<lines::Page>> {
+        self.seen.lock().unwrap().page.clone()
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        self.daemon.looking.lock().unwrap().remove(&self.number);
+    }
+}
+
+/// A shell for a pane to take, as its daemon described it in the news of the
+/// layout it is in: see `Control::LayoutChanged`. A pane starts none: its
+/// daemon starts a shell as it adds the pane to a workspace, and a pane is
+/// made here for one that runs.
 #[derive(Clone, Debug)]
 pub(crate) struct Adopt {
     pub(crate) info: PaneInfo,
@@ -363,15 +396,23 @@ impl Listing {
         Self { sessions, ..Self::default() }
     }
 
-    /// What a pane needs to look at the shell `pane`, and not to take it:
-    /// what a window takes, its daemon tells it of with `Change::Show`'s
-    /// answer.
-    pub(crate) fn look(&self, pane: PaneId) -> Option<Look> {
+    /// Whether `pane` has a shell. One that has none has no terminal to look
+    /// at.
+    pub(crate) fn has_shell(&self, pane: PaneId) -> bool {
         let mut panes = self.sessions.iter().flat_map(|session| &session.panes);
-        // One with no shell has no terminal to look at.
-        let shell = |info: &&PaneInfo| !info.starting && info.failed.is_none();
-        let info = panes.find(|info| info.pane == pane).filter(shell)?.clone();
-        Some(Look(Adopt { info, daemon: self.daemon }))
+        panes.any(|info| info.pane == pane && !info.starting && info.failed.is_none())
+    }
+
+    /// Look at the shell `pane`, and ask for what it shows. None once the
+    /// connection that gave this is lost.
+    pub(crate) fn look(&self, pane: PaneId) -> Option<Look> {
+        let daemon = daemon(&self.place).filter(|daemon| daemon.number == self.daemon)?;
+        let number = daemon.next_request.fetch_add(1, Ordering::Relaxed);
+        let seen = Arc::<Mutex<Seen>>::default();
+        daemon.looking.lock().unwrap().insert(number, seen.clone());
+        let look = Look { daemon, pane, number, seen };
+        look.again();
+        Some(look)
     }
 }
 
@@ -991,9 +1032,8 @@ struct Daemon {
     /// The writer thread's queue; `None` once the connection is gone.
     outbox: Mutex<Option<mpsc::Sender<Out>>>,
     panes: Mutex<HashMap<PaneId, Arc<Link>>>,
-    /// Links that only look at a pane, each by the number it asks for the
-    /// pane's screen as: several may look at one pane, a window each.
-    looking: Mutex<HashMap<u32, Arc<Link>>>,
+    /// What each `Look` there is was last sent, by its number.
+    looking: Mutex<HashMap<u32, Arc<Mutex<Seen>>>>,
     /// The layouts the daemon has changed, until the window takes them.
     layouts: Mutex<Vec<LayoutNews>>,
     /// The requests the daemon refused that nothing waited on.
@@ -1731,13 +1771,9 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
         match frame {
             frame @ (Frame::Output { .. } | Frame::Resized { .. } | Frame::Screen { .. }) => to_pane(&daemon, frame),
             Frame::Looked { look, bytes } => {
-                // For the one that asked to look, and nothing that shows
-                // the pane: that has its own screen, and what follows it.
-                let link = daemon.looking.lock().unwrap().get(&look).cloned();
-                if let Some(link) = link.filter(|link| link.fresh(&bytes)) {
-                    link.with_host(|host| unsafe {
-                        ghostty_ffi::nterm_host_resync(host, bytes.as_ptr(), bytes.len());
-                    });
+                let seen = daemon.looking.lock().unwrap().get(&look).cloned();
+                if seen.is_some_and(|seen| seen.lock().unwrap().take(bytes)) {
+                    wake_ui();
                 }
             }
             Frame::Snapshot { request, bytes } => {
@@ -2162,36 +2198,19 @@ pub(crate) fn spawn_request(
     Some(spawn_spec(daemon.remote.clone(), command, cwd, there, usual_command()))
 }
 
-/// What a link does once its surface has a size.
-enum Want {
-    /// Take a shell the daemon is running.
-    Adopt(PaneInfo),
-    /// Only look at a shell the daemon is running.
-    Look(PaneInfo),
-}
-
 /// Where a link is. It moves down this list, or from anywhere to `Closed`.
 enum Phase {
-    /// The surface is being made, or for a link that only looks, laid
-    /// out. `grid` is its grid at the last layout, to tell when it has
-    /// settled.
-    Sizing { want: Want, grid: Option<(u16, u16)> },
-
+    /// The surface that is to show `pane` is being made.
+    Making { pane: PaneId },
     /// The daemon has been told this link's terminal is ready for `pane`:
     /// its screen and then its output come here, and input goes to it.
     Attached { pane: PaneId },
-    /// This link only looks at `pane`, whose screen it has asked for. It
-    /// is not attached: nothing follows the screen, and nothing is sent.
-    Looking { pane: PaneId, look: u32 },
     /// Over: the pane was closed, or the daemon refused or went away.
     Closed,
 }
 
 struct State {
     phase: Phase,
-
-    /// The screen a link that only looks was last given.
-    looked: Vec<u8>,
 }
 
 impl State {
@@ -2212,8 +2231,6 @@ pub(crate) struct Link {
     /// Whether the daemon has sent the pane's screen: see `Frame::Output`
     /// in the reader.
     screened: AtomicBool,
-    /// Whether this link only looks at a pane: see `Start::Look`.
-    looks: bool,
     /// What the session daemon tells the pane of its pickers, for the pane
     /// to take.
     requests: (Sender<Event>, Receiver<Event>),
@@ -2249,33 +2266,21 @@ impl Link {
     /// which makes it a mirror of the daemon's pane. `wake` is the pane's
     /// `WakeState`. `Err` when the daemon cannot be reached, or is not
     /// the one the shell was listed by.
-    pub(crate) fn prepare(wake: *mut c_void, start: &Start, place: &Place) -> Result<Arc<Link>, String> {
+    pub(crate) fn prepare(wake: *mut c_void, shell: &Adopt, place: &Place) -> Result<Arc<Link>, String> {
         let Some(daemon) = daemon(place) else {
             return Err("the session daemon cannot be reached".into());
         };
-        let shell = match start {
-            Start::Adopt(shell) => &**shell,
-            Start::Look(look) => &look.0,
-        };
+        let pane = shell.info.pane;
         if shell.daemon != daemon.number {
-            let pane = shell.info.pane;
             return Err(format!("shell {pane} was in a daemon that has gone"));
         }
-        let want = match start {
-            Start::Adopt(_) => Want::Adopt(shell.info.clone()),
-            Start::Look(_) => Want::Look(shell.info.clone()),
-        };
         let link = Arc::new(Link {
             daemon,
             screened: AtomicBool::new(false),
-            looks: matches!(want, Want::Look(_)),
             requests: crossbeam_channel::unbounded(),
             wake: wake as usize,
             host: Mutex::new(0),
-            state: Mutex::new(State {
-                phase: Phase::Sizing { want, grid: None },
-                looked: Vec::new(),
-            }),
+            state: Mutex::new(State { phase: Phase::Making { pane } }),
         });
         Ok(link)
     }
@@ -2293,51 +2298,20 @@ impl Link {
             settings: on_settings,
             // The daemon says where in the output its terminal changed
             // size, and the copy changes there.
-            ordered: !self.looks,
+            ordered: true,
         }
     }
 
-    /// The surface exists. A link that takes a shell asks its daemon for
-    /// it now, whether or not the pane has been drawn: the terminal is
+    /// The surface exists. The daemon is asked for the shell now, whether or not the pane has been drawn: the terminal is
     /// the size the daemon's is, which the daemon says with the screen
     /// and from then on, and a pane that is not drawn hears what its
     /// shell writes as one that is.
     pub(crate) fn attach(self: &Arc<Self>, host: *mut Host) {
         *self.host.lock().unwrap() = host as usize;
         let state = self.state.lock().unwrap();
-        if let Phase::Sizing { want: Want::Adopt(info), .. } = &state.phase {
-            let info = info.clone();
-            self.ready(state, &info);
+        if let Phase::Making { pane } = state.phase {
+            self.ready(state, pane);
         }
-    }
-
-    /// Called at every layout. A link that only looks asks for the screen
-    /// once its terminal has the grid the shell's has, and this returns
-    /// true while its grid is still changing. One that takes its shell
-    /// waits for nothing here.
-    pub(crate) fn layout(self: &Arc<Self>, surface: SurfaceSize) -> bool {
-        let mut state = self.state.lock().unwrap();
-        let Phase::Sizing { want, grid } = &mut state.phase else {
-            return false;
-        };
-        let now = (surface.columns, surface.rows);
-        if let Want::Look(info) = want {
-            // The screen is asked for once this terminal has the grid the
-            // shell's has, so that nothing of it is reflowed.
-            let pane = info.pane;
-            if now != (info.size.cols, info.size.rows) {
-                let changed = *grid != Some(now);
-                *grid = Some(now);
-                return changed;
-            }
-            let look = self.daemon.next_request.fetch_add(1, Ordering::Relaxed);
-            state.phase = Phase::Looking { pane, look };
-            drop(state);
-            self.daemon.looking.lock().unwrap().insert(look, self.clone());
-            self.daemon.control(Control::Peek { pane, look });
-            return false;
-        }
-        false
     }
 
     /// The daemon's pane is known and the terminal for it exists: the
@@ -2345,15 +2319,14 @@ impl Link {
     /// the shell writes from then on. Nothing else is answered: a pane
     /// whose workspace is not this window's by then gets nothing, and the
     /// window is told that of the workspace.
-    fn ready(self: &Arc<Self>, mut state: std::sync::MutexGuard<'_, State>, info: &PaneInfo) {
-        let pane = info.pane;
+    fn ready(self: &Arc<Self>, mut state: std::sync::MutexGuard<'_, State>, pane: PaneId) {
         state.phase = Phase::Attached { pane };
         drop(state);
         // What the shell told the terminal before this UI was there, its
         // title and its directory, comes with the screen: the surface
         // tells the pane of them as it takes the screen, as they are then.
-        // What `info` has of them is of when the pane was listed, which a
-        // shell's first prompt can come after.
+        // What its `Adopt` has of them is of when the daemon described it,
+        // which a shell's first prompt can come after.
         // TODO: every pane is sent what its shell writes, and its
         // terminal here reads and draws it, whether or not the pane is
         // seen: one in a deck behind another, a hidden float, one of a
@@ -2382,29 +2355,6 @@ impl Link {
         }
     }
 
-    /// Ask for the screen of the pane looked at again. Does nothing before
-    /// the first was asked for, or for a link that does not only look.
-    pub(crate) fn look_again(&self) {
-        if let Phase::Looking { pane, look } = self.state.lock().unwrap().phase {
-            self.daemon.control(Control::Peek { pane, look });
-        }
-    }
-
-    /// Whether a screen the daemon sent is to be shown. A link that only
-    /// looks asks for the screen over and over, and one the same as the
-    /// last is left alone: the terminal is not rebuilt and nothing redraws.
-    fn fresh(&self, screen: &[u8]) -> bool {
-        if !self.looks {
-            return true;
-        }
-        let mut state = self.state.lock().unwrap();
-        if state.looked == screen {
-            return false;
-        }
-        state.looked = screen.to_vec();
-        true
-    }
-
     /// Whether the connection this link was made on has been lost. Its
     /// pane's number then means nothing: the connection its place has
     /// next is another's, to a daemon that may have given the number to
@@ -2426,7 +2376,7 @@ impl Link {
     pub(crate) fn pane_id(&self) -> Option<PaneId> {
         let state = self.state.lock().unwrap();
         match &state.phase {
-            Phase::Sizing { want: Want::Adopt(info), .. } => Some(info.pane),
+            Phase::Making { pane } => Some(*pane),
             _ => state.pane(),
         }
     }
@@ -2536,15 +2486,7 @@ impl Link {
     pub(crate) fn detach(&self) {
         *self.host.lock().unwrap() = 0;
         let phase = std::mem::replace(&mut self.state.lock().unwrap().phase, Phase::Closed);
-        let pane = match phase {
-            Phase::Looking { look, .. } => {
-                // The daemon keeps nothing of one that looks.
-                self.daemon.looking.lock().unwrap().remove(&look);
-                return;
-            }
-            Phase::Attached { pane, .. } => pane,
-            _ => return,
-        };
+        let Phase::Attached { pane } = phase else { return };
         // What programs had under way with this link is over.
         let programs: Vec<u32> = {
             let programs = self.daemon.programs.lock().unwrap();
@@ -2899,8 +2841,7 @@ mod tests {
         assert_eq!(listed.sessions[0].id, "made");
         assert_eq!((listed.sessions[0].panes[0].size.cols, listed.sessions[0].panes[0].size.rows), (80, 24));
         // Nothing shows it, so it is there to take; no other shell is.
-        assert!(listed.look(pane).is_some());
-        assert!(listed.look(pane + 1).is_none());
+        assert!(listed.has_shell(pane) && !listed.has_shell(pane + 1));
         // A session is shown by a window, and what its daemon says of it
         // is for that window: another window of this program, on the same
         // connection, hears none of it and changes nothing of it. The
@@ -2972,30 +2913,14 @@ mod tests {
         assert_eq!(told.iter().map(|shell| shell.info.pane).collect::<Vec<_>>(), [pane]);
         let told = told[0].clone();
         // A link that is to take it knows its number, on this connection.
-        let take = Start::Adopt(Box::new(told.clone()));
-        let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
+        let link = Link::prepare(std::ptr::null_mut(), &told, here).unwrap();
         assert_eq!((link.pane_id(), link.lost()), (Some(pane), false));
         // Two that only look at the pane, as two windows' pickers do,
-        // are each sent its screen: a look is answered to the one that
+        // are each sent its rows: a look is answered to the one that
         // asked, and one does not take the other's place.
-        let looks: Vec<Arc<Link>> = (0..2)
-            .map(|_| {
-                let shell = listed.look(pane).unwrap();
-                let size = shell.info().size;
-                let look = Link::prepare(std::ptr::null_mut(), &Start::Look(Box::new(shell)), here).unwrap();
-                let surface = SurfaceSize {
-                    columns: size.cols,
-                    rows: size.rows,
-                    width_px: 0,
-                    height_px: 0,
-                    cell_width_px: 0,
-                    cell_height_px: 0,
-                };
-                assert!(!look.layout(surface));
-                look
-            })
-            .collect();
-        until("both looks", || looks.iter().all(|look| !look.state.lock().unwrap().looked.is_empty()).then_some(()));
+        let mut looks: Vec<Look> = (0..2).map(|_| listed.look(pane).unwrap()).collect();
+        let rows = until("both looks", || looks.iter().map(Look::page).collect::<Option<Vec<_>>>());
+        assert_eq!((rows[0].columns, rows[0].rows), (told.info.size.cols, told.info.size.rows));
 
         // A pane of a workspace this window was granted is taken as its
         // daemon told of it with the grant. Its link is where the pane's news comes from
@@ -3003,8 +2928,7 @@ mod tests {
         // ready then: the screen comes.
         assert_eq!(told.info.pane, pane);
         let ready = || {
-            let take = Start::Adopt(Box::new(told.clone()));
-            let link = Link::prepare(std::ptr::null_mut(), &take, here).unwrap();
+            let link = Link::prepare(std::ptr::null_mut(), &told, here).unwrap();
             assert_eq!(link.pane_id(), Some(pane));
             link.attach(std::ptr::null_mut());
             link
@@ -3017,13 +2941,12 @@ mod tests {
         until("its screen", || shown.screened.load(Ordering::Acquire).then_some(()));
         // A pane's screen is its link's, and none of what only looks at
         // the pane: a look is sent what it asked for, by its number.
-        for look in &looks {
-            look.state.lock().unwrap().looked.clear();
-        }
+        let forget = |look: &Look| *look.seen.lock().unwrap() = Seen::default();
+        looks.iter().for_each(forget);
         let after = ready();
         assert!(held(&after) && !held(&shown));
         until("the screen of the link that has it now", || after.screened.load(Ordering::Acquire).then_some(()));
-        assert!(looks.iter().all(|look| look.state.lock().unwrap().looked.is_empty()));
+        assert!(looks.iter().all(|look| look.page().is_none()));
         // The pane's whole terminal comes to the link that asked for it, as
         // the answer to its ask, and nothing waits for it meanwhile.
         let Some(Ok(ask)) = after.ask_snapshot() else { panic!("the snapshot is asked for") };
@@ -3052,7 +2975,7 @@ mod tests {
         let other: PaneId = pane + 1000;
         let mut unlisted = told.clone();
         unlisted.info.pane = other;
-        let early = Link::prepare(std::ptr::null_mut(), &Start::Adopt(Box::new(unlisted)), here).unwrap();
+        let early = Link::prepare(std::ptr::null_mut(), &unlisted, here).unwrap();
         daemon_now.panes.lock().unwrap().insert(other, early.clone());
         to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"early".to_vec() });
         to_pane(&daemon_now, Frame::Resized { pane: other, cols: 10, rows: 5 });
@@ -3089,39 +3012,25 @@ mod tests {
         let info = listed_after.sessions[0].panes.iter().find(|info| info.pane == pane).expect("the pane");
         assert!(info.exited.is_none());
         let _ = layout_changes(here, maker);
-        for look in &looks {
-            look.look_again();
-        }
-        until("both looks again", || looks.iter().all(|look| !look.state.lock().unwrap().looked.is_empty()).then_some(()));
+        looks.iter().for_each(Look::again);
+        until("both looks again", || looks.iter().all(|look| look.page().is_some()).then_some(()));
         // A look is sent what it asked for itself: one looks again, and
         // the other, of the same pane, is sent nothing. What the daemon
         // sends comes in order, so had it sent the other anything, that
         // would be here by now.
-        for look in &looks {
-            look.state.lock().unwrap().looked.clear();
-        }
-        looks[1].look_again();
-        until("the one that looked again", || (!looks[1].state.lock().unwrap().looked.is_empty()).then_some(()));
+        looks.iter().for_each(forget);
+        looks[1].again();
+        until("the one that looked again", || looks[1].page());
         // And once more, so that anything sent the other with the first
         // answer has had an answer come after it.
-        looks[1].state.lock().unwrap().looked.clear();
-        looks[1].look_again();
-        until("the one that looked a second time", || (!looks[1].state.lock().unwrap().looked.is_empty()).then_some(()));
-        assert!(looks[0].state.lock().unwrap().looked.is_empty());
-        // And one that has gone takes no more, with the other still: the
-        // daemon is asked for it by its number all the same, and what
-        // it answers finds nothing looking by that number.
-        let Phase::Looking { pane: looked_at, look: gone } = looks[0].state.lock().unwrap().phase else {
-            panic!("it looks")
-        };
-        looks[0].detach();
-        daemon_now.control(Control::Peek { pane: looked_at, look: gone });
-        looks[1].state.lock().unwrap().looked.clear();
-        looks[1].look_again();
-        until("the look that is left", || (!looks[1].state.lock().unwrap().looked.is_empty()).then_some(()));
-        assert!(looks[0].state.lock().unwrap().looked.is_empty());
+        forget(&looks[1]);
+        looks[1].again();
+        until("the one that looked a second time", || looks[1].page());
+        assert!(looks[0].page().is_none());
+        // And one that has gone is sent no more, with the other still.
+        looks.remove(0);
         assert!(daemon_now.looking.lock().unwrap().len() == 1);
-        looks[1].detach();
+        looks.clear();
         assert!(daemon_now.looking.lock().unwrap().is_empty() && daemon_now.panes.lock().unwrap().is_empty());
 
         // What is asked of the session is done to it, and heard of.
@@ -3174,8 +3083,7 @@ mod tests {
         // The link is no more this connection's than it was.
         assert!(link.lost());
         // Nor is the shell there for another to take as it was told of.
-        let stale = Start::Adopt(Box::new(told.clone()));
-        assert!(Link::prepare(std::ptr::null_mut(), &stale, here).is_err());
+        assert!(Link::prepare(std::ptr::null_mut(), &told, here).is_err());
 
         // Leaving waits for the queue to be written.
         daemon().unwrap().control(Control::Shutdown);

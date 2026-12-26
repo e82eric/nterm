@@ -4,7 +4,8 @@
 //!
 //! See `lines` for the rows, `cells` for the rows of a page of npicker's, and
 //! `Grid` for what draws them. `Painter` draws a page of npicker's, a preview or
-//! an output page, on a thread of its own: see `thread`. `tests` compares a grid
+//! an output page, on a thread of its own: see `thread`. It also draws the rows
+//! of a terminal in a daemon small, for a miniature. `tests` compares a grid
 //! with a terminal that Ghostty draws in its usual way, and
 //! `crate::terminal::trial` shows grids in the panes of terminals, and compares
 //! them with those, when it is asked to.
@@ -100,6 +101,11 @@ impl Picture {
     /// As `TerminalPainter::set_fill`.
     fn set_fill(&self, color: egui::Color32) {
         self.painter.lock().set_fill(color);
+    }
+
+    /// Paint all of the frame, of `size` pixels, scaled to its place.
+    fn fit(&mut self, size: [u32; 2]) {
+        self.callback = crate::painter::miniature(self.painter.clone(), size);
     }
 
     /// Show nothing.

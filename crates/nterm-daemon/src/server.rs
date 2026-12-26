@@ -320,17 +320,18 @@ impl State {
         }
     }
 
-    /// The pane's screen, for a UI to start from when it takes the pane
-    /// or to look at. `pictures` for the pixels of the pictures on it.
-    fn send_screen(&mut self, pane: PaneId, to: &Outbox, pictures: bool) -> bool {
-        let frame = Frame::Screen { pane, bytes: self.terminal.screen(pictures) }.encode();
+    /// The pane's screen, for a UI to start from when it takes the pane.
+    fn send_screen(&mut self, pane: PaneId, to: &Outbox) -> bool {
+        let frame = Frame::Screen { pane, bytes: self.terminal.screen() }.encode();
         to.send(frame).is_ok()
     }
 
-    /// Send the screen to one that only looks, as its look `look`. It
-    /// asks again and again, so it is not sent pixels.
+    /// Send the rows it shows to one that only looks, as its look `look`:
+    /// to draw in its own colors, which a pane that it shows has too.
     fn send_look(&mut self, look: u32, to: &Outbox) {
-        let _ = to.send(Frame::Looked { look, bytes: self.terminal.screen(false) }.encode());
+        let Some(mut page) = self.terminal.page() else { return };
+        (page.colors, page.cursor.color) = (None, None);
+        let _ = to.send(Frame::Looked { look, bytes: page.encode() }.encode());
     }
 }
 
@@ -1868,7 +1869,7 @@ fn converse(
                     "pane {pane_id}: client {id} is ready for it, at {}x{} of {}x{}",
                     state.size.cols, state.size.rows, state.size.cell_width, state.size.cell_height
                 ));
-                state.fed = state.send_screen(pane_id, outbox, true).then(|| (id, outbox.clone()));
+                state.fed = state.send_screen(pane_id, outbox).then(|| (id, outbox.clone()));
             }
             Control::Peek { pane: pane_id, look } => {
                 // A pane that has gone is not an error to one only looking.

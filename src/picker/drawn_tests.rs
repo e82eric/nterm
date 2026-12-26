@@ -160,7 +160,8 @@ fn a_preview_is_drawn_by_a_grid_and_the_list_is_as_it_was() {
             assert_eq!(page.rows, 12);
             assert_eq!(page.cell, cell);
             assert!((rect.height() - 12.0 * cell.y).abs() < 0.01);
-            let [wide, tall] = crate::grid::Library::cell(&*app, scale).unwrap();
+            let cells = crate::grid::Library::cells(&*app, scale).unwrap();
+            let (wide, tall) = (cells.cell_width, cells.cell_height);
             assert!((cell * scale - egui::vec2(wide as f32, tall as f32)).length() < 0.001);
             let (frame, _) = grid.painter().read_frame().unwrap();
             // What is past the last column is no more than another, which it is

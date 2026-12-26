@@ -231,8 +231,8 @@ impl Drop for Terminal {
 }
 
 impl Terminal {
-    /// Creates a terminal of `app` in `window`, for the shell `start`
-    /// says, which the daemon of `place` runs.
+    /// Creates a terminal of `app` in `window`, for `shell`,
+    /// which the daemon of `place` runs.
     ///
     /// The link is made first, because the surface
     /// is created with its callbacks; then the surface; then the link is
@@ -243,7 +243,7 @@ impl Terminal {
         gl: &glow::Context,
         proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
         window: crate::graphics::PaneWindow,
-        start: &crate::session::Start,
+        shell: &crate::session::Adopt,
         place: &crate::session::Place,
     ) -> Result<Self, crate::native_error::FatalError> {
         use crate::native_error::FatalError;
@@ -260,7 +260,7 @@ impl Terminal {
         });
 
         let userdata: *mut c_void = (&mut *wake as *mut WakeState).cast();
-        let session = crate::session::Link::prepare(userdata, start, place)
+        let session = crate::session::Link::prepare(userdata, shell, place)
             .map_err(|e| FatalError::new("show a running shell", e))?;
         let backend = session.backend();
         let asked = ghostty_ffi::HostOptions {
@@ -481,27 +481,6 @@ impl Terminal {
         (self.size, self.scale, self.focused)
     }
 
-    /// Ask the daemon for the screen of the pane looked at again.
-    pub(super) fn look_again(&self) {
-        self.session.look_again();
-    }
-
-    /// Of the terminal's pixels at its last layout, those that are not
-    /// cells: padding, and what is left over from a whole cell. With the
-    /// size of a cell. `None` before the terminal has a grid.
-    pub(super) fn pixel_metrics(&self) -> Option<([u32; 2], [u32; 2])> {
-        let surface = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
-        let cell = [surface.cell_width_px, surface.cell_height_px];
-        if surface.columns == 0 || surface.rows == 0 || cell[0] == 0 || cell[1] == 0 {
-            return None;
-        }
-        let extra = [
-            self.size[0].saturating_sub(u32::from(surface.columns) * cell[0]),
-            self.size[1].saturating_sub(u32::from(surface.rows) * cell[1]),
-        ];
-        Some((extra, cell))
-    }
-
     /// Where this terminal's shell runs.
     pub(super) fn place(&self) -> crate::session::Place {
         self.session.place()
@@ -585,17 +564,7 @@ impl Terminal {
             self.scale = scale;
             unsafe { ghostty_ffi::nterm_host_resize(self.host, size[0], size[1], scale as f64) };
         }
-        self.layout_session();
         changed
-    }
-
-    /// The shell starts once the terminal's size has settled; see
-    /// `session::Link::layout`.
-    fn layout_session(&self) {
-        if self.session.layout(unsafe { ghostty_ffi::nterm_host_surface_size(self.host) }) {
-            // Come back even if nothing else asks for a frame.
-            self.wake.context.request_repaint();
-        }
     }
 
     pub(super) fn set_focus(&mut self, focused: bool) {

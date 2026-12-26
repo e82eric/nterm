@@ -43,7 +43,7 @@ pub(super) struct Asked {
 /// Makes the terminal of a pane a daemon tells this window of, for a shell
 /// the daemon of the place runs. The window makes it: a terminal is drawn
 /// in the window, and by its application.
-pub(super) type Make<'a> = &'a dyn Fn(&crate::session::Start, &Place) -> Result<Terminal, String>;
+pub(super) type Make<'a> = &'a dyn Fn(&crate::session::Adopt, &Place) -> Result<Terminal, String>;
 
 /// What a window is to do about what its daemons said: see `take_up`.
 pub(super) enum Heard {
@@ -108,12 +108,6 @@ impl ShownWorkspaces {
         }
     }
 
-
-    /// Terminals that are shown no more, to be destroyed with the panes
-    /// that have closed: after this frame's paint.
-    pub(super) fn destroy_later(&mut self, terminals: impl IntoIterator<Item = Terminal>) {
-        self.closed.extend(terminals);
-    }
 
     /// Pane lifecycle work before building a frame: releases terminals closed
     /// during the previous frame, whose paint callbacks have run or been
@@ -833,7 +827,7 @@ impl ShownWorkspaces {
                 continue;
             }
             let not_shown = |why: String| workspace::Waiting::not_shown(&adopt, why);
-            let made = make(&crate::session::Start::Adopt(Box::new(adopt.clone())), &place);
+            let made = make(&adopt, &place);
             match made {
                 Ok(terminal) => {
                     // The number it is kept by is the one its link has.

@@ -4,6 +4,7 @@
 //! writes, holds the history, and is the terminal the program talks to: every
 //! reply to a query comes from here, whether or not a UI is attached.
 
+use nterm_session::lines::{self, Page};
 use nterm_session::protocol::{AtCursor, CursorStyle, Identity, Size, TerminalSettings};
 use std::ffi::c_void;
 
@@ -171,6 +172,8 @@ unsafe extern "C" {
         cell_width_px: u32,
         cell_height_px: u32,
     ) -> i32;
+    fn ghostty_terminal_rows(terminal: Raw) -> *const lines::native::Rows;
+    fn ghostty_rows_free(rows: *const lines::native::Rows);
     fn ghostty_snapshot_encode(terminal: Raw, writer: Writer) -> i32;
     fn ghostty_snapshot_decoder_new_buf(
         allocator: *const c_void,
@@ -416,15 +419,13 @@ extern "C" fn collect(userdata: *mut c_void, data: *const u8, len: usize) -> boo
     true
 }
 
-/// Collects a snapshot up to the end of its READY record, and with
-/// `pictures` the pixels of the pictures on screen, which come right after
-/// it. Then it refuses more, which stops the encoder before it walks the
-/// history.
+/// Collects a snapshot up to the end of its READY record, and the pixels of
+/// the pictures on screen, which come right after it. Then it refuses more,
+/// which stops the encoder before it walks the history.
 struct ScreenOnly {
     out: Vec<u8>,
     /// Where the next record header starts.
     next: usize,
-    pictures: bool,
     /// READY has been collected; what follows is pixels or the end.
     ready: bool,
     done: bool,
@@ -447,18 +448,8 @@ extern "C" fn collect_screen(userdata: *mut c_void, data: *const u8, len: usize)
             state.done = true;
             return false;
         }
-        if tag != RECORD_READY {
-            state.next = end;
-        } else if state.out.len() < end {
-            break;
-        } else if state.pictures {
-            state.ready = true;
-            state.next = end;
-        } else {
-            state.out.truncate(end);
-            state.done = true;
-            return false;
-        }
+        state.ready |= tag == RECORD_READY;
+        state.next = end;
     }
     true
 }
@@ -631,13 +622,11 @@ impl Terminal {
     /// The visible screen, modes and any unfinished escape sequence: a
     /// snapshot cut before its history. It carries the page the screen
     /// sits on, so some recent history comes along, but the cost does not
-    /// grow with the history. With `pictures` it has the pixels of the
-    /// pictures on screen too; without, only where each one is.
-    pub fn screen(&mut self, pictures: bool) -> Vec<u8> {
+    /// grow with the history. The pixels of the pictures on screen are in it.
+    pub fn screen(&mut self) -> Vec<u8> {
         let mut state = ScreenOnly {
             out: Vec::new(),
             next: ENVELOPE_LEN,
-            pictures,
             ready: false,
             done: false,
         };
@@ -646,6 +635,12 @@ impl Terminal {
         let result = unsafe { ghostty_snapshot_encode(self.raw, writer) };
         assert!(state.done, "snapshot had no READY record (encode result {result})");
         state.out
+    }
+
+    /// The rows it shows, in the colors they have here. None when the library
+    /// has no memory for them.
+    pub fn page(&mut self) -> Option<Page> {
+        unsafe { lines::native::take(ghostty_terminal_rows(self.raw), ghostty_rows_free) }
     }
 
     /// Rebuild a terminal from `snapshot` or `screen` bytes.
@@ -1146,29 +1141,24 @@ mod tests {
     #[test]
     fn a_png_a_program_shows_is_kept_and_what_is_not_one_is_refused() {
         let mut terminal = terminal();
-        let plain = terminal.screen(false).len();
+        let plain = terminal.screen().len();
         let reply = terminal.feed(&show(7, &noise_png(64, 64)));
         assert_eq!(String::from_utf8_lossy(&reply), "\x1b_Gi=7;OK\x1b\\");
         // The picture takes rows: what follows it is under it, as it is on
         // the UI's screen.
         let cursor = terminal.feed(b"\x1b[6n");
         assert_ne!(cursor, b"\x1b[1;1R", "{:?}", String::from_utf8_lossy(&cursor));
-        // A screen without pictures says there is one and where. With
-        // them it has the pixels too, as the whole snapshot does.
+        // A screen has its pixels, as the whole snapshot does.
         let pixels = 64 * 64 * 3;
-        let screen = terminal.screen(false);
-        assert!(screen.len() > plain && screen.len() < plain + pixels);
-        let pictured = terminal.screen(true);
-        assert!(pictured.len() >= screen.len() + pixels);
-        assert!(pictured.starts_with(&screen));
+        let screen = terminal.screen();
+        assert!(screen.len() >= plain + pixels);
         assert!(terminal.snapshot().len() >= plain + pixels);
-        // Both decode to the same screen.
-        assert_eq!(Terminal::decode(&pictured).unwrap().text(), terminal.text());
+        assert_eq!(Terminal::decode(&screen).unwrap().text(), terminal.text());
         // Once the picture has scrolled into the history its pixels are
         // not part of the screen.
         let _ = terminal.feed("
 ".repeat(200).as_bytes());
-        assert!(terminal.screen(true).len() < plain + pixels);
+        assert!(terminal.screen().len() < plain + pixels);
 
         // What is not a PNG is refused, and the terminal goes on.
         let mut terminal = self::terminal();
@@ -1214,7 +1204,7 @@ mod tests {
         assert_eq!(terminal.feed(b"\x05"), b"here");
 
         // A snapshot's mirror is a separate terminal and keeps none of it.
-        let mut mirror = Terminal::decode(&terminal.screen(false)).unwrap();
+        let mut mirror = Terminal::decode(&terminal.screen()).unwrap();
         assert_eq!(mirror.feed(b"\x1b[>q"), b"\x1bP>|libghostty\x1b\\");
     }
 
@@ -1228,7 +1218,7 @@ mod tests {
         assert_eq!(terminal.pwd().as_deref(), Some("file://host/C:/src"));
         // A screen carries both, for the UI that starts from it: it is told
         // them by nothing else.
-        let mut mirror = Terminal::decode(&terminal.screen(false)).unwrap();
+        let mut mirror = Terminal::decode(&terminal.screen()).unwrap();
         assert_eq!(mirror.title().as_deref(), Some("build log"));
         assert_eq!(mirror.pwd().as_deref(), Some("file://host/C:/src"));
     }
@@ -1315,7 +1305,7 @@ mod tests {
                 refused += 1;
             }
         };
-        for good in [terminal.screen(false), terminal.snapshot()] {
+        for good in [terminal.screen(), terminal.snapshot()] {
             // Cut short, anywhere.
             for _ in 0..200 {
                 attempt(&good[..random() as usize % good.len()]);
@@ -1358,7 +1348,7 @@ mod tests {
         assert!(terminal.total_rows() > 4000);
 
         let whole = terminal.snapshot();
-        let screen = terminal.screen(false);
+        let screen = terminal.screen();
         assert!(screen.len() * 10 < whole.len(), "{} vs {}", screen.len(), whole.len());
         assert_eq!(&whole[..screen.len()], &screen[..]);
 
@@ -1386,8 +1376,34 @@ mod tests {
         let mut terminal = terminal();
         let _ = terminal.feed("x".repeat(100).as_bytes());
         let _ = terminal.resize(size(120, 24));
-        let mut mirror = Terminal::decode(&terminal.screen(false)).unwrap();
+        let mut mirror = Terminal::decode(&terminal.screen()).unwrap();
         assert_eq!(mirror.grid(), (120, 24));
         assert_eq!(mirror.text().trim_end(), "x".repeat(100));
+    }
+
+    /// What a window draws of a terminal it only looks at is what its own
+    /// would have shown for the same output: nterm saves the rows of that, see
+    /// `saved_rows_are_those_a_surface_gives`.
+    #[test]
+    fn rows_are_those_a_surface_gives() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/grid/cases");
+        // As a surface has them. One whose cursor may blink or not, as here, is
+        // said to a daemon to be neither, and its terminal then starts without.
+        let settings = TerminalSettings { cursor_blink: Some(true), grapheme_cluster: Some(true), ..Default::default() };
+        let mut cases = 0;
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "vt") {
+                continue;
+            }
+            let mut terminal = Terminal::new(size(80, 24), &settings).unwrap();
+            let _ = terminal.feed(&std::fs::read(&path).unwrap());
+            let mut page = terminal.page().unwrap();
+            // They are sent without colors.
+            (page.colors, page.cursor.color) = (None, None);
+            assert_eq!(Page::decode(&std::fs::read(path.with_extension("rows")).unwrap()), Ok(page), "{}", path.display());
+            cases += 1;
+        }
+        assert!(cases > 5);
     }
 }

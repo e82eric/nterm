@@ -153,9 +153,9 @@ impl Pane {
 
     /// The page as it is now, for `scale`.
     pub(crate) fn page(&self, scale: f32) -> Arc<GridPage> {
-        use crate::grid::Library as _;
         let palette = crate::colors::palette();
-        let cell = self.app.cell(scale).unwrap();
+        let cells = (&*self.app as &dyn crate::grid::Library).cells(scale).unwrap();
+        let cell = [cells.cell_width, cells.cell_height];
         // As much as there is of the pane, in whole rows.
         let [width, height] = [self.rect.width(), self.rect.height()].map(|side| (side * scale).round() as u32);
         let (columns, rows) = ((width / cell[0]) as usize, (height / cell[1]) as usize);
@@ -311,7 +311,7 @@ fn the_window_is_woken_for_a_frame_that_is_late() {
         let app = app("");
         let painter = Painter::new(app.clone(), &fixture.context);
         let ctx = egui::Context::default();
-        let cell = crate::grid::Library::cell(&*app, 1.0).unwrap();
+        let cell = painter.cell(1.0).unwrap();
         let pass = |page: Option<&Arc<GridPage>>| {
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 if let Some(page) = page {
@@ -333,11 +333,11 @@ fn the_window_is_woken_for_a_frame_that_is_late() {
         for turn in 0..100 {
             let text = nfm_egui::PreviewCell { text: (turn % 10).to_string(), ..Default::default() };
             let page = Arc::new(GridPage {
-                size: [4 * cell[0], 2 * cell[1]],
+                size: [4 * cell.x as u32, 2 * cell.y as u32],
                 columns: 4,
                 rows: 2,
                 cells: vec![text; 8],
-                cell: egui::vec2(cell[0] as f32, cell[1] as f32),
+                cell,
                 ..Default::default()
             });
             (0..100).take_while(|_| ctx.has_requested_repaint()).for_each(|_| pass(None));

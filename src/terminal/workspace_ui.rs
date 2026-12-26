@@ -1295,8 +1295,6 @@ impl TerminalView {
     /// Ask the daemon of a waiting session to let this window show it:
     /// see `ShownWorkspaces::attach_session`.
     pub(super) fn attach_session(&mut self, held: &crate::session::Held, slot: Option<usize>) -> Result<(), String> {
-        // Nothing looks at the session once it is shown.
-        self.miniature.close(&mut self.workspaces);
         let id = self.workspaces.attach_session(held, slot)?;
         self.asked_for(id, true);
         Ok(())
