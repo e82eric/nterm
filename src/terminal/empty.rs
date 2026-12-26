@@ -59,7 +59,6 @@ impl TerminalView {
         if let Some(action) = shortcut {
             self.execute_action(action, false, &ctx, gl);
         }
-        self.key_table = None;
         if !self.pages.is_empty() {
             // There is nothing under the picker to go back to, so Escape
             // on its first page does nothing: it does not close what is
@@ -85,7 +84,7 @@ impl TerminalView {
         }
         // What a Lua function asked for here that answers later.
         self.answer_laters(&ctx);
-        self.show_mode_status(ui, status, &[]);
+        self.show_mode_status(ui, status);
         self.toasts.show(&ctx, content, egui::Id::new("window-toasts"), None, 0.0);
     }
 }

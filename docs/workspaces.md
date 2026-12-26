@@ -174,6 +174,11 @@ nothing lies further; in Monocle they move the pane to the start or end of the
 stack, and in Deck they are the same as one move. With a float of several panes
 shown, the panes inside it are moved.
 
+`nterm.workspace_keys("ALT")` generates the SWM-style bindings with a
+different modifier. They are added to the default Ctrl+Alt bindings, which stay
+active; set `disable_default_keys = true` to use only your `keys`. See
+[workspaces.example.lua](../workspaces.example.lua).
+
 `FloatOrTilePane` (Ctrl+Alt+F) moves a terminal between the tiled layout and the
 workspace's floating panes without restarting it. A tiled pane becomes the
 visible float; the visible float becomes a tiled pane after the focused pane and
@@ -267,54 +272,6 @@ workspace: the main pane, or the first half of a grid, has half of it, and the
 panes on each side share that side equally. A floating pane has the
 size `floating.padding` gives it, in every workspace; it is not moved or
 resized.
-
-### Key tables
-
-A key table is a named set of keys that becomes the only active keys until you
-leave it, like a mode. The action `EnterKeyTable:<name>` enters one.
-There are none until the configuration's `key_tables` names them, each with a
-list of keys that uses the same fields as `keys`:
-
-```lua
-key_tables = {
-  -- Move the focused pane with the arrows, and pick another with Alt.
-  panes = {
-    far = "SHIFT",
-    {key="ArrowLeft", action="MoveLeft"}, {key="ArrowRight", action="MoveRight"},
-    {key="ArrowUp", action="MoveUp"},     {key="ArrowDown", action="MoveDown"},
-    {key="ArrowLeft", mods="ALT", action="FocusLeft"},
-    {key="ArrowRight", mods="ALT", action="FocusRight"},
-    {key="ArrowUp", mods="ALT", action="FocusUp"},
-    {key="ArrowDown", mods="ALT", action="FocusDown"},
-    {key="Enter", action="ExitKeyTable"},
-  },
-},
-keys = {
-  {key="r", mods="ALT", action="EnterKeyTable:panes"},
-},
-```
-
-A table can also name a `far` modifier, as `panes` does. Held with a key the
-table does not bind with that modifier, it runs the `Far` version of the key's
-`Move*` action: Shift+Left there runs `MoveFarLeft`. Other actions are left
-alone. A key bound with the modifier itself is an error when the modifier would
-change that key's action, since it could never take effect: leave that binding
-out, or pick another modifier.
-
-While a table is active, the status bar's mode chip shows its name, followed by
-hints for its keys: moving, moving as far as it goes, the keys that move
-focus, switching to another table, and leaving. The hints use the table's
-own keys and modifiers, so they follow any rebinding. The
-focused terminal's size in columns×rows is shown on the right. The table's keys run their
-actions (held keys repeat for actions that repeat), and every other key is
-ignored, so nothing is typed into the terminal. Escape leaves the table unless
-the table binds it, as does `ExitKeyTable`, switching away from the window, or
-reloading the configuration. The command palette lists each table.
-
-`nterm.workspace_keys("ALT")` generates the SWM-style bindings with a
-different modifier. They are added to the default Ctrl+Alt bindings, which stay
-active; set `disable_default_keys = true` to use only your `keys`. See
-[workspaces.example.lua](../workspaces.example.lua).
 
 ## Layout behavior
 

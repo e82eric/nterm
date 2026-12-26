@@ -614,7 +614,6 @@ impl AppConfig {
             return Err("config must return a table".into());
         }
         let mut parsed_keys = None;
-        let mut parsed_tables = std::collections::BTreeMap::new();
         let mut parsed_pickers = None;
         let mut parsed_layouts = crate::picker::config::Layouts::default();
         let mut actions = std::collections::BTreeMap::new();
@@ -625,39 +624,6 @@ impl AppConfig {
             {
                 parsed_keys = Some(keybindings::parse_application_keys(&lua, keys)?);
                 root.raw_set("keys", mlua::Value::Nil)
-                    .map_err(|e| e.to_string())?;
-            }
-            if let Some(tables) = root
-                .get::<_, Option<mlua::Table>>("key_tables")
-                .map_err(|e| format!("key_tables: {e}"))?
-            {
-                for pair in tables.pairs::<String, mlua::Table>() {
-                    let (name, table) = pair.map_err(|e| format!("key_tables: {e}"))?;
-                    // Besides its list of keys, a table may name its `far`
-                    // modifier.
-                    for pair in table.clone().pairs::<mlua::Value, mlua::Value>() {
-                        let (field, _) = pair.map_err(|e| format!("key_tables.{name}: {e}"))?;
-                        if let mlua::Value::String(field) = field {
-                            let field = field.to_str().unwrap_or_default();
-                            if field != "far" {
-                                return Err(format!("key_tables.{name}: unknown field {field}"));
-                            }
-                        }
-                    }
-                    let modifier = |field: &str| -> Result<Option<egui::Modifiers>, String> {
-                        table
-                            .get::<_, Option<String>>(field)
-                            .map_err(|e| format!("key_tables.{name}.{field}: {e}"))?
-                            .map(|value| keybindings::parse_table_modifier(&value))
-                            .transpose()
-                            .map_err(|e| format!("key_tables.{name}.{field}: {e}"))
-                    };
-                    let far = modifier("far")?;
-                    let keys = keybindings::parse_application_keys(&lua, table)
-                        .map_err(|e| format!("key_tables.{name}: {e}"))?;
-                    parsed_tables.insert(name, crate::picker::config::KeyTable { keys, far });
-                }
-                root.raw_set("key_tables", mlua::Value::Nil)
                     .map_err(|e| e.to_string())?;
             }
             if let Some(configured) = root
@@ -826,7 +792,6 @@ impl AppConfig {
         config.keys = crate::picker::config::Keys {
             bindings: parsed_keys.unwrap_or_default(),
             disable_defaults: config.disable_default_keys,
-            tables: parsed_tables,
         };
         config.pickers = parsed_pickers;
         config.picker_layouts = parsed_layouts;
@@ -2292,119 +2257,14 @@ mod tests {
         )
     }
 
-    /// The action key `key` with `mods` runs in table `name`, if any.
-    fn table_action(
-        bindings: &crate::picker::config::Bindings,
-        name: &str,
-        key: egui::Key,
-        mods: egui::Modifiers,
-    ) -> Option<String> {
-        let mut events = vec![egui::Event::Key {
-            key,
-            physical_key: Some(key),
-            modifiers: mods,
-            pressed: true,
-            repeat: false,
-        }];
-        let action = bindings.consume_table(name, &mut events).action?;
-        Some(match action {
-            crate::actions::AppAction::Workspace(action) => action.name().into_owned(),
-            other => format!("{other:?}"),
-        })
-    }
-
     #[test]
-    fn key_tables_are_the_configured_ones() {
-        use egui::{Key, Modifiers};
-        let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
-        let action = |b: &_, key, mods| table_action(b, "panes", key, mods);
-        // With no config there are none.
-        let defaults = try_compile(parse("return {}").unwrap()).unwrap();
-        assert_eq!(defaults.key_table_names().count(), 0);
-        let configured = try_compile(
-            parse(
-                "return {
-                    keys={{key='r', mods='ALT', action='EnterKeyTable:panes'}},
-                    key_tables={
-                        panes={
-                            far='SHIFT',
-                            {key='h', action='MoveLeft'},
-                            {key='h', mods='ALT', action='FocusLeft'},
-                            {key='q', action='ExitKeyTable'},
-                        },
-                        layouts={{key='m', action='SetMonocle'}},
-                    },
-                }",
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(configured.key_table_names().collect::<Vec<_>>(), ["layouts", "panes"]);
-        let enter = crate::actions::AppAction::EnterKeyTable("panes".into());
-        assert_eq!(configured.shortcut_for(&enter).as_deref(), Some("Alt+R"));
-        for (key, mods, expected) in [
-            (Key::H, none, Some("MoveLeft")),
-            (Key::H, shift, Some("MoveFarLeft")),
-            (Key::H, Modifiers::ALT, Some("FocusLeft")),
-            (Key::Q, none, Some("ExitKeyTable")),
-            (Key::L, none, None),
-        ] {
-            assert_eq!(action(&configured, key, mods).as_deref(), expected);
-        }
-        assert_eq!(table_action(&configured, "layouts", Key::M, none).as_deref(), Some("SetMonocle"));
-        // Without a far modifier, or with NONE, Shift makes nothing of a key.
-        for far in ["", "far='NONE', "] {
-            let source = format!("return {{key_tables={{panes={{{far}{{key='h', action='MoveLeft'}}}}}}}}");
-            let off = try_compile(parse(&source).unwrap()).unwrap();
-            assert_eq!(action(&off, Key::H, none).as_deref(), Some("MoveLeft"));
-            assert_eq!(action(&off, Key::H, shift), None);
-        }
-        // Tables are checked like keys: unknown names, actions, duplicates.
-        // An action that is no more is unknown: panes are not resized.
-        for (source, message) in [
-            (
-                "return {keys={{key='r',mods='CTRL',action='EnterKeyTable:missing'}}}",
-                "unknown key table \"missing\"",
-            ),
-            (
-                "return {key_tables={t={{key='h',action='EnterKeyTable:other'}}}}",
-                "unknown key table \"other\"",
-            ),
-            (
-                "return {keys={{key='r',mods='CTRL',action='EnterKeyTable:move'}}}",
-                "unknown key table \"move\"",
-            ),
-            (
-                "return {key_tables={t={{key='h',action='MoveLeft'},{key='H',action='MoveRight'}}}}",
-                "duplicate binding H",
-            ),
-            (
-                "return {key_tables={t={{key='h',action='NoSuchAction'}}}}",
-                "unknown action \"NoSuchAction\"",
-            ),
-            (
-                "return {key_tables={t={{key='h',action='ResizeLeft'}}}}",
-                "unknown action \"ResizeLeft\"",
-            ),
-            (
-                "return {keys={{key='x',mods='CTRL|SHIFT',action='RemoveWorkspace'}}}",
-                "unknown action \"RemoveWorkspace\"",
-            ),
-            (
-                "return {key_tables={t={far='ALT',{key='h',action='MoveLeft'},{key='h',mods='ALT',action='FocusLeft'}}}}",
-                "\"t\": H with ALT is bound, so far = \"ALT\" never applies",
-            ),
-            (
-                "return {key_tables={t={nudge='ALT'}}}",
-                "key_tables.t: unknown field nudge",
-            ),
-            (
-                "return {key_tables={t={far='HYPER'}}}",
-                "key_tables.t.far: unknown modifier HYPER",
-            ),
-        ] {
-            let error = parse(source).and_then(try_compile).err().unwrap();
-            assert!(error.contains(message), "{source}: {error}");
+    fn an_action_that_is_not_known_is_refused() {
+        // Those that are no more too: panes are not resized.
+        for action in ["NoSuchAction", "ResizeLeft", "RemoveWorkspace"] {
+            let source = format!("return {{keys={{{{key='x',mods='CTRL|SHIFT',action='{action}'}}}}}}");
+            let message = format!("unknown action {action:?}");
+            let error = parse(&source).and_then(try_compile).err().unwrap();
+            assert!(error.contains(&message), "{source}: {error}");
         }
     }
 

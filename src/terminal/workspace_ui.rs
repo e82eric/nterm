@@ -1,6 +1,5 @@
 use super::{
     TerminalView,
-    key_hints,
     workspace::{self, FloatAt, Layout, PaneAt, Request},
 };
 use super::{Browse, Kept, Listing};
@@ -193,18 +192,6 @@ impl WorkspaceAction {
             }
         }
         label
-    }
-    /// The `Far` version of a `Move*` action, which a key table's `far`
-    /// modifier runs in its place.
-    pub(crate) fn far(self) -> Option<Self> {
-        use WorkspaceAction::*;
-        Some(match self {
-            MoveLeft => MoveFarLeft,
-            MoveRight => MoveFarRight,
-            MoveUp => MoveFarUp,
-            MoveDown => MoveFarDown,
-            _ => return None,
-        })
     }
     /// Whether holding the key runs the action again on each auto-repeat.
     /// Navigation repeats; creating, closing and switching do
@@ -1259,24 +1246,11 @@ impl TerminalView {
             self.update_empty(ui, gl);
             return;
         }
-        // Leaving the window leaves a key table, so returning to it does not
-        // swallow typing unexpectedly.
-        if ui.input(|i| i.viewport().focused == Some(false)) {
-            self.key_table = None;
-        }
-        let (shortcut, consumed) = if let Some(table) = self.key_table.clone() {
-            let input = ui.input_mut(|i| self.picker_bindings.consume_table(&table, &mut i.events));
-            if input.exit {
-                self.key_table = None;
-            }
-            (input.action, true)
-        } else {
-            let context = self.action_context();
-            ui.input_mut(|i| {
-                self.picker_bindings
-                    .consume_when(&mut i.events, |a, m| context.allows(a, m))
-            })
-        };
+        let context = self.action_context();
+        let (shortcut, consumed) = ui.input_mut(|i| {
+            self.picker_bindings
+                .consume_when(&mut i.events, |a, m| context.allows(a, m))
+        });
         let shortcut = match shortcut {
             Some(a) if a.is_global() => {
                 self.execute_action(a, false, &ctx, gl);
@@ -1415,9 +1389,6 @@ impl TerminalView {
                 trial.check(&self.app, gl, p.terminal(), page);
             }
         }
-        let key_hints = self.key_table.as_deref().map_or_else(Vec::new, |name| {
-            key_hints::hints(&self.picker_bindings.key_table_keys(name))
-        });
         painting.tiled_dots(ui.painter());
         for (id, r) in &rects {
             if floating_active || focus != Some(*id) {
@@ -1516,7 +1487,7 @@ impl TerminalView {
         }
         // The selected workspace, small, in the picker's preview.
         self.show_miniature(&ctx, content, gl);
-        self.show_mode_status(ui, status, &key_hints);
+        self.show_mode_status(ui, status);
         self.show_floating(ui, content, floating_rect, &floating_style, focused_window);
         for p in self.workspaces.terminals_mut() {
             p.terminal().drain_clipboard(&ctx);

@@ -1237,106 +1237,12 @@ pub(crate) enum BindingTarget {
     Unbind,
 }
 
-/// A key table from `key_tables`: its keys, and the modifier that makes
-/// its move keys go as far as they can.
-#[derive(Clone, Default)]
-pub(crate) struct KeyTable {
-    pub(crate) keys: Vec<KeyBinding>,
-    /// `far`: `NONE` is the same as unset.
-    pub(crate) far: Option<egui::Modifiers>,
-}
-
-/// The modifier a key table adds to its keys' actions. Held with a key
-/// that is not bound with it, the key runs its own action changed: with
-/// `far`, a `Move*` action becomes its `Far` version.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct TableModifiers {
-    pub(crate) far: Option<egui::Modifiers>,
-}
-
-/// A compiled key table.
-#[derive(Clone, Default)]
-struct CompiledTable {
-    bindings: Vec<Binding>,
-    modifiers: TableModifiers,
-}
-
-impl CompiledTable {
-    fn find(
-        &self,
-        key: egui::Key,
-        physical: Option<egui::Key>,
-        mods: egui::Modifiers,
-    ) -> Option<&Binding> {
-        self.bindings.iter().find(|binding| {
-            (binding.trigger == BindingTrigger::Key(key)
-                || physical.is_some_and(|key| binding.trigger == BindingTrigger::Key(key)))
-                && same_mods(binding.mods, mods)
-        })
-    }
-
-    /// What `key` with `mods` runs: its own binding, or else the table's
-    /// `far` modifier applied to the binding without it.
-    fn resolve(
-        &self,
-        key: egui::Key,
-        physical: Option<egui::Key>,
-        mods: egui::Modifiers,
-    ) -> Option<crate::actions::AppAction> {
-        match self.find(key, physical, mods) {
-            Some(binding) => Some(binding.action.clone()),
-            None => self.derived(key, physical, mods),
-        }
-    }
-
-    /// What the table's `far` modifier in `mods` makes of the action `key`
-    /// runs without it.
-    fn derived(
-        &self,
-        key: egui::Key,
-        physical: Option<egui::Key>,
-        mods: egui::Modifiers,
-    ) -> Option<crate::actions::AppAction> {
-        use crate::config::keybindings::{holds, without};
-        let far = self.modifiers.far.filter(|far| holds(mods, *far))?;
-        let crate::actions::AppAction::Workspace(action) = self.find(key, physical, without(mods, far))?.action
-        else {
-            return None;
-        };
-        Some(crate::actions::AppAction::Workspace(action.far()?))
-    }
-
-    /// Fails when a key bound with the table's `far` modifier hides what
-    /// that modifier would make of the key, so it is never silently lost.
-    fn check_modifiers(&self, name: &str) -> Result<(), String> {
-        use crate::config::keybindings::modifiers_name;
-        for binding in &self.bindings {
-            let BindingTrigger::Key(key) = binding.trigger else {
-                continue;
-            };
-            if let Some(action) = self.derived(key, None, binding.mods)
-                && action != binding.action
-            {
-                return Err(format!(
-                    "key table {name:?}: {key:?} with {} is bound, so far = {:?} never applies to {key:?}; leave that binding out or pick another far",
-                    modifiers_name(binding.mods),
-                    modifiers_name(self.modifiers.far.unwrap_or_default()),
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
 /// Application shortcuts from `keys`. They are merged over the default
 /// bindings by chord unless `disable_default_keys` is set.
 #[derive(Clone, Default)]
 pub(crate) struct Keys {
     pub(crate) bindings: Vec<KeyBinding>,
     pub(crate) disable_defaults: bool,
-    /// `key_tables`: named sets of keys that `EnterKeyTable:<name>` makes
-    /// the only active keys.
-    pub(crate) tables: BTreeMap<String, KeyTable>,
 }
 
 impl From<Option<Vec<KeyBinding>>> for Keys {
@@ -1346,15 +1252,6 @@ impl From<Option<Vec<KeyBinding>>> for Keys {
             ..Default::default()
         }
     }
-}
-
-/// What the keys pressed this frame do while a key table is active.
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct TableInput {
-    /// The last action a table key ran.
-    pub(crate) action: Option<crate::actions::AppAction>,
-    /// Escape was pressed without being bound in the table.
-    pub(crate) exit: bool,
 }
 
 pub(crate) const BUILTIN_NAMES: [&str; 5] =
@@ -1723,7 +1620,6 @@ pub(crate) struct Bindings {
     pub(crate) status_font_size: f32,
     pub(crate) quick_selects: crate::config::quick_selects::Definitions,
     bindings: Vec<Binding>,
-    key_tables: BTreeMap<String, CompiledTable>,
     model: std::rc::Rc<crate::config::model::Model>,
 }
 
@@ -1848,28 +1744,17 @@ impl Bindings {
         };
         let same_chord =
             |a: &KeyBinding, b: &KeyBinding| a.trigger == b.trigger && same_mods(a.mods, b.mods);
-        let check_chords = |bindings: &[KeyBinding], context: &str| {
-            for (index, binding) in bindings.iter().enumerate() {
-                let BindingTrigger::Key(key) = binding.trigger else {
-                    return Err(format!("{context} require a keyboard trigger"));
-                };
-                if bindings[..index]
-                    .iter()
-                    .any(|earlier| same_chord(earlier, binding))
-                {
-                    return Err(format!(
-                        "duplicate key binding {}{}",
-                        crate::actions::shortcut_label(key, binding.mods),
-                        if context == "application bindings" {
-                            String::new()
-                        } else {
-                            format!(" in {context}")
-                        }
-                    ));
-                }
+        for (index, binding) in keys.bindings.iter().enumerate() {
+            let BindingTrigger::Key(key) = binding.trigger else {
+                return Err("application bindings require a keyboard trigger".into());
+            };
+            if keys.bindings[..index].iter().any(|earlier| same_chord(earlier, binding)) {
+                return Err(format!(
+                    "duplicate key binding {}",
+                    crate::actions::shortcut_label(key, binding.mods)
+                ));
             }
-            Ok(())
-        };
+        }
         // User bindings come first so the palette lists their shortcuts first.
         // A user binding on a default's chord replaces that default, and
         // `action = "None"` there removes it.
@@ -1879,31 +1764,14 @@ impl Bindings {
                 !keys.bindings.iter().any(|binding| same_chord(binding, default))
             }));
         }
-        check_chords(&keys.bindings, "application bindings")?;
-        for (name, table) in &keys.tables {
-            if name.trim().is_empty() {
-                return Err("key table names must not be empty".into());
-            }
-            check_chords(&table.keys, &format!("key table {name:?}"))?;
-        }
-        // Each binding's target as an action, or `None` when it unbinds.
-        let resolve = |binding: KeyBinding| -> Result<Option<Binding>, String> {
+        let mut bindings: Vec<Binding> = Vec::new();
+        for binding in merged {
             let action = match binding.action {
-                BindingTarget::Unbind => return Ok(None),
-                BindingTarget::Action(action) => {
-                    match &action {
-                        crate::actions::AppAction::Lua(name) if !actions.contains_key(name) => {
-                            return Err(format!("unknown action {name:?} in key binding"));
-                        }
-                        crate::actions::AppAction::EnterKeyTable(name)
-                            if !keys.tables.contains_key(name) =>
-                        {
-                            return Err(format!("unknown key table {name:?} in key binding"));
-                        }
-                        _ => {}
-                    }
-                    action
+                BindingTarget::Unbind => continue,
+                BindingTarget::Action(crate::actions::AppAction::Lua(name)) if !actions.contains_key(&name) => {
+                    return Err(format!("unknown action {name:?} in key binding"));
                 }
+                BindingTarget::Action(action) => action,
                 BindingTarget::Picker(name) => {
                     let Some(entry) = compiled.get(&name) else {
                         return Err(format!("unknown picker {name:?} in key binding"));
@@ -1911,39 +1779,15 @@ impl Bindings {
                     opening(&name, entry)
                 }
             };
-            Ok(Some(Binding {
+            bindings.push(Binding {
                 action,
                 trigger: binding.trigger,
                 mods: binding.mods,
                 description: binding.description,
-            }))
-        };
-        let mut bindings: Vec<Binding> = Vec::new();
-        for binding in merged {
-            bindings.extend(resolve(binding)?);
-        }
-        let mut key_tables = BTreeMap::new();
-        for (name, table) in &keys.tables {
-            let mut bindings = Vec::new();
-            for binding in table.keys.iter().cloned() {
-                bindings.extend(resolve(binding)?);
-            }
-            // `NONE` turns a modifier off.
-            let set = |mods: Option<egui::Modifiers>| {
-                mods.filter(|mods| !same_mods(*mods, egui::Modifiers::NONE))
-            };
-            let compiled_table = CompiledTable {
-                bindings,
-                modifiers: TableModifiers {
-                    far: set(table.far),
-                },
-            };
-            compiled_table.check_modifiers(name)?;
-            key_tables.insert(name.clone(), compiled_table);
+            });
         }
         Ok(Self {
             bindings,
-            key_tables,
             workspace_appearance: Default::default(),
             default_layout: Default::default(),
             // As a configuration that says nothing of them has: see
@@ -2123,80 +1967,6 @@ impl Bindings {
             }
         }
         (open, consumed)
-    }
-
-    /// The configured `key_tables`, by name.
-    pub(crate) fn key_table_names(&self) -> impl Iterator<Item = &str> {
-        self.key_tables.keys().map(String::as_str)
-    }
-
-    /// The keys in key table `name` and the actions they run, for hints:
-    /// its bindings, then its keys with its `far` modifier added, which run
-    /// the `Far` versions of their actions.
-    pub(crate) fn key_table_keys(
-        &self,
-        name: &str,
-    ) -> Vec<(egui::Key, egui::Modifiers, crate::actions::AppAction)> {
-        let Some(table) = self.key_tables.get(name) else {
-            return Vec::new();
-        };
-        let mut keys: Vec<_> = table
-            .bindings
-            .iter()
-            .filter_map(|binding| match binding.trigger {
-                BindingTrigger::Key(key) => Some((key, binding.mods, binding.action.clone())),
-                BindingTrigger::DoubleClick => None,
-            })
-            .collect();
-        if let Some(far) = table.modifiers.far {
-            let derived: Vec<_> = keys
-                .iter()
-                .filter_map(|(key, mods, _)| {
-                    let mods = *mods | far;
-                    let bound = table.find(*key, None, mods).is_some();
-                    let action = table.derived(*key, None, mods)?;
-                    (!bound).then_some((*key, mods, action))
-                })
-                .collect();
-            keys.extend(derived);
-        }
-        keys
-    }
-
-    /// Handles this frame's keys while key table `name` is active. Its keys
-    /// run their actions, changed by the table's `far` modifier when
-    /// held; Escape, unless the table binds it, asks to
-    /// leave. Every key and typed text is consumed either way, so nothing
-    /// reaches the terminal while the table is active. Pointer events are
-    /// kept.
-    pub(crate) fn consume_table(&self, name: &str, events: &mut Vec<egui::Event>) -> TableInput {
-        let empty = CompiledTable::default();
-        let table = self.key_tables.get(name).unwrap_or(&empty);
-        let mut input = TableInput::default();
-        events.retain(|event| match event {
-            egui::Event::Key {
-                key,
-                physical_key,
-                modifiers,
-                pressed,
-                repeat,
-                ..
-            } => {
-                match table.resolve(*key, *physical_key, *modifiers) {
-                    Some(action) if *pressed && (!repeat || action.allows_key_repeat()) => {
-                        input.action = Some(action);
-                    }
-                    None if *pressed && *key == egui::Key::Escape => input.exit = true,
-                    _ => {}
-                }
-                false
-            }
-            egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut => {
-                false
-            }
-            _ => true,
-        });
-        input
     }
 }
 
@@ -3112,97 +2882,5 @@ mod tests {
             };
             assert!(error.contains(message), "{extra}: {error}");
         }
-    }
-
-    #[test]
-    fn active_key_tables_run_their_keys_and_swallow_the_rest() {
-        let action = |name: &str| BindingTarget::Action(AppAction::from_name(name).unwrap());
-        let binding = |key, mods, name: &str| KeyBinding {
-            trigger: BindingTrigger::Key(key),
-            mods,
-            description: String::new(),
-            action: action(name),
-        };
-        let bindings = super::Bindings::compile(
-            None,
-            Keys {
-                tables: [(
-                    "move".to_owned(),
-                    super::KeyTable {
-                        keys: vec![
-                            binding(egui::Key::L, egui::Modifiers::NONE, "MoveRight"),
-                            binding(egui::Key::C, egui::Modifiers::NONE, "CreatePane"),
-                        ],
-                        far: Some(egui::Modifiers::SHIFT),
-                    },
-                )]
-                .into(),
-                disable_defaults: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let none = egui::Modifiers::NONE;
-        let step = AppAction::Workspace(WorkspaceAction::MoveRight);
-        // A table key runs its action and repeats if the action repeats; the
-        // text it would have typed is swallowed too.
-        for repeat in [false, true] {
-            let mut events = vec![
-                key_event(egui::Key::L, none, true, repeat),
-                egui::Event::Text("l".into()),
-            ];
-            let input = bindings.consume_table("move", &mut events);
-            assert_eq!(input.action, Some(step.clone()));
-            assert!(events.is_empty());
-        }
-        let mut events = vec![key_event(egui::Key::C, none, true, true)];
-        assert_eq!(bindings.consume_table("move", &mut events).action, None);
-        // Other keys and text never reach the terminal; pointer events do.
-        let pointer = egui::Event::PointerMoved(egui::pos2(1.0, 2.0));
-        let mut events = vec![
-            key_event(egui::Key::X, none, true, false),
-            egui::Event::Text("x".into()),
-            // The far modifier only changes moves.
-            key_event(egui::Key::C, egui::Modifiers::SHIFT, true, false),
-            pointer.clone(),
-        ];
-        let input = bindings.consume_table("move", &mut events);
-        assert_eq!(input, super::TableInput::default());
-        assert_eq!(events, vec![pointer]);
-        // The table's far modifier makes a move key its Far version.
-        let far = AppAction::Workspace(WorkspaceAction::MoveFarRight);
-        let shift = egui::Modifiers::SHIFT;
-        let ctrl = egui::Modifiers::CTRL;
-        for (mods, action) in [(none, Some(&step)), (shift, Some(&far)), (ctrl, None)] {
-            let mut events = vec![key_event(egui::Key::L, mods, true, false)];
-            let input = bindings.consume_table("move", &mut events);
-            assert_eq!(input.action.as_ref(), action, "{mods:?}");
-        }
-        // Without a far modifier, other modifiers do nothing.
-        let plain = super::Bindings::compile(
-            None,
-            Keys {
-                tables: [(
-                    "move".to_owned(),
-                    super::KeyTable {
-                        keys: vec![binding(egui::Key::L, none, "MoveRight")],
-                        ..Default::default()
-                    },
-                )]
-                .into(),
-                disable_defaults: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        for mods in [ctrl, shift] {
-            let mut events = vec![key_event(egui::Key::L, mods, true, false)];
-            assert_eq!(plain.consume_table("move", &mut events).action, None);
-        }
-        // Escape leaves unless the table binds it.
-        let mut events = vec![key_event(egui::Key::Escape, none, true, false)];
-        assert!(bindings.consume_table("move", &mut events).exit);
-        let mut events = vec![key_event(egui::Key::Escape, none, false, false)];
-        assert!(!bindings.consume_table("move", &mut events).exit);
     }
 }

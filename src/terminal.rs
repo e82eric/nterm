@@ -18,7 +18,6 @@ mod quick_select;
 mod spawn;
 mod surface;
 pub(crate) use surface::wake_from_session as wake_pane_from_session;
-mod key_hints;
 mod shown;
 pub(crate) mod trial;
 pub(crate) mod workspace;
@@ -60,8 +59,6 @@ pub(crate) struct TerminalView {
     close_requested: bool,
     /// The preview of the workspace whose row the picker has selected.
     miniature: miniature::Miniature,
-    /// The `key_tables` entry whose keys are active, if any.
-    key_table: Option<String>,
     /// The pages the window holds rather than a pane: about no pane, and
     /// shown in a window with no terminal too. The picker of workspaces
     /// and sessions, the pages its rows and their actions show on top of
@@ -202,7 +199,6 @@ impl TerminalView {
             reload_source,
             close_requested: false,
             miniature: Default::default(),
-            key_table: None,
             pages: Default::default(),
             later: Default::default(),
             picker_bindings,
@@ -421,8 +417,6 @@ impl TerminalView {
         }
         match action {
             AppAction::Workspace(action) => self.workspace_action(action, ctx, gl),
-            AppAction::EnterKeyTable(name) => self.key_table = Some(name),
-            AppAction::ExitKeyTable => self.key_table = None,
             AppAction::SelectWorkspaceId(id) => {
                 if let Err(error) = self.select_workspace(id) {
                     self.show_error("Workspace action failed", error);
@@ -507,8 +501,6 @@ impl TerminalView {
                     }
                     self.picker_bindings = std::rc::Rc::new(config.bindings);
                     self.floating_padding = config.padding;
-                    // The reloaded tables may not include the active one.
-                    self.key_table = None;
                     crate::colors::COLORS.reload(ctx, config.colors);
                     self.show_notice("", "Configuration reloaded".into());
                 }
@@ -774,14 +766,8 @@ impl TerminalView {
         ctx.request_repaint();
     }
 
-    /// The status bar. While a key table is active its name fills the mode
-    /// chip, `hints` follow it, and the focused terminal's size is shown.
-    fn show_mode_status(
-        &mut self,
-        ui: &mut egui::Ui,
-        rect: egui::Rect,
-        hints: &[key_hints::KeyHint],
-    ) {
+    /// The status bar.
+    fn show_mode_status(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         // Paint the background before the clickable status indicator.
         ui.painter()
             .rect_filled(rect, 0.0, crate::colors::palette().panel_background);
@@ -864,11 +850,7 @@ impl TerminalView {
         // The label is a chip: filled with the accent while a mode such as
         // COPY or SEARCH is active, otherwise a subtle tint.
         let mode_active = status.accent != palette.muted_text;
-        // An active key table swallows other keys, so it takes the chip.
-        let table = self.key_table.as_ref().map(|name| name.to_uppercase());
-        let (chip_fill, chip_text) = if table.is_some() {
-            (palette.warning, palette.background)
-        } else if mode_active {
+        let (chip_fill, chip_text) = if mode_active {
             (status.accent, palette.background)
         } else {
             (egui::Color32::from_white_alpha(14), palette.text)
@@ -914,12 +896,11 @@ impl TerminalView {
             }
         });
         // The machine comes first in the label, in the accent colour. While a
-        // mode or key table fills the chip, it takes the chip's text colour,
-        // as the accent would not show on the fill.
-        let shown = table.clone().unwrap_or_else(|| status.label.to_owned());
+        // mode fills the chip, it takes the chip's text colour, as the accent
+        // would not show on the fill.
         let mut job = egui::text::LayoutJob::default();
         if let Some(elsewhere) = elsewhere {
-            let machine = if table.is_some() || mode_active {
+            let machine = if mode_active {
                 chip_text
             } else {
                 palette.accent
@@ -927,7 +908,7 @@ impl TerminalView {
             job.append(&elsewhere, 0.0, egui::TextFormat::simple(font.clone(), machine));
             job.append(" \u{b7} ", 0.0, egui::TextFormat::simple(font.clone(), chip_text));
         }
-        job.append(&shown, 0.0, egui::TextFormat::simple(font.clone(), chip_text));
+        job.append(status.label, 0.0, egui::TextFormat::simple(font.clone(), chip_text));
         let label = painter.layout_job(job);
         let label_rect = egui::Rect::from_min_size(
             egui::pos2(menu.right() + 6.0, chip_top),
@@ -1007,18 +988,10 @@ impl TerminalView {
         );
         right_edge = workspace_rect.left() - 12.0;
         // While searching, the query field takes the detail text's place.
-        // A key table shows the focused terminal's size instead, and its
-        // hints fill the space up to it.
         let searching =
-            self.workspaces.active_pane().and_then(|at| self.workspaces.terminal(at)).is_some_and(|pane| pane.search_active()) && table.is_none();
-        let detail = if table.is_some() {
-            let (columns, rows) = self.workspaces.active_pane().and_then(|at| self.workspaces.terminal(at)).map_or((0, 0), |pane| pane.terminal().grid_size());
-            Some(format!("{columns}×{rows}"))
-        } else {
-            status.detail.filter(|_| !searching)
-        };
-        let mut hints_right = right_edge;
-        if let Some(detail) = detail {
+            self.workspaces.active_pane().and_then(|at| self.workspaces.terminal(at)).is_some_and(|pane| pane.search_active());
+        let mut folder_right = right_edge;
+        if let Some(detail) = status.detail.filter(|_| !searching) {
             let text = painter.layout_no_wrap(detail, font.clone(), foreground);
             let left = right_edge - text.size().x;
             if left > label_rect.right() + 8.0 {
@@ -1027,24 +1000,20 @@ impl TerminalView {
                     text,
                     foreground,
                 );
-                hints_right = left - 16.0;
+                folder_right = left - 16.0;
             }
         }
-        if table.is_some() {
-            key_hints::paint_hints(&painter, hints, label_rect, hints_right, scale);
-        }
-        // The folder follows the label, where a key table's hints or the
-        // search field are otherwise. One too long for the room loses its
-        // first folders, as many as it must; with no room for its last, it
-        // is not shown.
-        if let Some(folder) = folder.filter(|_| table.is_none() && !searching) {
+        // The folder follows the label, where the search field is otherwise. One
+        // too long for the room loses its first folders, as many as it must;
+        // with no room for its last, it is not shown.
+        if let Some(folder) = folder.filter(|_| !searching) {
             let left = label_rect.right() + 10.0 * scale;
             let muted = palette.muted_text;
             let mut shown = folder.clone();
             let mut rest = folder.as_str();
             loop {
                 let text = painter.layout_no_wrap(shown, font.clone(), muted);
-                if left + text.size().x <= hints_right {
+                if left + text.size().x <= folder_right {
                     painter.galley(
                         egui::pos2(left, rect.center().y + 1.0 - text.size().y / 2.0),
                         text,
