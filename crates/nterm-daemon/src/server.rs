@@ -330,7 +330,7 @@ impl State {
     /// to draw in its own colors, which a pane that it shows has too.
     fn send_look(&mut self, look: u32, to: &Outbox) {
         let Some(mut page) = self.terminal.page() else { return };
-        (page.colors, page.cursor.color) = (None, None);
+        page.cursor.color = None;
         let _ = to.send(Frame::Looked { look, bytes: page.encode() }.encode());
     }
 }

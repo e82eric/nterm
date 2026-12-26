@@ -309,32 +309,8 @@ pub(crate) struct Look {
     seen: Arc<Mutex<Seen>>,
 }
 
-/// What a look was last sent.
-#[derive(Default)]
-struct Seen {
-    bytes: Vec<u8>,
-    page: Option<Arc<lines::Page>>,
-}
-
-impl Seen {
-    /// Take what the daemon sent. Whether there is something else to draw: it
-    /// is asked over and over, and mostly sends what it sent before.
-    fn take(&mut self, bytes: Vec<u8>) -> bool {
-        if self.bytes == bytes {
-            return false;
-        }
-        let page = lines::Page::decode(&bytes);
-        self.bytes = bytes;
-        match page {
-            Ok(page) => self.page = Some(Arc::new(page)),
-            Err(error) => {
-                report("What a waiting shell shows cannot be read", &error);
-                return false;
-            }
-        }
-        true
-    }
-}
+/// The rows a look was last sent. None before the first.
+type Seen = Option<Arc<lines::Page>>;
 
 impl Look {
     /// Ask for what it shows now.
@@ -342,10 +318,9 @@ impl Look {
         self.daemon.control(Control::Peek { pane: self.pane, look: self.number });
     }
 
-    /// The rows last sent, the same ones until there are others. None before
-    /// the first.
+    /// The rows last sent, the same ones until there are others.
     pub(crate) fn page(&self) -> Option<Arc<lines::Page>> {
-        self.seen.lock().unwrap().page.clone()
+        self.seen.lock().unwrap().clone()
     }
 }
 
@@ -1771,9 +1746,18 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
         match frame {
             frame @ (Frame::Output { .. } | Frame::Resized { .. } | Frame::Screen { .. }) => to_pane(&daemon, frame),
             Frame::Looked { look, bytes } => {
-                let seen = daemon.looking.lock().unwrap().get(&look).cloned();
-                if seen.is_some_and(|seen| seen.lock().unwrap().take(bytes)) {
-                    wake_ui();
+                let Some(seen) = daemon.looking.lock().unwrap().get(&look).cloned() else { continue };
+                match lines::Page::decode(&bytes) {
+                    // It is asked over and over, and mostly sends what it
+                    // sent before: nothing is drawn again for that.
+                    Ok(page) => {
+                        let mut seen = seen.lock().unwrap();
+                        if seen.as_deref() != Some(&page) {
+                            *seen = Some(Arc::new(page));
+                            wake_ui();
+                        }
+                    }
+                    Err(error) => report("What a waiting shell shows cannot be read", &error),
                 }
             }
             Frame::Snapshot { request, bytes } => {
@@ -2198,36 +2182,16 @@ pub(crate) fn spawn_request(
     Some(spawn_spec(daemon.remote.clone(), command, cwd, there, usual_command()))
 }
 
-/// Where a link is. It moves down this list, or from anywhere to `Closed`.
-enum Phase {
-    /// The surface that is to show `pane` is being made.
-    Making { pane: PaneId },
-    /// The daemon has been told this link's terminal is ready for `pane`:
-    /// its screen and then its output come here, and input goes to it.
-    Attached { pane: PaneId },
-    /// Over: the pane was closed, or the daemon refused or went away.
-    Closed,
-}
-
-struct State {
-    phase: Phase,
-}
-
-impl State {
-    /// The daemon's pane, once the daemon has been asked for it.
-    fn pane(&self) -> Option<PaneId> {
-        match self.phase {
-            Phase::Attached { pane, .. } => Some(pane),
-            _ => None,
-        }
-    }
-}
-
 /// One pane's tie to the daemon. The surface's callbacks arrive here from
 /// its IO thread; frames arrive from the session thread; the pane calls
 /// from the UI thread.
 pub(crate) struct Link {
     daemon: Arc<Daemon>,
+    /// The daemon's pane.
+    pane: PaneId,
+    /// Whether the daemon has been told that this link's terminal is ready:
+    /// the pane's screen and then its output come here, and input goes to it.
+    attached: AtomicBool,
     /// Whether the daemon has sent the pane's screen: see `Frame::Output`
     /// in the reader.
     screened: AtomicBool,
@@ -2239,7 +2203,6 @@ pub(crate) struct Link {
     /// The surface, or zero before it exists and after it is destroyed. Held
     /// while the surface is fed, so it cannot be destroyed underneath.
     host: Mutex<usize>,
-    state: Mutex<State>,
 }
 
 impl Link {
@@ -2276,11 +2239,12 @@ impl Link {
         }
         let link = Arc::new(Link {
             daemon,
+            pane,
+            attached: AtomicBool::new(false),
             screened: AtomicBool::new(false),
             requests: crossbeam_channel::unbounded(),
             wake: wake as usize,
             host: Mutex::new(0),
-            state: Mutex::new(State { phase: Phase::Making { pane } }),
         });
         Ok(link)
     }
@@ -2296,32 +2260,21 @@ impl Link {
             resize: on_resize,
             spawn: None,
             settings: on_settings,
-            // The daemon says where in the output its terminal changed
-            // size, and the copy changes there.
-            ordered: true,
         }
     }
 
-    /// The surface exists. The daemon is asked for the shell now, whether or not the pane has been drawn: the terminal is
+    /// The surface exists, and the daemon is told. It answers with the
+    /// pane's screen, and with what the shell writes from then on. Nothing
+    /// else is answered: a pane whose workspace is not this window's by then
+    /// gets nothing, and the window is told that of the workspace.
+    ///
+    /// That is now, whether or not the pane has been drawn: the terminal is
     /// the size the daemon's is, which the daemon says with the screen
     /// and from then on, and a pane that is not drawn hears what its
     /// shell writes as one that is.
     pub(crate) fn attach(self: &Arc<Self>, host: *mut Host) {
         *self.host.lock().unwrap() = host as usize;
-        let state = self.state.lock().unwrap();
-        if let Phase::Making { pane } = state.phase {
-            self.ready(state, pane);
-        }
-    }
-
-    /// The daemon's pane is known and the terminal for it exists: the
-    /// daemon is told. It answers with the pane's screen, and with what
-    /// the shell writes from then on. Nothing else is answered: a pane
-    /// whose workspace is not this window's by then gets nothing, and the
-    /// window is told that of the workspace.
-    fn ready(self: &Arc<Self>, mut state: std::sync::MutexGuard<'_, State>, pane: PaneId) {
-        state.phase = Phase::Attached { pane };
-        drop(state);
+        self.attached.store(true, Ordering::Release);
         // What the shell told the terminal before this UI was there, its
         // title and its directory, comes with the screen: the surface
         // tells the pane of them as it takes the screen, as they are then.
@@ -2336,18 +2289,18 @@ impl Link {
         // ghostty fork first (src/termio/Termio.zig, where a surface
         // that is not visible still wakes its renderer).
         // Registered before the daemon is told, so its screen finds us.
-        self.daemon.panes.lock().unwrap().insert(pane, self.clone());
-        self.daemon.control(Control::Ready { pane });
+        self.daemon.panes.lock().unwrap().insert(self.pane, self.clone());
+        self.daemon.control(Control::Ready { pane: self.pane });
         // Checked after the link is where the reader looks when the
         // daemon goes, so one of the two sees it: there is no answer to
         // wait for that would not come.
         if self.daemon.gone.load(Ordering::Acquire) {
             let mut panes = self.daemon.panes.lock().unwrap();
-            if panes.get(&pane).is_some_and(|link| Arc::ptr_eq(link, self)) {
-                panes.remove(&pane);
+            if panes.get(&self.pane).is_some_and(|link| Arc::ptr_eq(link, self)) {
+                panes.remove(&self.pane);
                 drop(panes);
                 report("The shell could not be shown", "The session daemon has gone.");
-                self.state.lock().unwrap().phase = Phase::Closed;
+                self.attached.store(false, Ordering::Release);
                 // The window takes the lost connection's workspaces out
                 // in a frame: one comes.
                 wake_ui();
@@ -2371,14 +2324,14 @@ impl Link {
         self.daemon.gone.load(Ordering::Acquire)
     }
 
-    /// The daemon's pane: known at once for a shell taken over, and once
-    /// the daemon has answered for one this pane started.
-    pub(crate) fn pane_id(&self) -> Option<PaneId> {
-        let state = self.state.lock().unwrap();
-        match &state.phase {
-            Phase::Making { pane } => Some(*pane),
-            _ => state.pane(),
-        }
+    /// The daemon's pane.
+    pub(crate) fn pane_id(&self) -> PaneId {
+        self.pane
+    }
+
+    /// The daemon's pane, while the daemon feeds this link.
+    fn attached(&self) -> Option<PaneId> {
+        self.attached.load(Ordering::Acquire).then_some(self.pane)
     }
 
     /// Ask the session daemon for the pane's whole terminal, history
@@ -2388,7 +2341,7 @@ impl Link {
     /// started, when there is no history; see `ask` for when nothing is
     /// asked.
     pub(crate) fn ask_snapshot(self: &Arc<Self>) -> Option<Result<u64, &'static str>> {
-        self.state.lock().unwrap().pane()?;
+        self.attached()?;
         let request = self.daemon.next_request.fetch_add(1, Ordering::Relaxed);
         Some(self.ask(|ask, pane| {
             self.daemon.snapshots.lock().unwrap().insert(request, ask);
@@ -2441,7 +2394,7 @@ impl Link {
     /// the pane has a shell, or once the connection is lost, when nothing
     /// would answer: the error says which.
     fn ask(self: &Arc<Self>, control: impl FnOnce(u64, PaneId) -> Control) -> Result<u64, &'static str> {
-        let pane = self.state.lock().unwrap().pane().ok_or("the pane's shell has not started")?;
+        let pane = self.attached().ok_or("the pane's shell has not started")?;
         let lost = "the connection to the session daemon was lost";
         if self.daemon.gone.load(Ordering::Acquire) {
             return Err(lost);
@@ -2463,7 +2416,7 @@ impl Link {
         if !self.daemon.files {
             return kept(Err("the session daemon there is older than this window".into()));
         }
-        if self.state.lock().unwrap().pane().is_none() {
+        if self.attached().is_none() {
             return kept(Err("the pane's shell has not started".into()));
         }
         let request = self.daemon.next_request.fetch_add(1, Ordering::Relaxed);
@@ -2485,8 +2438,9 @@ impl Link {
     /// goes from the window to say.
     pub(crate) fn detach(&self) {
         *self.host.lock().unwrap() = 0;
-        let phase = std::mem::replace(&mut self.state.lock().unwrap().phase, Phase::Closed);
-        let Phase::Attached { pane } = phase else { return };
+        if !self.attached.swap(false, Ordering::AcqRel) {
+            return;
+        }
         // What programs had under way with this link is over.
         let programs: Vec<u32> = {
             let programs = self.daemon.programs.lock().unwrap();
@@ -2500,8 +2454,8 @@ impl Link {
         // link it comes to: another has the pane when a window took its
         // workspace as this one's window gave it back.
         let mut panes = self.daemon.panes.lock().unwrap();
-        if panes.get(&pane).is_some_and(|link| std::ptr::eq(Arc::as_ptr(link), self)) {
-            panes.remove(&pane);
+        if panes.get(&self.pane).is_some_and(|link| std::ptr::eq(Arc::as_ptr(link), self)) {
+            panes.remove(&self.pane);
         }
     }
 }
@@ -2515,11 +2469,9 @@ extern "C" fn on_write(userdata: *mut c_void, bytes: *const u8, len: usize) {
     crate::native_error::ffi_boundary("send input to the session daemon", || {
         let link = link(userdata);
         let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
-        let state = link.state.lock().unwrap();
         // The shell is there, and its workspace this window's, from
         // before there was a terminal to type in.
-        if let Phase::Attached { pane } = state.phase {
-            drop(state);
+        if let Some(pane) = link.attached() {
             link.daemon.send(Frame::Input { pane, bytes: bytes.to_vec() });
         }
     });
@@ -2914,7 +2866,7 @@ mod tests {
         let told = told[0].clone();
         // A link that is to take it knows its number, on this connection.
         let link = Link::prepare(std::ptr::null_mut(), &told, here).unwrap();
-        assert_eq!((link.pane_id(), link.lost()), (Some(pane), false));
+        assert_eq!((link.pane_id(), link.lost()), (pane, false));
         // Two that only look at the pane, as two windows' pickers do,
         // are each sent its rows: a look is answered to the one that
         // asked, and one does not take the other's place.
@@ -2929,7 +2881,7 @@ mod tests {
         assert_eq!(told.info.pane, pane);
         let ready = || {
             let link = Link::prepare(std::ptr::null_mut(), &told, here).unwrap();
-            assert_eq!(link.pane_id(), Some(pane));
+            assert_eq!(link.pane_id(), pane);
             link.attach(std::ptr::null_mut());
             link
         };
@@ -2941,7 +2893,7 @@ mod tests {
         until("its screen", || shown.screened.load(Ordering::Acquire).then_some(()));
         // A pane's screen is its link's, and none of what only looks at
         // the pane: a look is sent what it asked for, by its number.
-        let forget = |look: &Look| *look.seen.lock().unwrap() = Seen::default();
+        let forget = |look: &Look| *look.seen.lock().unwrap() = None;
         looks.iter().for_each(forget);
         let after = ready();
         assert!(held(&after) && !held(&shown));
@@ -2994,7 +2946,7 @@ mod tests {
         assert!(early.ask_snapshot().is_none());
         // The daemon refuses the terminal of a pane it has not, and the
         // pane that asked hears it as the answer to its ask.
-        early.state.lock().unwrap().phase = Phase::Attached { pane: other };
+        early.attached.store(true, Ordering::Release);
         let Some(Ok(ask)) = early.ask_snapshot() else { panic!("the snapshot is asked for") };
         let refused = until("the refusal", || match early.request() {
             Some(Event::Refused { ask, .. }) => Some(ask),

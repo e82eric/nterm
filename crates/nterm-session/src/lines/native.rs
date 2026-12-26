@@ -63,13 +63,6 @@ struct Link {
     len: usize,
 }
 
-#[repr(C)]
-pub struct Colors {
-    foreground: [u8; 3],
-    background: [u8; 3],
-    palette: [[u8; 3]; 256],
-}
-
 /// `ghostty_rows_s`.
 #[repr(C)]
 pub struct Rows {
@@ -83,7 +76,7 @@ pub struct Rows {
     style_count: usize,
     links: *const Link,
     link_count: usize,
-    colors: Colors,
+    colors: lines::Colors,
     cursor: Cursor,
 }
 
@@ -116,12 +109,6 @@ impl From<&lines::Style> for Style {
             flags: style.flags,
             underline: style.underline as u8,
         }
-    }
-}
-
-impl From<&lines::Colors> for Colors {
-    fn from(colors: &lines::Colors) -> Self {
-        Self { foreground: colors.foreground, background: colors.background, palette: colors.palette }
     }
 }
 
@@ -186,11 +173,7 @@ pub unsafe fn take(rows: *const Rows, free: unsafe extern "C" fn(*const Rows)) -
             .iter()
             .map(|link| String::from_utf8_lossy(unsafe { slice(link.uri, link.len) }).into_owned())
             .collect(),
-        colors: Some(lines::Colors {
-            foreground: raw.colors.foreground,
-            background: raw.colors.background,
-            palette: raw.colors.palette,
-        }),
+        colors: Some(raw.colors.clone()),
         cursor: lines::Cursor {
             at: raw.cursor.in_view.then_some([raw.cursor.x, raw.cursor.y]),
             shape: match raw.cursor.shape {
@@ -270,7 +253,7 @@ mod tests {
     fn types_have_the_native_layout() {
         assert_eq!(size_of::<super::Color>(), 4);
         assert_eq!(size_of::<super::Style>(), 14);
-        assert_eq!(size_of::<super::Colors>(), 774);
+        assert_eq!(size_of::<super::lines::Colors>(), 774);
         assert_eq!(size_of::<super::Cursor>(), 14);
         assert_eq!(size_of::<super::Cell>(), 16);
         assert_eq!(size_of::<super::RowInfo>(), 2);

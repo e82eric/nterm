@@ -48,7 +48,7 @@ struct Content {
     changed_count: usize,
     styles: *const native::Style,
     style_count: usize,
-    colors: *const native::Colors,
+    colors: *const lines::Colors,
     cursor: native::Cursor,
 }
 
@@ -83,7 +83,6 @@ pub(crate) unsafe fn set(grid: *mut Grid, page: &lines::Page, changed: &[u16]) -
         })
         .collect();
     let styles: Vec<native::Style> = page.styles.iter().map(Into::into).collect();
-    let colors: Option<native::Colors> = page.colors.as_ref().map(Into::into);
     let content = Content {
         columns: page.columns,
         rows: page.rows,
@@ -91,7 +90,7 @@ pub(crate) unsafe fn set(grid: *mut Grid, page: &lines::Page, changed: &[u16]) -
         changed_count: rows.len(),
         styles: styles.as_ptr(),
         style_count: styles.len(),
-        colors: colors.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
+        colors: page.colors.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
         cursor: (&page.cursor).into(),
     };
     unsafe { ghostty_grid_set(grid, &content) }

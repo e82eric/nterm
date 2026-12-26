@@ -491,7 +491,7 @@ impl Terminal {
     /// made on is lost: the number is not one the place's next connection
     /// knows this pane by. See `Workspaces::to_ask`.
     pub(super) fn session_pane(&self) -> Option<u32> {
-        self.session.pane_id().filter(|_| !self.session.lost())
+        (!self.session.lost()).then(|| self.session.pane_id())
     }
 
     /// Whether the connection to the daemon this terminal's shell is in has

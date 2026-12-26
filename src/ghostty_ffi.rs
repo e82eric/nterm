@@ -87,9 +87,6 @@ pub(crate) struct HostBackend {
     /// worked out: nterm says what a shell is started with.
     pub(crate) spawn: Option<extern "C" fn(*mut c_void, *const c_void)>,
     pub(crate) settings: extern "C" fn(*mut c_void, *const HostSettings),
-    /// The host says when the surface's terminal changes size, with
-    /// `nterm_host_resized`; the surface never reflows on its own.
-    pub(crate) ordered: bool,
 }
 
 /// ghostty_host_settings_s: what a surface's terminal is configured with.

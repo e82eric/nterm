@@ -19,7 +19,8 @@ pub struct Page {
     /// What `Span::style` and `Span::link` are indices into.
     pub styles: Vec<Style>,
     pub links: Vec<String>,
-    /// None for the colors of whoever draws the page.
+    /// None for the colors of whoever draws the page. They are not sent.
+    #[serde(skip)]
     pub colors: Option<Colors>,
     pub cursor: Cursor,
 }
@@ -110,12 +111,12 @@ pub enum Color {
     Rgb([u8; 3]),
 }
 
-/// What the unresolved colors stand for.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// What the unresolved colors stand for, as Ghostty lays them out too.
+#[repr(C)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Colors {
     pub foreground: [u8; 3],
     pub background: [u8; 3],
-    #[serde(with = "palette")]
     pub palette: [[u8; 3]; 256],
 }
 
@@ -218,25 +219,11 @@ impl Page {
     }
 }
 
-/// serde has arrays of up to 32.
-mod palette {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
-
-    pub(super) fn serialize<S: Serializer>(palette: &[[u8; 3]; 256], to: S) -> Result<S::Ok, S::Error> {
-        palette.as_slice().serialize(to)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<[[u8; 3]; 256], D::Error> {
-        let colors = Vec::<[u8; 3]>::deserialize(from)?;
-        colors.try_into().map_err(|_| D::Error::custom("a palette that has not 256 colors"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// With something in every field.
+    /// With something in every field that is sent.
     fn page() -> Page {
         let span = |style, link, text| Span { style, link, text };
         let lines = vec![
@@ -265,11 +252,7 @@ mod tests {
             lines,
             styles,
             links: vec!["https://example.org/ü".into()],
-            colors: Some(Colors {
-                foreground: [250, 251, 252],
-                background: [0, 1, 2],
-                palette: std::array::from_fn(|index| [index as u8, 0, 255]),
-            }),
+            colors: None,
             cursor: Cursor {
                 at: Some([311, 23]),
                 shape: CursorShape::Bar,
@@ -284,9 +267,7 @@ mod tests {
     #[test]
     fn a_page_is_the_same_once_it_was_sent() {
         let page = page();
-        assert_eq!(Page::decode(&page.encode()), Ok(page.clone()));
-        let plain = Page { colors: None, ..page };
-        assert_eq!(Page::decode(&plain.encode()), Ok(plain));
+        assert_eq!(Page::decode(&page.encode()), Ok(page));
     }
 
     #[test]
