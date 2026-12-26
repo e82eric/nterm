@@ -101,12 +101,11 @@ fn characters_never_drawn_before() {
                 // Each time with fonts that have drawn nothing.
                 for _ in 0..3 {
                     let app = app("");
-                    let mut pane = Pane::new(fixture, &app, scale, size);
+                    let pane = Pane::new(fixture, &app, scale, size);
                     let plain = pane.page(scale);
                     let mut left = characters.iter().filter_map(|character| char::from_u32(*character));
                     let pages: Vec<_> = (0..*count).map(|_| {
                         let mut page = GridPage::clone(&plain);
-                        page.marks.clear();
                         for row in page.cells.chunks_mut(page.columns) {
                             row.iter_mut().for_each(|cell| cell.text = " ".into());
                             for (two, character) in row.chunks_exact_mut(2).zip(left.by_ref().take(*of)) {

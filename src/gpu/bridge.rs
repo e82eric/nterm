@@ -82,9 +82,6 @@ struct Core {
     /// The handles Zig or the host has yet to release.
     #[cfg(test)]
     live: Mutex<std::collections::HashSet<usize>>,
-    /// No texture or target of this size is made.
-    #[cfg(test)]
-    fails: Mutex<Option<[u32; 2]>>,
 }
 
 // The table points into the Arc-owned Core. wgpu's device and queue are
@@ -253,8 +250,6 @@ impl Context {
             frame_usage,
             #[cfg(test)]
             live: Default::default(),
-            #[cfg(test)]
-            fails: Default::default(),
         });
         Self { core }
     }
@@ -338,12 +333,6 @@ impl Context {
 
 #[cfg(test)]
 impl Context {
-    /// Have it make no texture of this size from now on, nor what a frame of it
-    /// is drawn to, or any again.
-    pub(crate) fn fail_textures(&self, size: Option<[u32; 2]>) {
-        *self.core.fails.lock().unwrap() = size;
-    }
-
     /// How many resources have yet to be released, how many bind groups are
     /// kept, and the bytes of the buffers and textures among them.
     pub(crate) fn usage(&self) -> (usize, usize, u64) {
@@ -565,20 +554,8 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
         }
         op::CREATE_TEXTURE => {
             let (width, height) = (a[0] as u32, a[1] as u32);
-            #[cfg(test)]
-            if *core.fails.lock().unwrap() == Some([width, height]) {
-                return 0;
-            }
             if a[6] != 0 {
                 return boxed(core, Resource::Target(Target::new(width, height, a[3] != 0)));
-            }
-            // wgpu only logs one that is too large, and then every frame
-            // that samples it is lost.
-            let limit = core.device.limits().max_texture_dimension_2d;
-            if width > limit || height > limit {
-                let detail = format!("{width} by {height} pixels, of {limit} at the most");
-                crate::error_log::error("graphics", "A texture is too large", &detail);
-                return 0;
             }
             let texture = make_texture(&core.device, width, height, a[2], a[3] != 0);
             if a[4] != 0 {

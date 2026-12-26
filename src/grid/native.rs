@@ -136,41 +136,11 @@ struct Content {
     cursor: Cursor,
 }
 
-/// `ghostty_grid_image_s`.
-#[repr(C)]
-pub(super) struct Image {
-    pub(super) id: u64,
-    pub(super) generation: u64,
-    pub(super) rgba: *const u8,
-    pub(super) rgba_len: usize,
-    pub(super) width: u32,
-    pub(super) height: u32,
-}
-
-/// `ghostty_grid_placement_s`.
-#[repr(C)]
-pub(super) struct Placement {
-    pub(super) image: u64,
-    pub(super) cell: [i32; 2],
-    pub(super) offset: [u32; 2],
-    pub(super) size: [u32; 2],
-    pub(super) source: [[u32; 2]; 2],
-    pub(super) layer: u8,
-}
-
 unsafe extern "C" {
     pub(crate) fn ghostty_grid_new(app: App, options: *const Options) -> *mut Grid;
     pub(crate) fn ghostty_grid_free(grid: *mut Grid);
     pub(crate) fn ghostty_grid_set_size(grid: *mut Grid, width: u32, height: u32);
     fn ghostty_grid_set(grid: *mut Grid, content: *const Content) -> bool;
-    fn ghostty_grid_set_images(
-        grid: *mut Grid,
-        images: *const Image,
-        count: usize,
-        placements: *const Placement,
-        placement_count: usize,
-    ) -> bool;
-    fn ghostty_grid_missing_image(grid: *mut Grid, id: *mut u64) -> bool;
     pub(crate) fn ghostty_grid_draw(grid: *mut Grid, focused: bool, blink_visible: bool) -> bool;
     pub(crate) fn ghostty_grid_take_frame(grid: *mut Grid, frame: *mut GpuFrame) -> bool;
     fn ghostty_rows_free(rows: *const Rows);
@@ -224,26 +194,6 @@ pub(crate) unsafe fn set(grid: *mut Grid, page: &lines::Page, changed: &[u16]) -
         },
     };
     unsafe { ghostty_grid_set(grid, &content) }
-}
-
-/// Give `grid` the images there are from now on. After false it may have
-/// none.
-///
-/// # Safety
-/// `grid` must be a live grid.
-pub(super) unsafe fn set_images(grid: *mut Grid, images: &super::Images) -> bool {
-    let list: Vec<Image> = images.images.iter().map(Into::into).collect();
-    let placements: Vec<Placement> = images.placements.iter().map(Into::into).collect();
-    unsafe { ghostty_grid_set_images(grid, list.as_ptr(), list.len(), placements.as_ptr(), placements.len()) }
-}
-
-/// An image that `grid` was given and has not uploaded.
-///
-/// # Safety
-/// `grid` must be a live grid.
-pub(super) unsafe fn missing_image(grid: *mut Grid) -> Option<u64> {
-    let mut id = 0;
-    unsafe { ghostty_grid_missing_image(grid, &mut id) }.then_some(id)
 }
 
 fn span(span: &lines::Span) -> Span {
@@ -423,9 +373,6 @@ mod abi_tests {
         assert_eq!(size_of::<super::RowInfo>(), 2);
         assert_eq!(size_of::<super::Span>(), 24);
         assert_eq!(size_of::<super::Row>(), 24);
-        assert_eq!(size_of::<super::Image>(), 40);
-        assert_eq!(size_of::<super::Placement>(), 56);
-        assert_eq!(offset_of!(super::Placement, layer), 48);
         assert_eq!(offset_of!(super::Content, cursor), 48);
         assert_eq!(offset_of!(super::Rows, colors), 72);
         assert_eq!(offset_of!(super::Rows, cursor), 846);

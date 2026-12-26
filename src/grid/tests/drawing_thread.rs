@@ -1,6 +1,6 @@
 //! What a page shows while the thread that draws it is behind, and what is
 //! left of that thread once the page is closed.
-use super::pages::{Pane, SIZE, app, callbacks, pictures};
+use super::pages::{Pane, SIZE, app, callbacks};
 use super::*;
 use crate::grid::Painter;
 use egui::{Shape, epaint::ClippedShape};
@@ -16,8 +16,8 @@ fn around(shapes: &[ClippedShape]) -> Vec<(egui::Rect, egui::Rect)> {
     shapes.iter().filter_map(|shape| Some((of(shape)?, shape.clip_rect))).collect()
 }
 
-/// A page with a picture, a selection and line numbers, of which nothing moves
-/// until all of it does.
+/// A page with a selection and line numbers, of which nothing moves until all of
+/// it does.
 #[test]
 fn a_page_that_is_late_stands_as_it_was() {
     on_app_thread(|fixture| {
@@ -27,13 +27,12 @@ fn a_page_that_is_late_stands_as_it_was() {
             let before = pane.frame();
             let shown = pane.painter.shown().unwrap();
             let image = pane.painter.read_frame();
-            assert_eq!(pictures(&shown).count(), 1);
 
             let holder = pane.painter.hold();
             for _ in 0..3 {
                 let shapes = pane.down();
                 let page = pane.painter.page().unwrap();
-                assert!(page.cells != shown.cells && page.marks != shown.marks, "the page is further on");
+                assert!(page.cells != shown.cells, "the page is further on");
                 assert!(shapes == before, "nothing at all is drawn otherwise");
                 assert!(Arc::ptr_eq(&pane.painter.shown().unwrap(), &shown));
                 assert!(pane.painter.read_frame() == image);
@@ -55,8 +54,8 @@ fn a_page_that_is_late_stands_as_it_was() {
 }
 
 /// Pages asked for faster than they are drawn. Each frame that is seen is, to
-/// the pixel, that of one page: its text, its numbers, its picture and what is
-/// selected are of the same place.
+/// the pixel, that of one page: its text, its numbers and what is selected are of
+/// the same place.
 #[test]
 fn no_frame_is_of_two_pages() {
     on_app_thread(|fixture| {
@@ -71,7 +70,6 @@ fn no_frame_is_of_two_pages() {
             }
             let selected = nfm_egui::Palette::default().preview_selection_background;
             assert!(pages.iter().all(|page| page.cells.iter().any(|cell| cell.background == selected)));
-            assert!(pages.iter().all(|page| pictures(page).next().is_some()));
             let read = |painter: &Painter| painter.read_frame();
             let alone: Vec<_> = pages
                 .iter()
@@ -172,7 +170,7 @@ fn frames_that_are_never_shown_are_released() {
     on_app_thread(|fixture| {
         let app = app("");
         let mut pane = Pane::new(fixture, &app, 1.0, SIZE);
-        // As many textures as a grid ever has at once, and past the picture.
+        // As many textures as a grid ever has at once.
         for _ in 0..30 {
             pane.top += 1;
             pane.frame();
@@ -293,7 +291,7 @@ fn what_a_page_is_drawn_for_changes_while_it_is_drawn() {
 fn a_page_with_no_frame_yet_shows_its_background() {
     on_app_thread(|fixture| {
         let app = app("");
-        let mut pane = Pane::new(fixture, &app, 1.0, SIZE);
+        let pane = Pane::new(fixture, &app, 1.0, SIZE);
         // A painter that has drawn nothing, with a thread that is held.
         let painter = Painter::new(app.clone(), &fixture.context);
         let page = pane.page(1.0);

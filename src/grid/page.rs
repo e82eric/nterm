@@ -100,13 +100,7 @@ impl Asked {
         (self.scale, self.settings) == (other.scale, other.settings)
             && (page.size, page.columns, page.rows, page.cell) == (other_page.size, other_page.columns, other_page.rows, other_page.cell)
             && (page.background, page.foreground) == (other_page.background, other_page.foreground)
-            && page.marks == other_page.marks
             && page.cells == other_page.cells
-    }
-
-    /// The size of a cell in pixels.
-    pub(super) fn cell(&self) -> [u32; 2] {
-        [self.page.cell.x, self.page.cell.y].map(|points| (points * self.scale).round() as u32)
     }
 }
 

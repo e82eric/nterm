@@ -120,21 +120,13 @@ fn lines(row: usize) -> Preview {
     Preview::Text((0..60).map(|line| format!("preview {row}, line {line} => {}\n", "wide ".repeat(60))).collect())
 }
 
-const PICTURE: [usize; 2] = [40, 30];
-const RED: [u8; 4] = [255, 0, 0, 255];
-
 /// Text, then a picture, then text, then nothing.
 fn mixed(row: usize) -> Preview {
     match row % 4 {
-        1 => Preview::Image(Arc::new(nfm_egui::preview::PreviewImage::new(PICTURE, RED.repeat(PICTURE[0] * PICTURE[1])))),
+        1 => Preview::Image(Arc::new(nfm_egui::preview::PreviewImage::new(egui::ColorImage::filled([40, 30], egui::Color32::RED)))),
         3 => Preview::Empty,
         _ => lines(row),
     }
-}
-
-/// The pictures of a page.
-fn marks(page: Option<Arc<nfm_egui::GridPage>>) -> usize {
-    page.map_or(0, |page| page.marks.len())
 }
 
 fn painter_factory(fixture: &Fixture) -> (Rc<App>, PainterFactory) {
@@ -193,53 +185,9 @@ fn a_preview_is_drawn_by_a_grid_and_the_list_is_as_it_was() {
     });
 }
 
-/// A picture is in the middle of the pane, in its own colors, as it is when egui
-/// draws it.
-#[test]
-fn a_picture_preview_is_drawn_by_a_grid() {
-    fn picture(_: usize) -> Preview {
-        mixed(1)
-    }
-    on_app_thread(|fixture| {
-        let (_app, painter_factory) = painter_factory(fixture);
-        for scale in [1.0, 1.25, 1.5, 2.0] {
-            let mut egui = Shown::new(None, 1, scale, picture);
-            egui.until("the picture", |shown| shown.pictures() == 1);
-            let place = egui.shapes.iter().find_map(|shape| match &shape.shape {
-                Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
-                Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
-                _ => None,
-            });
-            let mut grid = Shown::new(Some(&painter_factory), 1, scale, picture);
-            grid.until("the picture", |shown| marks(shown.painter().shown()) == 1 && shown.painter().is_shown());
-            assert_eq!(grid.pictures(), 0);
-            let [rect] = grid.grids()[..] else { panic!("{:?}", grid.grids()) };
-            let page = grid.painter().shown().unwrap();
-            let mark = &page.marks[0];
-            assert_eq!(mark.size, PICTURE.map(|side| (side as f32 * scale).round() as u32));
-            // The panes are as large but for the rounding of a row.
-            let middle = |rect: egui::Rect| rect.center() - egui::Pos2::ZERO;
-            let drawn = egui::Rect::from_min_size(rect.min + egui::vec2(mark.at[0] as f32, mark.at[1] as f32) / scale, egui::vec2(mark.size[0] as f32, mark.size[1] as f32) / scale);
-            let apart = middle(drawn) - middle(place.unwrap());
-            assert!(apart.x.abs() < 1.5 && apart.y.abs() < 12.0, "{apart:?} at {scale}");
-
-            let (size, rgba) = grid.painter().read_frame().unwrap();
-            assert_eq!(size, page.size);
-            let background = page.background.to_array();
-            for y in 0..size[1] as i32 {
-                for x in 0..size[0] as i32 {
-                    let within = [x, y].iter().zip(mark.at).zip(mark.size).all(|((at, from), side)| (from..from + side as i32).contains(at));
-                    let pixel = &rgba[((y * size[0] as i32 + x) * 4) as usize..][..4];
-                    assert_eq!(pixel, if within { RED } else { background }, "{x} {y} at {scale}");
-                }
-            }
-        }
-    });
-}
-
 /// While the next preview is made or drawn the last one stands, as in npicker
-/// without a grid, a picture as well as text. But one that came before something
-/// that no grid draws is not seen after it.
+/// without a grid. But one that came before something that no grid draws, as a
+/// picture is, is not seen after it.
 #[test]
 fn the_last_preview_stands_until_the_next_is_drawn() {
     on_app_thread(|fixture| {
@@ -259,23 +207,19 @@ fn the_last_preview_stands_until_the_next_is_drawn() {
         drop(holder);
         texts.until("its frame", |shown| !says(shown.painter().shown().as_deref(), "preview 0,"));
 
-        // To a picture, which stands in its turn until the text after it is
-        // drawn. The text before it is not seen again.
+        // To a picture, which egui draws. The text before it is not seen again.
         let at = |shown: &Shown| shown.picker.shared.selection().map(|selected| selected.index);
+        shown.until("the text", |shown| (shown.grids().len(), shown.pictures()) == (1, 0));
         shown.until_shows("preview 0,");
         let step = if at(&shown) == Some(0) { UP } else { DOWN };
-        let holder = shown.painter().hold();
         shown.pass(&[step]);
-        shown.until("the picture", |shown| marks(shown.painter().page()) == 1);
-        assert_eq!(at(&shown), Some(1));
-        assert!(says(shown.painter().shown().as_deref(), "preview 0,"));
-        drop(holder);
-        shown.until("its frame", |shown| marks(shown.painter().shown()) == 1);
-        assert_eq!((shown.grids().len(), shown.pictures()), (1, 0), "egui draws none");
+        shown.until("the picture", |shown| shown.pictures() == 1);
+        assert_eq!((at(&shown), shown.grids()), (Some(1), vec![]));
         let holder = shown.painter().hold();
         shown.pass(&[step]);
         shown.until("the text after it", |shown| says(shown.painter().page().as_deref(), "preview 2,"));
-        assert_eq!((marks(shown.painter().shown()), shown.grids().len()), (1, 1));
+        assert!(shown.painter().shown().is_none() && shown.painter().read_frame().is_none());
+        assert_eq!((shown.grids(), shown.pictures()), (vec![], 0));
         drop(holder);
         shown.until_shows("preview 2,");
 
@@ -615,35 +559,6 @@ fn a_preview_npicker_draws_has_the_same_cells() {
                     assert!(count > 100, "{name}: {count}");
                 }
             }
-        }
-    });
-}
-
-/// A picture that the GPU never takes says so in the preview's rows. The page is
-/// a grid's all the time.
-#[test]
-fn a_picture_preview_that_is_never_uploaded_says_so() {
-    /// Its own, which no other test has.
-    const SIZE: [usize; 2] = [47, 31];
-    fn picture(_: usize) -> Preview {
-        Preview::Image(Arc::new(nfm_egui::preview::PreviewImage::new(SIZE, RED.repeat(SIZE[0] * SIZE[1]))))
-    }
-    on_app_thread(|fixture| {
-        let (app, painter_factory) = painter_factory(fixture);
-        for scale in [1.0, 1.5] {
-            fixture.context.fail_textures(Some(SIZE.map(|side| side as u32)));
-            let mut shown = Shown::new(Some(&painter_factory), 1, scale, picture);
-            shown.until("why", |shown| {
-                assert_eq!(shown.pictures(), 0, "egui never draws it");
-                says(shown.painter().shown().as_deref(), "the graphics card did not take it") && shown.painter().is_shown()
-            });
-            fixture.context.fail_textures(None);
-            assert_eq!((marks(shown.painter().shown()), shown.grids().len()), (0, 1));
-            crate::grid::tests::pages::compare(fixture, &app, shown.painter(), &shown.ctx, "a picture that is not uploaded");
-            // It is asked for no more.
-            let drawn = shown.painter().drawn();
-            (0..20).for_each(|_| shown.pass(&[]));
-            assert_eq!(shown.painter().drawn(), drawn);
         }
     });
 }

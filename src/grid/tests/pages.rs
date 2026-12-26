@@ -2,7 +2,7 @@
 //! that is made by hand.
 use super::*;
 use crate::grid::{Painter, cells};
-use nfm_egui::{GridPage, Mark, PagePainter as _, Picture};
+use nfm_egui::{GridPage, PagePainter as _};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -49,50 +49,38 @@ fn printed(page: &lines::Page) -> Vec<u8> {
 }
 
 /// That the frame of `painter` has every pixel that a terminal has, in which the
-/// same rows were printed and the same pictures are shown, and that its text
-/// alone is that of one with the rows alone. The colors of the page and its text
-/// have to be those of `app`.
+/// same rows were printed. The colors of the page and its text have to be those
+/// of `app`.
 pub(crate) fn compare(fixture: &Fixture, app: &Rc<App>, painter: &Painter, ctx: &egui::Context, name: &str) {
     let scale = ctx.pixels_per_point();
     let page = painter.shown().unwrap();
-    let cell = [page.cell.x, page.cell.y].map(|points| (points * scale).round() as u32);
-    let cells = [page.columns as u32, page.rows as u32];
     assert!(page.cells == painter.page().unwrap().cells, "{name}: it is the page last asked for");
-    let mut text = nfm_egui::GridPage::clone(&page);
-    text.marks.clear();
-    let alone = Painter::new(app.clone(), &fixture.context);
-    for _ in 0..2 {
-        assert!(alone.paint(ctx, egui::Rect::NOTHING, Arc::new(text.clone())).is_some());
-        alone.settle();
-    }
-    for (what, painter, marks) in [("whole", painter, &page.marks[..]), ("the text alone", &alone, &[])] {
-        let (size, rgba) = painter.read_frame().unwrap();
-        let drawn = Image { size, rgba };
-        assert_eq!(size, page.size, "{name}");
-        let twin = Terminal::bare(app, &fixture.context, scale.into(), size);
-        let rows = cells::rows(&page);
-        twin.write(&printed(&rows));
-        let has = twin.page();
-        assert_eq!((has.columns, has.rows), (rows.columns, rows.rows), "as many whole cells, and no padding");
-        images::print(&twin, marks, cells, cell);
-        let mut expected = twin.draw(true, true);
-        // A terminal has nothing past its last column, and nor does a page.
-        for y in 0..size[1] {
-            for x in cells[0] * cell[0]..size[0] {
-                expected.rgba[((y * size[0] + x) * 4) as usize..][..4].copy_from_slice(&page.background.to_array());
-            }
+    let (size, rgba) = painter.read_frame().unwrap();
+    let drawn = Image { size, rgba };
+    assert_eq!(size, page.size, "{name}");
+    let twin = Terminal::bare(app, &fixture.context, scale.into(), size);
+    let rows = cells::rows(&page);
+    twin.write(&printed(&rows));
+    let has = twin.page();
+    assert_eq!((has.columns, has.rows), (rows.columns, rows.rows), "as many whole cells, and no padding");
+    let mut expected = twin.draw(true, true);
+    // A terminal has nothing past its last column, and nor does a page.
+    let across = page.columns as u32 * (page.cell.x * scale).round() as u32;
+    for y in 0..size[1] {
+        for x in across..size[0] {
+            expected.rgba[((y * size[0] + x) * 4) as usize..][..4].copy_from_slice(&page.background.to_array());
         }
-        let (count, first) = drawn.differing(&expected);
-        println!("{name} at {scale}, {what}: {count} of {} pixels differ, {} colors", size[0] * size[1], drawn.colors());
-        if count > 0 {
-            let folder = std::env::temp_dir();
-            std::fs::write(folder.join("nterm-page-drawn.png"), drawn.encode()).unwrap();
-            std::fs::write(folder.join("nterm-page-expected.png"), expected.encode()).unwrap();
-        }
-        assert_eq!((count, first), (0, None), "{name} at {scale}, {what}: see nterm-page-*.png in the folder of temporary files");
-        assert!(drawn.colors() > 8);
-        assert!(drawn.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255), "it is opaque");
     }
+    let (count, first) = drawn.differing(&expected);
+    println!("{name} at {scale}: {count} of {} pixels differ, {} colors", size[0] * size[1], drawn.colors());
+    if count > 0 {
+        let folder = std::env::temp_dir();
+        std::fs::write(folder.join("nterm-page-drawn.png"), drawn.encode()).unwrap();
+        std::fs::write(folder.join("nterm-page-expected.png"), expected.encode()).unwrap();
+    }
+    assert_eq!((count, first), (0, None), "{name} at {scale}: see nterm-page-*.png in the folder of temporary files");
+    assert!(drawn.colors() > 8);
+    assert!(drawn.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255), "it is opaque");
 }
 
 /// An app whose terminals have the colors of the pages here.
@@ -102,25 +90,12 @@ pub(crate) fn app(settings: &str) -> Rc<App> {
     Rc::new(App::new(&format!("background = {}\nforeground = {}\n{settings}", hex(colors.background), hex(colors.text))))
 }
 
-/// The points that a picture takes, and the line it starts at.
-const PICTURE: [f32; 2] = [130.0, 55.0];
-const PICTURE_AT: i32 = 12;
 /// The lines that are selected.
 const SELECTED: std::ops::Range<i32> = 16..18;
 
-/// All of one color.
-pub(crate) fn picture(size: [usize; 2], rgba: [u8; 4]) -> Arc<Picture> {
-    Picture::new(size, rgba.repeat(size[0] * size[1]))
-}
-
-/// The pictures of a page.
-pub(crate) fn pictures(page: &GridPage) -> impl Iterator<Item = &Arc<Picture>> {
-    page.marks.iter().map(|mark| &mark.picture)
-}
-
 /// A page made by hand and what draws it, with no npicker and no window around
-/// it. It has lines without end, which are scrolled, with numbers before them, a
-/// picture in the middle and two that are selected.
+/// it. It has lines without end, which are scrolled, with numbers before them,
+/// and two that are selected.
 pub(crate) struct Pane {
     pub(crate) painter: Painter,
     pub(crate) app: Rc<App>,
@@ -130,8 +105,6 @@ pub(crate) struct Pane {
     pub(crate) top: i32,
     /// The columns its numbers have.
     pub(crate) leading: usize,
-    /// The one it has, for a scale.
-    picture: Option<(f32, Arc<Picture>)>,
 }
 
 impl Pane {
@@ -142,7 +115,7 @@ impl Pane {
         // Where a pane may well be: on a whole pixel, at no whole point.
         let at = (egui::vec2(41.0, 33.0) / scale).to_pos2();
         let painter = Painter::new(app.clone(), &fixture.context);
-        let mut pane = Self { painter, app: app.clone(), ctx, rect: egui::Rect::from_min_size(at, size.into()), top: 0, leading: 5, picture: None };
+        let mut pane = Self { painter, app: app.clone(), ctx, rect: egui::Rect::from_min_size(at, size.into()), top: 0, leading: 5 };
         // The scale is that of the frame after it was set.
         pane.frame();
         pane.frame();
@@ -179,7 +152,7 @@ impl Pane {
     }
 
     /// The page as it is now, for `scale`.
-    pub(crate) fn page(&mut self, scale: f32) -> Arc<GridPage> {
+    pub(crate) fn page(&self, scale: f32) -> Arc<GridPage> {
         use crate::grid::Library as _;
         let palette = crate::colors::palette();
         let cell = self.app.cell(scale).unwrap();
@@ -189,8 +162,6 @@ impl Pane {
         let plain = nfm_egui::PreviewCell { text: " ".into(), foreground: palette.text, background: palette.background, ..Default::default() };
         let mut cells = Vec::with_capacity(columns * rows);
         let selected = nfm_egui::Palette::default().preview_selection_background;
-        let mut marks = Vec::new();
-        let pixels = cell.map(|side| side as i32);
         for y in 0..rows as i32 {
             let line = self.top + y;
             let mut row = vec![plain.clone(); columns];
@@ -230,15 +201,6 @@ impl Pane {
             }
             cells.append(&mut row);
         }
-        let size = PICTURE.map(|side| (side * scale).round() as usize);
-        let at = [(self.leading as i32 + 20) * pixels[0] + 3, (PICTURE_AT - self.top) * pixels[1] + 5];
-        if at[1] < rows as i32 * pixels[1] && at[1] + size[1] as i32 > 0 {
-            if self.picture.as_ref().is_none_or(|(of, _)| *of != scale) {
-                self.picture = Some((scale, picture(size, [0x33, 0x55, 0x77, 255])));
-            }
-            let (_, picture) = self.picture.clone().unwrap();
-            marks.push(Mark { at, size: size.map(|side| side as u32), picture });
-        }
         Arc::new(GridPage {
             size: [width, rows as u32 * cell[1]],
             columns,
@@ -248,7 +210,6 @@ impl Pane {
             cell: egui::vec2(cell[0] as f32, cell[1] as f32) / scale,
             background: palette.background,
             foreground: palette.text,
-            marks,
         })
     }
 
@@ -265,52 +226,31 @@ pub(crate) fn callbacks(shapes: &[egui::epaint::ClippedShape]) -> usize {
     shapes.iter().filter(|shape| matches!(shape.shape, egui::Shape::Callback(_))).count()
 }
 
-/// Paint `page` twice, and wait for it.
-fn painted(painter: &Painter, page: &Arc<GridPage>) -> Option<egui::Shape> {
-    let ctx = egui::Context::default();
-    let paint = || painter.paint(&ctx, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)), page.clone());
-    drop(paint());
-    painter.settle();
-    paint()
-}
-
 /// Every pixel of a page is as in a terminal that has the same in it, whatever
-/// padding and opacity terminals have, with its picture past the bottom edge, in
-/// view and past the top one.
-fn compare_places(settings: &'static str, scales: &'static [f32]) {
+/// padding and opacity terminals have, from each of its first lines on.
+fn compare_lines(settings: &'static str, scales: &'static [f32]) {
     on_app_thread(move |fixture| {
         let around = "window-padding-color = extend\nwindow-padding-balance = true\nbackground-opacity = 0.7";
         let app = app(&format!("{around}\n{settings}"));
         for &scale in scales {
             let mut pane = Pane::new(fixture, &app, scale, [623.0, 240.0]);
-            let (mut below, mut within, mut above) = (0, 0, 0);
-            for top in 0..PICTURE_AT + 5 {
+            for top in 0..SELECTED.end {
                 pane.top = top;
                 pane.frame();
-                let page = pane.painter.shown().unwrap();
                 pane.compare(fixture, &format!("from line {top}, {settings:?}"));
-                for mark in &page.marks {
-                    let part = match (mark.at[1] < 0, mark.at[1] + mark.size[1] as i32 > page.size[1] as i32) {
-                        (true, _) => &mut above,
-                        (_, true) => &mut below,
-                        _ => &mut within,
-                    };
-                    *part += 1;
-                }
             }
-            assert!(below > 0 && within > 0 && above > 0, "{below} {within} {above} at {scale}");
         }
     });
 }
 
 #[test]
 fn a_page_is_drawn_as_a_terminal_draws_it() {
-    compare_places("", &[1.0, 1.25, 1.5, 2.0]);
+    compare_lines("", &[1.0, 1.25, 1.5, 2.0]);
 }
 
 #[test]
 fn a_page_is_drawn_as_a_terminal_draws_it_with_native_blending() {
-    compare_places("alpha-blending = native", &[1.0, 1.5]);
+    compare_lines("alpha-blending = native", &[1.0, 1.5]);
 }
 
 /// A page is drawn again by the next grid that can, once the page changes.
@@ -349,13 +289,12 @@ fn a_page_that_is_closed_leaves_nothing_on_the_gpu() {
     });
 }
 
-/// The page is to be made again without a picture that was refused. The window
-/// is woken for that also when it had the frame at once, and waits for nothing.
+/// The thread that draws wakes the window for a frame that is late, and not for
+/// one that the window had at once.
 #[test]
-fn the_window_is_woken_when_a_picture_is_refused() {
+fn the_window_is_woken_for_a_frame_that_is_late() {
     on_app_thread(|fixture| {
         let app = app("");
-        let limit = fixture.context.device().limits().max_texture_dimension_2d as usize;
         let painter = Painter::new(app.clone(), &fixture.context);
         let ctx = egui::Context::default();
         let cell = crate::grid::Library::cell(&*app, 1.0).unwrap();
@@ -375,142 +314,64 @@ fn the_window_is_woken_when_a_picture_is_refused() {
             }
             ctx.has_requested_repaint()
         };
-        let mut on_time = [0; 2];
-        for turn in 0..200 {
-            let refused = turn % 2;
+        painter.start(&ctx);
+        let mut on_time = 0;
+        for turn in 0..100 {
+            let text = nfm_egui::PreviewCell { text: (turn % 10).to_string(), ..Default::default() };
             let page = Arc::new(GridPage {
                 size: [4 * cell[0], 2 * cell[1]],
                 columns: 4,
                 rows: 2,
+                cells: vec![text; 8],
                 cell: egui::vec2(cell[0] as f32, cell[1] as f32),
-                marks: vec![Mark { at: [0, 0], size: [10, 10], picture: picture([[10, limit + 1][refused], 1], [255; 4]) }],
                 ..Default::default()
             });
             (0..100).take_while(|_| ctx.has_requested_repaint()).for_each(|_| pass(None));
             assert!(!ctx.has_requested_repaint());
+            let holder = (turn % 2 == 1).then(|| painter.hold());
             pass(Some(&page));
-            if painter.is_shown() {
-                on_time[refused] += 1;
-                assert_eq!(woken([3, 5000][refused]), refused == 1);
+            if holder.is_none() && painter.is_shown() {
+                on_time += 1;
+                assert!(!woken(3), "it has the frame");
             } else {
-                painter.settle();
+                assert!(!painter.is_shown());
+                drop(holder);
                 assert!(woken(5000), "it was late");
             }
         }
-        assert!(on_time.iter().all(|count| *count > 10), "{on_time:?}");
+        assert!(on_time > 10, "{on_time}");
     });
 }
 
-/// One of a size that no texture has never comes to the GPU.
+/// A page is as wide as its pane, which is seldom a whole number of cells: what
+/// is there past them is its background, whatever is configured.
 #[test]
-fn a_picture_that_is_too_large_is_left_out() {
+fn a_page_has_its_background_past_the_last_column() {
     on_app_thread(|fixture| {
-        let app = app("");
-        let mut pane = Pane::new(fixture, &app, 1.0, SIZE);
-        let limit = fixture.context.device().limits().max_texture_dimension_2d as usize;
-        let large = picture([limit + 1, 1], [255; 4]);
-        let mut page = GridPage::clone(&pane.page(1.0));
-        page.marks = vec![Mark { at: [0, 0], size: [100, 100], picture: large.clone() }];
-        let painter = Painter::new(app, &fixture.context);
-        assert!(painted(&painter, &Arc::new(page)).is_some());
-        assert!(painter.read_frame().is_some());
-        assert!(large.refused().unwrap().contains(&limit.to_string()));
-    });
-}
-
-/// A page that could not be drawn for another reason keeps its new pictures: the
-/// next grid draws them.
-#[test]
-fn a_picture_is_not_refused_for_a_draw_that_failed_before_it() {
-    on_app_thread(|fixture| {
-        let app = app("");
-        let before = Pane::new(fixture, &app, 1.0, SIZE).page(1.0);
-        // Two that nothing has uploaded yet.
-        let new = [20, 200].map(|color| picture([90, 40], [color, 80, 120, 255]));
-        let mut page = GridPage::clone(&before);
-        page.marks = new.iter().zip([0, 100]).map(|(picture, x)| Mark { at: [x, 60], size: [90, 40], picture: picture.clone() }).collect();
-        page.cells.iter_mut().for_each(|cell| cell.text = " ".into());
-        page.size[1] -= 1;
-        let page = Arc::new(page);
-
-        // What a frame of its size is drawn to cannot be made.
-        fixture.context.fail_textures(Some(page.size));
-        let painter = Painter::new(app, &fixture.context);
-        assert!(painted(&painter, &page).is_none(), "npicker draws it");
-        fixture.context.fail_textures(None);
-        assert!(new.iter().all(|picture| picture.refused().is_none()));
-
-        // Another page, and then this one, as a reader comes back to it.
-        for page in [&before, &page] {
-            assert!(painted(&painter, page).is_some());
+        for scale in [1.0, 1.5] {
+            let mut drawn: Vec<Image> = Vec::new();
+            for settings in ["", "window-padding-color = extend", "window-padding-color = extend-always", "window-padding-balance = true", "background-opacity = 0.3"] {
+                let app = App::new(settings);
+                let cells = app.cells(scale);
+                let size = [40 * cells.cell_width + 7, 10 * cells.cell_height];
+                let mut renderer = crate::grid::Renderer::bare(app.0, &fixture.context, scale, size).unwrap();
+                let twin = Terminal::bare(&app, &fixture.context, scale, size);
+                // A color in every cell of every row, up to the last.
+                twin.write(b"\x1b[44m\x1b[2J\x1b[H\x1b[?25l");
+                renderer.show(twin.page()).unwrap();
+                let image = Image::take(&fixture.context, renderer.frame(true, true).unwrap());
+                let at = |x: u32, y: u32| image.rgba[((y * size[0] + x) * 4) as usize..][..4].to_vec();
+                let [red, green, blue] = twin.page().colors.background;
+                let background = [red, green, blue, 255];
+                for y in 0..size[1] {
+                    for x in size[0] - 7..size[0] {
+                        assert_eq!(at(x, y), background, "{settings:?} at {x}, {y}");
+                    }
+                    assert_ne!(at(size[0] - 8, y), background);
+                }
+                drawn.push(image);
+            }
+            assert!(drawn.iter().all(|image| image.differing(&drawn[0]) == (0, None)));
         }
-        assert!(new.iter().all(|picture| picture.refused().is_none()));
-        let (size, rgba) = painter.read_frame().unwrap();
-        let at = |x: u32| -> [u8; 4] { rgba[((61 * size[0] + x) * 4) as usize..][..4].try_into().unwrap() };
-        assert_eq!([at(89), at(189)], [[20, 80, 120, 255], [200, 80, 120, 255]], "both are shown");
-    });
-}
-
-/// `page` with this picture alone.
-fn with_picture(page: &GridPage, picture: &Arc<Picture>) -> Arc<GridPage> {
-    let mark = Mark { at: [0, 0], size: [50, 50], picture: picture.clone() };
-    Arc::new(GridPage { marks: vec![mark], ..page.clone() })
-}
-
-/// One that comes back is still on the GPU, and its pixels are kept by nothing
-/// here once no page has it.
-#[test]
-fn a_picture_that_is_back_is_not_uploaded_again() {
-    on_app_thread(|fixture| {
-        let app = app("");
-        let page = Pane::new(fixture, &app, 1.0, SIZE).page(1.0);
-        let painter = Painter::new(app, &fixture.context);
-        let two = [30, 60].map(|color| picture([263, 111], [color, 80, 120, 255]));
-        for picture in &two {
-            assert!(painted(&painter, &with_picture(&page, picture)).is_some());
-        }
-        // From here on none of their size can be made.
-        fixture.context.fail_textures(Some([263, 111]));
-        for (picture, color) in two.iter().zip([30, 60]) {
-            assert!(painted(&painter, &with_picture(&page, picture)).is_some());
-            assert!(picture.refused().is_none());
-            assert_eq!(painter.read_frame().unwrap().1[..4], [color, 80, 120, 255]);
-        }
-        let new = picture([263, 111], [90, 80, 120, 255]);
-        painted(&painter, &with_picture(&page, &new));
-        assert!(new.refused().is_some(), "one that was never there cannot be drawn");
-        fixture.context.fail_textures(None);
-
-        let held = two.each_ref().map(Arc::downgrade);
-        drop(two);
-        assert!(held.iter().all(|picture| picture.upgrade().is_none()));
-    });
-}
-
-/// The GPU has what is in view, and of the rest as much as is kept.
-#[test]
-fn what_a_page_keeps_on_the_gpu_has_a_limit() {
-    on_app_thread(|fixture| {
-        let app = app("");
-        let page = Pane::new(fixture, &app, 1.0, SIZE).page(1.0);
-        let painter = Painter::new(app, &fixture.context);
-        let usage = || {
-            let _ = fixture.gpu.device.poll(egui_wgpu::wgpu::PollType::wait_indefinitely());
-            fixture.context.usage().2
-        };
-        painted(&painter, &page);
-        let before = usage();
-        let size = [1501, 1500];
-        let one = (size[0] * size[1] * 4) as u64;
-        // They are there all the time: it is not for them that any goes.
-        let pictures: Vec<_> = (0..12).map(|color| picture(size, [color, 0, 0, 255])).collect();
-        let mut most = 0;
-        for (i, picture) in pictures.iter().enumerate() {
-            painted(&painter, &with_picture(&page, picture));
-            let used = usage().saturating_sub(before);
-            most = most.max(used);
-            assert!(used < (64 << 20) + one + (4 << 20), "{used} after {i}");
-        }
-        assert!(most > (64 << 20) - one, "it keeps some: {most}");
     });
 }

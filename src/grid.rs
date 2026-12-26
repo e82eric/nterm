@@ -2,14 +2,13 @@
 //! and to the pixel as a terminal draws them, with no terminal, surface or
 //! thread behind them.
 //!
-//! See `lines` for the rows, `images` for what is drawn besides, `cells` for
-//! the rows of a page of npicker's, and `Grid` for what draws them. `Painter`
-//! draws a page of npicker's, a preview or an output page, on a thread of its
-//! own: see `thread`. `tests` compares a grid with a terminal that Ghostty draws
-//! in its usual way, and `crate::terminal::trial` shows grids in the panes of
-//! terminals, and compares them with those, when it is asked to.
+//! See `lines` for the rows, `cells` for the rows of a page of npicker's, and
+//! `Grid` for what draws them. `Painter` draws a page of npicker's, a preview or
+//! an output page, on a thread of its own: see `thread`. `tests` compares a grid
+//! with a terminal that Ghostty draws in its usual way, and
+//! `crate::terminal::trial` shows grids in the panes of terminals, and compares
+//! them with those, when it is asked to.
 pub(crate) mod cells;
-mod images;
 pub(crate) mod lines;
 mod native;
 mod page;
@@ -25,7 +24,6 @@ pub(crate) mod tests;
 use crate::ghostty_ffi::{GpuFrame, native_error};
 use crate::graphics::Context;
 use crate::painter::{Frame, PaintCallback, TerminalPainter};
-use images::Images;
 use lines::Page;
 use std::sync::Arc;
 
@@ -198,22 +196,6 @@ impl Renderer {
         }
         self.shown = Some(page);
         Ok(())
-    }
-
-    /// Show `images` from the next frame on, in place of those it had.
-    fn set_images(&mut self, images: &Images) -> Result<(), String> {
-        images.check(self.largest_side())?;
-        if unsafe { native::set_images(self.raw, images) } { Ok(()) } else { Err(native_error("take the images of a grid")) }
-    }
-
-    /// The most pixels an image can have along a side.
-    fn largest_side(&self) -> u32 {
-        self.context.device().limits().max_texture_dimension_2d
-    }
-
-    /// The image for which the last draw failed, if it was one.
-    fn missing_image(&self) -> Option<u64> {
-        unsafe { native::missing_image(self.raw) }
     }
 
     /// Draw what it shows. `focused` and `blink_visible` are for the cursor:
