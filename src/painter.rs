@@ -6,7 +6,8 @@ use std::sync::Arc;
 /// The pipeline that draws terminal frames into egui's pass, shared by every
 /// pane through egui-wgpu's callback resources.
 pub(crate) struct Compositor {
-    pipeline: wgpu::RenderPipeline,
+    /// Pixel for pixel, and then a miniature by its reads along each side.
+    pipelines: [wgpu::RenderPipeline; 1 + MOST_READS],
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     smooth: wgpu::Sampler,
@@ -21,10 +22,12 @@ struct PaneImmediates {
     texture_scale: [f32; 2],
     background: [f32; 4],
     radius: f32,
-    /// Above zero for a miniature: the frame is drawn smaller than it is.
-    miniature: f32,
-    _padding: [f32; 2],
+    _padding: [f32; 3],
 }
+
+/// The most reads along each side of what one pixel of a miniature covers.
+/// Each averages two pixels a side, so this holds to an eighth of the size.
+const MOST_READS: usize = 4;
 
 const SHADER: &str = r#"
 struct Pane {
@@ -32,7 +35,6 @@ struct Pane {
     texture_scale: vec2<f32>,
     background: vec4<f32>,
     radius: f32,
-    miniature: f32,
 }
 var<immediate> pane: Pane;
 @group(0) @binding(0) var terminal_texture: texture_2d<f32>;
@@ -55,33 +57,44 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
     let coverage = clamp(0.5 - distance, 0.0, 1.0);
     if (coverage == 0.0) { discard; }
     let p = in.uv * pane.texture_scale;
-    // Sample unconditionally: derivatives need uniform control flow.
-    var c = textureSampleLevel(terminal_texture, terminal_sampler, p, 0.0);
-    if (pane.miniature > 0.0) {
-        // One pixel covers many of the frame's. Average sixteen smoothed
-        // samples spread over what it covers, which holds to an eighth of
-        // the size.
-        let step = pane.texture_scale / pane.pane_size;
-        var sum = vec4(0.0);
-        for (var y = 0; y < 4; y++) {
-            for (var x = 0; x < 4; x++) {
-                let at = p + ((vec2(f32(x), f32(y)) + 0.5) / 4.0 - 0.5) * step;
-                sum += textureSampleLevel(terminal_texture, smooth_sampler, at, 0.0);
-            }
-        }
-        c = sum / 16.0;
-    }
+    let c = read(p);
     // Colors are premultiplied, so coverage scales every channel.
     return select(c, pane.background, p.x >= 1.0 || p.y >= 1.0) * coverage;
 }
 "#;
 
+/// The shader's `read`: the frame's color at `p`. Without `reads` it is the
+/// pixel there. With them it is a miniature's, one pixel of which covers
+/// several of the frame's: the average of that many smoothed reads along each
+/// side, spread over what it covers.
+///
+/// They are written out, as a loop over them takes many times as long where a
+/// processor draws: it held up the window by a second (Microsoft Basic Render
+/// Driver, a miniature 2840 pixels wide).
+fn read(reads: usize) -> String {
+    if reads == 0 {
+        return "fn read(p: vec2<f32>) -> vec4<f32> { return textureSampleLevel(terminal_texture, terminal_sampler, p, 0.0); }".into();
+    }
+    let at = |i: usize| (i as f32 + 0.5) / reads as f32 - 0.5;
+    let sum: Vec<String> = (0..reads * reads)
+        .map(|i| format!("textureSampleLevel(terminal_texture, smooth_sampler, p + vec2({:?}, {:?}) * covered, 0.0)", at(i % reads), at(i / reads)))
+        .collect();
+    format!(
+        "fn read(p: vec2<f32>) -> vec4<f32> {{ let covered = pane.texture_scale / pane.pane_size; return ({}) / {:?}; }}",
+        sum.join(" + "),
+        (reads * reads) as f32
+    )
+}
+
+/// How many reads along each side a miniature takes that shows `frame` pixels
+/// on `shown`: enough to miss none of them, and no more, as each costs.
+fn reads(frame: [f32; 2], shown: [f32; 2]) -> usize {
+    let covered = (frame[0] / shown[0]).max(frame[1] / shown[1]);
+    ((covered / 2.0).ceil() as usize).clamp(1, MOST_READS)
+}
+
 impl Compositor {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Ghostty terminal composition"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Ghostty terminal composition"),
             entries: &[
@@ -114,32 +127,38 @@ impl Compositor {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: crate::gpu::IMMEDIATE_SIZE,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Ghostty terminal composition"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                // Frames cover what egui drew beneath, except at partly
-                // covered corner pixels, which blend with it.
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
+        let pipelines = std::array::from_fn(|reads| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Ghostty terminal composition"),
+                source: wgpu::ShaderSource::Wgsl(format!("{SHADER}{}", read(reads)).into()),
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Ghostty terminal composition"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    // Frames cover what egui drew beneath, except at partly
+                    // covered corner pixels, which blend with it.
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         });
         // Frames keep their pixel size while a pane resizes, so sampling is 1:1.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -154,7 +173,7 @@ impl Compositor {
             ..Default::default()
         });
         Self {
-            pipeline,
+            pipelines,
             layout,
             sampler,
             smooth,
@@ -301,10 +320,10 @@ impl TerminalPainter {
                 Some(_) => 0.0,
                 None => self.radius.min(width.min(height) / 2.0),
             },
-            miniature: if miniature.is_some() { 1.0 } else { 0.0 },
-            _padding: [0.0; 2],
+            _padding: [0.0; 3],
         };
-        pass.set_pipeline(&compositor.pipeline);
+        let reads = miniature.map_or(0, |size| reads(size, [width, height]));
+        pass.set_pipeline(&compositor.pipelines[reads]);
         pass.set_bind_group(0, &*group, &[]);
         pass.set_immediates(0, as_bytes(&immediates));
         pass.draw(0..3, 0..1);
@@ -378,6 +397,14 @@ mod tests {
             assert!((0.1 / scale[0] * viewport[0] - 80.0).abs() < 0.001);
             assert!((0.1 / scale[1] * viewport[1] - 60.0).abs() < 0.001);
         }
+    }
+
+    #[test]
+    fn a_miniature_takes_the_reads_its_size_calls_for() {
+        let reads = |scale: f32| super::reads([800.0, 600.0], [800.0 * scale, 600.0 * scale]);
+        assert_eq!([1.0, 0.74, 0.5].map(reads), [1; 3]);
+        assert_eq!([0.49, 0.25].map(reads), [2; 2]);
+        assert_eq!([0.24, 0.125, 0.01].map(reads), [3, 4, 4]);
     }
 
     #[test]
