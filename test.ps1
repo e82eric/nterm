@@ -23,10 +23,33 @@ Set-StrictMode -Version Latest
 # others: it only has none beside it.
 $drawing = 'grid::tests::', 'picker::drawn_tests::'
 
+# Take away a daemon that was put beside a test program. One that still runs,
+# as after a run that was interrupted, cannot be deleted but renamed.
+function Remove-Daemon([string] $Path) {
+    Remove-Item -Path "$Path.old-*" -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $Path) {
+        try {
+            Remove-Item -LiteralPath $Path -Force
+        }
+        catch {
+            Rename-Item -LiteralPath $Path -NewName "$(Split-Path $Path -Leaf).old-$(Get-Date -Format 'yyyyMMddHHmmssfff')"
+        }
+    }
+}
+
 # What cargo builds with these arguments, as it says it itself.
 function Get-Artifact([string[]] $Arguments) {
-    $manifest = Join-Path $PSScriptRoot 'Cargo.toml'
-    $lines = & cargo @Arguments --manifest-path $manifest --message-format=json-render-diagnostics
+    # Windows PowerShell ends at the first line that cargo writes to stderr if
+    # what this script writes goes to a file.
+    $ErrorActionPreference = 'Continue'
+    # .cargo/config.toml is looked for from the current folder on.
+    Push-Location -LiteralPath $PSScriptRoot
+    try {
+        $lines = & cargo @Arguments --message-format=json-render-diagnostics
+    }
+    finally {
+        Pop-Location
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "cargo $Arguments failed with exit code $LASTEXITCODE"
     }
@@ -62,14 +85,6 @@ $draws = [System.Collections.Generic.Queue[object]]::new()
 $others = [System.Collections.Generic.Queue[object]]::new()
 $listed = 0
 foreach ($program in $programs) {
-    # A test starts the daemon, which it looks for here. Not all versions of
-    # cargo have it there.
-    $beside = Join-Path (Split-Path (Split-Path $program)) (Split-Path $daemon.executable -Leaf)
-    $built = Get-Item -LiteralPath $daemon.executable
-    if (-not (Test-Path -LiteralPath $beside) -or (Get-Item -LiteralPath $beside).LastWriteTime -ne $built.LastWriteTime) {
-        Copy-Item -LiteralPath $built.FullName -Destination $beside
-    }
-
     $list = Start-Program $program (@('--list') + $Filter)
     $list.Process.WaitForExit()
     if ($list.Process.ExitCode -ne 0) {
@@ -91,6 +106,13 @@ if ($listed -eq 0) {
     throw "No test has $($Filter -join ' or ') in its name"
 }
 
+# A test starts the daemon, which it looks for here. Where cargo does not have
+# it there, it is only there meanwhile: `cargo test` would use an old one.
+$built = (Get-Item -LiteralPath $daemon.executable).FullName
+$copies = @($programs |
+    ForEach-Object { Join-Path (Split-Path (Split-Path (Get-Item -LiteralPath $_).FullName)) (Split-Path $built -Leaf) } |
+    Where-Object { $_ -ne $built })
+
 $all = @(@{ Name = 'others'; Queue = $others })
 $all += for ($i = 1; $i -le [Math]::Min($Parts, $draws.Count); $i++) { @{ Name = "part $i"; Queue = $draws } }
 foreach ($part in $all) {
@@ -100,16 +122,26 @@ foreach ($part in $all) {
     $part.Run = $null
 }
 $counts = @{ passed = 0; failed = 0; ignored = 0 }
-$failures = @()
+$failed = $false
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 try {
+    foreach ($copy in $copies) {
+        Remove-Daemon $copy
+        Copy-Item -LiteralPath $built -Destination $copy
+    }
     do {
         $busy = $false
         foreach ($part in $all) {
             if ($part.Run -and $part.Run.Process.HasExited) {
                 $run, $job, $part.Run = $part.Run, $part.Job, $null
-                $run.Process.WaitForExit()
-                $out = $run.Out.Result
+                $out, $said = '', ''
+                # They do not end while anything that a test started has them.
+                if ([System.Threading.Tasks.Task]::WaitAll(@($run.Out, $run.Error), 5000)) {
+                    $out, $said = $run.Out.Result, $run.Error.Result
+                }
+                else {
+                    $said = 'Something that it started still runs and holds its output.'
+                }
                 $ran = 0
                 foreach ($result in [regex]::Matches($out, '(?m)^test result: .*')) {
                     foreach ($count in [regex]::Matches($result.Value, '(\d+) (passed|failed|ignored)')) {
@@ -127,7 +159,8 @@ try {
                         $out = $out.Substring($from)
                     }
                     $what = "$($job.Name): exit code $($run.Process.ExitCode), $ran of $($job.Tests) tests ran"
-                    $failures += "---- $what ----", $out.Trim(), $run.Error.Result.Trim()
+                    $failed = $true
+                    "---- $what ----", $out.Trim(), $said.Trim()
                 }
             }
             # Those that draw wait for the others, which are first in the list.
@@ -145,18 +178,29 @@ try {
     } while ($busy)
 }
 finally {
-    # It was interrupted.
+    # It was interrupted. Nothing but the host is written to then.
     foreach ($part in $all | Where-Object { $_.Run }) {
-        $part.Run.Process.Kill()
+        try {
+            $part.Run.Process.Kill()
+        }
+        catch {
+            # It has just ended.
+        }
+        Write-Host "Still running: $($part.Job.Name)"
+        if ($part.Run.Out.Wait(1000)) {
+            [regex]::Matches($part.Run.Out.Result, '(?m)^test .* has been running for .*$') | ForEach-Object { Write-Host $_.Value.Trim() }
+        }
+    }
+    foreach ($copy in $copies) {
+        Remove-Daemon $copy
     }
 }
 
-$failures
 foreach ($part in $all | Where-Object { $null -ne $_.Started }) {
     '{0}: {1} tests, {2:n1} s' -f $part.Name, $part.Tests, $part.Seconds
 }
 $ran = $counts.passed + $counts.failed + $counts.ignored
 '{0} passed, {1} failed, {2} ignored, of {3} listed, in {4:n1} s' -f $counts.passed, $counts.failed, $counts.ignored, $listed, $clock.Elapsed.TotalSeconds
-if ($failures -or $ran -ne $listed) {
+if ($failed -or $ran -ne $listed) {
     exit 1
 }

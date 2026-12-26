@@ -307,9 +307,9 @@ impl Pair {
         println!("{name}: {count} of {} pixels differ, {} colors", drawn.pixels().count(), drawn.colors());
         if count > 0 {
             let folder = std::env::temp_dir();
-            std::fs::write(folder.join("nterm-grid-drawn.png"), drawn.encode()).unwrap();
-            std::fs::write(folder.join("nterm-grid-expected.png"), expected.encode()).unwrap();
-            panic!("{name}: {count} pixels differ, the first at {first:?}; see nterm-grid-*.png in {}", folder.display());
+            std::fs::write(folder.join(format!("nterm-grid-{}-drawn.png", std::process::id())), drawn.encode()).unwrap();
+            std::fs::write(folder.join(format!("nterm-grid-{}-expected.png", std::process::id())), expected.encode()).unwrap();
+            panic!("{name}: {count} pixels differ, the first at {first:?}; see nterm-grid-{}-*.png in {}", std::process::id(), folder.display());
         }
         drawn
     }

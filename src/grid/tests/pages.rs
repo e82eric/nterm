@@ -75,10 +75,10 @@ pub(crate) fn compare(fixture: &Fixture, app: &Rc<App>, painter: &Painter, ctx: 
     println!("{name} at {scale}: {count} of {} pixels differ, {} colors", size[0] * size[1], drawn.colors());
     if count > 0 {
         let folder = std::env::temp_dir();
-        std::fs::write(folder.join("nterm-page-drawn.png"), drawn.encode()).unwrap();
-        std::fs::write(folder.join("nterm-page-expected.png"), expected.encode()).unwrap();
+        std::fs::write(folder.join(format!("nterm-page-{}-drawn.png", std::process::id())), drawn.encode()).unwrap();
+        std::fs::write(folder.join(format!("nterm-page-{}-expected.png", std::process::id())), expected.encode()).unwrap();
     }
-    assert_eq!((count, first), (0, None), "{name} at {scale}: see nterm-page-*.png in the folder of temporary files");
+    assert_eq!((count, first), (0, None), "{name} at {scale}: see nterm-page-{}-*.png in the folder of temporary files", std::process::id());
     assert!(drawn.colors() > 8);
     assert!(drawn.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255), "it is opaque");
 }
