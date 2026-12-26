@@ -28,8 +28,7 @@ use std::time::{Duration, Instant};
 /// not waiting.
 fn to_look_at(listing: &crate::session::Listing, id: &str) -> Option<(Saved, Vec<PaneId>)> {
     let saved = listing.sessions.iter().find(|session| session.id == id).and_then(super::workspace_picker::waits)?;
-    let float = saved.visible.and_then(|id| saved.floats.iter().find(|float| float.id == id));
-    let inside: &[PaneId] = float.map_or(&[], |float| &float.arranged.panes);
+    let inside: &[PaneId] = saved.visible_float().map_or(&[], |float| &float.arranged.panes);
     let shells = saved.tiled.arranged.panes.iter().chain(inside).copied().filter(|pane| listing.has_shell(*pane)).collect();
     Some((saved.clone(), shells))
 }
@@ -233,7 +232,7 @@ impl Miniature {
                 let Some(peek) = peek.filter(|peek| !peek.panes.is_empty()) else { return };
                 let Some(layout) = &peek.layout else { return };
                 let picture = |pane, shrunk| {
-                    let looking = peek.panes.iter().find(|looking| looking.look.pane == pane && looking.drawn)?;
+                    let looking = peek.panes.iter().find(|looking| looking.look.pane == pane)?;
                     Some(looking.painter.miniature(shrunk))
                 };
                 draw(ctx, content, frame, layout, style, picture);

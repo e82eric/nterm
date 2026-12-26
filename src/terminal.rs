@@ -2,6 +2,7 @@ use crate::actions::AppAction;
 use crate::app::UserEvent;
 use crate::graphics as glow;
 use ghostty_app::GhosttyApp;
+use layout::Laid as _;
 
 mod empty;
 pub(crate) mod floating;
@@ -632,10 +633,8 @@ impl TerminalView {
         egui::Rect::from_center_size(content.center(), size)
     }
 
-    /// Draws the shown float over the tiled panes: its frame at `rect`, and
-    /// each of its panes at its place in `panes`. The float or its pane with
-    /// focus is highlighted only when `marked`.
-    #[allow(clippy::too_many_arguments)]
+    /// Draws the shown float over the tiled panes, at `rect`. It or its pane
+    /// with focus is highlighted only when `marked`.
     fn show_floating(
         &self,
         ui: &egui::Ui,
@@ -643,7 +642,6 @@ impl TerminalView {
         rect: egui::Rect,
         style: &workspace::Appearance,
         overlay: &move_keys::KeyOverlay,
-        panes: &[(nterm_session::protocol::PaneId, egui::Rect)],
         marked: bool,
     ) {
         let Some(shown) = self.workspaces.current() else { return };
@@ -673,8 +671,8 @@ impl TerminalView {
                 // The overlay, drawn last, over the terminal: on the float
                 // when the keys act on it, or else on the pane they act on.
                 let group = &floating.arranged;
-                let acts_on = panes.iter().find(|(id, _)| group.panes.len() > 1 && group.focused == Some(*id));
-                let acts_on = acts_on.map_or(rect, |(_, pane_rect)| *pane_rect);
+                let panes = group.rectangles(rect, true, style);
+                let acts_on = panes.iter().find(|(id, _)| group.focused == Some(*id)).map_or(rect, |(_, pane_rect)| *pane_rect);
                 overlay.paint(painter, acts_on, style.corner_radius, style.border_width);
             });
         ui.ctx().move_to_top(layer_id);

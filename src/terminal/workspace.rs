@@ -568,7 +568,7 @@ impl Workspace {
     }
     /// The float that shows, when the workspace is the one shown.
     pub fn visible_float(&self) -> Option<&nterm_session::layout::Group> {
-        self.float(self.layout.visible?)
+        self.layout.visible_float()
     }
     /// The float after the one that shows, or that showed last, in the
     /// order they were made, or with `next` false the one before it:

@@ -277,6 +277,11 @@ impl Workspace {
         made
     }
 
+    /// The float that shows, when the workspace is the one shown.
+    pub fn visible_float(&self) -> Option<&Group> {
+        self.floats.iter().find(|float| Some(float.id) == self.visible)
+    }
+
     /// The float that shows, or with none showing the one that did last:
     /// the one a toggle shows, and what is done to no float in particular
     /// is done to.

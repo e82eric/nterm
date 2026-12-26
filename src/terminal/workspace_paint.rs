@@ -24,17 +24,13 @@ pub(super) struct Painting<'a> {
 }
 
 impl Painting<'_> {
-    fn shown_float(&self) -> Option<&nterm_session::layout::Group> {
-        self.layout.floats.iter().find(|float| Some(float.id) == self.layout.visible)
-    }
-
     /// Paint the tiled panes. `picture` paints what a pane shows in the place
     /// it is given for it, whose corners have the radius it is given.
     pub(super) fn tiled(&self, painter: &Painter, mut picture: impl FnMut(&Painter, PaneId, Rect, f32)) {
         let group = &self.layout.tiled.arranged;
         let style = self.style.tiled(group.panes.len());
         let framed = group.spaced(self.content, false, &style);
-        let marked = self.marked && self.shown_float().is_none();
+        let marked = self.marked && self.layout.visible_float().is_none();
         for (pane, rect) in visible(group, self.content, false, &style) {
             if framed {
                 style.paint_frame(painter, rect, marked && group.focused == Some(pane));
@@ -47,7 +43,7 @@ impl Painting<'_> {
     /// Paint where the tiled pane with focus is among those the layout hides,
     /// unless a float shows.
     pub(super) fn tiled_dots(&self, painter: &Painter) {
-        if self.shown_float().is_none() {
+        if self.layout.visible_float().is_none() {
             pane_dots(painter, &self.layout.tiled.arranged, self.content, false, self.style);
         }
     }
@@ -55,7 +51,7 @@ impl Painting<'_> {
     /// Paint the float that shows, if one does, over the tiled panes, which it
     /// dims by `dim`. `picture` is as for `tiled`.
     pub(super) fn float(&self, painter: &Painter, dim: f32, mut picture: impl FnMut(&Painter, PaneId, Rect, f32)) {
-        let Some(shown) = self.shown_float() else { return };
+        let Some(shown) = self.layout.visible_float() else { return };
         let (group, style, rect) = (&shown.arranged, self.style, self.float);
         let background = crate::colors::palette().background;
         painter.rect_filled(self.content, 0.0, background.gamma_multiply(dim));

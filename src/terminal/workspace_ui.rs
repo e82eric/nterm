@@ -1606,7 +1606,6 @@ impl TerminalView {
             floating_rect,
             &floating_style,
             &float_overlay,
-            &float_rects,
             marked,
         );
         for p in self.workspaces.terminals_mut() {
