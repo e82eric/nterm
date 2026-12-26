@@ -9,11 +9,11 @@
 //! `crate::terminal::trial` shows grids in the panes of terminals, and compares
 //! them with those, when it is asked to.
 pub(crate) mod cells;
-pub(crate) mod lines;
 mod native;
 mod page;
 mod thread;
-pub(crate) use native::{App, Rows, take_rows};
+pub(crate) use native::{App, take_rows};
+pub(crate) use nterm_session::lines;
 pub(crate) use page::{Library, Painter, PainterFactory};
 #[cfg(test)]
 pub(crate) use page::{WAIT, spent};

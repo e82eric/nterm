@@ -24,7 +24,7 @@ pub(crate) fn rows(page: &GridPage) -> Page {
         styles: styles.list,
         links: Vec::new(),
         // No cell has a color of the palette.
-        colors: Colors { foreground: rgb(page.foreground), background: rgb(page.background), palette: [[0; 3]; 256] },
+        colors: Some(Colors { foreground: rgb(page.foreground), background: rgb(page.background), palette: [[0; 3]; 256] }),
         cursor: Cursor { at: None, shape: CursorShape::Block, visible: false, blinking: false, password_input: false, color: None },
     }
 }

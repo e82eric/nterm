@@ -508,7 +508,7 @@ unsafe extern "C" {
     pub(crate) fn nterm_host_read_font(host: *mut Host, bold: bool, result: *mut FontData) -> bool;
     pub(crate) fn ghostty_font_data_free(result: *mut FontData);
     pub(crate) fn nterm_host_surface_size(host: *mut Host) -> SurfaceSize;
-    pub(crate) fn nterm_host_rows(host: *mut Host) -> *const crate::grid::Rows;
+    pub(crate) fn nterm_host_rows(host: *mut Host) -> *const nterm_session::lines::native::Rows;
 
     pub(crate) fn nterm_host_create(
         app: *mut App,

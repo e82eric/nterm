@@ -1,0 +1,280 @@
+//! Ghostty's side of rows: `ghostty_rows_s` in ghostty_host.h, which these
+//! types match. Whoever links a library that gives such rows reads them here
+//! and frees them there.
+use super as lines;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Color {
+    tag: u8,
+    rgb: [u8; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Style {
+    foreground: Color,
+    background: Color,
+    underline_color: Color,
+    flags: u8,
+    underline: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Cursor {
+    x: u16,
+    y: u16,
+    in_view: bool,
+    visible: bool,
+    blinking: bool,
+    password_input: bool,
+    shape: u8,
+    has_color: bool,
+    color: [u8; 3],
+}
+
+#[repr(C)]
+struct Cell {
+    codepoint: u32,
+    extra_start: u32,
+    extra_len: u16,
+    style: u16,
+    link: u16,
+    width: u8,
+    content: u8,
+}
+
+const WIDE: u8 = 1;
+const TAIL: u8 = 2;
+const FILLER: u8 = 3;
+/// A cell's `content` for what was typed at a prompt.
+const INPUT: u8 = 1;
+
+#[repr(C)]
+struct RowInfo {
+    wraps: bool,
+    prompt: u8,
+}
+
+#[repr(C)]
+struct Link {
+    uri: *const u8,
+    len: usize,
+}
+
+#[repr(C)]
+pub struct Colors {
+    foreground: [u8; 3],
+    background: [u8; 3],
+    palette: [[u8; 3]; 256],
+}
+
+/// `ghostty_rows_s`.
+#[repr(C)]
+pub struct Rows {
+    columns: u16,
+    rows: u16,
+    cells: *const Cell,
+    row_info: *const RowInfo,
+    extra: *const u32,
+    extra_len: usize,
+    styles: *const Style,
+    style_count: usize,
+    links: *const Link,
+    link_count: usize,
+    colors: Colors,
+    cursor: Cursor,
+}
+
+impl From<lines::Color> for Color {
+    fn from(color: lines::Color) -> Self {
+        match color {
+            lines::Color::Default => Self::default(),
+            lines::Color::Palette(index) => Self { tag: 1, rgb: [index, 0, 0] },
+            lines::Color::Rgb(rgb) => Self { tag: 2, rgb },
+        }
+    }
+}
+
+impl From<Color> for lines::Color {
+    fn from(color: Color) -> Self {
+        match color.tag {
+            1 => Self::Palette(color.rgb[0]),
+            2 => Self::Rgb(color.rgb),
+            _ => Self::Default,
+        }
+    }
+}
+
+impl From<&lines::Style> for Style {
+    fn from(style: &lines::Style) -> Self {
+        Self {
+            foreground: style.foreground.into(),
+            background: style.background.into(),
+            underline_color: style.underline_color.into(),
+            flags: style.flags,
+            underline: style.underline as u8,
+        }
+    }
+}
+
+impl From<&lines::Colors> for Colors {
+    fn from(colors: &lines::Colors) -> Self {
+        Self { foreground: colors.foreground, background: colors.background, palette: colors.palette }
+    }
+}
+
+impl From<&lines::Cursor> for Cursor {
+    fn from(cursor: &lines::Cursor) -> Self {
+        let [x, y] = cursor.at.unwrap_or_default();
+        Self {
+            x,
+            y,
+            in_view: cursor.at.is_some(),
+            visible: cursor.visible,
+            blinking: cursor.blinking,
+            password_input: cursor.password_input,
+            shape: cursor.shape as u8,
+            has_color: cursor.color.is_some(),
+            color: cursor.color.unwrap_or_default(),
+        }
+    }
+}
+
+impl From<&Style> for lines::Style {
+    fn from(style: &Style) -> Self {
+        use lines::Underline;
+        Self {
+            foreground: style.foreground.into(),
+            background: style.background.into(),
+            underline_color: style.underline_color.into(),
+            underline: match style.underline {
+                1 => Underline::Single,
+                2 => Underline::Double,
+                3 => Underline::Curly,
+                4 => Underline::Dotted,
+                5 => Underline::Dashed,
+                _ => Underline::None,
+            },
+            flags: style.flags,
+        }
+    }
+}
+
+unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
+    if len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(ptr, len) } }
+}
+
+/// The page that `rows` are, which are freed with `free`, the
+/// `ghostty_rows_free` of the library they are of. None for null rows.
+///
+/// # Safety
+/// `rows` must be null or have come from that library and not been freed.
+pub unsafe fn take(rows: *const Rows, free: unsafe extern "C" fn(*const Rows)) -> Option<lines::Page> {
+    let raw = unsafe { rows.as_ref() }?;
+    let columns = usize::from(raw.columns);
+    let cells = unsafe { slice(raw.cells, columns * usize::from(raw.rows)) };
+    let info = unsafe { slice(raw.row_info, usize::from(raw.rows)) };
+    let extra = unsafe { slice(raw.extra, raw.extra_len) };
+    let page = lines::Page {
+        columns: raw.columns,
+        rows: raw.rows,
+        lines: cells.chunks_exact(columns).zip(info).map(|(cells, info)| line(cells, info, extra)).collect(),
+        styles: unsafe { slice(raw.styles, raw.style_count) }.iter().map(Into::into).collect(),
+        links: unsafe { slice(raw.links, raw.link_count) }
+            .iter()
+            .map(|link| String::from_utf8_lossy(unsafe { slice(link.uri, link.len) }).into_owned())
+            .collect(),
+        colors: Some(lines::Colors {
+            foreground: raw.colors.foreground,
+            background: raw.colors.background,
+            palette: raw.colors.palette,
+        }),
+        cursor: lines::Cursor {
+            at: raw.cursor.in_view.then_some([raw.cursor.x, raw.cursor.y]),
+            shape: match raw.cursor.shape {
+                0 => lines::CursorShape::Bar,
+                2 => lines::CursorShape::Underline,
+                3 => lines::CursorShape::HollowBlock,
+                _ => lines::CursorShape::Block,
+            },
+            visible: raw.cursor.visible,
+            blinking: raw.cursor.blinking,
+            password_input: raw.cursor.password_input,
+            color: raw.cursor.has_color.then_some(raw.cursor.color),
+        },
+    };
+    unsafe { free(rows) };
+    Some(page)
+}
+
+fn line(cells: &[Cell], info: &RowInfo, extra: &[u32]) -> lines::Line {
+    use lines::{Span, Text};
+    let character = |codepoint| char::from_u32(codepoint).unwrap_or(char::REPLACEMENT_CHARACTER);
+    let mut spans: Vec<Span> = Vec::new();
+    for cell in cells {
+        // The second cell of a wide character is part of its text.
+        if cell.width == TAIL {
+            continue;
+        }
+        let last = spans.last_mut().filter(|span| (span.style, span.link) == (cell.style, cell.link)).map(|span| &mut span.text);
+        let text = if cell.width == FILLER {
+            Text::Filler
+        } else if cell.codepoint == 0 {
+            if let Some(Text::Blank(count)) = last {
+                *count += 1;
+                continue;
+            }
+            Text::Blank(1)
+        } else if cell.extra_len > 0 {
+            let start = cell.extra_start as usize;
+            let rest = &extra[start..start + usize::from(cell.extra_len)];
+            Text::Cluster {
+                text: std::iter::once(&cell.codepoint).chain(rest).map(|cp| character(*cp)).collect(),
+                cells: if cell.width == WIDE { 2 } else { 1 },
+            }
+        } else {
+            let c = character(cell.codepoint);
+            match (last, cell.width == WIDE) {
+                (Some(Text::Narrow(text)), false) | (Some(Text::Wide(text)), true) => {
+                    text.push(c);
+                    continue;
+                }
+                (_, false) => Text::Narrow(c.into()),
+                (_, true) => Text::Wide(c.into()),
+            }
+        };
+        spans.push(Span { style: cell.style, link: cell.link, text });
+    }
+    if let Some(Span { style: 0, text: Text::Blank(_), .. }) = spans.last() {
+        spans.pop();
+    }
+    lines::Line {
+        spans,
+        wraps: info.wraps,
+        prompt: match info.prompt {
+            1 => lines::Prompt::Primary,
+            2 => lines::Prompt::Continuation,
+            _ => lines::Prompt::None,
+        },
+        input_column: cells.iter().position(|cell| cell.content == INPUT).map(|x| x as u16),
+    }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn types_have_the_native_layout() {
+        assert_eq!(size_of::<super::Color>(), 4);
+        assert_eq!(size_of::<super::Style>(), 14);
+        assert_eq!(size_of::<super::Colors>(), 774);
+        assert_eq!(size_of::<super::Cursor>(), 14);
+        assert_eq!(size_of::<super::Cell>(), 16);
+        assert_eq!(size_of::<super::RowInfo>(), 2);
+        assert_eq!(offset_of!(super::Rows, colors), 72);
+        assert_eq!(offset_of!(super::Rows, cursor), 846);
+    }
+}

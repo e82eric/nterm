@@ -6,6 +6,7 @@
 
 pub mod arrange;
 pub mod layout;
+pub mod lines;
 pub mod log;
 pub mod protocol;
 

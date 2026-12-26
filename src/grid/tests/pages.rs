@@ -375,7 +375,7 @@ fn a_page_has_its_background_past_the_last_column() {
                 renderer.show(twin.page()).unwrap();
                 let image = Image::take(&fixture.context, renderer.frame(true, true).unwrap());
                 let at = |x: u32, y: u32| image.rgba[((y * size[0] + x) * 4) as usize..][..4].to_vec();
-                let [red, green, blue] = twin.page().colors.background;
+                let [red, green, blue] = twin.page().colors.unwrap().background;
                 let background = [red, green, blue, 255];
                 for y in 0..size[1] {
                     for x in size[0] - 7..size[0] {

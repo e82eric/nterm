@@ -46,7 +46,7 @@ unsafe extern "C" {
     fn ghostty_grid_twin_password_input(twin: *mut Twin, password_input: bool);
     fn ghostty_grid_twin_draw(twin: *mut Twin, focused: bool, blink_visible: bool) -> bool;
     fn ghostty_grid_twin_take_frame(twin: *mut Twin, frame: *mut GpuFrame) -> bool;
-    fn ghostty_grid_twin_rows(twin: *mut Twin) -> *const native::Rows;
+    fn ghostty_grid_twin_rows(twin: *mut Twin) -> *const lines::native::Rows;
 }
 
 pub(crate) struct Fixture {

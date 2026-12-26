@@ -1520,6 +1520,7 @@ dependencies = [
 name = "nterm-session"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "libc",
  "regex",
  "serde",
