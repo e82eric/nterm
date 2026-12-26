@@ -25,6 +25,15 @@ struct PaneImmediates {
     _padding: [f32; 3],
 }
 
+/// The pane that a miniature shows, as large as it is in the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shrunk {
+    /// In pixels.
+    pub(crate) size: [f32; 2],
+    /// Of its corners, in pixels.
+    pub(crate) radius: f32,
+}
+
 /// The most reads along each side of what one pixel of a miniature covers.
 /// Each averages two pixels a side, so this holds to an eighth of the size.
 const MOST_READS: usize = 4;
@@ -86,10 +95,10 @@ fn read(reads: usize) -> String {
     )
 }
 
-/// How many reads along each side a miniature takes that shows `frame` pixels
+/// How many reads along each side a miniature takes that shows `pane` pixels
 /// on `shown`: enough to miss none of them, and no more, as each costs.
-fn reads(frame: [f32; 2], shown: [f32; 2]) -> usize {
-    let covered = (frame[0] / shown[0]).max(frame[1] / shown[1]);
+fn reads(pane: [f32; 2], shown: [f32; 2]) -> usize {
+    let covered = (pane[0] / shown[0]).max(pane[1] / shown[1]);
     ((covered / 2.0).ceil() as usize).clamp(1, MOST_READS)
 }
 
@@ -268,15 +277,14 @@ impl TerminalPainter {
         self.current = None;
     }
 
-    /// Draw the current frame over the callback's rectangle. `miniature` is
-    /// the pane's size in pixels, for a drawing of the whole pane fitted to
-    /// a smaller rectangle; without it the frame is drawn pixel for pixel.
+    /// Draw the current frame over the callback's rectangle: pixel for pixel,
+    /// or as it is in the pane that is `shrunk` to that rectangle.
     fn paint(
         &mut self,
         info: &egui::PaintCallbackInfo,
         pass: &mut wgpu::RenderPass<'static>,
         compositor: &Compositor,
-        miniature: Option<[f32; 2]>,
+        shrunk: Option<Shrunk>,
     ) {
         let Some(frame) = &self.current else {
             return;
@@ -309,20 +317,17 @@ impl TerminalPainter {
         let immediates = PaneImmediates {
             pane_size: [width, height],
             // A miniature shows as much of the frame as the pane does.
-            texture_scale: frame_texture_scale(frame.size, miniature.unwrap_or([width, height])),
+            texture_scale: frame_texture_scale(frame.size, shrunk.map_or([width, height], |pane| pane.size)),
             background: [
                 f32::from(background.r()) / 255.0,
                 f32::from(background.g()) / 255.0,
                 f32::from(background.b()) / 255.0,
                 1.0,
             ],
-            radius: match miniature {
-                Some(_) => 0.0,
-                None => self.radius.min(width.min(height) / 2.0),
-            },
+            radius: shrunk.map_or(self.radius, |pane| pane.radius * width / pane.size[0]).min(width.min(height) / 2.0),
             _padding: [0.0; 3],
         };
-        let reads = miniature.map_or(0, |size| reads(size, [width, height]));
+        let reads = shrunk.map_or(0, |pane| reads(pane.size, [width, height]));
         pass.set_pipeline(&compositor.pipelines[reads]);
         pass.set_bind_group(0, &*group, &[]);
         pass.set_immediates(0, as_bytes(&immediates));
@@ -354,7 +359,7 @@ pub(crate) type PaintCallback = Arc<dyn std::any::Any + Send + Sync>;
 struct Callback {
     painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
     /// See `TerminalPainter::paint`.
-    miniature: Option<[f32; 2]>,
+    shrunk: Option<Shrunk>,
 }
 
 impl egui_wgpu::CallbackTrait for Callback {
@@ -365,7 +370,7 @@ impl egui_wgpu::CallbackTrait for Callback {
         resources: &egui_wgpu::CallbackResources,
     ) {
         if let Some(compositor) = resources.get::<Compositor>() {
-            self.painter.lock().paint(&info, pass, compositor, self.miniature);
+            self.painter.lock().paint(&info, pass, compositor, self.shrunk);
         }
     }
 }
@@ -373,17 +378,14 @@ impl egui_wgpu::CallbackTrait for Callback {
 /// The paint callback that draws `painter`'s current frame. The caller sets
 /// the rectangle when adding it to a painter.
 pub(crate) fn callback(painter: Arc<egui::mutex::Mutex<TerminalPainter>>) -> PaintCallback {
-    let callback = Callback { painter, miniature: None };
+    let callback = Callback { painter, shrunk: None };
     egui_wgpu::Callback::new_paint_callback(egui::Rect::NOTHING, callback).callback
 }
 
-/// A paint callback that draws all of `painter`'s current frame, from a
-/// pane `size` pixels large, scaled to fit the rectangle it is given.
-pub(crate) fn miniature(
-    painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
-    size: [u32; 2],
-) -> PaintCallback {
-    let callback = Callback { painter, miniature: Some([size[0] as f32, size[1] as f32]) };
+/// A paint callback that draws `pane`, which shows `painter`'s current frame,
+/// scaled to the rectangle it is given.
+pub(crate) fn miniature(painter: Arc<egui::mutex::Mutex<TerminalPainter>>, pane: Shrunk) -> PaintCallback {
+    let callback = Callback { painter, shrunk: Some(pane) };
     egui_wgpu::Callback::new_paint_callback(egui::Rect::NOTHING, callback).callback
 }
 

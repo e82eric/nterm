@@ -127,10 +127,14 @@ impl Appearance {
         style
     }
     pub fn content_rect(&self, rect: egui::Rect) -> egui::Rect {
-        rect.shrink(
-            self.padding
-                .min((rect.width().min(rect.height()) - 1.0).max(0.0) / 2.0),
-        )
+        rect.shrink(self.inset(rect))
+    }
+    /// The radius of the corners of `content_rect`.
+    pub fn content_radius(&self, rect: egui::Rect) -> f32 {
+        (self.corner_radius - self.inset(rect)).max(0.0)
+    }
+    fn inset(&self, rect: egui::Rect) -> f32 {
+        self.padding.min((rect.width().min(rect.height()) - 1.0).max(0.0) / 2.0)
     }
     pub fn paint_frame(&self, painter: &egui::Painter, rect: egui::Rect, active: bool) {
         let palette = crate::colors::palette();

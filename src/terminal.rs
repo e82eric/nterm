@@ -22,6 +22,7 @@ mod move_keys;
 mod shown;
 pub(crate) mod trial;
 pub(crate) mod workspace;
+mod workspace_paint;
 pub(crate) mod workspace_picker;
 pub(crate) mod workspace_ui;
 use pane::PaneController;
@@ -631,58 +632,9 @@ impl TerminalView {
         egui::Rect::from_center_size(content.center(), size)
     }
 
-    /// Shows where the visible pane sits among panes the layout hides:
-    /// pagination dots set into the right of its top border, the current one
-    /// in the accent colour. Past `MAX_DOTS` panes it shows "N / M" instead.
-    pub(super) fn paint_pane_dots(
-        painter: &egui::Painter,
-        rect: egui::Rect,
-        position: usize,
-        count: usize,
-    ) {
-        const MAX_DOTS: usize = 9;
-        const RADIUS: f32 = 3.0;
-        const SPACING: f32 = 11.0;
-        let palette = crate::colors::palette();
-        let y = rect.top();
-        let galley = (count > MAX_DOTS).then(|| {
-            painter.layout_no_wrap(
-                format!("{position} / {count}"),
-                egui::FontId::monospace(11.0),
-                palette.accent,
-            )
-        });
-        let width = galley
-            .as_ref()
-            .map_or(SPACING * (count - 1) as f32 + RADIUS * 2.0, |galley| {
-                galley.size().x
-            });
-        // Cut the border behind the indicator so it sits in the line, clear
-        // of the rounded corner.
-        let size = egui::vec2(width + 14.0, RADIUS * 2.0 + 4.0);
-        let gap =
-            egui::Rect::from_center_size(egui::pos2(rect.right() - 18.0 - size.x / 2.0, y), size);
-        painter.rect_filled(gap, 0.0, palette.background);
-        if let Some(galley) = galley {
-            let at = gap.center() - galley.size() / 2.0;
-            painter.galley(at, galley, palette.accent);
-            return;
-        }
-        let first = gap.center().x - SPACING * (count - 1) as f32 / 2.0;
-        for index in 0..count {
-            let center = egui::pos2(first + SPACING * index as f32, y);
-            if index + 1 == position {
-                painter.circle_filled(center, RADIUS, palette.accent);
-            } else {
-                painter.circle_filled(center, RADIUS - 0.5, palette.muted_text);
-            }
-        }
-    }
-
     /// Draws the shown float over the tiled panes: its frame at `rect`, and
-    /// each of its panes at its place in `panes`. `focus` is the pane with
-    /// focus, which is framed when there are several; the float or that pane
-    /// is highlighted only when `marked`.
+    /// each of its panes at its place in `panes`. The float or its pane with
+    /// focus is highlighted only when `marked`.
     #[allow(clippy::too_many_arguments)]
     fn show_floating(
         &self,
@@ -692,22 +644,10 @@ impl TerminalView {
         style: &workspace::Appearance,
         overlay: &move_keys::KeyOverlay,
         panes: &[(nterm_session::protocol::PaneId, egui::Rect)],
-        focus: Option<nterm_session::protocol::PaneId>,
         marked: bool,
     ) {
-        let Some(floating) = self.workspaces.visible_float() else {
-            return;
-        };
-        // Also when its layout shows one of them at a time.
-        let (shown, floating) = (floating.id, &floating.arranged);
-        let Some(workspace) = self.workspaces.current_id() else { return };
-        let several = floating.panes.len() > 1;
-        let hides_panes = match floating.layout {
-            workspace::Layout::Monocle => floating.panes.len() > 1,
-            workspace::Layout::Deck => floating.panes.len() > 2,
-            _ => false,
-        };
-        let inside = Self::float_group_style(style);
+        let Some(shown) = self.workspaces.current() else { return };
+        let Some(floating) = shown.visible_float() else { return };
         let layer_id = egui::LayerId::new(egui::Order::Middle, egui::Id::new("floating-terminal"));
         egui::Area::new(layer_id.id)
             .order(layer_id.order)
@@ -717,54 +657,25 @@ impl TerminalView {
             .show(ui.ctx(), |floating_ui| {
                 floating_ui.set_min_size(content.size());
                 let painter = floating_ui.painter();
-                let palette = crate::colors::palette();
                 // Move mode darkens what is behind the float further.
-                let dim = if overlay.is_none() {
-                    90.0 / 255.0
-                } else {
-                    move_keys::DIM
-                };
-                painter.rect_filled(content, 0.0, palette.background.gamma_multiply(dim));
-                // The overlay replaces the focus highlight while shown. With
-                // several panes the highlight is on the one with focus.
-                style.paint_frame(painter, rect, marked && !several);
-                painter.rect_filled(rect, style.corner_radius, palette.background);
-                for (id, pane_rect) in panes {
-                    if pane_rect.width() < 1.0 || pane_rect.height() < 1.0 {
-                        continue;
+                let dim = if overlay.is_none() { workspace_paint::DIM } else { move_keys::DIM };
+                let painting = workspace_paint::Painting { layout: &shown.layout, style, content, float: rect, marked };
+                painting.float(painter, dim, |painter, pane, inner, radius| {
+                    if let Some(terminal) = shown.terminal(pane) {
+                        terminal.terminal().set_corner_radius(radius * painter.pixels_per_point());
+                        painter.add(egui::PaintCallback { rect: inner, callback: terminal.terminal().paint_callback() });
                     }
-                    if several {
-                        let highlight = focus == Some(*id) && marked;
-                        inside.paint_frame(painter, *pane_rect, highlight);
-                    }
-                    if let Some(terminal) = self.workspaces.terminal(workspace::PaneAt { workspace, pane: *id }) {
-                        painter.add(egui::PaintCallback {
-                            rect: style.content_rect(*pane_rect),
-                            callback: terminal.terminal().paint_callback(),
-                        });
-                    }
-                    let waiting = self.workspaces.waiting(workspace::PaneAt { workspace, pane: *id });
+                    let waiting = self.workspaces.waiting(workspace::PaneAt { workspace: shown.id, pane });
                     if let Some(says) = waiting.and_then(|waiting| waiting.says()) {
-                        empty::say(painter, style.content_rect(*pane_rect), &says);
+                        empty::say(painter, inner, &says);
                     }
-                    // Where the pane sits among those the layout hides.
-                    if hides_panes && focus == Some(*id) {
-                        let (number, count) = (floating.pane_number(), floating.panes.len());
-                        Self::paint_pane_dots(painter, *pane_rect, number, count);
-                    }
-                }
-                // Where the float is among the workspace's, in the order
-                // they were made.
-                let made = self.workspaces.current().map(|w| w.layout.made_first()).unwrap_or_default();
-                if made.len() > 1 {
-                    let position = made.iter().position(|float| float.id == shown).unwrap_or(0) + 1;
-                    Self::paint_pane_dots(painter, rect, position, made.len());
-                }
+                });
                 // The overlay, drawn last, over the terminal: on the float
                 // when the keys act on it, or else on the pane they act on.
-                let marked = panes.iter().find(|(id, _)| several && focus == Some(*id));
-                let marked = marked.map_or(rect, |(_, pane_rect)| *pane_rect);
-                overlay.paint(painter, marked, style.corner_radius, style.border_width);
+                let group = &floating.arranged;
+                let acts_on = panes.iter().find(|(id, _)| group.panes.len() > 1 && group.focused == Some(*id));
+                let acts_on = acts_on.map_or(rect, |(_, pane_rect)| *pane_rect);
+                overlay.paint(painter, acts_on, style.corner_radius, style.border_width);
             });
         ui.ctx().move_to_top(layer_id);
     }

@@ -5,6 +5,7 @@ use super::{
 };
 use super::{Browse, Kept, Listing};
 use super::layout::Laid as _;
+use super::workspace_paint::Painting;
 use crate::{actions::AppAction, graphics as glow, grid::PainterFactory};
 use nterm_session::arrange::Act;
 use nterm_session::protocol::PaneId;
@@ -823,13 +824,6 @@ impl TerminalView {
     pub(super) fn appearance_of<'a>(&'a self, own: Option<&'a workspace::Appearance>) -> &'a workspace::Appearance {
         own.unwrap_or(&self.picker_bindings.workspace_appearance)
     }
-    /// How the panes of a float are drawn inside it. The float's frame is
-    /// around them all, so they cast no shadows.
-    pub(super) fn float_group_style(style: &workspace::Appearance) -> workspace::Appearance {
-        let mut style = style.clone();
-        style.shadow_size = 0.0;
-        style
-    }
     /// Where each pane of the shown float goes, in the float's `rect`. One
     /// pane is the whole float.
     pub(super) fn float_rects(
@@ -1370,7 +1364,6 @@ impl TerminalView {
         let focused_window = ui.input(|i| i.viewport().focused.unwrap_or(false));
         let picker_active = !self.pages.is_empty();
         let rects = shown.tiled().rectangles(content, false, &style);
-        let framed = shown.tiled().spaced(content, false, &style);
         let floating_rect = self.floating_rect_for(content);
         self.workspaces.say_space(content, floating_rect, scale, &self.picker_bindings.workspace_appearance);
         // The shown float's panes, which are what a press can reach then.
@@ -1451,41 +1444,37 @@ impl TerminalView {
             if r.width() < 1.0 || r.height() < 1.0 {
                 continue;
             }
-            if framed {
-                let highlight = focus == Some(*id) && !floating_active && marked;
-                style.paint_frame(ui.painter(), *r, highlight);
-            }
-            let padding = style
-                .padding
-                .min((r.width().min(r.height()) - 1.0).max(0.0) / 2.0);
-            let inner = r.shrink(padding);
-            ui.painter()
-                .rect_filled(*r, style.corner_radius, crate::colors::palette().background);
             if let Some(p) = self.workspaces.terminal_mut(PaneAt { workspace: shown_id, pane: *id }) {
                 p.update_modes(&ctx);
-                if p.resize(inner, scale) {
+                if p.resize(style.content_rect(*r), scale) {
                     p.refresh_decorations();
                 }
-                let radius = (style.corner_radius - padding).max(0.0) * scale;
+            }
+        }
+        let Some(shown) = self.workspaces.current() else { return };
+        let painting = Painting { layout: &shown.layout, style: &floating_style, content, float: floating_rect, marked };
+        painting.tiled(ui.painter(), |painter, pane, inner, radius| {
+            let at = PaneAt { workspace: shown_id, pane };
+            if let Some(p) = self.workspaces.terminal(at) {
+                let radius = radius * scale;
                 p.terminal().set_corner_radius(radius);
                 let mut callback = p.terminal().paint_callback();
                 if let (Some(trial), Some(page)) = (&mut self.trial, &trial_page)
-                    && focus != Some(*id)
+                    && focus != Some(pane)
                 {
-                    let at = PaneAt { workspace: shown_id, pane: *id };
                     let (size, scale, _) = p.terminal().drawn_for();
                     match trial.show(&self.app, gl, at, size, scale, radius, page, focused_window && !floating_active) {
                         Ok(grid) => callback = grid,
                         Err(error) => crate::error_log::error("trial", "A pane's rows could not be drawn", &error),
                     }
                 }
-                ui.painter().add(egui::PaintCallback { rect: inner, callback });
+                painter.add(egui::PaintCallback { rect: inner, callback });
             }
             // One with no shell yet, or that will have none, says so.
-            if let Some(says) = self.workspaces.waiting(PaneAt { workspace: shown_id, pane: *id }).and_then(|waiting| waiting.says()) {
-                super::empty::say(ui.painter(), inner, &says);
+            if let Some(says) = self.workspaces.waiting(at).and_then(|waiting| waiting.says()) {
+                super::empty::say(painter, inner, &says);
             }
-        }
+        });
         if let Some(trial) = &mut self.trial {
             let panes: Vec<_> = rects.iter().map(|(pane, _)| PaneAt { workspace: shown_id, pane: *pane }).collect();
             trial.keep(&panes);
@@ -1507,17 +1496,7 @@ impl TerminalView {
         let key_hints = self.key_table.as_deref().map_or_else(Vec::new, |name| {
             move_keys::hints(&self.picker_bindings.key_table_keys(name))
         });
-        // Layouts that hide panes show where the focused one sits among them.
-        let hidden = self.workspaces.current().filter(|w| match w.tiled().layout {
-            Layout::Monocle => w.tiled().panes.len() > 1,
-            Layout::Deck => w.tiled().panes.len() > 2,
-            _ => false,
-        });
-        if let Some(w) = hidden.filter(|_| !floating_active) {
-            if let Some((_, r)) = focused_rect {
-                Self::paint_pane_dots(ui.painter(), *r, w.tiled().pane_number(), w.tiled().panes.len());
-            }
-        }
+        painting.tiled_dots(ui.painter());
         for (id, r) in &rects {
             if floating_active || focus != Some(*id) {
                 if let Some(p) = self.workspaces.terminal_mut(PaneAt { workspace: shown_id, pane: *id }) {
@@ -1526,14 +1505,11 @@ impl TerminalView {
             }
         }
         for (id, r) in &float_rects {
-            let inner = floating_style.content_rect(*r);
             if let Some(p) = self.workspaces.terminal_mut(PaneAt { workspace: shown_id, pane: *id }) {
                 p.update_modes(&ctx);
-                if p.resize(inner, scale) {
+                if p.resize(floating_style.content_rect(*r), scale) {
                     p.refresh_decorations();
                 }
-                let padding = (r.width() - inner.width()) / 2.0;
-                p.terminal().set_corner_radius((floating_style.corner_radius - padding).max(0.0) * scale);
             }
         }
         if let Some(a) = shortcut {
@@ -1631,7 +1607,6 @@ impl TerminalView {
             &floating_style,
             &float_overlay,
             &float_rects,
-            float_focus,
             marked,
         );
         for p in self.workspaces.terminals_mut() {

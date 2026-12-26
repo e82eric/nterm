@@ -1,7 +1,7 @@
 //! The rows of a terminal that is elsewhere, drawn small.
 use super::*;
 use crate::grid::Painter;
-use crate::painter::PaintCallback;
+use crate::painter::Shrunk;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -38,11 +38,12 @@ fn rows_are_drawn_as_their_terminal_is_in_a_pane() {
         for (name, scale) in [("text", 1.0), ("colors", 1.5), ("wide", 1.0), ("prompt", 1.0)] {
             ctx.set_zoom_factor(scale);
             let painter = Painter::new(app.clone(), &fixture.context);
+            let pane = Shrunk { size: [800.0, 600.0], radius: 0.0 };
             let pass = |page: &Arc<Page>| {
-                let mut drawn: Option<(PaintCallback, [u32; 2])> = None;
+                let mut drawn = false;
                 let mut output = ctx.run_ui(Default::default(), |ui| drawn = painter.small(ui.ctx(), page.clone()));
                 output.textures_delta.clear();
-                drawn
+                drawn.then(|| painter.miniature(pane))
             };
             // The zoom is there from the second pass on.
             let _ = ctx.run_ui(Default::default(), |_| ()).textures_delta.clear();
@@ -65,23 +66,24 @@ fn rows_are_drawn_as_their_terminal_is_in_a_pane() {
             let page = rows(&twin);
             assert!(pass(&page).is_none());
             painter.settle();
-            let (first, drawn) = pass(&page).unwrap();
-            assert_eq!(drawn, size);
+            let first = pass(&page).unwrap();
             compare(&twin);
             // The same rows are not drawn again, nor painted as others.
-            let (again, _) = pass(&page).unwrap();
+            let again = pass(&page).unwrap();
             assert!(Arc::ptr_eq(&again, &first));
             assert_eq!(painter.drawn(), 1);
 
             // Others are, and the last frame stands until then.
             twin.write(b"\r\nmore");
             let page = rows(&twin);
-            let (stands, _) = pass(&page).unwrap();
+            let stands = pass(&page).unwrap();
             painter.settle();
-            let (other, _) = pass(&page).unwrap();
+            let other = pass(&page).unwrap();
             assert!(!Arc::ptr_eq(&other, &first));
             assert!(Arc::ptr_eq(&stands, &first) || Arc::ptr_eq(&stands, &other));
             compare(&twin);
+            // A pane with other corners shows them in another way.
+            assert!(!Arc::ptr_eq(&painter.miniature(Shrunk { radius: 4.0, ..pane }), &other));
         }
     });
 }

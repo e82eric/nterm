@@ -215,8 +215,6 @@ pub(super) struct Terminal {
     painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
     paint_callback: crate::painter::PaintCallback,
     size: [u32; 2],
-    /// The pixels of the frame the painter holds; zero before the first.
-    frame_size: [u32; 2],
     scale: f32,
     focused: bool,
     /// The held copy of the terminal: see `Snapshot`.
@@ -297,7 +295,6 @@ impl Terminal {
             painter,
             paint_callback,
             size: [0, 0],
-            frame_size: [0, 0],
             scale: 0.0,
             focused: false,
             snapshot: Snapshot::Live,
@@ -447,19 +444,14 @@ impl Terminal {
         if !unsafe { ghostty_ffi::nterm_host_take_frame(self.host, &mut frame) } {
             return false;
         }
-        self.frame_size = [frame.width, frame.height];
         self.painter.lock().replace_frame(frame);
         true
     }
 
-    /// A callback that draws the terminal's last frame fitted to a smaller
-    /// rectangle, and the frame's pixels: it is the size the terminal had
-    /// when it was drawn, which may not be the one it has now. `None` for
-    /// one that has not drawn.
-    pub(super) fn miniature(&self) -> Option<(crate::painter::PaintCallback, [u32; 2])> {
-        let size = self.frame_size;
-        (size[0] != 0 && size[1] != 0)
-            .then(|| (crate::painter::miniature(Arc::clone(&self.painter), size), size))
+    /// A callback that draws `pane`, with the terminal's last frame in it,
+    /// fitted to a smaller rectangle.
+    pub(super) fn miniature(&self, pane: crate::painter::Shrunk) -> crate::painter::PaintCallback {
+        crate::painter::miniature(Arc::clone(&self.painter), pane)
     }
 
     /// The rows it shows now, which its last frame may be older than.

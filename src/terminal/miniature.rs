@@ -3,9 +3,9 @@
 //!
 //! Every pane keeps the last frame its terminal drew, also while its
 //! workspace is hidden, and a hidden terminal goes on drawing as its shell
-//! writes. The miniature of a workspace is those frames, drawn smaller and
-//! laid out as the workspace lays out its panes. Nothing is drawn again for
-//! it.
+//! writes. The miniature of a workspace is what the window would paint with
+//! those frames, made smaller as a whole: see `workspace_paint`. No terminal
+//! draws again for it.
 //!
 //! A waiting session has no panes here. Once the selection has rested on
 //! its row, its daemon is asked for the rows that each of its shells shows,
@@ -14,10 +14,10 @@
 //! selection left is drawn until each has a frame. The daemon does not count
 //! any of it as showing the session.
 
-use super::{TerminalView, layout::Laid as _, shown::ShownWorkspaces};
+use super::{TerminalView, shown::ShownWorkspaces, workspace_paint::{self, Painting}};
 use crate::actions::AppAction;
 use crate::grid::{Painter, PainterFactory};
-use crate::painter::PaintCallback;
+use crate::painter::{PaintCallback, Shrunk};
 use nterm_session::{layout::Workspace as Saved, protocol::PaneId};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -36,8 +36,6 @@ fn to_look_at(listing: &crate::session::Listing, id: &str) -> Option<(Saved, Vec
 
 /// The gap around the miniature inside the preview, in points.
 const MARGIN: f32 = 6.0;
-/// How much of what is behind a floating pane still shows, as in the window.
-const DIM: f32 = 90.0 / 255.0;
 /// How often what a waiting session shows is asked for again.
 const REFRESH: Duration = Duration::from_secs(1);
 /// How long the selection rests on a row before its session is looked at. A
@@ -63,7 +61,7 @@ impl Peek {
     /// Whether every pane has a frame, so that drawing this shows the
     /// session. One with no panes waits for nothing.
     fn ready(&self) -> bool {
-        self.panes.iter().all(|looking| looking.drawn.is_some())
+        self.panes.iter().all(|looking| looking.drawn)
     }
 
     /// Look at each shell a waiting session shows. One that cannot be looked
@@ -74,7 +72,7 @@ impl Peek {
         let listing = crate::session::sessions(&held.place);
         let looked_at = listing.and_then(|listing| {
             let (layout, shells) = to_look_at(&listing, &held.id)?;
-            let look = |pane| Some(Looking { look: listing.look(pane)?, painter: painters.painter(), drawn: None });
+            let look = |pane| Some(Looking { look: listing.look(pane)?, painter: painters.painter(), drawn: false });
             Some((layout, shells.into_iter().filter_map(look).collect()))
         });
         let (layout, panes) = looked_at.unzip();
@@ -129,8 +127,8 @@ impl Rest {
 struct Looking {
     look: crate::session::Look,
     painter: Rc<Painter>,
-    /// What paints the last frame of it, and that frame's pixels.
-    drawn: Option<(PaintCallback, [u32; 2])>,
+    /// Whether `painter` has a frame of it.
+    drawn: bool,
 }
 
 /// The largest rectangle shaped like `content` that fits the middle of
@@ -146,24 +144,6 @@ fn fit(preview: egui::Rect, content: egui::Vec2) -> Option<egui::Rect> {
         return None;
     }
     Some(egui::Rect::from_center_size(preview.center(), size))
-}
-
-/// Where `rect`, a part of `from`, lands when `from` is drawn as `to`.
-fn place(rect: egui::Rect, from: egui::Rect, to: egui::Rect) -> egui::Rect {
-    let scale = to.width() / from.width();
-    egui::Rect::from_min_size(
-        to.min + (rect.min - from.min) * scale,
-        rect.size() * scale,
-    )
-}
-
-/// The largest rectangle shaped like `size` at the top left of `rect`. A
-/// pane's last frame has the shape the pane had when it drew, which is
-/// not always the shape of its place now.
-fn keep_shape(rect: egui::Rect, size: [u32; 2]) -> egui::Rect {
-    let size = egui::vec2(size[0].max(1) as f32, size[1].max(1) as f32);
-    let scale = (rect.width() / size.x).min(rect.height() / size.y);
-    egui::Rect::from_min_size(rect.min, size * scale)
 }
 
 /// How the window draws a workspace, as its configuration says: a
@@ -237,16 +217,13 @@ impl Miniature {
         }
         let Some((action, preview)) = selected else { return };
         let Some(frame) = fit(preview, content.size()) else { return };
-        // Above the picker, which is drawn in its own layer.
-        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("workspace-miniature"));
-        let painter = ctx.layer_painter(layer);
         match action {
             // A workspace of this window, by the frames its own terminals
             // keep.
             AppAction::SelectWorkspaceId(id) => {
                 let Some(workspace) = workspaces.by_id(id) else { return };
-                let drawn = |pane| workspace.terminal(pane)?.terminal().miniature();
-                draw(&painter, content, frame, &workspace.layout, style, drawn);
+                let picture = |pane, shrunk| Some(workspace.terminal(pane)?.terminal().miniature(shrunk));
+                draw(ctx, content, frame, &workspace.layout, style, picture);
             }
             // A waiting session, by those of the grids that draw it.
             AppAction::AttachSession(_) => {
@@ -255,8 +232,11 @@ impl Miniature {
                 let peek = shown(new, ready, self.rest.left.as_ref());
                 let Some(peek) = peek.filter(|peek| !peek.panes.is_empty()) else { return };
                 let Some(layout) = &peek.layout else { return };
-                let drawn = |pane| peek.panes.iter().find(|looking| looking.look.pane == pane)?.drawn.clone();
-                draw(&painter, content, frame, layout, style, drawn);
+                let picture = |pane, shrunk| {
+                    let looking = peek.panes.iter().find(|looking| looking.look.pane == pane && looking.drawn)?;
+                    Some(looking.painter.miniature(shrunk))
+                };
+                draw(ctx, content, frame, layout, style, picture);
             }
             _ => {}
         }
@@ -283,60 +263,47 @@ impl Miniature {
     }
 }
 
-/// Draw a workspace laid out as `layout` small: what the window
-/// draws in `content`, in `frame`. `drawn` gives what paints a pane's last
-/// frame, and that frame's pixels.
+/// Paint a workspace laid out as `layout` as the window does in `content`,
+/// and shrink that to `frame`. `picture` gives what paints a pane, with its
+/// last frame in it. That frame has the size its terminal had when it drew,
+/// and is not fitted to the pane: it is cut off, or leaves room.
 fn draw(
-    painter: &egui::Painter,
+    ctx: &egui::Context,
     content: egui::Rect,
     frame: egui::Rect,
     layout: &Saved,
     style: &Style,
-    drawn: impl Fn(PaneId) -> Option<(PaintCallback, [u32; 2])>,
+    picture: impl Fn(PaneId, Shrunk) -> Option<PaintCallback>,
 ) {
-    let palette = crate::colors::palette();
-    let outline = |rect: egui::Rect, focused: bool| {
-        let color = if focused { palette.accent } else { palette.border };
-        painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, color), egui::StrokeKind::Inside);
-    };
-    // A pane's frame keeps its own shape wherever it is put. A pane
-    // that has never been shown has nothing to draw.
-    let draw = |pane: PaneId, rect: egui::Rect| {
-        if let Some((callback, size)) = drawn(pane) {
-            painter.add(egui::PaintCallback { rect: keep_shape(rect, size), callback });
+    let shrink = frame.width() / content.width();
+    // Above the picker, which is drawn in its own layer.
+    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("workspace-miniature"));
+    let around = content.expand(MARGIN / 2.0 / shrink);
+    let painter = egui::Painter::new(ctx.clone(), layer, around);
+    painter.rect_filled(around, 2.0 / shrink, crate::colors::palette().background);
+    let picture = |painter: &egui::Painter, pane, rect: egui::Rect, radius: f32| {
+        let scale = ctx.pixels_per_point();
+        let shrunk = Shrunk { size: (rect.size() * scale).into(), radius: radius * scale };
+        if let Some(callback) = picture(pane, shrunk) {
+            painter.add(egui::PaintCallback { rect, callback });
         }
     };
     // As the window draws it when it is the current one, or will when
     // it has taken it.
     let own = super::workspace::appearance(layout);
-    let own = own.as_ref().unwrap_or(style.configured);
-    let floating = layout.visible.and_then(|id| layout.floats.iter().find(|float| float.id == id));
-    painter.rect_filled(frame.expand(MARGIN / 2.0), 2.0, palette.background);
-    let tiled = &layout.tiled.arranged;
-    for (pane, rect) in tiled.rectangles(content, false, own) {
-        let rect = place(rect, content, frame).shrink(0.5);
-        if rect.width() < 1.0 || rect.height() < 1.0 {
-            continue;
-        }
-        draw(pane, rect);
-        outline(rect, floating.is_none() && tiled.focused == Some(pane));
-    }
-    // The float that shows, over the tiled panes, which it dims as in
-    // the window, with its panes laid out in it.
-    if let Some(group) = floating.map(|float| &float.arranged) {
-        let whole = TerminalView::floating_rect(content, style.floating_padding);
-        painter.rect_filled(frame, 0.0, palette.background.gamma_multiply(DIM));
-        painter.rect_filled(place(whole, content, frame), 0.0, palette.background);
-        let several = group.panes.len() > 1;
-        for (pane, rect) in group.rectangles(whole, true, own) {
-            let rect = place(rect, content, frame);
-            draw(pane, rect);
-            if several {
-                outline(rect, group.focused == Some(pane));
-            }
-        }
-        outline(place(whole, content, frame), !several);
-    }
+    let painting = Painting {
+        layout,
+        style: own.as_ref().unwrap_or(style.configured),
+        content,
+        float: TerminalView::floating_rect(content, style.floating_padding),
+        marked: true,
+    };
+    let painter = painter.with_clip_rect(content);
+    painting.tiled(&painter, picture);
+    painting.tiled_dots(&painter);
+    painting.float(&painter, workspace_paint::DIM, picture);
+    let to_frame = egui::emath::TSTransform::new(frame.min - content.min * shrink, shrink);
+    ctx.transform_layer_shapes(layer, to_frame);
 }
 
 #[cfg(test)]
@@ -429,26 +396,58 @@ mod tests {
         assert_eq!(shown::<&str>(None, false, None), None);
     }
 
-    #[test]
-    fn panes_keep_their_places_in_the_miniature() {
-        let content = egui::Rect::from_min_size(egui::pos2(0.0, 30.0), egui::vec2(1000.0, 500.0));
-        let frame = egui::Rect::from_min_size(egui::pos2(600.0, 100.0), egui::vec2(200.0, 100.0));
-        let right_half = egui::Rect::from_min_size(egui::pos2(500.0, 30.0), egui::vec2(500.0, 500.0));
-        assert_eq!(
-            place(right_half, content, frame),
-            egui::Rect::from_min_size(egui::pos2(700.0, 100.0), egui::vec2(100.0, 100.0))
-        );
+    /// What `draw` paints of a window 1000 by 800 points at half the size, at
+    /// 100, 50, and the panes it asks the pictures of.
+    fn painted(layout: &Saved) -> (Vec<egui::epaint::ClippedShape>, Vec<(PaneId, Shrunk)>) {
+        let ctx = egui::Context::default();
+        let content = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        let frame = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(500.0, 400.0));
+        let style = Style { configured: &Default::default(), floating_padding: None };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let picture = |pane, shrunk| {
+            asked.borrow_mut().push((pane, shrunk));
+            Some(std::sync::Arc::new(()) as PaintCallback)
+        };
+        let mut output = ctx.run_ui(Default::default(), |ui| draw(ui.ctx(), content, frame, layout, &style, picture));
+        output.textures_delta.clear();
+        (output.shapes, asked.into_inner())
+    }
+
+    /// The widths and colors of the lines around panes and floats.
+    fn borders(shapes: &[egui::epaint::ClippedShape]) -> Vec<(f32, egui::Color32)> {
+        let border = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+            egui::Shape::Rect(rect) if !rect.stroke.is_empty() => Some((rect.stroke.width, rect.stroke.color)),
+            _ => None,
+        };
+        shapes.iter().filter_map(border).collect()
     }
 
     #[test]
-    fn a_frame_keeps_its_shape_in_its_place() {
-        let cell = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(200.0, 100.0));
-        // Twice as wide as tall, as the place is: it fills it.
-        assert_eq!(keep_shape(cell, [800, 400]), cell);
-        // Square: as tall as the place, at its left.
-        assert_eq!(
-            keep_shape(cell, [500, 500]),
-            egui::Rect::from_min_size(cell.min, egui::vec2(100.0, 100.0))
-        );
+    fn a_pane_is_painted_as_large_as_in_the_window_and_then_shrunk() {
+        let layout = Saved { tiled: daemons(1, &[1], 1, Mode::Tile), floats: Vec::new(), visible: None, name: None, appearance: None };
+        let (shapes, asked) = painted(&layout);
+        // All of the window, less the padding of 4 around it.
+        assert_eq!(asked, [(1, Shrunk { size: [992.0, 792.0], radius: 0.0 })]);
+        let places: Vec<_> = shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Callback(callback) => Some(callback.rect),
+            _ => None,
+        }).collect();
+        assert_eq!(places, [egui::Rect::from_min_max(egui::pos2(102.0, 52.0), egui::pos2(598.0, 448.0))]);
+    }
+
+    #[test]
+    fn a_miniature_has_the_borders_the_window_has() {
+        let palette = crate::colors::palette();
+        let of = |panes: &[PaneId], floats: Vec<nterm_session::layout::Group>| {
+            let visible = floats.first().map(|float| float.id);
+            borders(&painted(&Saved { tiled: daemons(1, panes, panes[0], Mode::Tile), floats, visible, name: None, appearance: None }).0)
+        };
+        let (focused, other) = ((0.75, palette.accent), (0.75, palette.border));
+        // One pane has none, and of several the one with focus stands out.
+        assert_eq!(of(&[1], Vec::new()), []);
+        assert_eq!(of(&[1, 2], Vec::new()), [focused, other]);
+        // A float has the focus: it, or the pane of it that has it.
+        assert_eq!(of(&[1, 2], vec![daemons(8, &[3], 3, Mode::Tile)]), [other, other, focused]);
+        assert_eq!(of(&[1], vec![daemons(8, &[3, 4], 4, Mode::Tile)]), [other, other, focused]);
     }
 }

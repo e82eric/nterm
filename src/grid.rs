@@ -24,7 +24,7 @@ pub(crate) mod tests;
 
 use crate::ghostty_ffi::{GpuFrame, native_error};
 use crate::graphics::Context;
-use crate::painter::{Frame, PaintCallback, TerminalPainter};
+use crate::painter::{Frame, PaintCallback, Shrunk, TerminalPainter};
 use lines::Page;
 use std::sync::Arc;
 
@@ -79,12 +79,14 @@ struct Picture {
     painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
     /// Another for every frame, and the same until there is one.
     callback: PaintCallback,
+    /// The pane that `callback` paints small, if it does.
+    shrunk: Option<Shrunk>,
 }
 
 impl Picture {
     fn new(context: &Context) -> Self {
         let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(context)));
-        Self { callback: crate::painter::callback(painter.clone()), painter }
+        Self { callback: crate::painter::callback(painter.clone()), shrunk: None, painter }
     }
 
     fn show(&mut self, frame: Frame) {
@@ -92,6 +94,7 @@ impl Picture {
         // The window presents what it shows again only once a shape in it is
         // another, and it does not look at frames.
         self.callback = crate::painter::callback(self.painter.clone());
+        self.shrunk = None;
     }
 
     fn callback(&self) -> PaintCallback {
@@ -103,9 +106,13 @@ impl Picture {
         self.painter.lock().set_fill(color);
     }
 
-    /// Paint all of the frame, of `size` pixels, scaled to its place.
-    fn fit(&mut self, size: [u32; 2]) {
-        self.callback = crate::painter::miniature(self.painter.clone(), size);
+    /// What paints `pane`, with the frame in it, scaled to its place.
+    fn small(&mut self, pane: Shrunk) -> PaintCallback {
+        if self.shrunk != Some(pane) {
+            self.callback = crate::painter::miniature(self.painter.clone(), pane);
+            self.shrunk = Some(pane);
+        }
+        self.callback()
     }
 
     /// Show nothing.

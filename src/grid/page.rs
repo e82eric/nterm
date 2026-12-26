@@ -11,7 +11,7 @@
 use super::thread::{Drawing, Job, Threads};
 use super::{App, Picture, Renderer, lines};
 use crate::graphics::Context;
-use crate::painter::PaintCallback;
+use crate::painter::{PaintCallback, Shrunk};
 use nfm_egui::GridPage;
 use nterm_session::arrange::Cells;
 use std::cell::RefCell;
@@ -199,9 +199,8 @@ impl Painter {
             }
             if let Some(drawn) = answer.drawn {
                 state.picture.show(drawn.frame);
-                match &drawn.asked.source {
-                    Source::Page(page) => state.picture.set_fill(page.background),
-                    Source::Rows(_) => state.picture.fit(drawn.asked.size),
+                if let Source::Page(page) = &drawn.asked.source {
+                    state.picture.set_fill(page.background);
                 }
                 state.waits = drawn.turn < state.turn;
                 state.shown = Some(drawn.asked);
@@ -256,20 +255,24 @@ impl Painter {
     }
 
     /// Draw `rows`, which a terminal elsewhere shows, as its pane here would be
-    /// drawn without focus. What paints the frame last drawn of them scaled to
-    /// the place it is given, the same until there is another frame, and that
-    /// frame's pixels. The thread is not waited for: it wakes the window.
-    pub(crate) fn small(&self, ctx: &egui::Context, rows: Arc<lines::Page>) -> Option<(PaintCallback, [u32; 2])> {
+    /// drawn without focus. Whether there is a frame of them, which `miniature`
+    /// paints. The thread is not waited for: it wakes the window.
+    pub(crate) fn small(&self, ctx: &egui::Context, rows: Arc<lines::Page>) -> bool {
         let state = &mut *self.state.borrow_mut();
         let scale = ctx.pixels_per_point();
-        let cells = self.library.cells(scale)?;
+        let Some(cells) = self.library.cells(scale) else { return false };
         let size = [
             u32::from(rows.columns) * cells.cell_width + cells.edge_x,
             u32::from(rows.rows) * cells.cell_height + cells.edge_y,
         ];
         self.update(state, ctx, Asked { source: Source::Rows(rows), size, scale, settings: self.library.settings() }, false);
-        let shown = state.shown.as_ref()?;
-        Some((state.picture.callback(), shown.size))
+        state.shown.is_some()
+    }
+
+    /// What paints `pane`, with the frame last drawn in it, scaled to the place
+    /// it is given: the same until the frame or the pane is another.
+    pub(crate) fn miniature(&self, pane: Shrunk) -> PaintCallback {
+        self.state.borrow_mut().picture.small(pane)
     }
 
     /// Log `error` unless it was the last one that was.
