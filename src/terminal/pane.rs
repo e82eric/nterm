@@ -540,7 +540,8 @@ impl PaneController {
                 }
                 match &mut self.quick_select {
                     Some(quick) if typed.is_none() || free => quick.take(&self.terminal, hints),
-                    _ if typed.is_some() => self.terminal.copying(Copying::CloseHints),
+                    // One opened meanwhile has hints of its own on their way.
+                    None if typed.is_some() => self.terminal.copying(Copying::CloseHints),
                     _ => {}
                 }
                 let Some(typed) = typed else { return };

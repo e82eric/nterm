@@ -9,6 +9,7 @@ use nfm_picker_sources::structured::{
     StructuredSchema, StructuredStreamingSnapshot, StructuredStreamingStore,
 };
 use nfm_search_core::fuzzy_search_session::SearchSnapshotProvider;
+use nfm_search_core::search::RESULT_LIMIT;
 use nfm_search_core::snapshot_store::SnapshotStore;
 use nfm_search_core::store::ItemsSource;
 use nfm_search_core::store::PublishingStreamingItemStoreWithPayload;
@@ -212,7 +213,7 @@ impl PickerSource {
     /// A picker of what it lists, as `config` says.
     pub(super) fn picker(&self, id: impl egui::AsId, ctx: &egui::Context, config: nfm_egui::PickerConfig) -> nfm_egui::Picker<Snapshot> {
         if let Session::Copied(copied) = &self.runtime().session {
-            return copied.feed(|ask| nfm_egui::Picker::new_fed(id, ctx, config, ask));
+            return copied.feed(|ask| nfm_egui::Picker::new_fed(id, ctx, config, RESULT_LIMIT, ask));
         }
         // One of more than one source, as of workspaces and the folders after
         // them, is made of them all.
@@ -224,7 +225,7 @@ impl PickerSource {
     /// Have `picker` list what this does, with `query` typed in it.
     pub(super) fn give(&self, picker: &mut nfm_egui::Picker<Snapshot>, ctx: &egui::Context, query: String) {
         if let Session::Copied(copied) = &self.runtime().session {
-            return copied.feed(|ask| ((), picker.replace_fed(ctx, query, ask)));
+            return copied.feed(|ask| ((), picker.replace_fed(ctx, query, RESULT_LIMIT, ask)));
         }
         match self.members() {
             Some(members) => picker.replace_sources(ctx, members, query),

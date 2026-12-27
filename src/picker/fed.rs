@@ -92,6 +92,7 @@ impl Fed {
                 preview_visible: shown.preview == Some(true),
                 ..Default::default()
             },
+            nfm_egui::fed::FED_ROWS,
             move |ask| asked.ask(ask),
         );
         let mut shared = shared;

@@ -7,6 +7,7 @@ use nterm_session::protocol::CopyLists;
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A copy as it is when a picker of it is asked for.
 pub(crate) struct Copied {
@@ -15,13 +16,12 @@ pub(crate) struct Copied {
 }
 
 impl Copied {
-    /// Give `add` each row of the picker, the newest first, until it says that
-    /// no more are wanted.
-    pub(crate) fn list(&self, lists: &CopyLists, regex: &Regex, mut add: impl FnMut(&str, CellRange) -> bool) {
+    /// Give `add` each row of the picker, the newest first, until `stop`.
+    pub(crate) fn list(&self, lists: &CopyLists, regex: &Regex, stop: &AtomicBool, mut add: impl FnMut(&str, CellRange)) {
         let mut seen = lists.unique.then(HashSet::new);
         let read = |y| self.rows.trimmed_row(y).expect("one of its rows");
         let mut end = self.rows.len();
-        while end > 0 {
+        while end > 0 && !stop.load(Ordering::Acquire) {
             let mut line = vec![read(end - 1)];
             // The rows before it that go on in it.
             while let Some(before) = (end - line.len() as u64).checked_sub(1) {
@@ -41,8 +41,8 @@ impl Copied {
             };
             items.reverse();
             for (text, range) in items {
-                if seen.as_mut().is_none_or(|seen| seen.insert(text.to_owned())) && !add(text, range) {
-                    return;
+                if seen.as_mut().is_none_or(|seen| seen.insert(text.to_owned())) {
+                    add(text, range);
                 }
             }
             end = first;
@@ -82,10 +82,11 @@ mod tests {
         let copied = Copied { rows: Arc::new(rows), patterns: Arc::new(patterns) };
         let lists = CopyLists { regex: regex.into(), prompts, unique, source_order: false };
         let mut found = Vec::new();
-        copied.list(&lists, &Regex::new(regex).unwrap(), |text, range| {
-            found.push((text.to_owned(), range));
-            true
-        });
+        let stop = AtomicBool::new(false);
+        copied.list(&lists, &Regex::new(regex).unwrap(), &stop, |text, range| found.push((text.to_owned(), range)));
+        // One that is closed is not read any further, whether it has rows or not.
+        stop.store(true, Ordering::Release);
+        copied.list(&lists, &Regex::new(regex).unwrap(), &stop, |_, _| panic!("it is stopped"));
         found
     }
 

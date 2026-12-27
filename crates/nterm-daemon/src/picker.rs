@@ -1695,12 +1695,11 @@ impl Pickers {
                         let Ok(copied) = copied.recv() else { return end(&open, number, Outcome::Cancelled("no_copy"), true) };
                         let _ = known.set(copied.rows.clone());
                         let mut adding = PublishingStreamingItemStoreWithPayload::new(to);
-                        copied.list(&lists, &regex, |text, range| {
+                        copied.list(&lists, &regex, &stop, |text, range| {
                             // The first can be shown before the others are found.
                             if adding.add_item(text.as_bytes(), range) + 1 == FIRST_ROWS {
                                 adding.publish();
                             }
-                            !stop.load(Ordering::Acquire)
                         });
                         adding.complete();
                     };

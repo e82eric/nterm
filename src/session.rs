@@ -1530,7 +1530,7 @@ struct Showing {
     closed: Option<Option<String>>,
     /// How many previews were asked for: the number of the last.
     previews: u64,
-    /// Who waits for the last preview asked for.
+    /// Who waits for which preview.
     previewing: HashMap<u64, mpsc::Sender<Result<Previewed, String>>>,
 
     /// A row was chosen, and the daemon has yet to say what it is.
