@@ -72,10 +72,10 @@ Related propagation sites are grouped rather than counted as separate failures.
 | C03 | `src/config.rs`: prepare argument parsing; `src/main.rs` | Invalid invocation returns FatalError before graphics/terminal startup | Invalid invocation / correct arguments | Implemented: native startup dialog, stderr, exit status 1 |
 | S01 | `src/app.rs`: run | Event-loop creation/run errors return to main | Fatal startup or runtime / environment-dependent | Implemented: Windows native error dialog, stderr fallback, exit status 1 |
 | S02 | `src/gpu.rs`: SharedGpu::new; `src/app.rs`: WindowSurface::new | No adapter, an adapter without immediate data, device creation, window/surface creation, and an unsupported surface format return a shared FatalError | Fatal startup / graphics environment | Implemented: exit event loop, Windows native dialog identifying failed step and underlying error, exit status 1 |
-| S03 | `src/gpu/bridge.rs`: dispatch; `src/gpu.rs`: uncaptured device errors | A panicking render operation returns failure to Ghostty, which marks the renderer unhealthy; wgpu validation errors, including custom shader compile failures, are logged | Degraded runtime / driver failure or internal bug | Implemented: error history and stderr; the app and other panes keep running |
+| S03 | `src/gpu/bridge.rs`: dispatch; `src/gpu.rs`: uncaptured device errors | A panicking render operation returns failure to Ghostty, which marks the renderer unhealthy; wgpu validation errors are logged | Degraded runtime / driver failure or internal bug | Implemented: error history and stderr; the app and other panes keep running |
 | S04 | `src/picker/protocol.rs`: new_token | Randomness acquisition returns FatalError, preserving the RNG error; no fallback token | Fatal main startup; floating operation failure / environment | Implemented: native startup dialog and exit status 1 for main; floating creation canceled with a toast, existing terminal keeps running |
-| S05 | `src/terminal/pane.rs`: TerminalPane::create; `src/host_shim.c`: nterm_host_create | Fatal init/config/app/surface/allocation failures return stage and native cause; Rust returns FatalError | Fatal main startup / restart or correct underlying cause | Implemented: shared native dialog, stderr, exit status 1; partial resources freed; recoverable config diagnostics retain fallback |
-| S06 | `../../src/apprt/embedded.zig`: ghostty_app_new, ghostty_surface_new; `../../src/termio/Exec.zig`: command setup/start | Caught synchronous embedded errors preserve native error names; app/surface creation preserves causes and runtime operations report to history/toasts | Operational / command, cwd, PTY, resources | Implemented for caught synchronous operations; deep asynchronous Zig renderer/PTY logs and external worker failures still require auditing |
+| S05 | `src/terminal/surface.rs`: Terminal::create; `src/host_shim.c`: nterm_app_create | Fatal init/config/app failures return stage and native cause, and a pane whose link or grid cannot be made returns FatalError | Fatal main startup / restart or correct underlying cause | Implemented: shared native dialog, stderr, exit status 1; partial resources freed; recoverable config diagnostics retain fallback |
+| S06 | `ghostty/src/apprt/embedded.zig`: ghostty_app_new; `ghostty/src/apprt/embedded_grid.zig` | Caught synchronous embedded errors preserve native error names; a grid that cannot draw says why | Operational / graphics resources | Implemented; shells are started by the session daemon, which answers with its error |
 | O01 | `src/terminal.rs`: execute_action NewWindow; `src/app.rs`: open_new_window | Process launch failure uses a toast, bounded history, and stderr | Operational / retry | Implemented: error history + notification with the OS error |
 | O02 | `src/terminal/pane.rs`: create_floating; `src/terminal.rs`: toggle action; shim floating creation | Native floating creation preserves failed stage/cause; renderer/token failures also return errors; all show a toast, enter history, and retain stderr | Operational / retry | Implemented: bounded error history + notification; existing main terminal stays usable |
 | O03 | `src/terminal/pane.rs`: open picker context read and factory resolve | Cursor/factory/snapshot acquisition failures use local notification and bounded history/stderr | Operational or configuration callback / retry or fix and restart | Implemented for app-owned failures; unavailable snapshots cancel opening instead of silently continuing |
@@ -117,17 +117,13 @@ on restart. Expected cancellation/no-match/busy-overlay events do not enter it.
 ## Shared core boundary follow-up
 
 Caught synchronous errors in the embedded API now expose a thread-local native
-cause. The shim forwards causes for the runtime operations it uses, including
-frame retrieval, resize/scale, input, app ticks, and snapshots. These enter the
-bounded history and notifications; identical records aggregate. Deep asynchronous
-renderer and PTY failures still need a separate reporting bridge. Follow the APIs
+cause, which `ghostty_ffi::native_error` reads for the operations nterm uses.
+These enter the bounded history and notifications; identical records aggregate.
+Follow the APIs
 actually used by `src/ghostty_ffi.rs` and `src/host_shim.c`; do not surface every
 shared-core log line indiscriminately.
 
-Working-directory checks in embedded surface initialization can warn and fall
-back; shell integration/resource discovery in Exec can degrade without failing
-startup. These need accurate fallback descriptions rather than blanket fatal
-errors. Clipboard unsupported, absent selection, empty results, normal child
+Clipboard unsupported, absent selection, empty results, normal child
 exit, and unsupported actions are not automatically errors.
 
 ## Recommended implementation order

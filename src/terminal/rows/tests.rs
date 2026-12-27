@@ -49,7 +49,7 @@ impl Twin {
     fn new(columns: u16, rows: u16, output: &str) -> Self {
         let twin = Self(unsafe { ghostty_rows_twin_new(columns, rows) });
         assert!(!twin.0.is_null());
-        // A surface's has colors of its own, which are set here.
+        // A pane's has colors of its own, which are set here.
         let output = format!("\x1b]10;#dddddd\x07\x1b]11;#111111\x07{output}");
         unsafe { ghostty_rows_twin_write(twin.0, output.as_ptr(), output.len()) };
         twin

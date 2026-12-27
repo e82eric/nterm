@@ -128,7 +128,6 @@ mod command_label_tests {
 
 static APP_PROXY: std::sync::OnceLock<winit::event_loop::EventLoopProxy<UserEvent>> =
     std::sync::OnceLock::new();
-static APP_WAKE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static REPAINT_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Have every window draw, from any thread.
@@ -156,24 +155,9 @@ pub(crate) fn wake(ctx: &egui::Context) {
     }
 }
 
-// The shared native app outlives any particular pane's callback userdata.
-#[unsafe(no_mangle)]
-extern "C" fn nterm_app_wakeup() {
-    crate::native_error::ffi_boundary("wake the shared terminal app", || {
-        if let Some(proxy) = APP_PROXY.get() {
-            if !APP_WAKE_PENDING.swap(true, std::sync::atomic::Ordering::AcqRel)
-                && proxy.send_event(UserEvent::GhosttyWake).is_err()
-            {
-                APP_WAKE_PENDING.store(false, std::sync::atomic::Ordering::Release);
-            }
-        }
-    });
-}
-
 #[derive(Debug)]
 pub(crate) enum UserEvent {
     Repaint(Instant),
-    GhosttyWake,
     FrameReady(winit::window::WindowId),
     PickerWake {
         window_id: winit::window::WindowId,
@@ -521,25 +505,6 @@ impl winit::application::ApplicationHandler<UserEvent> for NativeApp {
                 if let Some(window) = self.windows.get_mut(&window_id) {
                     // Service queued work immediately; only GPU presentation is paced.
                     window.surface.window().request_redraw();
-                }
-            }
-            UserEvent::GhosttyWake => {
-                APP_WAKE_PENDING.store(false, std::sync::atomic::Ordering::Release);
-                // One tick drains the mailbox of the app all windows share.
-                // What went wrong in it is shown in a window.
-                if let Some(ghostty) = &self.ghostty {
-                    ghostty.tick();
-                    let issues = ghostty.take_issues();
-                    if let (false, Some(window)) =
-                        (issues.is_empty(), self.windows.values_mut().next())
-                    {
-                        window
-                            .shell
-                            .as_mut()
-                            .expect("terminal shell")
-                            .terminal
-                            .show_app_issues(issues);
-                    }
                 }
             }
             UserEvent::FrameReady(id) => {

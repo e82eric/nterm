@@ -270,14 +270,11 @@ pub(crate) struct State {
     /// Gone once the shell has ended.
     console: Option<conpty::Console>,
     size: Size,
-    /// The UI that is sent this pane's output, from the screen it asked
-    /// for on: the one that shows the pane's workspace, once it has a
-    /// terminal for the pane. What a program in the pane asks of a UI
-    /// goes to it. Whose the pane is, is its workspace's to say: see
+    /// The UI that shows the pane's workspace, once it has taken the pane:
+    /// it is told what the pane is called, and what a program in it asks of a
+    /// UI goes to it. Whose the pane is, is its workspace's to say: see
     /// `shown_by`.
-    pub(crate) fed: Option<(u64, Outbox)>,
-    /// Whether it is sent the output: not one that watches the pane.
-    outputs: bool,
+    pub(crate) taken: Option<(u64, Outbox)>,
     pub(crate) watchers: Vec<Watcher>,
     /// The pictures of the screen last sent, and what each client has of them.
     pub(crate) shows: Vec<pictures::Picture>,
@@ -326,7 +323,7 @@ impl State {
     /// Send a frame to the UI that shows the pane. One that cannot be sent
     /// to has gone, and no longer shows it.
     pub(crate) fn send(&mut self, frame: Vec<u8>) {
-        self.fed.take_if(|(_, outbox)| outbox.send(frame).is_err());
+        self.taken.take_if(|(_, outbox)| outbox.send(frame).is_err());
     }
 
     /// What `client` has of the pictures of the pane, which is this one's.
@@ -338,17 +335,11 @@ impl State {
         &mut self.galleries[at]
     }
 
-    /// Whether a UI shows it that is not sent its output, which has them.
-    pub(crate) fn wants_names(&self) -> bool {
-        self.fed.is_some() && !self.outputs
-    }
-
     pub(crate) fn has_ended(&self) -> bool {
         self.exited.is_some()
     }
 
-    /// Reflow the terminal, then tell the pseudoconsole, as the UI's own
-    /// terminal did when it owned the shell.
+    /// Reflow the terminal, then tell the pseudoconsole.
     fn resize(&mut self, pane: &Shell, size: Size) {
         if size.cols == 0 || size.rows == 0 || size == self.size || self.exited.is_some() {
             return;
@@ -362,20 +353,6 @@ impl State {
         if grid_changed && let Some(console) = &self.console {
             console.resize(size.cols, size.rows);
         }
-    }
-
-    /// The pane's screen, for a UI to start from when it takes the pane.
-    fn send_screen(&mut self, pane: PaneId, to: &Outbox) -> bool {
-        let frame = Frame::Screen { pane, bytes: self.terminal.screen() }.encode();
-        to.send(frame).is_ok()
-    }
-
-    /// Send the rows it shows to one that only looks, as its look `look`:
-    /// to draw in its own colors, which a pane that it shows has too.
-    fn send_look(&mut self, look: u32, to: &Outbox) {
-        let Some(mut page) = self.terminal.page() else { return };
-        page.cursor.color = None;
-        let _ = to.send(Frame::Looked { look, bytes: page.encode() }.encode());
     }
 }
 
@@ -556,7 +533,7 @@ impl Session {
     /// the pane's shell had under way with it is over.
     fn release(&self, client: u64, pane_id: PaneId) {
         if let Some(pane) = self.shell(pane_id) {
-            pane.state.lock().unwrap().fed.take_if(|(shows, _)| *shows == client);
+            pane.state.lock().unwrap().taken.take_if(|(shows, _)| *shows == client);
         }
         // After it has left the pane, so no program finds it there.
         self.end_channels(|_, c| c.pane == pane_id && c.ui == client, false);
@@ -569,8 +546,7 @@ impl Session {
     /// nothing that changes either gives a shell a size: it wakes the
     /// one thread that tells of the sessions (`sessions_changed`), which
     /// calls this, and no other does. So no shell is given the size of
-    /// an earlier layout after that of a later. The UI that shows a pane
-    /// is told where in the pane's output its size changed.
+    /// an earlier layout after that of a later.
     fn fit(&self) {
         let wanted: Vec<(Arc<Shell>, Size)> = {
             let sessions = self.sessions.lock().unwrap();
@@ -582,15 +558,9 @@ impl Session {
             let mut state = pane.state.lock().unwrap();
             let was = (state.size.cols, state.size.rows);
             state.resize(&pane, size);
-            // Between the output before the resize and the output after,
-            // so the UI resizes its copy at the same point and the copy
-            // stays the same as this.
             let now = (state.size.cols, state.size.rows);
             if now != was {
                 log(format_args!("pane {number}: resized to {}x{}, was {}x{}", now.0, now.1, was.0, was.1));
-                if state.outputs {
-                    state.send(Frame::Resized { pane: number, cols: now.0, rows: now.1 }.encode());
-                }
                 pane.changed.notify_all();
             }
         }
@@ -1234,7 +1204,7 @@ impl Session {
         // It is in no workspace from now: what its shell writes as it
         // ends is sent to no UI, and no program in it is shown a picker.
         // A shell that has ended already is ended again to no effect.
-        pane.state.lock().unwrap().fed = None;
+        pane.state.lock().unwrap().taken = None;
         pane.process.terminate();
     }
 
@@ -1298,8 +1268,7 @@ impl Session {
                 terminal,
                 console: Some(console),
                 size,
-                fed: None,
-                outputs: false,
+                taken: None,
                 watchers: Vec::new(),
                 shows: Vec::new(),
                 galleries: Vec::new(),
@@ -1391,12 +1360,7 @@ impl Session {
                             if !replies.is_empty() {
                                 let _ = pane.input.send(replies);
                             }
-                            if state.outputs && state.fed.is_some() {
-                                state.send(Frame::encode_output(pane.id, bytes));
-                            }
-                            // A terminal of the UI's own finds it in the output.
-                            let text = state.terminal.take_clipboard();
-                            if let Some(text) = text.filter(|_| state.wants_names()) {
+                            if let Some(text) = state.terminal.take_clipboard() {
                                 state.send(Frame::Control(Control::Copied { pane: pane.id, text, program: true }).encode());
                             }
                         });
@@ -1541,10 +1505,9 @@ pub fn run(options: Options) -> io::Result<()> {
         }
     }));
     log(format_args!(
-        "serving session {:?}, pid {}, snapshot format {}, ghostty {GHOSTTY_REVISION}, conpty {}",
+        "serving session {:?}, pid {}, ghostty {GHOSTTY_REVISION}, conpty {}",
         session.name,
         std::process::id(),
-        crate::vt::snapshot_version(),
         conpty::source()
     ));
 
@@ -1687,7 +1650,7 @@ fn serve(session: &Arc<Session>, connection: Connection) {
     session.give_up(|_, who| who.client == id);
     session.defaults.lock().unwrap().remove(&id);
     for pane in session.shells() {
-        pane.state.lock().unwrap().fed.take_if(|(client, _)| *client == id);
+        pane.state.lock().unwrap().taken.take_if(|(client, _)| *client == id);
         pane.unwatch(|watcher| watcher.of(id));
         pane.state.lock().unwrap().galleries.retain(|gallery| !gallery.of(id));
     }
@@ -1737,14 +1700,13 @@ fn converse(
     if let Frame::Control(Control::Split { pane, float, focus, command, cwd }) = first {
         return split(session, connection, pane, nterm_session::split::Split { float, focus, command, cwd }, outbox);
     }
-    let Frame::Control(Control::Hello { protocol, ghostty, snapshot, command, directory }) = first else {
+    let Frame::Control(Control::Hello { protocol, ghostty, command, directory }) = first else {
         fail(None, "expected hello".into());
         return Err(io::Error::new(io::ErrorKind::InvalidData, "no hello"));
     };
     send(Control::Welcome {
         protocol: PROTOCOL_VERSION,
         ghostty: GHOSTTY_REVISION.to_owned(),
-        snapshot: crate::vt::snapshot_version(),
         pid: std::process::id(),
         session: session.name.clone(),
         files: true,
@@ -1757,7 +1719,7 @@ fn converse(
         return Err(io::Error::new(io::ErrorKind::InvalidData, "protocol version"));
     }
     log(format_args!(
-        "client {id} (pid {}) connected, snapshot format {snapshot}, ghostty {ghostty}",
+        "client {id} (pid {}) connected, ghostty {ghostty}",
         connection.peer_pid()
     ));
     session.defaults.lock().unwrap().insert(id, (command, directory));
@@ -1794,20 +1756,6 @@ fn converse(
                 }
                 continue;
             }
-            Frame::Input { pane: number, bytes } => {
-                // What is typed goes to a shell from the UI that shows its
-                // workspace, and from no other: whether or not that UI
-                // has asked for the pane's screen yet, as the shell is
-                // there either way.
-                if let Some(pane) = session.shell(number) {
-                    if session.shown_by(number) == Some(id) {
-                        let _ = pane.input.send(bytes);
-                    } else {
-                        log(format_args!("pane {number}: client {id} types {} bytes, and does not show it", bytes.len()));
-                    }
-                }
-                continue;
-            }
             Frame::Control(control) => control,
             // Kept away from this thread, so the UI's typing is not held
             // up while a large file is written.
@@ -1840,11 +1788,7 @@ fn converse(
                 }
                 continue;
             }
-            Frame::Output { .. }
-            | Frame::Screen { .. }
-            | Frame::Looked { .. }
-            | Frame::Changed { .. }
-            | Frame::Resized { .. }
+            Frame::Changed { .. }
             | Frame::Previewed { .. }
             | Frame::Picture { .. }
             | Frame::History { .. } => continue,
@@ -1880,14 +1824,14 @@ fn converse(
         }
         if let Control::PickerResume { ask, pane } = &control {
             let shows = session.shell(*pane).is_some_and(|pane| {
-                pane.state.lock().unwrap().fed.as_ref().is_some_and(|(shown, _)| *shown == id)
+                pane.state.lock().unwrap().taken.as_ref().is_some_and(|(shown, _)| *shown == id)
             });
             session.pickers.resumed(id, outbox, *ask, *pane, shows);
             continue;
         }
         if let Control::PickerAsk { ask, pane, picker, params } = &control {
             let shows = session.shell(*pane).is_some_and(|pane| {
-                pane.state.lock().unwrap().fed.as_ref().is_some_and(|(shown, _)| *shown == id)
+                pane.state.lock().unwrap().taken.as_ref().is_some_and(|(shown, _)| *shown == id)
             });
             let of = session.shell(*pane);
             let at_cursor = || match &of {
@@ -1907,11 +1851,10 @@ fn converse(
                     }
                 }
             }
-            Control::Ready { pane: pane_id, output } => {
-                // Nothing is answered but the screen. One that is not
-                // sent it has been told its workspace is not its, or that
-                // the pane has gone, or is about to be: said here, where
-                // a pane that stays empty in a window is looked for.
+            Control::Ready { pane: pane_id } => {
+                // One that may not have it has been told its workspace is not
+                // its, or that the pane has gone, or is about to be: said here,
+                // where a pane that stays empty in a window is looked for.
                 let Some(pane) = session.shell(pane_id) else {
                     log(format_args!("pane {pane_id}: client {id} is ready for it, and there is no such pane"));
                     continue;
@@ -1920,28 +1863,18 @@ fn converse(
                     log(format_args!("pane {pane_id}: client {id} is ready for it, and does not show its workspace"));
                     continue;
                 }
-                // The screen and the subscription under one lock: the
-                // output that follows starts exactly where the screen
-                // ends. Who shows the workspace was looked at before,
-                // under another lock: that holds, as a client shows a
-                // workspace no more only by what it says itself, on this
-                // thread, or by going, which ends this thread. The
-                // workspace itself can go meanwhile, as its last shell
-                // ends: the pane's screen is sent all the same, before
-                // or after the news that the pane has left, and either
-                // way the window ends with the pane gone.
+                // Who shows the workspace was looked at before, under another
+                // lock: that holds, as a client shows a workspace no more only
+                // by what it says itself, on this thread, or by going, which
+                // ends this thread.
                 let mut state = pane.state.lock().unwrap();
                 log(format_args!(
                     "pane {pane_id}: client {id} is ready for it, at {}x{} of {}x{}",
                     state.size.cols, state.size.rows, state.size.cell_width, state.size.cell_height
                 ));
-                let sent = !output || state.send_screen(pane_id, outbox);
-                state.fed = sent.then(|| (id, outbox.clone()));
-                state.outputs = output;
-                if !output {
-                    state.terminal.rename();
-                    pane.changed.notify_all();
-                }
+                state.taken = Some((id, outbox.clone()));
+                state.terminal.rename();
+                pane.changed.notify_all();
             }
             // Asked by one that shows the pane, or that only looks. A pane that
             // has gone is not an error to either.
@@ -1973,13 +1906,6 @@ fn converse(
                     pane.unwatch(|watcher| watcher.is(id, watch));
                 }
             }
-            Control::Peek { pane: pane_id, look } => {
-                // A pane that has gone is not an error to one only looking.
-                if let Some(pane) = session.shell(pane_id) {
-                    pane.state.lock().unwrap().send_look(look, outbox);
-                }
-            }
-
             Control::WindowClosed { window } => {
                 log(format_args!("client {id}: its window {window} has closed"));
                 session.give_up(|_, who| who == Who { client: id, window });
@@ -2098,7 +2024,7 @@ fn relay(
         // Under the pane's lock, as leaving a pane is: a UI that leaves
         // either is not found here or finds the channel to end.
         let state = pane.state.lock().unwrap();
-        let Some((ui, ui_outbox)) = state.fed.clone() else {
+        let Some((ui, ui_outbox)) = state.taken.clone() else {
             drop(state);
             return refuse("no window is showing this pane".into());
         };
@@ -2171,7 +2097,7 @@ fn pick(
     };
     // The UI that shows the pane, if it is the one a picker was opened for.
     let shown_by = |ui: u64| {
-        pane.state.lock().unwrap().fed.as_ref().is_some_and(|(shown, _)| *shown == ui)
+        pane.state.lock().unwrap().taken.as_ref().is_some_and(|(shown, _)| *shown == ui)
     };
     // What the program says next: none once it has gone.
     let mut next = || loop {
@@ -2187,7 +2113,7 @@ fn pick(
         let mut ui = None;
         let showing = || {
             let (shown, ui_outbox) =
-                pane.state.lock().unwrap().fed.clone().ok_or("no window is showing this pane")?;
+                pane.state.lock().unwrap().taken.clone().ok_or("no window is showing this pane")?;
             ui = Some(shown);
             Ok(Showing { pane: pane_id, ui: shown, ui_outbox, program: outbox.clone() })
         };

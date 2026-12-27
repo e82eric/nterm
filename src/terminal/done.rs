@@ -35,17 +35,16 @@ impl Terminal {
 
     /// Whether the wheel was turned over a held copy.
     fn do_one(&mut self, event: Event) -> bool {
-        let Some(watched) = &self.watched else { return false };
         match event {
             Event::Input(input) => {
                 if let Input::Key(key) = &input {
-                    watched.live.typed();
+                    self.watched.live.typed();
                     self.doing.may_be_selected |= key.bound.is_some();
                 }
                 self.session.done(&input);
             }
             Event::Composed(text) => {
-                watched.live.compose(&text);
+                self.watched.live.compose(&text);
                 self.doing.composed = text;
             }
             Event::Mouse { act: MouseAct::Wheel { turned, pixels }, .. } if self.held().is_some() => {
@@ -58,8 +57,7 @@ impl Terminal {
     }
 
     fn mouse(&mut self, act: MouseAct, mods: Mods, at: [f32; 2]) {
-        let Some(watched) = &self.watched else { return };
-        let shows = watched.live.shows();
+        let shows = self.watched.live.shows();
         let cell = self.cell_at(at);
         let doing = &mut self.doing;
         doing.clicks.take_if(|clicked| *clicked != cell);
@@ -76,7 +74,7 @@ impl Terminal {
                 let mut link = None;
                 if button == Button::Left {
                     (doing.clicks, doing.may_be_selected) = (Some(cell), true);
-                    link = watched.link_at(cell, false).and_then(|to| match to {
+                    link = self.watched.link_at(cell, false).and_then(|to| match to {
                         To::Read { cells, .. } => Some(cells),
                         To::Said(_) => None,
                     });
@@ -86,7 +84,7 @@ impl Terminal {
             MouseAct::Release { button, .. } => {
                 doing.down[button as usize] = false;
                 let clicked = button == Button::Left && doing.clicks.take().is_some();
-                let to = watched.link_at(cell, true).filter(|_| clicked && opens_links(mods, shows.modes.mouse));
+                let to = self.watched.link_at(cell, true).filter(|_| clicked && opens_links(mods, shows.modes.mouse));
                 let followed = to.is_some();
                 if let Some(to) = to {
                     self.open(to);
@@ -100,7 +98,7 @@ impl Terminal {
     }
 
     fn cell_at(&self, at: [f32; 2]) -> [u16; 2] {
-        let edges = self.watched.as_ref().map_or([0, 0], |watched| watched.live.shows().edges);
+        let edges = self.watched.live.shows().edges;
         let (width, height) = self.cells();
         let (columns, rows) = self.grid_size();
         let cell = |axis: usize, size: u32, count: u16| {
@@ -110,9 +108,10 @@ impl Terminal {
         [cell(0, width, columns), cell(1, height, rows)]
     }
 
-    /// Give the shell what was done over it in this pass. Whether the wheel was
-    /// turned over a held copy.
-    pub(super) fn take_events(&mut self, ui: &egui::Ui, rect: egui::Rect, keyboard_blocked: bool) -> bool {
+    /// Give the shell the keys, clicks and turns of the wheel over `rect` in
+    /// this pass; not the keys if `keyboard_blocked`. The wheel scrolls the held
+    /// copy instead if there is one. Whether it was turned over one.
+    pub(in crate::terminal) fn forward(&mut self, ui: &egui::Ui, rect: egui::Rect, keyboard_blocked: bool) -> bool {
         let app = self.app.clone();
         let pane = At { rect, scale: self.scale, size: self.size, keyboard_blocked, bound: &|key| app.bound(key) };
         let events = crate::input::events(&ui.input(|input| input.events.clone()), ui, &pane);
@@ -125,9 +124,6 @@ impl Terminal {
     /// Give the shell what was typed in `events`, which came before a shortcut
     /// of the window's.
     pub(in crate::terminal) fn typed_before(&mut self, events: &[egui::Event], ui: &egui::Ui) {
-        if self.watched.is_none() {
-            return;
-        }
         let app = self.app.clone();
         let rect = egui::Rect::NOTHING;
         let pane = At { rect, scale: self.scale, size: self.size, keyboard_blocked: false, bound: &|key| app.bound(key) };
@@ -137,13 +133,12 @@ impl Terminal {
 
     /// Have the link underlined that the mouse is over, if a click opens it.
     fn point(&self, ui: &egui::Ui, rect: egui::Rect, blocked: bool) {
-        let Some(watched) = &self.watched else { return };
         let (mods, at) = ui.input(|input| (input.modifiers, input.pointer.hover_pos()));
         let at = at.filter(|at| rect.contains(*at) && !blocked && !ui.ctx().egui_wants_pointer_input());
-        watched.live.point(at.map(|at| {
+        self.watched.live.point(at.map(|at| {
             let at = (at - rect.min) * self.scale;
             let mods = Mods { shift: mods.shift, ctrl: mods.ctrl, alt: mods.alt };
-            Pointed { cell: self.cell_at([at.x, at.y]), opens: opens_links(mods, watched.live.shows().modes.mouse) }
+            Pointed { cell: self.cell_at([at.x, at.y]), opens: opens_links(mods, self.watched.live.shows().modes.mouse) }
         }));
     }
 
@@ -154,8 +149,7 @@ impl Terminal {
             self.end_composing();
             return;
         }
-        let Some(watched) = &self.watched else { return };
-        let shows = watched.live.shows();
+        let shows = self.watched.live.shows();
         let (width, height) = self.cells();
         let cell = |[x, y]: [u16; 2]| {
             let [left, top] = shows.edges;
@@ -180,10 +174,8 @@ impl Terminal {
     /// What is typed goes elsewhere now, and what was being composed with it.
     pub(in crate::terminal) fn end_composing(&mut self) {
         self.doing.composed_at = None;
-        if !std::mem::take(&mut self.doing.composed).is_empty()
-            && let Some(watched) = &self.watched
-        {
-            watched.live.compose("");
+        if !std::mem::take(&mut self.doing.composed).is_empty() {
+            self.watched.live.compose("");
         }
     }
 
@@ -216,7 +208,6 @@ impl Terminal {
     /// The text selected at the live terminal: none while the daemon is asked
     /// for it. The window is woken when it has said.
     pub(in crate::terminal) fn selected_text(&mut self) -> Option<String> {
-        let Some(watched) = &self.watched else { return Some(self.surface_selected_text()) };
         let doing = &mut self.doing;
         if let Some((ask, since)) = doing.asked {
             let said = self.wake.selected.lock().unwrap().take().filter(|(of, _)| *of == ask);
@@ -233,7 +224,7 @@ impl Terminal {
             self.wake.context.request_repaint_after(left);
             return None;
         }
-        if !doing.may_be_selected && !watched.live.shows().modes.selected {
+        if !doing.may_be_selected && !self.watched.live.shows().modes.selected {
             return Some(String::new());
         }
         doing.asks += 1;

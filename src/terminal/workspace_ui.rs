@@ -1266,7 +1266,6 @@ impl TerminalView {
             self.picker_bindings
                 .consume_when(&mut i.events, |a, m| context.allows(a, m))
         });
-        let consumed = place.is_some() && !super::surface::live_panes();
         if shortcut.is_some()
             && let Some(place) = place
         {
@@ -1370,12 +1369,6 @@ impl TerminalView {
             ctx.request_repaint_after(left);
         }
         self.on_screen.extend(rects.iter().chain(&float_rects).map(|(pane, _)| PaneAt { workspace: shown_id, pane: *pane }));
-        // What the trial shows in the panes without focus.
-        let focused_at = focus.map(|pane| PaneAt { workspace: shown_id, pane });
-        let trial_page = self
-            .trial
-            .as_ref()
-            .and_then(|_| self.workspaces.terminal(focused_at?)?.terminal().page());
         for (id, r) in &rects {
             if r.width() < 1.0 || r.height() < 1.0 {
                 continue;
@@ -1393,32 +1386,13 @@ impl TerminalView {
             if let Some(p) = self.workspaces.terminal(at) {
                 let radius = radius * scale;
                 p.terminal().set_corner_radius(radius);
-                let mut callback = p.terminal().paint_callback();
-                if let (Some(trial), Some(page)) = (&mut self.trial, &trial_page)
-                    && focus != Some(pane)
-                {
-                    let (size, scale, _) = p.terminal().drawn_for();
-                    match trial.show(&self.app, gl, at, size, scale, radius, page, focused_window && !floating_active) {
-                        Ok(grid) => callback = grid,
-                        Err(error) => crate::error_log::error("trial", "A pane's rows could not be drawn", &error),
-                    }
-                }
-                painter.add(egui::PaintCallback { rect: inner, callback });
+                painter.add(egui::PaintCallback { rect: inner, callback: p.terminal().paint_callback() });
             }
             // One with no shell yet, or that will have none, says so.
             if let Some(says) = self.workspaces.waiting(at).and_then(|waiting| waiting.says()) {
                 super::empty::say(painter, inner, &says);
             }
         });
-        if let Some(trial) = &mut self.trial {
-            let panes: Vec<_> = rects.iter().map(|(pane, _)| PaneAt { workspace: shown_id, pane: *pane }).collect();
-            trial.keep(&panes);
-            if let Some(page) = &trial_page
-                && let Some(p) = focused_at.and_then(|at| self.workspaces.terminal(at))
-            {
-                trial.check(&self.app, gl, p.terminal(), page);
-            }
-        }
         painting.tiled_dots(ui.painter());
         for (id, r) in &rects {
             if floating_active || focus != Some(*id) {
@@ -1472,8 +1446,7 @@ impl TerminalView {
         if let (Some(origin), Some(bounds)) = (origin, bounds) {
             let bindings = self.picker_bindings.clone();
             if let Some(p) = self.workspaces.terminal_mut(origin) {
-                toasts_dismissed = !consumed
-                    && (p.terminal().has_toasts() || window_toasts)
+                toasts_dismissed = (p.terminal().has_toasts() || window_toasts)
                     && p.escape_dismisses_toasts()
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                 if toasts_dismissed {
@@ -1491,15 +1464,10 @@ impl TerminalView {
                 } else {
                     p.handle_input(ui, &painter_factory, bounds, &bindings)
                 };
-                p.forward_input(
-                    ui,
-                    bounds,
-                    input.keyboard_blocked || consumed,
-                    input.suppress_forward || consumed,
-                );
+                p.forward_input(ui, bounds, input.keyboard_blocked, input.suppress_forward);
                 action = input.action;
                 p.show_toasts(&ctx, bounds);
-            } else if !windowed && !consumed && !egui::Popup::is_any_open(&ctx) {
+            } else if !windowed && !egui::Popup::is_any_open(&ctx) {
                 toasts_dismissed = window_toasts && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             }
             self.run_picker_callback(origin, gl, &ctx);

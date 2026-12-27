@@ -24,8 +24,8 @@ egui-wgpu = { version = "=0.36.2", default-features = false }
 egui-winit = { version = "=0.36.2", default-features = false, features = ["clipboard", "wayland", "x11"] }
 # Window handles for creating wgpu surfaces.
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
-# DX12 on Windows, Vulkan elsewhere; spirv carries custom ShaderToy shaders.
-wgpu = { version = "30.0", default-features = false, features = ["std", "dx12", "vulkan", "wgsl", "spirv"] }
+# DX12 on Windows, Vulkan elsewhere.
+wgpu = { version = "30.0", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
 pollster = "0.4"
 regex = "1.13"
 unicode-segmentation = "1.13"

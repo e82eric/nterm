@@ -7,7 +7,7 @@ use std::sync::Arc;
 /// The rows of every case, which the daemon's own test compares its terminal's
 /// with. `NTERM_SAVE_ROWS` makes them again.
 #[test]
-fn saved_rows_are_those_a_surface_gives() {
+fn saved_rows_are_those_a_terminal_gives() {
     on_app_thread(|fixture| {
         let app = App::new("");
         for (name, bytes) in CASES {

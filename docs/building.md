@@ -80,19 +80,12 @@ and writes `~/.local/share/applications/nterm.desktop`. Pass
 
 Every pane's shell runs in `nterm-daemon`, which both scripts put beside
 `nterm`; the window starts it when it is not running. A window uses a running
-daemon from another build when the two speak the same protocol and their
-ghostty libraries use the same snapshot format, whichever ghostty commit each
-was built from.
+daemon from another build when the two speak the same protocol, whichever
+ghostty commit each was built from.
 
-On this machine, a window that finds a daemon of another snapshot format ends
-it and starts its own when it has no shells; while it has shells, the window
-says a daemon from another build is running and cannot use it. A daemon that
-speaks another protocol refuses the window, which shows what the daemon said
-(`protocol … is not supported`) and leaves it running, with shells or
-without. A window never ends a remote's daemon: one there of another snapshot
-format is reported as another build of nterm on that machine, with shells or
-without, and one of another protocol refuses the window as above; that
-machine needs this build's `nterm-daemon`.
+A daemon that speaks another protocol refuses the window, which shows what the
+daemon said (`protocol … is not supported`) and leaves it running, with shells or
+without. On another machine it needs this build's `nterm-daemon`.
 
 A window ends no daemon that has shells, and there is no command to end
 one. End that `nterm-daemon` process, which ends

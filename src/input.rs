@@ -1,15 +1,4 @@
-use crate::ghostty_ffi::{
-    Host, nterm_host_key, nterm_host_mouse_button, nterm_host_mouse_pos, nterm_host_mouse_scroll,
-    nterm_host_preedit, nterm_host_text,
-};
 use nterm_session::input::{Action, Bound, Button, Input, Key, Mods, MouseAct};
-use std::ffi::CString;
-
-/// A turn of the wheel, in pixels, or else in notches. Up is positive.
-pub(crate) struct Turn {
-    pub(crate) y: f64,
-    pub(crate) pixels: bool,
-}
 
 /// What is done at a pane.
 pub(crate) enum Event {
@@ -73,7 +62,7 @@ pub(crate) fn events(events: &[egui::Event], ui: &egui::Ui, pane: &At<'_>) -> Ve
                     // ConPTY accepts Win32 key events as CSI ... _. This preserves
                     // Ctrl+Shift for PSReadLine, which asks for mode 9001; the
                     // legacy Ctrl+G byte loses Shift before it reaches it.
-                    done.push(key(Key { text: sequence.into_string().ok(), ..Key::default() }));
+                    done.push(key(Key { text: Some(sequence), ..Key::default() }));
                     continue;
                 }
                 let Some((number, unshifted)) = library_key(native).or_else(|| typed.as_ref().map(|_| (0, 0))) else {
@@ -134,9 +123,9 @@ fn held(value: egui::Modifiers) -> Mods {
 /// without Shift.
 fn library_key(key: egui::Key) -> Option<(i32, u32)> {
     let (usb, unshifted) = key_to_usb(key)?;
-    let number = match usb & 0xffff {
-        letter @ 0x04..=0x1d => letter as i32 + 16,
-        digit @ 0x1e..=0x26 => digit as i32 - 0x1e + 7,
+    let number = match usb {
+        letter @ 0x04..=0x1d => letter + 16,
+        digit @ 0x1e..=0x26 => digit - 0x1e + 7,
         0x27 => 6,
         0x28 => 58,
         0x29 => 120,
@@ -154,7 +143,7 @@ fn library_key(key: egui::Key) -> Option<(i32, u32)> {
         0x36 => 5,
         0x37 => 47,
         0x38 => 50,
-        function @ 0x3a..=0x45 => function as i32 - 0x3a + 121,
+        function @ 0x3a..=0x45 => function - 0x3a + 121,
         0x4a => 71,
         0x4b => 74,
         0x4c => 68,
@@ -169,199 +158,8 @@ fn library_key(key: egui::Key) -> Option<(i32, u32)> {
     Some((number, unshifted))
 }
 
-/// Give the terminal its input. The turns of the wheel over it are given back
-/// instead if `keep_wheel`.
-pub(crate) fn forward(
-    host: *mut Host,
-    terminal_size: [u32; 2],
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    scale: f32,
-    modal_input_blocked: bool,
-    keep_wheel: bool,
-) -> Vec<Turn> {
-    let events = ui.input(|input| input.events.clone());
-    let pointer_owned = ui.ctx().egui_wants_pointer_input();
-    let keyboard_owned = modal_input_blocked || ui.ctx().egui_wants_keyboard_input();
-    let mut turns = Vec::new();
-
-    for (index, event) in events.iter().cloned().enumerate() {
-        match event {
-            egui::Event::Copy if !keyboard_owned => {
-                // egui-winit consumes Ctrl+C as a clipboard shortcut before it
-                // can emit a Key event. In the terminal it must reach the PTY.
-                let (usb, unshifted) = key_to_usb(egui::Key::C).expect("C has a USB keycode");
-                unsafe {
-                    nterm_host_key(
-                        host,
-                        1,
-                        mods(egui::Modifiers::CTRL),
-                        usb,
-                        unshifted,
-                        std::ptr::null(),
-                    );
-                    nterm_host_key(
-                        host,
-                        0,
-                        mods(egui::Modifiers::CTRL),
-                        usb,
-                        unshifted,
-                        std::ptr::null(),
-                    );
-                }
-            }
-            egui::Event::Key {
-                key,
-                physical_key,
-                pressed,
-                repeat,
-                modifiers,
-                ..
-            } if !keyboard_owned => {
-                // egui-winit emits translated Text immediately after its Key.
-                // Keep them in one Ghostty key event; sending Text through the
-                // paste API makes each typed character a bracketed paste.
-                let text = if pressed {
-                    paired_key_text(&events, index).and_then(|text| CString::new(text).ok())
-                } else {
-                    None
-                };
-                let native_key = physical_key.unwrap_or(key);
-                #[cfg(windows)]
-                if let Some(sequence) = win32_picker_key(native_key, modifiers, pressed) {
-                    // ConPTY accepts Win32 key events as CSI ... _. This preserves
-                    // Ctrl+Shift for PSReadLine, which asks for mode 9001; the
-                    // legacy Ctrl+G byte loses Shift before it reaches it.
-                    unsafe {
-                        nterm_host_key(host, 1, 0, 0, 0, sequence.as_ptr());
-                    }
-                    continue;
-                }
-                let Some((usb, unshifted)) =
-                    key_to_usb(native_key).or_else(|| text.as_ref().map(|_| (0, 0)))
-                else {
-                    continue;
-                };
-                let action = if !pressed {
-                    0
-                } else if repeat {
-                    2
-                } else {
-                    1
-                };
-                unsafe {
-                    nterm_host_key(
-                        host,
-                        action,
-                        mods(modifiers),
-                        usb,
-                        unshifted,
-                        text.as_ref().map_or(std::ptr::null(), |text| text.as_ptr()),
-                    );
-                }
-            }
-            egui::Event::Text(text) if !keyboard_owned && !text_follows_key(&events, index) => {
-                if let Ok(text) = CString::new(text.as_str()) {
-                    unsafe {
-                        nterm_host_key(
-                            host,
-                            1,
-                            mods(ui.input(|input| input.modifiers)),
-                            0,
-                            0,
-                            text.as_ptr(),
-                        );
-                    }
-                }
-            }
-            egui::Event::Paste(text) if !keyboard_owned => unsafe {
-                nterm_host_text(host, text.as_ptr().cast(), text.len());
-            },
-            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) if !keyboard_owned => unsafe {
-                nterm_host_preedit(host, text.as_ptr().cast(), text.len());
-            },
-            egui::Event::Ime(egui::ImeEvent::Commit(text)) if !keyboard_owned => {
-                unsafe { nterm_host_preedit(host, "".as_ptr().cast(), 0) };
-                if let Ok(text) = CString::new(text.as_str()) {
-                    unsafe { nterm_host_key(host, 1, 0, 0, 0, text.as_ptr()) };
-                }
-            }
-            egui::Event::PointerMoved(pos)
-                if !pointer_owned && !modal_input_blocked && rect.contains(pos) =>
-            unsafe {
-                let (x, y) = surface_pointer_position(pos, rect);
-                nterm_host_mouse_pos(host, x, y, mods(ui.input(|i| i.modifiers)));
-            },
-            egui::Event::PointerButton {
-                pos,
-                button,
-                pressed,
-                modifiers,
-            } if !pointer_owned && !modal_input_blocked && rect.contains(pos) => {
-                let button = match button {
-                    egui::PointerButton::Primary => 1,
-                    egui::PointerButton::Secondary => 2,
-                    egui::PointerButton::Middle => 3,
-                    _ => continue,
-                };
-                unsafe {
-                    let (x, y) = surface_pointer_position(pos, rect);
-                    nterm_host_mouse_pos(host, x, y, mods(modifiers));
-                    nterm_host_mouse_button(
-                        host,
-                        if pressed { 1 } else { 0 },
-                        button,
-                        mods(modifiers),
-                    );
-                }
-            }
-            egui::Event::MouseWheel { unit, delta, .. }
-                if !pointer_owned
-                    && ui.input(|input| {
-                        input
-                            .pointer
-                            .hover_pos()
-                            .is_some_and(|pos| rect.contains(pos))
-                    }) =>
-            {
-                let (factor, scroll_mods) = match unit {
-                    egui::MouseWheelUnit::Point => (scale as f64, 1),
-                    egui::MouseWheelUnit::Line => (1.0, 0),
-                    egui::MouseWheelUnit::Page => (terminal_size[1] as f64, 1),
-                };
-                if keep_wheel {
-                    turns.push(Turn { y: delta.y as f64 * factor, pixels: scroll_mods == 1 });
-                    continue;
-                }
-                unsafe {
-                    nterm_host_mouse_scroll(
-                        host,
-                        delta.x as f64 * factor,
-                        delta.y as f64 * factor,
-                        scroll_mods,
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-    turns
-}
-
-fn surface_pointer_position(pos: egui::Pos2, rect: egui::Rect) -> (f64, f64) {
-    // Ghostty's embedded surface converts these logical coordinates to pixels
-    // using its content scale. Scaling here would apply the factor twice.
-    ((pos.x - rect.left()) as f64, (pos.y - rect.top()) as f64)
-}
-
-fn mods(value: egui::Modifiers) -> i32 {
-    (if value.shift { 1 } else { 0 })
-        | (if value.ctrl { 2 } else { 0 })
-        | (if value.alt { 4 } else { 0 })
-}
-
 #[cfg(windows)]
-fn win32_picker_key(key: egui::Key, modifiers: egui::Modifiers, pressed: bool) -> Option<CString> {
+fn win32_picker_key(key: egui::Key, modifiers: egui::Modifiers, pressed: bool) -> Option<String> {
     if !modifiers.shift {
         return None;
     }
@@ -382,11 +180,7 @@ fn win32_picker_key(key: egui::Key, modifiers: egui::Modifiers, pressed: bool) -
         _ => return None,
     };
     // CSI Vk;Sc;Uc;Kd;Cs;Rc _
-    CString::new(format!(
-        "\x1b[{virtual_key};{scan_code};{unicode};{};{state};1_",
-        u8::from(pressed)
-    ))
-    .ok()
+    Some(format!("\x1b[{virtual_key};{scan_code};{unicode};{};{state};1_", u8::from(pressed)))
 }
 
 fn paired_key_text(events: &[egui::Event], index: usize) -> Option<&str> {
@@ -405,7 +199,8 @@ fn text_follows_key(events: &[egui::Event], index: usize) -> bool {
     )
 }
 
-pub(crate) fn key_to_usb(key: egui::Key) -> Option<(u32, u32)> {
+/// The key's number on USB keyboards, and what it types without Shift.
+fn key_to_usb(key: egui::Key) -> Option<(i32, u32)> {
     use egui::Key;
     let pair = match key {
         Key::A => (0x04, 'a'),
@@ -483,23 +278,12 @@ pub(crate) fn key_to_usb(key: egui::Key) -> Option<(u32, u32)> {
         Key::ArrowUp => (0x52, '\0'),
         _ => return None,
     };
-    // Ghostty stores USB keys as the HID usage page in the high 16 bits and
-    // the usage ID in the low 16 bits. Keyboard/keypad is usage page 0x07.
-    Some((0x0007_0000 | pair.0, pair.1 as u32))
+    Some((pair.0, pair.1 as u32))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{key_to_usb, paired_key_text, surface_pointer_position, text_follows_key};
-
-    #[test]
-    fn pointer_coordinates_are_local_and_unscaled_for_ghostty() {
-        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(800.0, 500.0));
-        assert_eq!(
-            surface_pointer_position(egui::pos2(300.0, 175.0), rect),
-            (200.0, 125.0)
-        );
-    }
+    use super::{library_key, paired_key_text, text_follows_key};
 
     #[test]
     #[cfg(windows)]
@@ -507,46 +291,38 @@ mod tests {
         use super::win32_picker_key;
         let modifiers = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
         assert_eq!(
-            win32_picker_key(egui::Key::B, modifiers, true)
-                .unwrap()
-                .to_bytes(),
-            b"\x1b[66;48;2;1;24;1_"
+            win32_picker_key(egui::Key::B, modifiers, true).unwrap(),
+            "\x1b[66;48;2;1;24;1_"
         );
         assert_eq!(
-            win32_picker_key(egui::Key::G, modifiers, true)
-                .unwrap()
-                .to_bytes(),
-            b"\x1b[71;34;7;1;24;1_"
+            win32_picker_key(egui::Key::G, modifiers, true).unwrap(),
+            "\x1b[71;34;7;1;24;1_"
         );
         assert_eq!(
-            win32_picker_key(egui::Key::H, modifiers, false)
-                .unwrap()
-                .to_bytes(),
-            b"\x1b[72;35;8;0;24;1_"
+            win32_picker_key(egui::Key::H, modifiers, false).unwrap(),
+            "\x1b[72;35;8;0;24;1_"
         );
         assert_eq!(
-            win32_picker_key(egui::Key::P, modifiers, true)
-                .unwrap()
-                .to_bytes(),
-            b"\x1b[80;25;16;1;24;1_"
+            win32_picker_key(egui::Key::P, modifiers, true).unwrap(),
+            "\x1b[80;25;16;1;24;1_"
         );
         assert_eq!(
-            win32_picker_key(egui::Key::O, modifiers, true).unwrap().to_bytes(),
-            b"\x1b[79;24;15;1;24;1_"
+            win32_picker_key(egui::Key::O, modifiers, true).unwrap(),
+            "\x1b[79;24;15;1;24;1_"
         );
         assert_eq!(
-            win32_picker_key(egui::Key::T, modifiers, false).unwrap().to_bytes(),
-            b"\x1b[84;20;20;0;24;1_"
+            win32_picker_key(egui::Key::T, modifiers, false).unwrap(),
+            "\x1b[84;20;20;0;24;1_"
         );
         assert_eq!(
-            win32_picker_key(egui::Key::Space, modifiers, true).unwrap().to_bytes(),
-            b"\x1b[32;57;32;1;24;1_"
+            win32_picker_key(egui::Key::Space, modifiers, true).unwrap(),
+            "\x1b[32;57;32;1;24;1_"
         );
         assert!(win32_picker_key(egui::Key::Space, egui::Modifiers::CTRL, true).is_none());
         let alt_shift = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
         assert_eq!(
-            win32_picker_key(egui::Key::O, alt_shift, true).unwrap().to_bytes(),
-            b"\x1b[79;24;79;1;18;1_"
+            win32_picker_key(egui::Key::O, alt_shift, true).unwrap(),
+            "\x1b[79;24;79;1;18;1_"
         );
         assert!(win32_picker_key(egui::Key::T, alt_shift, true).is_none());
         assert!(win32_picker_key(egui::Key::O, egui::Modifiers::ALT, true).is_none());
@@ -554,12 +330,9 @@ mod tests {
     }
 
     #[test]
-    fn keys_include_the_usb_keyboard_usage_page() {
-        assert_eq!(
-            key_to_usb(egui::Key::Enter),
-            Some((0x0007_0028, '\r' as u32))
-        );
-        assert_eq!(key_to_usb(egui::Key::A), Some((0x0007_0004, 'a' as u32)));
+    fn keys_have_the_librarys_numbers() {
+        assert_eq!(library_key(egui::Key::Enter), Some((58, '\r' as u32)));
+        assert_eq!(library_key(egui::Key::A), Some((20, 'a' as u32)));
     }
 
     /// Keys, text and the mouse, one after another; and only what is over the

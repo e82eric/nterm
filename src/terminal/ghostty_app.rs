@@ -1,8 +1,7 @@
 //! The one ghostty application of the process.
 //!
-//! It is made before any terminal and freed after the last, so a window
-//! needs no terminal to tick it, change its settings or create a terminal.
-//! Every window holds the same one.
+//! It holds the configuration and the fonts, and every window holds the same
+//! one. No terminal is in it: those are the session daemon's.
 
 use crate::ghostty_ffi;
 use crate::native_error::FatalError;
@@ -35,9 +34,6 @@ struct State {
     /// The UI every window draws with: a theme's colours are set on it.
     context: egui::Context,
     config_issues: Mutex<Vec<String>>,
-    /// Failures of app-wide work, as (operation, cause), until a window
-    /// shows them.
-    issues: Mutex<Vec<(String, String)>>,
 }
 
 impl GhosttyApp {
@@ -47,7 +43,6 @@ impl GhosttyApp {
         let state = Box::new(State {
             context: ctx.clone(),
             config_issues: Mutex::default(),
-            issues: Mutex::default(),
         });
         let mut argv: Vec<*mut c_char> = args.iter().map(|arg| arg.as_ptr().cast_mut()).collect();
         let mut error = [0 as c_char; 2048];
@@ -75,16 +70,11 @@ impl GhosttyApp {
         })
     }
 
-    pub(crate) fn raw(&self) -> *mut ghostty_ffi::App {
-        self.raw
-    }
-
     /// Ghostty's own app, for a grid.
     pub(super) fn library(&self) -> crate::grid::App {
         unsafe { ghostty_ffi::nterm_app_library(self.raw) }
     }
 
-    /// Drains the app's mailbox.
     /// How a terminal fits cells into its space, at `scale` pixels to a
     /// point and with `padding` points of frame around it: for a daemon to
     /// go by. Every terminal fits them alike, one there is and one that is
@@ -99,7 +89,7 @@ impl GhosttyApp {
             Some(fits) => fits,
             None => {
                 let mut has = ghostty_ffi::AppCells::default();
-                if !unsafe { ghostty_ffi::nterm_app_cells(self.raw(), scale.into(), &mut has) } {
+                if !unsafe { ghostty_ffi::nterm_app_cells(self.raw, scale.into(), &mut has) } {
                     return None;
                 }
                 let edges = has.edges;
@@ -164,18 +154,9 @@ impl GhosttyApp {
         read.then(|| unsafe { super::surface::font_data(data) })
     }
 
-    pub(crate) fn tick(&self) {
-        unsafe { ghostty_ffi::nterm_app_tick(self.raw) };
-    }
-
     /// The configuration's issues found while it loaded, once.
     pub(crate) fn take_config_issues(&self) -> Vec<String> {
         std::mem::take(&mut *self.state.config_issues.lock().unwrap())
-    }
-
-    /// Failures of app-wide work since the last call.
-    pub(crate) fn take_issues(&self) -> Vec<(String, String)> {
-        std::mem::take(&mut *self.state.issues.lock().unwrap())
     }
 
     pub(crate) fn apply_theme(&self, name: &str) -> Result<(), String> {
@@ -288,23 +269,5 @@ extern "C" fn nterm_theme_colors(
             std::str::from_utf8(unsafe { std::slice::from_raw_parts(name, name_len) }).ok()
         };
         crate::colors::COLORS.apply_theme(&state(userdata).context, unsafe { &*colors }, name);
-    });
-}
-
-/// App-wide work failed. Kept once per distinct failure, for a window to show.
-#[unsafe(no_mangle)]
-extern "C" fn nterm_app_issue(userdata: *mut c_void, operation: *const c_char, cause: *const c_char) {
-    crate::native_error::ffi_boundary("report a native operational failure", || {
-        if operation.is_null() || cause.is_null() {
-            return;
-        }
-        let issue = (text(operation), text(cause));
-        crate::error_log::error("libghostty", &issue.0, &issue.1);
-        let state = state(userdata);
-        let mut issues = state.issues.lock().unwrap_or_else(|error| error.into_inner());
-        if issues.len() < 32 && !issues.contains(&issue) {
-            issues.push(issue);
-        }
-        crate::app::wake(&state.context);
     });
 }

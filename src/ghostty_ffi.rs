@@ -23,7 +23,6 @@ unsafe extern "C" {
         result: *mut HostBinding,
     ) -> bool;
     pub(crate) fn ghostty_app_host_read_font(app: crate::grid::App, scale: f64, bold: bool, result: *mut FontData) -> bool;
-    pub(crate) fn nterm_app_tick(app: *mut App);
     pub(crate) fn nterm_app_apply_settings(
         app: *mut App,
         name: *const c_char,
@@ -43,20 +42,6 @@ unsafe extern "C" {
 #[repr(C)]
 pub(crate) struct App(c_void);
 
-/// The shim's `NtermHostOptions`: what a terminal is created with.
-/// `command` and `cwd` may be null, for the configured ones; `backend` makes
-/// the surface a mirror of a shell in the session daemon.
-#[repr(C)]
-pub(crate) struct HostOptions {
-    pub(crate) userdata: *mut c_void,
-    pub(crate) window: *mut c_void,
-    pub(crate) driver: *const c_void,
-    pub(crate) scale: f64,
-    pub(crate) command: *const c_char,
-    pub(crate) cwd: *const c_char,
-    pub(crate) backend: *const HostBackend,
-}
-
 pub(crate) fn native_error(operation: &str) -> String {
     let cause = unsafe { ghostty_last_error() };
     if cause.is_null() {
@@ -68,9 +53,6 @@ pub(crate) fn native_error(operation: &str) -> String {
         )
     }
 }
-
-#[repr(C)]
-pub(crate) struct Host(c_void);
 
 #[repr(C)]
 #[derive(Default)]
@@ -89,19 +71,7 @@ pub(crate) struct FontData {
     pub(crate) variations: [FontVariation; 32],
 }
 
-/// ghostty_host_backend_s: what makes a surface one its host drives.
-#[repr(C)]
-pub(crate) struct HostBackend {
-    pub(crate) userdata: *mut c_void,
-    pub(crate) write: extern "C" fn(*mut c_void, *const u8, usize),
-    pub(crate) resize: extern "C" fn(*mut c_void, u16, u16, u32, u32),
-    /// What the surface would have run is not asked for, and so not
-    /// worked out: nterm says what a shell is started with.
-    pub(crate) spawn: Option<extern "C" fn(*mut c_void, *const c_void)>,
-    pub(crate) settings: extern "C" fn(*mut c_void, *const HostSettings),
-}
-
-/// ghostty_host_settings_s: what a surface's terminal is configured with.
+/// ghostty_host_settings_s: what a terminal is configured with.
 #[repr(C)]
 pub(crate) struct HostSettings {
     pub(crate) palette: [[u8; 3]; 256],
@@ -113,7 +83,6 @@ pub(crate) struct HostSettings {
     pub(crate) cursor_blink: i8,
     pub(crate) dark: bool,
     pub(crate) image_storage_limit: u64,
-    pub(crate) has_creation: bool,
     pub(crate) grapheme_cluster: bool,
     pub(crate) scrollback_bytes: u64,
     pub(crate) scrollback_lines: u64,
@@ -146,17 +115,7 @@ pub(crate) struct HostBinding {
     pub(crate) bytes: [u8; 256],
 }
 
-#[repr(C)]
-pub(crate) struct SurfaceSize {
-    pub(crate) columns: u16,
-    pub(crate) rows: u16,
-    pub(crate) width_px: u32,
-    pub(crate) height_px: u32,
-    pub(crate) cell_width_px: u32,
-    pub(crate) cell_height_px: u32,
-}
-
-/// The pixels a surface keeps clear of cells at each edge: see
+/// The pixels a terminal keeps clear of cells at each edge: see
 /// `ghostty_app_host_cells`.
 #[repr(C)]
 #[derive(Default)]
@@ -187,75 +146,8 @@ pub(crate) struct GpuFrame {
     pub(crate) height: u32,
 }
 
-#[repr(C)]
-#[derive(Default)]
-struct Text {
-    top_left: [f64; 2],
-    offset_start: u32,
-    offset_len: u32,
-    text: *const u8,
-    text_len: usize,
-}
-
-/// The text selected on the live terminal, as Ghostty formats a selection.
-/// None when nothing is selected.
-pub(crate) fn selection_text(host: *mut Host) -> Option<Vec<u8>> {
-    let mut result = Text::default();
-    if !unsafe { nterm_host_read_selection(host, &mut result) } {
-        return None;
-    }
-    // Its bytes are there, and a zero after them, also when it is empty.
-    let text = unsafe { std::slice::from_raw_parts(result.text, result.text_len) }.to_vec();
-    unsafe { nterm_host_free_text(host, &mut result) };
-    Some(text)
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub(crate) struct LiveCursor {
-    pub(crate) row: u32,
-    pub(crate) in_viewport: bool,
-}
-
 unsafe extern "C" {
-    pub(crate) fn nterm_host_read_font(host: *mut Host, bold: bool, result: *mut FontData) -> bool;
     pub(crate) fn ghostty_font_data_free(result: *mut FontData);
-    pub(crate) fn nterm_host_surface_size(host: *mut Host) -> SurfaceSize;
-    pub(crate) fn nterm_host_rows(host: *mut Host) -> *const nterm_session::lines::native::Rows;
-
-    pub(crate) fn nterm_host_create(
-        app: *mut App,
-        options: *const HostOptions,
-        error_buffer: *mut c_char,
-        error_capacity: usize,
-    ) -> *mut Host;
-    pub(crate) fn nterm_host_destroy(host: *mut Host);
-    pub(crate) fn nterm_host_output(host: *mut Host, bytes: *const u8, len: usize);
-    pub(crate) fn nterm_host_resized(host: *mut Host, cols: u16, rows: u16);
-    pub(crate) fn nterm_host_resync(host: *mut Host, snapshot: *const u8, len: usize);
-    /// The version of the snapshot format the library reads: what a
-    /// daemon's must be for its snapshots to be passed to the library.
-    pub(crate) fn ghostty_snapshot_format_version() -> u16;
     pub(crate) fn nterm_window_attach(window: *mut c_void);
     pub(crate) fn nterm_window_detach(window: *mut c_void);
-    pub(crate) fn nterm_host_resize(host: *mut Host, width: u32, height: u32, scale: f64);
-    pub(crate) fn nterm_host_focus(host: *mut Host, focused: bool);
-    pub(crate) fn nterm_host_take_frame(host: *mut Host, frame: *mut GpuFrame) -> bool;
-    pub(crate) fn nterm_host_key(
-        host: *mut Host,
-        action: i32,
-        mods: i32,
-        usb: u32,
-        unshifted: u32,
-        text: *const c_char,
-    ) -> bool;
-    pub(crate) fn nterm_host_wheel_wants_history(host: *mut Host) -> bool;
-    fn nterm_host_read_selection(host: *mut Host, result: *mut Text) -> bool;
-    fn nterm_host_free_text(host: *mut Host, text: *mut Text);
-    pub(crate) fn nterm_host_live_cursor(host: *mut Host, result: *mut LiveCursor);
-    pub(crate) fn nterm_host_text(host: *mut Host, text: *const c_char, len: usize);
-    pub(crate) fn nterm_host_preedit(host: *mut Host, text: *const c_char, len: usize);
-    pub(crate) fn nterm_host_mouse_pos(host: *mut Host, x: f64, y: f64, mods: i32);
-    pub(crate) fn nterm_host_mouse_button(host: *mut Host, state: i32, button: i32, mods: i32);
-    pub(crate) fn nterm_host_mouse_scroll(host: *mut Host, x: f64, y: f64, mods: i32);
 }

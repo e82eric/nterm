@@ -6,7 +6,9 @@ How nterm is put together, for working on its code.
 
 The Rust source is divided by responsibility: `app.rs` owns the native window
 and event loop, `terminal.rs` handles pane layout, `terminal/pane.rs`
-coordinates the embedded surface, `ghostty_ffi.rs`
+coordinates one of them, `terminal/surface.rs` shows its shell's terminal,
+`grid.rs` draws rows with Ghostty's renderer, `session.rs` talks to the session
+daemon, `ghostty_ffi.rs`
 contains the C boundary, `painter.rs` composites Ghostty's frames into egui, `gpu.rs` and
 `gpu/bridge.rs` own the shared device and run Ghostty's GPU work,
 `picker.rs` and its `picker/` support modules implement the fuzzy picker,
@@ -19,15 +21,12 @@ loads Lua settings through `config.rs`, collects process arguments, and starts t
 
 Windows also share one egui context, font atlas, and GPU device. Each window
 has its own swapchain, while input, focus, DPI, and presentation timing remain
-per window. Ghostty's terminal rendering workers record their GPU work on the
+per window. Ghostty's grids record their GPU work on the
 same device through a dispatch table (`gpu/bridge.rs`, driven by
 `ghostty/src/renderer/Wgpu.zig`).
 
-`TerminalView` owns the Ghostty surface and input bridge separately from
-`ShellApp`. Its painter owns the current exported frame, which returns to
-Ghostty's texture pool when the next frame replaces it. That
-boundary leaves room for fixed-position overlay terminals without moving
-terminal drawing into egui.
+A pane's painter owns the current exported frame, which returns to the texture
+pool when the next frame replaces it.
 
 Input updates run promptly, independently of presentation pacing. Completed
 terminal frame notifications are coalesced, and the host acquires the newest
@@ -37,6 +36,35 @@ identity and draws the painter's current texture. UI changes (including search
 and caret blinking) are detected by comparing egui drawing commands, without
 copying or comparing terminal pixels. A separate cleanup deadline polls GPU
 fences and returns old textures without running egui or swapping buffers.
+
+## A live pane
+
+The session daemon has the only terminal of a pane. A window that shows the pane
+watches it, and so does one that shows a miniature of it. The daemon sends each
+watcher the whole screen once (`crates/nterm-session/src/lines.rs`), then only
+what is another (`lines/screen.rs`): rows, where rows moved to, the cursor, the
+colors, the modes the window goes by, and where pictures are. It sends the next
+change once the watcher has said that it took the last one, and makes it from the
+screen as it is then: screens in between are skipped, and nothing queues up
+behind a slow window (`crates/nterm-daemon/src/watch.rs`). A pane that is not
+seen is not watched. A program that holds its screen back (synchronized output)
+is waited for, and for no longer than a second.
+
+In the window, `src/grid/live.rs` keeps the screen it was sent and draws it with a
+grid on a thread of the pane's own. The thread that runs the window waits for none
+of it. When changes come faster than pictures, pictures are skipped, and the last
+state is always drawn. The pixels of a picture (Kitty graphics) are sent once for
+each connection and pane, in pieces, beside the changes.
+
+Input goes the other way (`crates/nterm-session/src/input.rs`): what the window
+does not take for itself is sent to the daemon in the order it was done, as keys,
+text, pastes, focus and the mouse, and the daemon's terminal makes of it what the
+program expects. The daemon also selects with the mouse, and the marks come back
+with the screen; what is selected is asked for before a Lua action reads it.
+Links, what an input method composes and the clipboard are the window's.
+
+A grid does not draw custom shaders (`custom-shader`) or a background image
+(`background-image`), so no pane has them.
 
 ## Shared NFM components
 
@@ -99,8 +127,7 @@ What copy mode, search, quick select and the scrollback pickers read of a pane,
 and what the pane shows meanwhile, is `HeldRows` (`src/terminal/rows.rs`): every
 row of the history and the screen, as plain data. The session daemon sends them,
 and they are unpacked on a thread of their own. Lines are kept whole, with a list
-of where each row starts. A pane whose shell has yet to start holds the rows its
-surface shows.
+of where each row starts.
 
 The window has the top of the view, and what is marked on the rows
 (`src/terminal/held.rs`): the selection, the matches, the copy cursor, the
@@ -111,9 +138,7 @@ size draws that on its own thread, as a picker's page is drawn. A picture always
 has the rows and the marks of one moment. Nothing waits for it: the last one
 stands until it is there, and of pages asked for meanwhile only the last is drawn.
 The live terminal's picture stands until the first of the copy, and its newest is
-shown again once the copy is let go. A held copy has no pictures (Kitty graphics):
-the cells they take are blank. A grid does not draw custom shaders
-(`custom-shader`) or a background image (`background-image`), so no pane has them.
+shown again once the copy is let go.
 
 ## Drawing previews and pages
 
@@ -190,13 +215,6 @@ Preview interaction and copying have no native terminal lease to drain.
 
 Invalid startup arguments and unrecoverable UI/internal failures use the native
 fatal-error path. Rust callbacks catch panics before returning across the C API.
-
-With `GHOSTTY_LOG=stderr`, lines containing `resize diagnostic` show the grid
-and cursor after reflow, Windows ConPTY notification, and cursor-position
-replies. Windows finishes reflow before notifying ConPTY so a resize-triggered
-cursor query receives coordinates from the updated terminal. These diagnostics
-contain coordinates only, not terminal text.
-
 
 An input method composes at a pane: the window draws what is composed at the
 cursor and sends what comes of it. Windows is told of the cursor's place only

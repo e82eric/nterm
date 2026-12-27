@@ -278,8 +278,7 @@ impl Terminal {
                 done.copied = self.copy();
                 self.select(None);
             }
-            // It pastes in Ghostty, which asks its host for the text: nterm
-            // gives a surface none.
+            // It pastes in Ghostty, and not in nterm.
             Button::Middle => {}
         }
         done

@@ -42,8 +42,8 @@ impl Threads {
         let returned = Returned { to: self.returned.clone(), ctx: ctx.clone() };
         let thread = std::thread::Builder::new()
             .name(name.into())
-            // As much as Ghostty gives the threads that draw its surfaces: see
-            // host_thread.zig.
+            // What Ghostty draws with has been seen to touch a tenth of one MiB
+            // of it, and Windows is asked for all of it at once.
             .stack_size(2 << 20)
             .spawn(move || work(&returned))
             .map_err(|error| format!("start a thread to draw a {name}: {error}"))?;

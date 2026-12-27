@@ -1,9 +1,8 @@
 //! The UI's end of the session daemon.
 //!
 //! Every pane's shell runs in a session daemon, on this machine or a remote.
-//! The pane's surface has no process of its own: it is a mirror that is given
-//! the daemon's screen and then the shell's output, and that sends back only
-//! what the user did. The daemon's terminal answers the program's queries.
+//! So does the pane's only terminal: the window is sent what it shows, and then
+//! what changes of that, and sends back what the user did.
 //!
 //! One connection serves every pane. It is made by a thread of its own, and
 //! can be made again after it fails or is lost. While it lasts, one thread
@@ -14,7 +13,7 @@
 //! not: the shells stay in the daemon, and the next nterm opens a pane on
 //! each of them.
 
-use crate::ghostty_ffi::{self, Host, HostSettings};
+use crate::ghostty_ffi::HostSettings;
 use crate::grid::live::Feeder;
 use crate::grid::{Album, Image};
 use crate::terminal::{HeldRows, Wake};
@@ -33,7 +32,6 @@ use nterm_session::{
 };
 use std::{
     collections::{HashMap, VecDeque},
-    ffi::c_void,
     io,
     sync::{
         Arc, Condvar, Mutex,
@@ -1143,11 +1141,6 @@ impl Daemon {
     }
 }
 
-/// How many frames for a pane found no link that has had its screen, by
-/// the daemon they came from and the pane.
-#[cfg(test)]
-static UNHEARD: Mutex<std::collections::BTreeMap<(usize, PaneId), u64>> = Mutex::new(std::collections::BTreeMap::new());
-
 /// Give the pane that asked `ask` of the daemon its answer, `event`, if the
 /// ask is still waited on.
 fn answer(daemon: &Daemon, ask: u64, event: Event) {
@@ -1155,47 +1148,6 @@ fn answer(daemon: &Daemon, ask: u64, event: Event) {
     if let Some(link) = link {
         let _ = link.requests.0.send(event);
         link.wake_pane();
-    }
-}
-
-/// What a daemon sends of a pane's terminal, to the link that shows the
-/// pane: its screen, and then what follows the screen. Any other frame is
-/// not its, and nothing is done with it.
-fn to_pane(daemon: &Daemon, frame: Frame) {
-    // A pane's output starts with its screen: what comes for a link that
-    // has had none is of before it, and not its.
-    let screened = |pane: PaneId| {
-        let link = daemon.pane(pane).filter(|link| link.screened.load(Ordering::Acquire));
-        #[cfg(test)]
-        if link.is_none() {
-            *UNHEARD.lock().unwrap().entry((daemon as *const Daemon as usize, pane)).or_default() += 1;
-        }
-        link
-    };
-    match frame {
-        Frame::Output { pane, bytes } => {
-            if let Some(link) = screened(pane) {
-                link.with_host(|host| unsafe {
-                    ghostty_ffi::nterm_host_output(host, bytes.as_ptr(), bytes.len());
-                });
-            }
-        }
-        Frame::Resized { pane, cols, rows } => {
-            if let Some(link) = screened(pane) {
-                link.with_host(|host| unsafe {
-                    ghostty_ffi::nterm_host_resized(host, cols, rows);
-                });
-            }
-        }
-        Frame::Screen { pane, bytes } => {
-            if let Some(link) = daemon.pane(pane) {
-                link.screened.store(true, Ordering::Release);
-                link.with_host(|host| unsafe {
-                    ghostty_ffi::nterm_host_resync(host, bytes.as_ptr(), bytes.len());
-                });
-            }
-        }
-        _ => {}
     }
 }
 
@@ -1220,11 +1172,8 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
     let began = std::time::Instant::now();
     let (session, program) = target()?;
     let other = |message: String| io::Error::other(message);
-    // A daemon is used when it speaks this build's protocol and its library
-    // writes the snapshot format this build's reads. Which ghostty revision
-    // either was built from does not matter. A daemon that differs and has
-    // no panes is replaced; one with panes is left alone and not used.
-    let reads = unsafe { ghostty_ffi::ghostty_snapshot_format_version() };
+    // A daemon is used when it speaks this build's protocol, and says so when it
+    // does not. Which ghostty revision either was built from does not matter.
     let remote = match &client.place {
         Place::Here => None,
         place => Some(place.remote().ok_or_else(|| other("that remote is not known".into()))?),
@@ -1235,131 +1184,101 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
         Some(remote) => remote.session.clone().unwrap_or_else(|| DEFAULT_SESSION.to_owned()),
         None => session,
     };
-    for attempt in 0..2 {
-        let connection = match &remote {
-            Some(remote) => nterm_session::relay::connect(&mut remote.ssh(&session))?,
-            None => pipe::connect_or_start(&session, &program)?,
-        };
-        let mut reader = io::BufReader::with_capacity(1 << 16, connection.reader()?);
-        let mut writer = connection.writer()?;
-        Frame::Control(Control::Hello {
-            protocol: PROTOCOL_VERSION,
-            ghostty: GHOSTTY_REVISION.to_owned(),
-            snapshot: reads,
-            // What a pane the daemon adds for this window runs when
-            // nothing says: as `spawn_spec` has it.
-            command: Some(match &remote {
-                Some(remote) => remote.command.clone().unwrap_or_else(|| REMOTE_COMMAND.into()),
-                None => usual_command().unwrap_or_default(),
-            }),
-            // And where one starts: a remote's own folder for them.
-            directory: remote.as_ref().and_then(|remote| remote.directory.clone()),
-        })
-        .write(&mut writer)?;
-        let Frame::Control(Control::Welcome {
-            protocol,
-            ghostty,
-            snapshot,
-            files,
-            machine,
-            user,
-            pid,
-            nterm,
-            ..
-        }) = Frame::read(&mut reader)?
-        else {
-            return Err(other("the daemon did not answer the greeting".into()));
-        };
-        // The daemon says what sessions it holds as soon as it has greeted.
-        let sessions = loop {
-            match Frame::read(&mut reader)? {
-                Frame::Control(Control::Sessions { sessions }) => break sessions,
-                Frame::Control(Control::Error { message, .. }) => return Err(other(message)),
-                _ => {}
-            }
-        };
-        if protocol != PROTOCOL_VERSION || snapshot != reads {
-            let panes: usize = sessions.iter().map(|session| session.panes.len()).sum();
-            // Another machine's daemon is its own build's, and the one that
-            // took its place would be too.
-            if let Some(remote) = &remote {
-                return Err(other(format!(
-                    "the nterm on {} is another build (protocol {protocol}, snapshot \
-                     format {snapshot}; this build has protocol {PROTOCOL_VERSION}, \
-                     snapshot format {reads})",
-                    remote.name
-                )));
-            }
-            if panes == 0 && attempt == 0 {
-                Frame::Control(Control::Shutdown).write(&mut writer)?;
-                // Wait for it to go, so the next connect starts a new one.
-                while Frame::read(&mut reader).is_ok() {}
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
-            }
-            return Err(other(format!(
-                "a daemon from another build is running with {panes} panes \
-                 (protocol {protocol}, snapshot format {snapshot}; this build \
-                 has protocol {PROTOCOL_VERSION}, snapshot format {reads})"
-            )));
+    let connection = match &remote {
+        Some(remote) => nterm_session::relay::connect(&mut remote.ssh(&session))?,
+        None => pipe::connect_or_start(&session, &program)?,
+    };
+    let mut reader = io::BufReader::with_capacity(1 << 16, connection.reader()?);
+    let mut writer = connection.writer()?;
+    Frame::Control(Control::Hello {
+        protocol: PROTOCOL_VERSION,
+        ghostty: GHOSTTY_REVISION.to_owned(),
+        // What a pane the daemon adds for this window runs when
+        // nothing says: as `spawn_spec` has it.
+        command: Some(match &remote {
+            Some(remote) => remote.command.clone().unwrap_or_else(|| REMOTE_COMMAND.into()),
+            None => usual_command().unwrap_or_default(),
+        }),
+        // And where one starts: a remote's own folder for them.
+        directory: remote.as_ref().and_then(|remote| remote.directory.clone()),
+    })
+    .write(&mut writer)?;
+    let Frame::Control(Control::Welcome {
+        protocol,
+        ghostty,
+        files,
+        machine,
+        user,
+        pid,
+        nterm,
+        ..
+    }) = Frame::read(&mut reader)?
+    else {
+        return Err(other("the daemon did not answer the greeting".into()));
+    };
+    // The daemon says what sessions it holds as soon as it has greeted.
+    let sessions = loop {
+        match Frame::read(&mut reader)? {
+            Frame::Control(Control::Sessions { sessions }) => break sessions,
+            Frame::Control(Control::Error { message, .. }) => return Err(other(message)),
+            _ => {}
         }
-        let how = if connection.relayed() {
-            format!("through ssh (pid {})", connection.peer_pid())
-        } else {
-            "at the pipe".to_owned()
-        };
-        let who = who(&user, &machine);
-        log(format_args!(
-            "connection {number} to {}: connected {how} after {}, daemon pid {pid}{}, \
-             protocol {protocol}, snapshot format {snapshot}, ghostty {ghostty}, nterm {}",
-            place_logged(&client.place),
-            nterm_session::log::duration(began.elapsed()),
-            who.as_deref().map(|who| format!(" as {who}")).unwrap_or_default(),
-            if nterm.is_empty() { "unknown" } else { &nterm },
-        ));
-        let (outbox, queued) = mpsc::channel();
-        let daemon = Arc::new(Daemon {
-            number,
-            client: client.clone(),
-            remote: remote.clone(),
-            connection,
-            outbox: Mutex::new(Some(outbox)),
-            panes: Mutex::default(),
-            watching: Mutex::default(),
-            galleries: Mutex::default(),
-            layouts: Mutex::default(),
-            refused: Mutex::default(),
+    };
+    let how = if connection.relayed() {
+        format!("through ssh (pid {})", connection.peer_pid())
+    } else {
+        "at the pipe".to_owned()
+    };
+    let who = who(&user, &machine);
+    log(format_args!(
+        "connection {number} to {}: connected {how} after {}, daemon pid {pid}{}, \
+         protocol {protocol}, ghostty {ghostty}, nterm {}",
+        place_logged(&client.place),
+        nterm_session::log::duration(began.elapsed()),
+        who.as_deref().map(|who| format!(" as {who}")).unwrap_or_default(),
+        if nterm.is_empty() { "unknown" } else { &nterm },
+    ));
+    let (outbox, queued) = mpsc::channel();
+    let daemon = Arc::new(Daemon {
+        number,
+        client: client.clone(),
+        remote: remote.clone(),
+        connection,
+        outbox: Mutex::new(Some(outbox)),
+        panes: Mutex::default(),
+        watching: Mutex::default(),
+        galleries: Mutex::default(),
+        layouts: Mutex::default(),
+        refused: Mutex::default(),
 
-            programs: Mutex::default(),
-            histories: Mutex::default(),
-            pickers: Mutex::default(),
-            asks: Mutex::default(),
-            folders: Mutex::default(),
-            folder_searches: Mutex::default(),
-            files,
-            who,
-            build: Build { nterm, ghostty, pid },
-            kept: Mutex::default(),
-            sessions: Mutex::new(Arc::new(Listing { sessions, daemon: number, place: client.place.clone() })),
-            prompts: Mutex::new(Arc::new(crate::config::prompts::Patterns::none())),
-            notes: Mutex::default(),
-            next_request: AtomicU32::new(1),
-            settings: Mutex::default(),
-            gone: AtomicBool::new(false),
-            connected: std::time::Instant::now(),
-            heard: AtomicU64::new(0),
-        });
-        let writing = daemon.clone();
-        std::thread::Builder::new()
-            .name("session-write".into())
-            .spawn(move || write(&writing, writer, queued))?;
-        let reading = daemon.clone();
-        std::thread::Builder::new()
-            .name("session".into())
-            .spawn(move || read(&reading, reader))?;
-        return Ok(daemon);
-    }
-    unreachable!("the second attempt returns")
+        programs: Mutex::default(),
+        histories: Mutex::default(),
+        pickers: Mutex::default(),
+        asks: Mutex::default(),
+        folders: Mutex::default(),
+        folder_searches: Mutex::default(),
+        files,
+        who,
+        build: Build { nterm, ghostty, pid },
+        kept: Mutex::default(),
+        sessions: Mutex::new(Arc::new(Listing { sessions, daemon: number, place: client.place.clone() })),
+        prompts: Mutex::new(Arc::new(crate::config::prompts::Patterns::none())),
+        notes: Mutex::default(),
+        next_request: AtomicU32::new(1),
+        settings: Mutex::default(),
+        gone: AtomicBool::new(false),
+        connected: std::time::Instant::now(),
+        heard: AtomicU64::new(0),
+    });
+    let writing = daemon.clone();
+    std::thread::Builder::new()
+        .name("session-write".into())
+        .spawn(move || write(&writing, writer, queued))?;
+    let reading = daemon.clone();
+    std::thread::Builder::new()
+        .name("session".into())
+        .spawn(move || read(&reading, reader))?;
+    Ok(daemon)
 }
 
 /// The writer thread: the only one that writes to the pipe. Ends when the
@@ -1810,7 +1729,6 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
         };
         daemon.heard.store(daemon.connected.elapsed().as_millis() as u64, Ordering::Relaxed);
         match frame {
-            frame @ (Frame::Output { .. } | Frame::Resized { .. } | Frame::Screen { .. }) => to_pane(&daemon, frame),
             Frame::Changed { watch, bytes } => {
                 let Some((pane, feeder)) = daemon.watching.lock().unwrap().get(&watch).cloned() else { continue };
                 let daemon = daemon.clone();
@@ -2270,27 +2188,20 @@ pub(crate) fn spawn_request(
     Some(spawn_spec(daemon.remote.clone(), command, cwd, there, usual_command()))
 }
 
-/// One pane's tie to the daemon. The surface's callbacks arrive here from
-/// its IO thread; frames arrive from the session thread; the pane calls
-/// from the UI thread.
+/// One pane's tie to the daemon. Frames arrive from the session thread; the
+/// pane calls from the UI thread.
 pub(crate) struct Link {
     daemon: Arc<Daemon>,
     /// The daemon's pane.
     pane: PaneId,
-    /// Whether the daemon has been told that this link's terminal is ready:
-    /// the pane's screen and then its output come here, and input goes to it.
+    /// Whether the daemon has been told that this link's pane is ready: what it
+    /// says of the shell comes here, and input goes to it.
     attached: AtomicBool,
-    /// Whether the daemon has sent the pane's screen: see `Frame::Output`
-    /// in the reader.
-    screened: AtomicBool,
     /// What the session daemon tells the pane of its pickers, for the pane
     /// to take.
     requests: (Sender<Event>, Receiver<Event>),
     /// The pane's window.
     wake: Arc<Wake>,
-    /// The surface, or zero before it exists and after it is destroyed. Held
-    /// while the surface is fed, so it cannot be destroyed underneath.
-    host: Mutex<usize>,
 }
 
 impl Link {
@@ -2305,18 +2216,9 @@ impl Link {
         self.daemon.prompts.lock().unwrap().clone()
     }
 
-    fn with_host(&self, feed: impl FnOnce(*mut Host)) {
-        let host = self.host.lock().unwrap();
-        if *host != 0 {
-            feed(*host as *mut Host);
-        }
-    }
-
     /// A link for a pane that shows a shell its daemon runs, at `place`.
-    /// The pane's surface is then created with the link's `backend`,
-    /// which makes it a mirror of the daemon's pane. `wake` is the pane's
-    /// own. `Err` when the daemon cannot be reached, or is not
-    /// the one the shell was listed by.
+    /// `wake` is the pane's own. `Err` when the daemon cannot be reached, or
+    /// is not the one the shell was listed by.
     pub(crate) fn prepare(wake: Arc<Wake>, shell: &Adopt, place: &Place) -> Result<Arc<Link>, String> {
         let Some(daemon) = daemon(place) else {
             return Err("the session daemon cannot be reached".into());
@@ -2329,59 +2231,21 @@ impl Link {
             daemon,
             pane,
             attached: AtomicBool::new(false),
-            screened: AtomicBool::new(false),
             requests: crossbeam_channel::unbounded(),
             wake,
-            host: Mutex::new(0),
         });
         Ok(link)
     }
 
-    /// What the surface is created with: the callbacks that make it this
-    /// link's mirror. The surface copies it. The callbacks borrow the
-    /// pane's reference to the link, so the pane keeps that reference until
-    /// the surface is destroyed.
-    pub(crate) fn backend(self: &Arc<Self>) -> ghostty_ffi::HostBackend {
-        ghostty_ffi::HostBackend {
-            userdata: Arc::as_ptr(self).cast_mut().cast(),
-            write: on_write,
-            resize: on_resize,
-            spawn: None,
-            settings: on_settings,
-        }
-    }
-
-    /// The surface exists, and the daemon is told. It answers with the
-    /// pane's screen, and with what the shell writes from then on. Nothing
-    /// else is answered: a pane whose workspace is not this window's by then
-    /// gets nothing, and the window is told that of the workspace.
-    ///
-    /// That is now, whether or not the pane has been drawn: the terminal is
-    /// the size the daemon's is, which the daemon says with the screen
-    /// and from then on, and a pane that is not drawn hears what its
-    /// shell writes as one that is.
-    ///
-    /// Without a surface there is no `host`, and nothing is sent of what the
-    /// shell writes: the pane shows what it is sent of the screen, by `watch`.
-    pub(crate) fn attach(self: &Arc<Self>, host: Option<*mut Host>) {
-        *self.host.lock().unwrap() = host.map_or(0, |host| host as usize);
+    /// The pane is there, and the daemon is told: what is typed goes to its
+    /// shell from now on, and the shell's title and folder come. What it shows
+    /// is asked for with `watch`. A pane whose workspace is not this window's
+    /// by then gets nothing, and the window is told that of the workspace.
+    pub(crate) fn attach(self: &Arc<Self>) {
         self.attached.store(true, Ordering::Release);
-        // What the shell told the terminal before this UI was there, its
-        // title and its directory, comes with the screen: the surface
-        // tells the pane of them as it takes the screen, as they are then.
-        // What its `Adopt` has of them is of when the daemon described it,
-        // which a shell's first prompt can come after.
-        // TODO: every pane is sent what its shell writes, and its
-        // terminal here reads and draws it, whether or not the pane is
-        // seen: one in a deck behind another, a hidden float, one of a
-        // workspace not gone to. A take is sent every pane's screen at
-        // once, pictures and all. If that proves heavy, the terminal can
-        // be told which panes are hidden, which needs a guard in the
-        // ghostty fork first (src/termio/Termio.zig, where a surface
-        // that is not visible still wakes its renderer).
-        // Registered before the daemon is told, so its screen finds us.
+        // Registered before the daemon is told, so its answer finds us.
         self.daemon.panes.lock().unwrap().insert(self.pane, self.clone());
-        self.daemon.control(Control::Ready { pane: self.pane, output: host.is_some() });
+        self.daemon.control(Control::Ready { pane: self.pane });
         // Checked after the link is where the reader looks when the
         // daemon goes, so one of the two sees it: there is no answer to
         // wait for that would not come.
@@ -2429,7 +2293,7 @@ impl Link {
     /// they are not.
     pub(crate) fn configure(&self, from: &HostSettings) {
         let mut last = self.daemon.settings.lock().unwrap();
-        let settings = settings_of(from, &last);
+        let settings = settings_of(from);
         if *last != settings {
             *last = settings.clone();
             self.daemon.control(Control::Settings { settings });
@@ -2463,18 +2327,15 @@ impl Link {
     }
 
     /// Ask the session daemon for every row of the pane's terminal, those of
-    /// its history first: the surface keeps only its screen, so anything that
-    /// reads history asks here. Returns the number the answer comes with:
-    /// `Event::History`, or `Event::Refused`. None before the shell has
-    /// started, when there is no history; see `ask` for when nothing is
+    /// its history first. Returns the number the answer comes with:
+    /// `Event::History`, or `Event::Refused`. See `ask` for when nothing is
     /// asked.
-    pub(crate) fn ask_history(self: &Arc<Self>) -> Option<Result<u64, &'static str>> {
-        self.attached()?;
+    pub(crate) fn ask_history(self: &Arc<Self>) -> Result<u64, &'static str> {
         let request = self.daemon.next_request.fetch_add(1, Ordering::Relaxed);
-        Some(self.ask(|ask, pane| {
+        self.ask(|ask, pane| {
             self.daemon.histories.lock().unwrap().insert(request, ask);
             Control::History { request, pane }
-        }))
+        })
     }
 
     /// Have the pane's window draw: a program in the shell has asked
@@ -2559,13 +2420,9 @@ impl Link {
         }
     }
 
-    /// The surface is about to be destroyed: stop feeding it. The daemon
-    /// is told nothing. A shell ends when its workspace's window asks for
-    /// its pane to be closed, and a pane's output stops coming when its
-    /// workspace is this window's no more: neither is for a pane that
-    /// goes from the window to say.
+    /// The pane goes from the window. The daemon is told nothing: a shell
+    /// ends when its workspace's window asks for its pane to be closed.
     pub(crate) fn detach(&self) {
-        *self.host.lock().unwrap() = 0;
         if !self.attached.swap(false, Ordering::AcqRel) {
             return;
         }
@@ -2588,44 +2445,13 @@ impl Link {
     }
 }
 
-fn link<'a>(userdata: *mut c_void) -> &'a Link {
-    unsafe { &*userdata.cast::<Link>() }
-}
-
-/// Bytes for the shell: what the user did, encoded by the surface.
-extern "C" fn on_write(userdata: *mut c_void, bytes: *const u8, len: usize) {
-    crate::native_error::ffi_boundary("send input to the session daemon", || {
-        let link = link(userdata);
-        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
-        // The shell is there, and its workspace this window's, from
-        // before there was a terminal to type in.
-        if let Some(pane) = link.attached() {
-            link.daemon.send(Frame::Input { pane, bytes: bytes.to_vec() });
-        }
-    });
-}
-
-/// The surface has a new size. Its terminal keeps the old one until the
-/// daemon says where in the output the size changed: the daemon knows
-/// where the window shows the pane's workspace (see `show_space`), and
-/// resizes the shell itself. Nothing is asked of it here.
-extern "C" fn on_resize(_userdata: *mut c_void, _cols: u16, _rows: u16, _width: u32, _height: u32) {}
-
-/// The surface's terminal settings, at creation and on every change. The
-/// daemon's terminals must match or the two screens drift apart.
-extern "C" fn on_settings(userdata: *mut c_void, settings: *const HostSettings) {
-    crate::native_error::ffi_boundary("send terminal settings to the session daemon", || {
-        link(userdata).configure(unsafe { &*settings });
-    });
-}
-
-/// What a daemon is told of `from`, where it was `last` told something else.
-fn settings_of(from: &HostSettings, last: &TerminalSettings) -> TerminalSettings {
+/// What a daemon is told of `from`.
+fn settings_of(from: &HostSettings) -> TerminalSettings {
     let text = |bytes: &[u8]| {
         let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
         String::from_utf8_lossy(&bytes[..end]).into_owned()
     };
-    let mut settings = TerminalSettings {
+    TerminalSettings {
         foreground: Some(from.foreground),
         background: Some(from.background),
         cursor: from.has_cursor.then_some(from.cursor),
@@ -2660,17 +2486,10 @@ fn settings_of(from: &HostSettings, last: &TerminalSettings) -> TerminalSettings
             moves_cursor: from.cursor_click_to_move,
             trims: from.clipboard_trim,
         }),
-        // Known only when a surface is created; kept across changes.
-        scrollback_bytes: last.scrollback_bytes,
-        scrollback_lines: last.scrollback_lines,
-        grapheme_cluster: last.grapheme_cluster,
-    };
-    if from.has_creation {
-        settings.scrollback_bytes = Some(from.scrollback_bytes);
-        settings.scrollback_lines = Some(from.scrollback_lines);
-        settings.grapheme_cluster = Some(from.grapheme_cluster);
+        scrollback_bytes: Some(from.scrollback_bytes),
+        scrollback_lines: Some(from.scrollback_lines),
+        grapheme_cluster: Some(from.grapheme_cluster),
     }
-    settings
 }
 
 #[cfg(test)]
@@ -3019,13 +2838,12 @@ mod tests {
 
         // A pane of a workspace this window was granted is taken as its
         // daemon told of it with the grant. Its link is where the pane's news comes from
-        // the moment its terminal is made, and the daemon is told it is
-        // ready then: the screen comes.
+        // the moment its terminal is made.
         assert_eq!(told.info.pane, pane);
         let ready = || {
             let link = Link::prepare(Wake::nobody(), &told, here).unwrap();
             assert_eq!(link.pane_id(), pane);
-            link.attach(Some(std::ptr::null_mut()));
+            link.attach();
             link
         };
         let held = |link: &Arc<Link>| {
@@ -3033,14 +2851,12 @@ mod tests {
         };
         let shown = ready();
         assert!(held(&shown));
-        until("its screen", || shown.screened.load(Ordering::Acquire).then_some(()));
         // Another link of the pane's takes nothing from who watches it.
         let after = ready();
         assert!(held(&after) && !held(&shown));
-        until("the screen of the link that has it now", || after.screened.load(Ordering::Acquire).then_some(()));
         // The pane's rows come to the link that asked for it, as
         // the answer to its ask, and nothing waits for it meanwhile.
-        let Some(Ok(ask)) = after.ask_history() else { panic!("the history is asked for") };
+        let Ok(ask) = after.ask_history() else { panic!("the history is asked for") };
         let (answered, rows) = until("the history", || match after.request() {
             Some(Event::History { ask, rows }) => Some((ask, rows)),
             _ => None,
@@ -3048,45 +2864,24 @@ mod tests {
         assert!(answered == ask && rows.len() > 0);
         assert!(daemon_now.histories.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
         // A link another has taken the place of takes nothing from that
-        // one as it goes. And a link that goes says nothing to the
-        // daemon: the pane's shell runs, and the pane is sent here still.
+        // one as it goes.
         shown.detach();
         assert!(held(&after));
         after.detach();
         assert!(daemon_now.panes.lock().unwrap().is_empty());
-        let unheard = |pane: PaneId| UNHEARD.lock().unwrap().get(&(Arc::as_ptr(&daemon_now) as usize, pane)).copied().unwrap_or(0);
-        let before = unheard(pane);
-        daemon_now.send(Frame::Input { pane, bytes: b"\r".to_vec() });
-        until("the pane's output, which no link takes", || (unheard(pane) > before).then_some(()));
-        // What comes for a pane before its screen is of before it, and is
-        // not given to its link; after the screen it is. For a number the
-        // daemon has no pane of, so that nothing comes for it but this:
-        // no list has it, and the link is made by hand, from what was
-        // told of `pane` with the number changed.
+        // One for a number the daemon has no pane of: no list has it, and the
+        // link is made by hand, from what was told of `pane` with the number
+        // changed.
         let other: PaneId = pane + 1000;
         let mut unlisted = told.clone();
         unlisted.info.pane = other;
         let early = Link::prepare(Wake::nobody(), &unlisted, here).unwrap();
-        daemon_now.panes.lock().unwrap().insert(other, early.clone());
-        to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"early".to_vec() });
-        to_pane(&daemon_now, Frame::Resized { pane: other, cols: 10, rows: 5 });
-        assert_eq!(unheard(other), 2);
-        assert!(!early.screened.load(Ordering::Acquire));
-        to_pane(&daemon_now, Frame::Screen { pane: other, bytes: Vec::new() });
-        assert!(early.screened.load(Ordering::Acquire));
-        to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"after".to_vec() });
-        to_pane(&daemon_now, Frame::Resized { pane: other, cols: 10, rows: 5 });
-        assert_eq!(unheard(other), 2);
-        // And what comes for a pane with no link goes nowhere.
-        daemon_now.panes.lock().unwrap().remove(&other);
-        to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"late".to_vec() });
-        assert_eq!(unheard(other), 3);
         // Before its shell has started a pane has no history to ask for.
-        assert!(early.ask_history().is_none());
+        assert!(early.ask_history().is_err());
         // The daemon refuses the rows of a pane it has not, and the
         // pane that asked hears it as the answer to its ask.
         early.attached.store(true, Ordering::Release);
-        let Some(Ok(ask)) = early.ask_history() else { panic!("the history is asked for") };
+        let Ok(ask) = early.ask_history() else { panic!("the history is asked for") };
         let refused = until("the refusal", || match early.request() {
             Some(Event::Refused { ask, .. }) => Some(ask),
             _ => None,
@@ -3105,6 +2900,7 @@ mod tests {
         let _ = layout_changes(here, maker);
         // What the shell showed since comes to both that watch it, and to one
         // that has gone no more.
+        daemon_now.send(Frame::Done { pane, bytes: Input::Type("\r".into()).encode() });
         assert!(fed.iter().all(|feeder| !seen(feeder).is_whole()));
         watches.remove(0);
         while fed[0].taken().is_some() || fed[1].taken().is_some() {}
@@ -3131,7 +2927,7 @@ mod tests {
         daemon_now.control(Control::Shutdown);
         // What is asked after that is asked of nobody.
         let unanswered = change_layout(here, maker, "two".into(), nterm_session::layout::Change::SetName { name: None });
-        let Some(Ok(unsent)) = early.ask_history() else { panic!("the history is asked for") };
+        let Ok(unsent) = early.ask_history() else { panic!("the history is asked for") };
         until("the loss", || (status(here) == Status::Lost).then_some(()));
         assert!(unanswered.is_some_and(|asked| !asked.awaited()));
         // A pane's history asked for then is refused with the loss, and

@@ -1,21 +1,19 @@
 //! Styled rows drawn by Ghostty's renderer, in the terminals' font
-//! and to the pixel as a terminal draws them, with no terminal, surface or
-//! thread behind them.
+//! and to the pixel as a terminal draws them, with no terminal or thread behind
+//! them.
 //!
 //! See `lines` for the rows, `cells` for the rows of a page of npicker's, and
-//! `Grid` for what draws them. `Painter` draws a page of npicker's, a preview or
+//! `Renderer` for what draws them. `Painter` draws a page of npicker's, a preview or
 //! an output page, on a thread of its own: see `thread`. It also draws the rows
-//! of a terminal in a daemon small, for a miniature. `tests` compares a grid
-//! with a terminal that Ghostty draws in its usual way, and
-//! `crate::terminal::trial` shows grids in the panes of terminals, and compares
-//! them with those, when it is asked to.
+//! of a terminal in a daemon small, for a miniature. `tests` compares
+//! what a grid draws with a terminal that Ghostty draws in its usual way.
 pub(crate) mod cells;
 pub(crate) mod live;
 mod native;
 mod page;
 mod pictures;
 mod thread;
-pub(crate) use native::{App, take_rows};
+pub(crate) use native::App;
 pub(crate) use nterm_session::lines;
 pub(crate) use page::{Library, Painter, PainterFactory, Rows};
 pub(crate) use pictures::{Album, Image};
@@ -30,50 +28,6 @@ use crate::graphics::Context;
 use crate::painter::{Frame, PaintCallback, Shrunk, TerminalPainter};
 use lines::Page;
 use std::sync::Arc;
-
-/// Draws one page at a time, and keeps the frame last drawn. Make, use and
-/// drop it on the app's thread, and drop it before the app.
-pub(crate) struct Grid {
-    renderer: Renderer,
-    picture: Picture,
-}
-
-impl Grid {
-    /// As `Renderer::new`.
-    pub(crate) fn new(app: native::App, context: &Context, scale: f64, font_size: Option<f32>, size: [u32; 2]) -> Result<Self, String> {
-        Ok(Self { renderer: Renderer::new(app, context, scale, font_size, size)?, picture: Picture::new(context) })
-    }
-
-    pub(crate) fn resize(&mut self, size: [u32; 2]) {
-        self.renderer.resize(size);
-    }
-
-    /// Show `page` from the next frame on.
-    pub(crate) fn show(&mut self, page: Page) -> Result<(), String> {
-        self.renderer.show(page)
-    }
-
-    /// As `Renderer::draw`.
-    pub(crate) fn draw(&mut self, focused: bool, blink_visible: bool) -> Result<(), String> {
-        self.picture.show(self.renderer.draw(&Look::plain(focused, blink_visible))?);
-        Ok(())
-    }
-
-    /// As `TerminalPainter::set_corner_radius`.
-    pub(crate) fn set_corner_radius(&self, radius: f32) {
-        self.picture.painter.lock().set_corner_radius(radius);
-    }
-
-    /// As `TerminalPainter::read`.
-    pub(crate) fn read_frame(&self) -> Option<([u32; 2], Vec<u8>)> {
-        self.picture.read()
-    }
-
-    /// What paints the frame last drawn, the same for each time it is asked.
-    pub(crate) fn paint_callback(&self) -> PaintCallback {
-        self.picture.callback()
-    }
-}
 
 /// The frame that is shown, and what paints it. It is the main thread's: a
 /// frame that is replaced is released at once, which is only right once the
@@ -123,6 +77,7 @@ impl Picture {
         self.painter.lock().destroy();
     }
 
+    #[cfg(test)]
     fn read(&self) -> Option<([u32; 2], Vec<u8>)> {
         self.painter.lock().read()
     }
@@ -154,7 +109,7 @@ struct Renderer {
     made_on: std::thread::ThreadId,
 }
 
-// Ghostty draws a surface on a thread of the surface's with the same code. What
+// Ghostty itself draws every surface on a thread of its own with this code. What
 // a grid has of the app is a font, which all of them share behind its own
 // lock, and a copy of the configuration. What it asks of the GPU goes through
 // `Context`, which any thread may use. Two things in Ghostty are a thread's

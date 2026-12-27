@@ -1,6 +1,6 @@
 //! A headless ghostty terminal: libghostty-vt behind a safe face.
 //!
-//! This is the daemon's copy of a pane. It parses everything the shell
+//! This is the only terminal of a pane. It parses everything the shell
 //! writes, holds the history, and is the terminal the program talks to: every
 //! reply to a query comes from here, whether or not a UI is attached.
 
@@ -10,7 +10,7 @@ pub use pictures::Pixels;
 
 use nterm_session::input::{Action, Input, Key, Mods};
 use nterm_session::lines::{
-    self, Page,
+    self,
     native::Taken,
     pictures::Pictures,
     screen::{Modes, Screen},
@@ -80,7 +80,6 @@ const OPT_PWD_CHANGED: i32 = 26;
 const OPT_CLIPBOARD_WRITE: i32 = 27;
 const OPT_SCROLLBACK_MAX_BYTES: i32 = 28;
 const OPT_SCROLLBACK_MAX_LINES: i32 = 29;
-const OPT_CONTINUATION_MAX_BYTES: i32 = 32;
 const OPT_MODE_DEFAULT: i32 = 34;
 const OPT_MODE: i32 = 35;
 const OPT_RESIZE_PULL_SCROLLBACK: i32 = 41;
@@ -157,9 +156,6 @@ const _: () = {
     assert!(size_of::<Selection>() == 40);
 };
 
-const DECODER_OPT_MAX_CONTINUATION_BYTES: i32 = 1;
-const DECODER_OPT_RETAIN_CONTINUATION: i32 = 2;
-
 /// GhosttyClipboardWrite.
 #[repr(C)]
 struct ClipboardWrite {
@@ -192,14 +188,6 @@ const MODE_BRACKETED_PASTE: u16 = 2004;
 const MODE_SYNCHRONIZED_OUTPUT: u16 = 2026;
 const DATA_MODE: i32 = 37;
 
-/// Unfinished escape sequences up to this size travel in a snapshot.
-const CONTINUATION_MAX: usize = 1 << 20;
-
-const ENVELOPE_LEN: usize = 10;
-const RECORD_HEADER_LEN: usize = 10;
-const RECORD_READY: u16 = 5;
-const RECORD_KITTY_IMAGE_PAYLOAD: u16 = 9;
-
 unsafe extern "C" {
     fn ghostty_terminal_new(
         allocator: *const c_void,
@@ -221,17 +209,6 @@ unsafe extern "C" {
     fn ghostty_terminal_rows(terminal: Raw) -> *const lines::native::Rows;
     fn ghostty_terminal_screen_rows(terminal: Raw, first: u64, count: u16) -> *const lines::native::Rows;
     fn ghostty_rows_free(rows: *const lines::native::Rows);
-    fn ghostty_snapshot_encode(terminal: Raw, writer: Writer) -> i32;
-    fn ghostty_snapshot_decoder_new_buf(
-        allocator: *const c_void,
-        decoder: *mut *mut c_void,
-        ptr: *const u8,
-        len: usize,
-    ) -> i32;
-    fn ghostty_snapshot_decoder_set(decoder: *mut c_void, option: i32, value: *const c_void)
-    -> i32;
-    fn ghostty_snapshot_decoder_ready(decoder: *mut c_void, terminal: *mut Raw) -> i32;
-    fn ghostty_snapshot_decoder_free(decoder: *mut c_void);
     fn ghostty_formatter_terminal_new(
         allocator: *const c_void,
         formatter: *mut *mut c_void,
@@ -244,7 +221,6 @@ unsafe extern "C" {
     fn ghostty_cell_get(cell: u64, data: i32, out: *mut c_void) -> i32;
     fn ghostty_formatter_free(formatter: *mut c_void);
     fn ghostty_sys_set(option: i32, value: *const c_void) -> i32;
-    fn ghostty_build_info(data: i32, out: *mut c_void) -> i32;
     fn ghostty_alloc(allocator: *const c_void, len: usize) -> *mut u8;
     fn ghostty_free(allocator: *const c_void, ptr: *mut u8, len: usize);
     fn ghostty_key_encoder_new(allocator: *const c_void, encoder: *mut *mut c_void) -> i32;
@@ -294,18 +270,6 @@ fn bits(mods: Mods) -> u16 {
 }
 
 const SYS_OPT_DECODE_PNG: i32 = 2;
-const BUILD_INFO_SNAPSHOT_VERSION: i32 = 20;
-
-/// The version of the snapshot format this build's library writes: the
-/// number after the magic at the start of every snapshot. A UI can use the
-/// daemon's snapshots when its own library's is the same.
-pub fn snapshot_version() -> u16 {
-    let mut version = 0u16;
-    let result =
-        unsafe { ghostty_build_info(BUILD_INFO_SNAPSHOT_VERSION, (&raw mut version).cast()) };
-    assert_eq!(result, 0, "ghostty_build_info failed");
-    version
-}
 
 /// GhosttySysImage: 8-bit RGBA, row by row from the top left.
 #[repr(C)]
@@ -540,41 +504,6 @@ extern "C" fn collect(userdata: *mut c_void, data: *const u8, len: usize) -> boo
     true
 }
 
-/// Collects a snapshot up to the end of its READY record, and the pixels of
-/// the pictures on screen, which come right after it. Then it refuses more,
-/// which stops the encoder before it walks the history.
-struct ScreenOnly {
-    out: Vec<u8>,
-    /// Where the next record header starts.
-    next: usize,
-    /// READY has been collected; what follows is pixels or the end.
-    ready: bool,
-    done: bool,
-}
-
-extern "C" fn collect_screen(userdata: *mut c_void, data: *const u8, len: usize) -> bool {
-    let state = unsafe { &mut *userdata.cast::<ScreenOnly>() };
-    if state.done {
-        return false;
-    }
-    state.out.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
-    while state.out.len() >= state.next + RECORD_HEADER_LEN {
-        let header = &state.out[state.next..state.next + RECORD_HEADER_LEN];
-        let tag = u16::from_le_bytes([header[0], header[1]]);
-        let payload = u32::from_le_bytes([header[2], header[3], header[4], header[5]]) as usize;
-        let end = state.next + RECORD_HEADER_LEN + payload;
-        if state.ready && tag != RECORD_KITTY_IMAGE_PAYLOAD {
-            // The history starts here.
-            state.out.truncate(state.next);
-            state.done = true;
-            return false;
-        }
-        state.ready |= tag == RECORD_READY;
-        state.next = end;
-    }
-    true
-}
-
 pub struct Terminal {
     raw: Raw,
     hooks: Box<Hooks>,
@@ -620,9 +549,7 @@ impl Terminal {
             return Err(format!("ghostty_terminal_new failed ({result})"));
         }
         let mut terminal = Self::adopt(raw);
-        terminal.set(OPT_CONTINUATION_MAX_BYTES, &CONTINUATION_MAX);
-        // What the UI's terminal does on Windows: ConPTY does not expect
-        // history to come back when the screen grows.
+        // ConPTY does not expect history to come back when the screen grows.
         if cfg!(windows) {
             terminal.set(OPT_RESIZE_PULL_SCROLLBACK, &false);
         }
@@ -839,30 +766,6 @@ impl Terminal {
         std::mem::take(&mut self.hooks.replies)
     }
 
-    /// The visible screen, modes and any unfinished escape sequence: a
-    /// snapshot cut before its history. It carries the page the screen
-    /// sits on, so some recent history comes along, but the cost does not
-    /// grow with the history. The pixels of the pictures on screen are in it.
-    pub fn screen(&mut self) -> Vec<u8> {
-        let mut state = ScreenOnly {
-            out: Vec::new(),
-            next: ENVELOPE_LEN,
-            ready: false,
-            done: false,
-        };
-        let writer = Writer { write: collect_screen, userdata: (&raw mut state).cast() };
-        // Refusing bytes after READY makes the encoder report a failed write.
-        let result = unsafe { ghostty_snapshot_encode(self.raw, writer) };
-        assert!(state.done, "snapshot had no READY record (encode result {result})");
-        state.out
-    }
-
-    /// The rows it shows, in the colors they have here. None when the library
-    /// has no memory for them.
-    pub fn page(&mut self) -> Option<Page> {
-        unsafe { lines::native::take(ghostty_terminal_rows(self.raw), ghostty_rows_free) }
-    }
-
     /// Whether it shows the alternate screen.
     pub fn is_alternate(&self) -> bool {
         is_alternate(self.raw)
@@ -879,47 +782,6 @@ impl Terminal {
         };
         let bytes = lines::encode_history(&pictures, read, Taken::page).expect("ghostty_terminal_screen_rows failed");
         (pictures, bytes)
-    }
-
-    /// Rebuild a terminal from `screen` bytes.
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        init();
-        let mut decoder = std::ptr::null_mut();
-        let mut raw: Raw = std::ptr::null_mut();
-        let result = unsafe {
-            let result = ghostty_snapshot_decoder_new_buf(
-                std::ptr::null(),
-                &mut decoder,
-                bytes.as_ptr(),
-                bytes.len(),
-            );
-            if result != 0 {
-                return Err(format!("snapshot decoder failed to start ({result})"));
-            }
-            let (retain, continuation) = (true, CONTINUATION_MAX);
-            ghostty_snapshot_decoder_set(
-                decoder,
-                DECODER_OPT_MAX_CONTINUATION_BYTES,
-                (&raw const continuation).cast(),
-            );
-            ghostty_snapshot_decoder_set(
-                decoder,
-                DECODER_OPT_RETAIN_CONTINUATION,
-                (&raw const retain).cast(),
-            );
-            let result = ghostty_snapshot_decoder_ready(decoder, &mut raw);
-            ghostty_snapshot_decoder_free(decoder);
-            result
-        };
-        if result != 0 || raw.is_null() {
-            return Err(format!("snapshot decode failed ({result})"));
-        }
-        let mut terminal = Self::adopt(raw);
-        // A snapshot does not carry this; see `new`.
-        if cfg!(windows) {
-            terminal.set(OPT_RESIZE_PULL_SCROLLBACK, &false);
-        }
-        Ok(terminal)
     }
 
     /// The text of the screen and history, one line per row.
@@ -1276,7 +1138,7 @@ fn report(size: Size) -> SizeReport {
 mod tests {
     use super::*;
     use nterm_session::input::{Act, Bound, Button, Mouse, MouseAct, Picture};
-    use nterm_session::lines::screen::Change;
+    use nterm_session::lines::{Page, screen::Change};
     use nterm_session::protocol::MouseSettings;
 
     const GHOSTTY_KEY_A: i32 = 20;
@@ -1603,23 +1465,12 @@ mod tests {
     #[test]
     fn a_png_a_program_shows_is_kept_and_what_is_not_one_is_refused() {
         let mut terminal = terminal();
-        let plain = terminal.screen().len();
         let reply = terminal.feed(&show(7, &noise_png(64, 64)));
         assert_eq!(String::from_utf8_lossy(&reply), "\x1b_Gi=7;OK\x1b\\");
         // The picture takes rows: what follows it is under it, as it is on
         // the UI's screen.
         let cursor = terminal.feed(b"\x1b[6n");
         assert_ne!(cursor, b"\x1b[1;1R", "{:?}", String::from_utf8_lossy(&cursor));
-        // A screen has its pixels.
-        let pixels = 64 * 64 * 3;
-        let screen = terminal.screen();
-        assert!(screen.len() >= plain + pixels);
-        assert_eq!(Terminal::decode(&screen).unwrap().text(), terminal.text());
-        // Once the picture has scrolled into the history its pixels are
-        // not part of the screen.
-        let _ = terminal.feed("
-".repeat(200).as_bytes());
-        assert!(terminal.screen().len() < plain + pixels);
 
         // What is not a PNG is refused, and the terminal goes on.
         let mut terminal = self::terminal();
@@ -1663,10 +1514,6 @@ mod tests {
         assert_eq!(terminal.feed(b"\x1b[>c"), b"\x1b[>1;10;0c");
         assert_eq!(terminal.feed(b"\x1b[>q"), b"\x1bP>|ghostty 1.2.3\x1b\\");
         assert_eq!(terminal.feed(b"\x05"), b"here");
-
-        // A snapshot's mirror is a separate terminal and keeps none of it.
-        let mut mirror = Terminal::decode(&terminal.screen()).unwrap();
-        assert_eq!(mirror.feed(b"\x1b[>q"), b"\x1bP>|libghostty\x1b\\");
     }
 
     #[test]
@@ -1677,11 +1524,6 @@ mod tests {
         let _ = terminal.feed(b"\x1b]2;build log\x07\x1b]7;file://host/C:/src\x07");
         assert_eq!(terminal.title().as_deref(), Some("build log"));
         assert_eq!(terminal.pwd().as_deref(), Some("file://host/C:/src"));
-        // A screen carries both, for the UI that starts from it: it is told
-        // them by nothing else.
-        let mut mirror = Terminal::decode(&terminal.screen()).unwrap();
-        assert_eq!(mirror.title().as_deref(), Some("build log"));
-        assert_eq!(mirror.pwd().as_deref(), Some("file://host/C:/src"));
     }
 
     #[test]
@@ -1739,99 +1581,13 @@ mod tests {
         assert_eq!(terminal.apply(&short), vec!["palette"]);
     }
 
-    /// A window on another machine is given these bytes by a daemon it has
-    /// only ssh's word for. Whatever they are, decoding them must end: with a
-    /// terminal or with an error, and never by bringing the process down.
-    /// The window's terminal decodes with the same library.
     #[test]
-    fn damaged_screen_bytes_are_refused_or_read_and_never_crash() {
-        let mut terminal = Terminal::new(size(80, 24), &TerminalSettings::default()).unwrap();
-        for line in 0..300 {
-            let _ = terminal.feed(format!("\x1b[3{}mline {line} \u{e9}\x1b[0m\r\n", line % 8).as_bytes());
-        }
-        let _ = terminal.feed(b"\x1b]2;a title\x07\x1b]7;file://host/C:/src\x07prompt> \x1b[3");
-        let mut next = 0x9e37_79b9_7f4a_7c15_u64;
-        let mut random = move || {
-            next ^= next << 13;
-            next ^= next >> 7;
-            next ^= next << 17;
-            next
-        };
-        let mut refused = 0;
-        let mut attempt = |bytes: &[u8]| {
-            if let Ok(mut decoded) = Terminal::decode(bytes) {
-                // One that was read is one that can be used.
-                let _ = decoded.text();
-                let _ = decoded.feed(b"more\r\n");
-            } else {
-                refused += 1;
-            }
-        };
-        let good = terminal.screen();
-        // Cut short, anywhere.
-        for _ in 0..200 {
-            attempt(&good[..random() as usize % good.len()]);
-        }
-        // One byte wrong, then a run of them.
-        for round in 0..600 {
-            let mut bad = good.clone();
-            let at = random() as usize % bad.len();
-            let run = if round % 3 == 0 { 1 + random() as usize % 64 } else { 1 };
-            for byte in bad.iter_mut().skip(at).take(run) {
-                *byte = random() as u8;
-            }
-            attempt(&bad);
-        }
-        // Lengths and counts that claim far more than is there.
-        for _ in 0..200 {
-            let mut bad = good.clone();
-            let at = random() as usize % bad.len().saturating_sub(8);
-            bad[at..at + 8].copy_from_slice(&[0xff; 8]);
-            attempt(&bad);
-        }
-        // Nothing of a snapshot at all.
-        for length in [0, 1, 7, 64, 4096] {
-            let noise: Vec<u8> = (0..length).map(|_| random() as u8).collect();
-            attempt(&noise);
-        }
-        assert!(refused > 0, "nothing was refused: the damage did no damage");
-    }
-
-    #[test]
-    fn a_screen_is_small_and_decodes_to_the_same_screen() {
-        let settings =
-            TerminalSettings { scrollback_bytes: Some(1 << 26), ..Default::default() };
-        let mut terminal = Terminal::new(size(80, 24), &settings).unwrap();
-        for line in 0..5000 {
-            let _ = terminal.feed(format!("\x1b[3{}mline {line}\x1b[0m\r\n", line % 8).as_bytes());
-        }
-        let _ = terminal.feed(b"prompt> typed \x1b[3");
-        assert!(terminal.total_rows() > 4000);
-
-        let mut mirror = Terminal::decode(&terminal.screen()).unwrap();
-        assert_eq!(mirror.grid(), (80, 24));
-        // The screen comes with the rest of the page it sits on, so a few
-        // hundred rows of recent history ride along, and no more.
-        assert!((24..1000).contains(&mirror.total_rows()), "{}", mirror.total_rows());
-        let text = mirror.text();
-        assert!(text.contains("line 4999"), "{text}");
-        assert!(text.trim_end().ends_with("prompt> typed"), "{text}");
-        assert!(!text.contains("line 100\n"));
-
-        // Both continue from the unfinished sequence the same way.
-        let rest = b"1mbold\x1b[0m\x1b[6n";
-        assert_eq!(terminal.feed(rest), mirror.feed(rest));
-        assert!(mirror.text().trim_end().ends_with("prompt> typed bold"));
-    }
-
-    #[test]
-    fn a_resize_reflows_and_the_screen_follows() {
+    fn a_resize_reflows() {
         let mut terminal = terminal();
         let _ = terminal.feed("x".repeat(100).as_bytes());
         let _ = terminal.resize(size(120, 24));
-        let mut mirror = Terminal::decode(&terminal.screen()).unwrap();
-        assert_eq!(mirror.grid(), (120, 24));
-        assert_eq!(mirror.text().trim_end(), "x".repeat(100));
+        assert_eq!(terminal.grid(), (120, 24));
+        assert_eq!(terminal.text().trim_end(), "x".repeat(100));
     }
 
     #[test]
@@ -1844,7 +1600,7 @@ mod tests {
         let (_, history) = terminal.history();
         let (colors, _, pages) = lines::decode_history(&history).unwrap();
         let pages: Vec<Page> = pages.map(Result::unwrap).collect();
-        assert_eq!(Some(&colors), terminal.page().unwrap().colors.as_ref());
+        assert_eq!(Some(&colors), terminal.read().unwrap().screen().page.colors.as_ref());
         let rows: Vec<(&Page, usize)> =
             pages.iter().flat_map(|page| (0..usize::from(page.rows)).map(move |y| (page, y))).collect();
         assert_eq!(rows.len(), 1001);
@@ -1864,13 +1620,12 @@ mod tests {
         assert_eq!(cursors, [(4, 1001 - 24 + 1)]);
     }
 
-    /// What a window draws of a terminal it only looks at is what its own
-    /// would have shown for the same output: nterm saves the rows of that, see
-    /// `saved_rows_are_those_a_surface_gives`.
+    /// The rows of a terminal are those of one in the library that nterm draws
+    /// with, which it saves: see `saved_rows_are_those_a_terminal_gives`.
     #[test]
-    fn rows_are_those_a_surface_gives() {
+    fn rows_are_those_a_terminal_gives() {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/grid/cases");
-        // As a surface has them. One whose cursor may blink or not, as here, is
+        // As Ghostty has them. One whose cursor may blink or not, as here, is
         // said to a daemon to be neither, and its terminal then starts without.
         let settings = TerminalSettings { cursor_blink: Some(true), grapheme_cluster: Some(true), ..Default::default() };
         let mut cases = 0;
@@ -1881,8 +1636,8 @@ mod tests {
             }
             let mut terminal = Terminal::new(size(80, 24), &settings).unwrap();
             let _ = terminal.feed(&std::fs::read(&path).unwrap());
-            let mut page = terminal.page().unwrap();
-            // They are sent without colors.
+            let mut page = terminal.read().unwrap().screen().page;
+            // They are saved without colors.
             (page.colors, page.cursor.color) = (None, None);
             assert_eq!(Page::decode(&std::fs::read(path.with_extension("rows")).unwrap()), Ok(page), "{}", path.display());
             cases += 1;

@@ -116,7 +116,7 @@ pub(crate) fn run(shell: &Arc<Shell>) {
             }
             continue;
         }
-        let name = (state.terminal.is_renamed() && state.wants_names()).then(|| named + NAMES);
+        let name = (state.terminal.is_renamed() && state.taken.is_some()).then(|| named + NAMES);
         if name.is_some_and(|at| now >= at) {
             named = now;
             let told = name_of(shell.id, &mut state.terminal);

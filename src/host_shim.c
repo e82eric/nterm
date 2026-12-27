@@ -10,37 +10,14 @@
 #include <windowsx.h>
 #endif
 
-typedef struct NtermHost NtermHost;
-// The one terminal application of the process. It is made before any
-// terminal and outlives them all: a window with no terminal still has it.
+// The one terminal application of the process, which holds the configuration
+// and the fonts. No terminal is in it: those are the session daemon's.
 typedef struct {
     ghostty_app_t app;
     // The configuration as loaded, before a theme was folded in.
     ghostty_config_t base_config;
-    NtermHost *hosts;
     void *userdata;
 } NtermApp;
-
-// One terminal: a surface of the application.
-struct NtermHost {
-    NtermApp *app;
-    ghostty_surface_t surface;
-    NtermHost *next;
-    bool focused;
-};
-
-// What a terminal is created with. `command` and `cwd` may be null, for
-// the configured ones. `backend` makes the surface a mirror of a shell in
-// the session daemon.
-typedef struct {
-    void *userdata;
-    void *window;
-    const void *driver;
-    double scale;
-    const char *command;
-    const char *cwd;
-    const ghostty_host_backend_s *backend;
-} NtermHostOptions;
 
 #ifdef _WIN32
 // Holds the window procedure that window_proc replaced.
@@ -108,18 +85,7 @@ void nterm_window_detach(void *window) {
 #endif
 }
 
-extern void nterm_frame_ready(void *userdata);
-extern void nterm_close(void *userdata);
-extern void nterm_write_clipboard(void *userdata, const uint8_t *bytes, size_t len);
 extern void nterm_config_issue(void *userdata, const char *message);
-extern void nterm_runtime_issue(void *userdata, const char *operation, const char *cause);
-
-static void runtime_error(NtermHost *host, const char *operation) {
-    const char *cause = ghostty_last_error();
-    if (cause && host && host->surface)
-        nterm_runtime_issue(ghostty_surface_userdata(host->surface), operation, cause);
-}
-
 typedef struct {
     uint32_t background, foreground, selection_background, selection_foreground;
     uint32_t selection_flags;
@@ -154,28 +120,14 @@ static void report_theme_colors(ghostty_config_t config, void *userdata) {
     nterm_theme_colors(userdata, &colors, name.ptr, name.len);
 }
 
-extern void nterm_title(void *userdata, const char *title);
-extern void nterm_pwd(void *userdata, const char *pwd);
-extern void nterm_app_wakeup(void);
-static void wake(void *userdata) { (void)userdata; nterm_app_wakeup(); }
-static bool action(ghostty_app_t app, ghostty_target_s target, ghostty_action_s action_value) {
-    if (target.tag != GHOSTTY_TARGET_SURFACE) return false;
-
-    void *userdata = ghostty_surface_userdata(target.target.surface);
-    switch (action_value.tag) {
-    case GHOSTTY_ACTION_SET_TITLE:
-        nterm_title(userdata, action_value.action.set_title.title);
-        return true;
-    case GHOSTTY_ACTION_PWD:
-        // Ghostty validates OSC 7 (local host only) and decodes the path.
-        nterm_pwd(userdata, action_value.action.pwd.pwd);
-        return true;
-    case GHOSTTY_ACTION_RENDER:
-        nterm_frame_ready(userdata);
-        return true;
-    default:
-        return false;
-    }
+// What the application has to be given for its surfaces, of which there are
+// none: nothing calls these.
+static void wake(void *userdata) { (void)userdata; }
+static bool action(ghostty_app_t app, ghostty_target_s target, ghostty_action_s value) {
+    (void)app;
+    (void)target;
+    (void)value;
+    return false;
 }
 static ghostty_clipboard_read_result_e read_clipboard(
     void *userdata,
@@ -211,26 +163,21 @@ static void write_clipboard(
     size_t count,
     bool confirm
 ) {
-    if (clipboard != GHOSTTY_CLIPBOARD_STANDARD || confirm) return;
-    for (size_t i = 0; i < count; ++i) {
-        if (contents[i].mime && strncmp(contents[i].mime, "text/plain", 10) == 0 &&
-            contents[i].data) {
-            nterm_write_clipboard(userdata, (const uint8_t *)contents[i].data, contents[i].len);
-            return;
-        }
-    }
+    (void)userdata;
+    (void)clipboard;
+    (void)contents;
+    (void)count;
+    (void)confirm;
 }
 static void close_surface(void *userdata, bool process_alive) {
+    (void)userdata;
     (void)process_alive;
-    nterm_close(userdata);
 }
 
 static void startup_error(char *buffer, size_t capacity, const char *stage, const char *cause) {
     if (buffer && capacity) snprintf(buffer, capacity, "Failed to %s.\n\nNative error: %s", stage,
         cause ? cause : "The native API returned failure without additional details.");
 }
-
-extern void nterm_app_issue(void *userdata, const char *operation, const char *cause);
 
 // Starts the library, loads the configuration and makes the application.
 // `userdata` is given the theme's colours and each configuration issue,
@@ -276,7 +223,6 @@ NtermApp *nterm_app_create(
         ghostty_config_free(base_config); ghostty_config_free(config); return NULL;
     }
     ghostty_runtime_config_s runtime = {
-        // App wakeups use the process event loop, not a particular surface.
         .userdata = NULL,
         .wakeup_cb = wake,
         .action_cb = action,
@@ -296,56 +242,11 @@ NtermApp *nterm_app_create(
     return app;
 }
 
-// Every terminal must have been destroyed first.
 void nterm_app_destroy(NtermApp *app) {
     if (!app) return;
     ghostty_app_free(app->app);
     ghostty_config_free(app->base_config);
     free(app);
-}
-
-void nterm_app_tick(NtermApp *app) {
-    ghostty_clear_error();
-    ghostty_app_tick(app->app);
-    const char *cause = ghostty_last_error();
-    if (cause) nterm_app_issue(app->userdata, "nterm_app_tick", cause);
-}
-
-NtermHost *nterm_host_create(
-    NtermApp *app,
-    const NtermHostOptions *asked,
-    char *error_buffer,
-    size_t error_capacity
-) {
-    if (error_buffer && error_capacity) error_buffer[0] = '\0';
-    NtermHost *host = calloc(1, sizeof(*host));
-    if (!host) {
-        startup_error(error_buffer, error_capacity, "allocate a terminal host", strerror(errno));
-        return NULL;
-    }
-    ghostty_surface_config_s options = ghostty_surface_config_new();
-    options.platform_tag = GHOSTTY_PLATFORM_WGPU;
-    options.platform.wgpu.window = asked->window;
-    options.platform.wgpu.driver = asked->driver;
-    options.scale_factor = asked->scale;
-    options.userdata = asked->userdata;
-    options.command = asked->command;
-    options.working_directory = asked->cwd;
-    options.host_backend = asked->backend;
-    ghostty_clear_error();
-    host->app = app;
-    host->surface = ghostty_surface_new(app->app, &options);
-    if (!host->surface) {
-        startup_error(error_buffer, error_capacity, "create a terminal surface", ghostty_last_error());
-        free(host);
-        return NULL;
-    }
-    // A surface is made thinking it has focus, and a pane has none until
-    // its window says so: as `host->focused` and the pane itself start.
-    ghostty_surface_set_focus(host->surface, false);
-    host->next = app->hosts;
-    app->hosts = host;
-    return host;
 }
 
 // A null `name` keeps the theme; a null `family` and a zero `size` keep the
@@ -370,8 +271,6 @@ bool nterm_app_apply_settings(NtermApp *app, const char *name, const char *famil
         if (inputs) ghostty_config_free(inputs);
         return false;
     }
-    // The update reaches every existing surface and becomes the
-    // configuration of later ones.
     ghostty_app_update_config(app->app, candidate);
     report_theme_colors(candidate, app->userdata);
     ghostty_config_free(app->base_config);
@@ -380,119 +279,10 @@ bool nterm_app_apply_settings(NtermApp *app, const char *name, const char *famil
     return true;
 }
 
-void nterm_host_destroy(NtermHost *host) {
-    if (!host) return;
-    if (host->surface) ghostty_surface_free(host->surface);
-    NtermHost **link = &host->app->hosts;
-    while (*link && *link != host) link = &(*link)->next;
-    if (*link) *link = host->next;
-    bool focused = false;
-    for (NtermHost *item = host->app->hosts; item; item = item->next)
-        focused |= item->focused;
-    ghostty_app_set_focus(host->app->app, focused);
-    free(host);
-}
-
-bool nterm_host_read_font(NtermHost *host, bool bold, ghostty_font_data_s *result) {
-    ghostty_clear_error();
-    bool succeeded = ghostty_surface_read_font(host->surface, bold, result); runtime_error(host, "nterm_host_read_font"); return succeeded;
-}
-ghostty_surface_size_s nterm_host_surface_size(NtermHost *host) {
-    return ghostty_surface_size(host->surface);
-}
-
-const ghostty_rows_s *nterm_host_rows(NtermHost *host) {
-    const ghostty_rows_s *rows = ghostty_surface_rows(host->surface);
-    runtime_error(host, "read terminal rows");
-    return rows;
-}
-
 ghostty_app_t nterm_app_library(NtermApp *app) {
     return app->app;
 }
 
 bool nterm_app_cells(NtermApp *app, double scale, ghostty_host_cells_s *result) {
     return ghostty_app_host_cells(app->app, scale, scale, result);
-}
-void nterm_host_resize(NtermHost *host, uint32_t width, uint32_t height, double scale) {
-    ghostty_clear_error();
-    ghostty_surface_set_content_scale(host->surface, scale, scale);
-    runtime_error(host, "set terminal content scale");
-    ghostty_surface_set_size(host->surface, width, height);
- runtime_error(host, "nterm_host_resize"); }
-void nterm_host_focus(NtermHost *host, bool focused) {
-    ghostty_clear_error();
-    host->focused = focused;
-    bool app_focused = false;
-    for (NtermHost *item = host->app->hosts; item; item = item->next)
-        app_focused |= item->focused;
-    ghostty_app_set_focus(host->app->app, app_focused);
-    runtime_error(host, "set terminal app focus");
-    ghostty_surface_set_focus(host->surface, focused);
- runtime_error(host, "nterm_host_focus"); }
-bool nterm_host_take_frame(NtermHost *host, ghostty_gpu_frame_s *frame) {
-    bool succeeded = ghostty_surface_take_gpu_frame(host->surface, frame);
-    runtime_error(host, "acquire terminal frame");
-    return succeeded;
-}
-bool nterm_host_key(
-    NtermHost *host,
-    int action_value,
-    int mods,
-    uint32_t usb,
-    uint32_t unshifted,
-    const char *text
-) {
-    ghostty_clear_error();
-    bool succeeded = ghostty_surface_key_usb(host->surface, action_value, mods, usb, unshifted, text); runtime_error(host, "nterm_host_key"); return succeeded;
-}
-bool nterm_host_wheel_wants_history(NtermHost *host) {
-    return ghostty_surface_host_wheel_wants_history(host->surface);
-}
-bool nterm_host_read_selection(NtermHost *host, ghostty_text_s *text) {
-    ghostty_clear_error();
-    bool succeeded = ghostty_surface_read_selection(host->surface, text);
-    runtime_error(host, "read terminal selection");
-    return succeeded;
-}
-void nterm_host_free_text(NtermHost *host, ghostty_text_s *text) {
-    ghostty_surface_free_text(host->surface, text);
-}
-void nterm_host_live_cursor(NtermHost *host, ghostty_live_cursor_s *result) {
-    ghostty_surface_live_cursor(host->surface, result);
-}
-void nterm_host_text(NtermHost *host, const char *text, size_t len) {
-    ghostty_clear_error();
-    ghostty_surface_text(host->surface, text, len);
- runtime_error(host, "nterm_host_text"); }
-void nterm_host_preedit(NtermHost *host, const char *text, size_t len) {
-    ghostty_clear_error();
-    ghostty_surface_preedit(host->surface, text, len);
- runtime_error(host, "nterm_host_preedit"); }
-void nterm_host_mouse_pos(NtermHost *host, double x, double y, int mods) {
-    ghostty_clear_error();
-    ghostty_surface_mouse_pos(host->surface, x, y, (ghostty_input_mods_e)mods);
- runtime_error(host, "nterm_host_mouse_pos"); }
-void nterm_host_mouse_button(NtermHost *host, int state, int button, int mods) {
-    ghostty_clear_error();
-    ghostty_surface_mouse_button(host->surface,
-        (ghostty_input_mouse_state_e)state,
-        (ghostty_input_mouse_button_e)button,
-        (ghostty_input_mods_e)mods);
- runtime_error(host, "nterm_host_mouse_button"); }
-void nterm_host_mouse_scroll(NtermHost *host, double x, double y, int mods) {
-    ghostty_clear_error();
-    ghostty_surface_mouse_scroll(host->surface, x, y, mods);
- runtime_error(host, "nterm_host_mouse_scroll"); }
-
-void nterm_host_output(NtermHost *host, const uint8_t *bytes, size_t len) {
-    if (host && host->surface) ghostty_surface_host_output(host->surface, bytes, len);
-}
-
-
-void nterm_host_resized(NtermHost *host, uint16_t cols, uint16_t rows) {
-    if (host && host->surface) ghostty_surface_host_resized(host->surface, cols, rows);
-}
-void nterm_host_resync(NtermHost *host, const uint8_t *snapshot, size_t len) {
-    if (host && host->surface) ghostty_surface_host_resync(host->surface, snapshot, len);
 }

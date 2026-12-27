@@ -235,7 +235,7 @@ it can already type anything at the shell.
   why `clipboard` takes a function as well and is not a plain
   `nterm.clipboard()`.
 - **A frame of bytes, not JSON.** Files are megabytes. The protocol already
-  carries bytes unencoded in their own frame kinds (`Frame::Snapshot`,
+  carries bytes unencoded in their own frame kinds (`Frame::Pixels`,
   `Frame::Previewed`).
 - **One frame per file, with a size limit.** `MAX_FRAME` is 1 GiB, far over
   what is needed; the limit is 32 MiB. The window's writer thread sends frames
@@ -292,8 +292,8 @@ has to be found:
 - whether a pasted path turns into an attachment in the prompt (shown as
   `[Image #1]`), or stays text that Claude reads with its file tool
   afterwards. Both work; the first is what to aim for;
-- whether that depends on the paste being a bracketed paste (nterm's
-  `nterm_host_text`, which `app:paste` uses, is one) or on what follows the
+- whether that depends on the paste being a bracketed paste (as
+  `app:paste` sends it) or on what follows the
   path (a space, nothing);
 - what a path with a space in it needs: quotes, or nothing. The folder is
   under the user's profile, and a user name can have a space.
@@ -476,7 +476,7 @@ Tests
 5. Repeat in a local window, with text on the clipboard, with an empty
    clipboard, and against a daemon built before this change (expect the
    "older than this window" message at once). An old daemon must use the
-   same snapshot format, or the window refuses it for that first.
+   same protocol, or the window refuses it for that first.
 6. The `SendFile` picker and `PasteFiles` from "The Lua API", with a file of
    a few MB, and two files copied in Explorer.
 7. Finally in `claude` in that pane: the picture attaches.

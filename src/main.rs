@@ -12,8 +12,6 @@ mod error_log;
 mod ghostty_ffi;
 mod gpu;
 mod graphics;
-// What reads a terminal's rows back is used by the trial and by tests alone.
-#[expect(dead_code)]
 mod grid;
 mod input;
 mod lua_callbacks;

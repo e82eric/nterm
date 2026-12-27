@@ -254,12 +254,6 @@ impl TerminalPainter {
 
     /// Show `frame` from now on. The frame it replaces was last sampled by an
     /// egui frame that has already been submitted, so it is released here.
-    pub(crate) fn replace_frame(&mut self, frame: GpuFrame) {
-        let frame = unsafe { Frame::new(&self.context, frame) };
-        self.show(frame);
-    }
-
-    /// As `replace_frame`, for one that has an owner.
     pub(crate) fn show(&mut self, frame: Frame) {
         self.group = None;
         self.current = Some(frame);
@@ -267,6 +261,7 @@ impl TerminalPainter {
 
     /// The size of the frame shown and its bytes, for a context whose frames
     /// can be read: see `Context::readable`.
+    #[cfg(test)]
     pub(crate) fn read(&self) -> Option<([u32; 2], Vec<u8>)> {
         let frame = self.current.as_ref()?;
         Some((frame.size, unsafe { self.context.read(frame.handle) }))

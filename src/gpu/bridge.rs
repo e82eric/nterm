@@ -1,6 +1,6 @@
 //! Executes the Zig renderer's GPU operations (src/renderer/Wgpu.zig) on the
 //! shared wgpu device. Handles passed to Zig are boxed `Resource`s; Zig's
-//! renderer threads call `dispatch` concurrently, one thread per surface.
+//! renderers call `dispatch` concurrently, each from one thread at a time.
 //!
 //! Frames are rendered into textures pooled per frame target. A finished
 //! frame is handed to egui as that texture, without a copy; the texture
@@ -39,9 +39,6 @@ mod op {
 /// Zig's ImageTextureFormat.
 const FORMAT_GRAY: usize = 0;
 const FORMAT_BGRA: usize = 2;
-
-/// Pipeline kind of custom ShaderToy shaders; 0-4 are terminal.wgsl's.
-const CUSTOM_PIPELINE: usize = 5;
 
 /// Textures kept per frame target: one the host shows, one waiting to be
 /// taken, and one being rendered. More are created if needed, then dropped.
@@ -155,11 +152,8 @@ enum Resource {
         frame: Arc<Pooled>,
         size: [u32; 2],
     },
-    Pipeline {
-        kind: usize,
-        custom: Option<wgpu::ShaderModule>,
-        cache: Mutex<HashMap<wgpu::TextureFormat, (wgpu::BindGroupLayout, wgpu::RenderPipeline)>>,
-    },
+    /// By its kind: see `terminal_pipeline`.
+    Pipeline(usize),
     Frame(Mutex<Frame>),
 }
 
@@ -298,6 +292,7 @@ impl Context {
 }
 
 /// For looking at what was drawn.
+#[cfg(test)]
 impl Context {
     /// One whose frames can be read back.
     pub(crate) fn readable(gpu: &SharedGpu) -> Self {
@@ -388,14 +383,7 @@ fn make_texture(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
-        // Color textures are also custom shader passes' targets.
-        usage: wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST
-            | if source_format == FORMAT_GRAY {
-                wgpu::TextureUsages::empty()
-            } else {
-                wgpu::TextureUsages::RENDER_ATTACHMENT
-            },
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
@@ -613,7 +601,7 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
                     if frame.pass.is_none() {
                         // A pass without steps still clears its target.
                         if let Some(clear) = color(a[2]) {
-                            let view = target_view(&frame, a[1]);
+                            let view = frame.output.render.clone();
                             frame.pass = Some(Pass {
                                 target: a[1],
                                 view,
@@ -653,26 +641,7 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
                 size: [target.width, target.height],
             })
         }
-        op::CREATE_PIPELINE => {
-            let custom = (a[0] == CUSTOM_PIPELINE).then(|| {
-                let bytes = unsafe { std::slice::from_raw_parts(a[1] as *const u8, a[2]) };
-                assert_eq!(bytes.len() % 4, 0);
-                let words = bytes
-                    .chunks_exact(4)
-                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                    .collect::<Vec<_>>();
-                core.device
-                    .create_shader_module(wgpu::ShaderModuleDescriptor {
-                        label: Some("Ghostty custom shader"),
-                        source: wgpu::ShaderSource::SpirV(words.into()),
-                    })
-            });
-            boxed(core, Resource::Pipeline {
-                kind: a[0],
-                custom,
-                cache: Mutex::new(HashMap::new()),
-            })
-        }
+        op::CREATE_PIPELINE => boxed(core, Resource::Pipeline(a[0])),
         _ => panic!("Unknown terminal render operation {op}"),
     }
 }
@@ -712,27 +681,6 @@ unsafe fn upload(
     );
 }
 
-/// The view a pass renders to: the frame's pooled texture for its target,
-/// or a custom shader pass's texture.
-unsafe fn target_view(frame: &Frame, handle: usize) -> wgpu::TextureView {
-    match unsafe { resource(handle) } {
-        Resource::Target(_) => {
-            assert_eq!(handle, frame.target, "Rendering to another frame's target");
-            frame.output.render.clone()
-        }
-        Resource::Texture { texture, .. } => texture.view.clone(),
-        _ => panic!("Expected render target"),
-    }
-}
-
-unsafe fn target_format(handle: usize) -> wgpu::TextureFormat {
-    match unsafe { resource(handle) } {
-        Resource::Target(target) => target.format,
-        Resource::Texture { texture, .. } => texture.format,
-        _ => panic!("Expected render target"),
-    }
-}
-
 /// Encode the recorded pass, if any, as one wgpu render pass.
 fn end_pass(frame: &mut Frame) {
     let Some(pass) = frame.pass.take() else {
@@ -762,15 +710,14 @@ fn end_pass(frame: &mut Frame) {
 
 unsafe fn draw(core: &Core, frame: &mut Frame, a: &[usize; 12]) {
     let target = a[1];
-    let format = unsafe { target_format(target) };
-    let Resource::Pipeline {
-        kind,
-        custom,
-        cache,
-    } = (unsafe { resource(a[2]) })
-    else {
+    assert_eq!(target, frame.target, "Rendering to another frame's target");
+    let Resource::Target(Target { format, .. }) = (unsafe { resource(target) }) else {
+        panic!("Expected render target")
+    };
+    let Resource::Pipeline(kind) = (unsafe { resource(a[2]) }) else {
         panic!("Expected pipeline")
     };
+    let (kind, format) = (*kind, *format);
     if a[3] != 0 {
         frame.uniforms = Some(unsafe { as_buffer(a[3]).1.clone() });
     }
@@ -801,84 +748,56 @@ unsafe fn draw(core: &Core, frame: &mut Frame, a: &[usize; 12]) {
         unsafe { as_texture(a[7]) }
     };
 
-    let (group, pipeline) = if let Some(custom) = custom {
-        let mut cache = cache.lock().unwrap();
-        let (layout, pipeline) = cache
-            .entry(format)
-            .or_insert_with(|| custom_pipeline(core, custom, format));
-        // Custom shaders run once per frame; their bindings are not cached.
+    // A step that reuses the frame's uniforms has no id of its own; key
+    // it by the buffer it reuses, which is the last one bound.
+    let key = [uniforms_id, cells_id, data_id, tex0_id, tex1_id];
+    let cacheable = uniforms_id != 0;
+    let cached = cacheable
+        .then(|| core.bind_groups.lock().unwrap().get(&key).cloned())
+        .flatten();
+    let group = cached.unwrap_or_else(|| {
         let group = core.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Ghostty custom shader bindings"),
-            layout,
+            label: Some("Ghostty terminal bindings"),
+            layout: &core.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&tex0.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
                     resource: uniforms.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: cells.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
                     binding: 2,
+                    resource: data.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&tex0.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&tex1.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
                     resource: wgpu::BindingResource::Sampler(&core.sampler),
                 },
             ],
         });
-        (group, pipeline.clone())
-    } else {
-        // A step that reuses the frame's uniforms has no id of its own; key
-        // it by the buffer it reuses, which is the last one bound.
-        let key = [uniforms_id, cells_id, data_id, tex0_id, tex1_id];
-        let cacheable = uniforms_id != 0;
-        let cached = cacheable
-            .then(|| core.bind_groups.lock().unwrap().get(&key).cloned())
-            .flatten();
-        let group = cached.unwrap_or_else(|| {
-            let group = core.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Ghostty terminal bindings"),
-                layout: &core.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniforms.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: cells.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: data.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&tex0.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&tex1.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::Sampler(&core.sampler),
-                    },
-                ],
-            });
-            if cacheable {
-                core.bind_groups.lock().unwrap().insert(key, group.clone());
-            }
-            group
-        });
-        let pipeline = core
-            .pipelines
-            .lock()
-            .unwrap()
-            .entry((*kind, format))
-            .or_insert_with(|| terminal_pipeline(core, *kind, format))
-            .clone();
-        (group, pipeline)
-    };
+        if cacheable {
+            core.bind_groups.lock().unwrap().insert(key, group.clone());
+        }
+        group
+    });
+    let pipeline = core
+        .pipelines
+        .lock()
+        .unwrap()
+        .entry((kind, format))
+        .or_insert_with(|| terminal_pipeline(core, kind, format))
+        .clone();
 
     // Steps for another target, or that clear, begin a new pass.
     let clear = color(a[10]);
@@ -890,10 +809,9 @@ unsafe fn draw(core: &Core, frame: &mut Frame, a: &[usize; 12]) {
         end_pass(frame);
     }
     if frame.pass.is_none() {
-        let view = unsafe { target_view(frame, target) };
         frame.pass = Some(Pass {
             target,
-            view,
+            view: frame.output.render.clone(),
             clear,
             steps: Vec::new(),
         });
@@ -921,96 +839,12 @@ fn terminal_pipeline(
     };
     let blend = kind != 0 && kind != 4;
     let strip = kind == 2 || kind == 3;
-    pipeline(
-        core,
-        &core.pipeline_layout,
-        &core.shader,
-        vertex,
-        &core.shader,
-        fragment,
-        format,
-        blend,
-        strip,
-    )
-}
-
-fn custom_pipeline(
-    core: &Core,
-    module: &wgpu::ShaderModule,
-    format: wgpu::TextureFormat,
-) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
-    let layout = core
-        .device
-        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Ghostty custom shader bindings"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-    let pipeline_layout = core
-        .device
-        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Ghostty custom shader layout"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-    let pipeline = pipeline(
-        core,
-        &pipeline_layout,
-        &core.shader,
-        "fullscreen",
-        module,
-        "main",
-        format,
-        false,
-        false,
-    );
-    (layout, pipeline)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn pipeline(
-    core: &Core,
-    layout: &wgpu::PipelineLayout,
-    vertex_module: &wgpu::ShaderModule,
-    vertex: &str,
-    fragment_module: &wgpu::ShaderModule,
-    fragment: &str,
-    format: wgpu::TextureFormat,
-    blend: bool,
-    strip: bool,
-) -> wgpu::RenderPipeline {
     core.device
         .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Ghostty terminal pipeline"),
-            layout: Some(layout),
+            layout: Some(&core.pipeline_layout),
             vertex: wgpu::VertexState {
-                module: vertex_module,
+                module: &core.shader,
                 entry_point: Some(vertex),
                 compilation_options: Default::default(),
                 buffers: &[],
@@ -1026,7 +860,7 @@ fn pipeline(
             depth_stencil: None,
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
-                module: fragment_module,
+                module: &core.shader,
                 entry_point: Some(fragment),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {

@@ -175,7 +175,7 @@ impl PaneController {
     }
 
     pub(super) fn resize(&mut self, rect: egui::Rect, scale: f32) {
-        // Resize the live surface, then lay the held copy out again.
+        // Resize what is drawn live, then lay the held copy out again.
         if self.terminal.resize(rect, scale) {
             self.resize_held();
         }
@@ -222,11 +222,10 @@ impl PaneController {
             self.terminal.end_composing();
             return;
         }
-        // A daemon pane's surface keeps no history, so the wheel has none to
-        // scroll. Wheel-up enters copy mode on the daemon's instead, and the
-        // scroll below moves that once the daemon has sent it. Turns of the
-        // wheel meanwhile reach nothing, the one that entered it included:
-        // see `handle_input`.
+        // The window has no history for the wheel to scroll. Wheel-up enters
+        // copy mode on the daemon's instead, and the scroll below moves that
+        // once the daemon has sent it. Turns of the wheel meanwhile reach nothing,
+        // the one that entered it included: see `handle_input`.
         let wheel = wheel_over(ui, rect);
         if wheel > 0.0
             && !self.copying()
@@ -411,7 +410,6 @@ impl PaneController {
         self.copy.is_some()
     }
     pub(super) fn show_toasts(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
-        self.terminal.runtime_issues();
         let cursor_row = self.picker_cursor_row();
         self.terminal.show_toasts(ctx, bounds, cursor_row);
     }
@@ -430,10 +428,6 @@ impl PaneController {
             return copy.selected_text(&mut self.terminal);
         }
         self.terminal.selected_text()
-    }
-
-    pub(super) fn terminal_mut(&mut self) -> &mut Terminal {
-        &mut self.terminal
     }
 
     /// Take the first `count` events of the pass, which came before a shortcut

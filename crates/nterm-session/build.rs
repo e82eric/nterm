@@ -1,7 +1,6 @@
 //! Records the ghostty revision this build parses and encodes with. The two
 //! ends of a session tell it to each other and log it. What decides whether
-//! they can work together is the snapshot format version each one's library
-//! reports, not this.
+//! they can work together is the version of the protocol they speak, not this.
 //!
 //! Records nterm's own commit too: what `nterm-daemon --version` prints and
 //! a window's About shows, for itself and for the daemon it reached.

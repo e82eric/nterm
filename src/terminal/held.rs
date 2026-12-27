@@ -2,7 +2,6 @@
 //! go here, and nowhere else.
 use super::Terminal;
 use nfm_egui::copy_mode::{CellPosition, View as CopyView};
-use crate::grid::lines::pictures::Pictures;
 use crate::grid::{Album, Painter, Rows};
 use crate::terminal::rows::{Held, HeldRows, Marks};
 use std::sync::Arc;
@@ -156,22 +155,14 @@ impl Terminal {
 
     /// Read the held copy: its generation, or why it could not be had; None
     /// while it is asked for. Whoever reads it first takes it, and the rest
-    /// are given the same. A terminal whose shell runs in the session daemon
-    /// keeps only its screen, so the daemon's terminal, which holds the
-    /// history, is asked for, and comes to `held_came`. Before the shell has
-    /// started there is no history, and the rows the surface shows are held at
-    /// once.
+    /// are given the same. The daemon's
+    /// terminal, which holds the history, is asked for, and comes to
+    /// `held_came`.
     pub(in crate::terminal) fn read_held(&mut self) -> Option<Result<u64, String>> {
         if let Holding::Live = self.holding {
             self.holding = match self.session.ask_history() {
-                Some(Ok(ask)) => Holding::Asked { ask, since: Instant::now() },
-                Some(Err(why)) => Holding::Failed(why.to_owned()),
-                None => {
-                    let rows = self.page().and_then(|mut page| {
-                        HeldRows::new(&page.colors.take()?, Pictures::default(), std::iter::once(Ok(page))).ok()
-                    });
-                    self.held_from(rows.ok_or_else(|| "Unable to read the terminal's rows".to_owned()))
-                }
+                Ok(ask) => Holding::Asked { ask, since: Instant::now() },
+                Err(why) => Holding::Failed(why.to_owned()),
             };
         }
         match &self.holding {
@@ -191,7 +182,7 @@ impl Terminal {
     }
 
     /// What is held once there are `rows`, the last of them in view. They are
-    /// laid out at the surface's size, which may not be the daemon's yet.
+    /// laid out at the pane's size, which may not be the daemon's yet.
     fn held_from(&mut self, rows: Result<HeldRows, String>) -> Holding {
         let rows = match rows {
             Ok(rows) => rows,

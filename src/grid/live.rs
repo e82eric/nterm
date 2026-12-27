@@ -180,11 +180,6 @@ impl Feeder {
         took();
         Some(Change::decode(&bytes).unwrap())
     }
-
-    /// How many pictures have come.
-    pub(crate) fn pictures(&self) -> usize {
-        self.0.slot().album.len()
-    }
 }
 
 impl Live {

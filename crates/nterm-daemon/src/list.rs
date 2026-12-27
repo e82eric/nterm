@@ -37,7 +37,6 @@ pub fn ask(session: &str) -> Result<Listing, String> {
     let hello = Control::Hello {
         protocol: nterm_session::protocol::PROTOCOL_VERSION,
         ghostty: nterm_session::GHOSTTY_REVISION.to_owned(),
-        snapshot: crate::vt::snapshot_version(),
         command: None,
         directory: None,
     };

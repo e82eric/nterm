@@ -4,22 +4,22 @@
 //! A frame is a little-endian `u32` length, one kind byte, and a body. The
 //! length counts the kind byte and the body. Control frames carry JSON, so a
 //! daemon that outlives several UI versions can ignore fields and messages it
-//! does not know. Terminal bytes travel in their own frame kinds, unencoded.
+//! does not know. What a pane shows and what is done there travel in frame
+//! kinds of their own.
 
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 59;
+pub const PROTOCOL_VERSION: u32 = 60;
 
 /// The rows of a very long history are the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
 
 pub type PaneId = u32;
 
-/// Settings of the UI that change how a terminal parses or answers. The
-/// daemon's terminals must match the UI's or the two screens drift apart.
-/// A field left out keeps the library's default.
+/// Settings of the UI that change how a terminal parses or answers. A field
+/// left out keeps the library's default.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
@@ -271,8 +271,7 @@ pub enum PickerSaid {
 pub enum Control {
     // UI to daemon.
     /// First message on a connection.
-    /// `snapshot` is the version of ghostty's snapshot format the UI reads,
-    /// and `ghostty` the revision it was built from, which is only logged.
+    /// `ghostty` is the revision the UI was built from, which is only logged.
     /// `command` is what the UI has a shell run when nothing names a
     /// command, and empty for the machine's own shell: a pane the daemon
     /// adds for this UI without being told what it runs, runs that.
@@ -283,29 +282,18 @@ pub enum Control {
         protocol: u32,
         ghostty: String,
         #[serde(default)]
-        snapshot: u16,
-        #[serde(default)]
         command: Option<String>,
         #[serde(default)]
         directory: Option<String>,
     },
     /// Applies to panes made afterwards and to every pane that exists.
     Settings { settings: TerminalSettings },
-    /// The asker has a terminal for the pane: send the pane's screen, and
-    /// its output from then on. Said by the UI that shows the pane's
-    /// session, as soon as it has made the terminal, drawn or not. The
-    /// screen is the answer, and one said again is answered with the
-    /// screen again. The pane is the size its session is shown at, which
-    /// this says nothing of. Nothing is answered, and nothing done, when
-    /// there is no such pane or the asker does not show its session: a
-    /// UI is told of both as news of the session.
-    /// Without `output` it wants neither, as it draws what it watches: see
-    /// `Watch`. It is then told what the pane is called, with `Named`.
-    Ready {
-        pane: PaneId,
-        #[serde(default = "yes")]
-        output: bool,
-    },
+    /// The asker, which shows the pane's session, has taken the pane, drawn or
+    /// not: what a program there asks of a UI goes to it. It is told what the
+    /// pane is called, with `Named`, now and whenever that changes. Nothing is
+    /// done when there is no such pane or the asker does not show its session:
+    /// a UI is told of both as news of the session.
+    Ready { pane: PaneId },
     /// Send what the pane shows, in `Frame::Changed` with this `watch`, the
     /// asker's own number for it: the whole screen first, and then what is
     /// different from the one before. Each is sent once the asker has said that
@@ -326,17 +314,6 @@ pub enum Control {
     /// What is selected at the pane, which the asker shows, as text, once all
     /// was done that it sent before. Answered `Selected`.
     SelectedAsk { ask: u32, pane: PaneId },
-    /// Send the rows the pane shows once, as they are, in `Frame::Looked` with
-    /// this `look`: the asker's own number for what looks, which may be
-    /// one of several that look at the pane, and is not what shows it.
-    /// The pane is not resized, its output does not follow, and the asker
-    /// does not count as showing it.
-    Peek {
-        pane: PaneId,
-        #[serde(default)]
-        look: u32,
-    },
-
     /// Ask for every row of the pane's terminal, those of its history first,
     /// in `Frame::History`.
     History { request: u32, pane: PaneId },
@@ -487,11 +464,6 @@ pub enum Control {
         /// The ghostty revision the daemon was built from. Nothing is
         /// checked with it.
         ghostty: String,
-        /// The version of ghostty's snapshot format the daemon writes. A UI
-        /// uses only a daemon whose version is its own. A daemon from
-        /// before it leaves this out: 0, which is no version.
-        #[serde(default)]
-        snapshot: u16,
         pid: u32,
         session: String,
         /// Whether the daemon keeps files a UI sends it: see `Frame::File`.
@@ -513,9 +485,8 @@ pub enum Control {
     },
 
     Exited { pane: PaneId, code: u32 },
-    /// To the UI that is ready for the pane without its output: the title and
-    /// the folder its shell last gave, as it gave them, and again when they are
-    /// others.
+    /// To the UI that is ready for the pane: the title and the folder its shell
+    /// last gave, as it gave them, and again when they are others.
     Named {
         pane: PaneId,
         #[serde(default)]
@@ -577,8 +548,7 @@ pub enum Control {
     /// `Change::Make` and `Change::Show`, and says this when that changes.
     /// What a window that does not show the session says changes nothing. It is the daemon
     /// that resizes a pane: when this changes, or the session's layout
-    /// does, each pane of the session is given the size it has then, and
-    /// the UI that shows it is told with `Frame::Resized`. The daemon
+    /// does, each pane of the session is given the size it has then. The daemon
     /// starts the shell of a pane it adds at the size the pane has there.
     Space {
         session: String,
@@ -759,34 +729,18 @@ pub enum Control {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Frame {
     Control(Control),
-    /// Bytes the shell wrote.
-    Output { pane: PaneId, bytes: Vec<u8> },
-    /// Bytes for the shell: encoded keys, mouse, paste and focus. Taken
-    /// only from the UI that shows the pane's workspace, whether or not it
-    /// has asked for the pane's screen; from another it goes nowhere.
-    Input { pane: PaneId, bytes: Vec<u8> },
     /// From a UI: what was done at the pane, for its shell, as
-    /// `input::Input::encode` gave it. It is taken up in turn with `Input`.
+    /// `input::Input::encode` gave it. Taken only from the UI that shows the
+    /// pane's workspace, whether or not it is ready for the pane; from another
+    /// it goes nowhere.
     Done { pane: PaneId, bytes: Vec<u8> },
-    /// The visible screen and modes, as a ghostty snapshot that ends at its
-    /// READY record. The output that follows continues from it.
-    Screen { pane: PaneId, bytes: Vec<u8> },
     /// One message between a program in a shell and the UI showing it,
     /// which the daemon passes on unread. A program's frames carry channel
     /// 0; the daemon knows a program by its connection.
     Shell { channel: u32, bytes: Vec<u8> },
-    /// The pane's terminal was resized here, between the output before and
-    /// the output after. A UI resizes its copy at the same point, which
-    /// keeps the two the same.
-    Resized { pane: PaneId, cols: u16, rows: u16 },
     /// Every row of a terminal as it is at one moment, answering
     /// `Control::History`: `lines::encode_history` gave the bytes.
     History { request: u32, bytes: Vec<u8> },
-    /// The rows a pane shows, answering `Control::Peek` with its `look`:
-    /// `lines::Page::encode` gave the bytes, and whoever looks decodes them.
-    /// They have no colors of their own, as a pane has its window's. They
-    /// are for what looks, and nothing of the pane's own: no output follows.
-    Looked { look: u32, bytes: Vec<u8> },
     /// What is different in what a pane shows, for `Control::Watch` with this
     /// `watch`: `lines::screen::Change::encode` gave the bytes.
     Changed { watch: u32, bytes: Vec<u8> },
@@ -828,22 +782,13 @@ impl PreviewKind {
 }
 
 const KIND_CONTROL: u8 = 0;
-const KIND_OUTPUT: u8 = 1;
-const KIND_INPUT: u8 = 2;
-const KIND_SCREEN: u8 = 3;
 const KIND_HISTORY: u8 = 4;
-const KIND_RESIZED: u8 = 6;
 const KIND_SHELL: u8 = 5;
 const KIND_PREVIEWED: u8 = 7;
 const KIND_FILE: u8 = 8;
-const KIND_LOOKED: u8 = 9;
 const KIND_CHANGED: u8 = 10;
 const KIND_DONE: u8 = 11;
 const KIND_PICTURE: u8 = 12;
-
-fn yes() -> bool {
-    true
-}
 
 impl Frame {
     /// The frame as it travels, length first.
@@ -854,13 +799,7 @@ impl Frame {
             Self::Control(control) => {
                 (KIND_CONTROL, None, serde_json::to_vec(control).expect("control messages serialize"), &[])
             }
-            Self::Output { pane, bytes } => (KIND_OUTPUT, Some(*pane), Vec::new(), bytes),
-            Self::Input { pane, bytes } => (KIND_INPUT, Some(*pane), Vec::new(), bytes),
             Self::Done { pane, bytes } => (KIND_DONE, Some(*pane), Vec::new(), bytes),
-            Self::Screen { pane, bytes } => (KIND_SCREEN, Some(*pane), Vec::new(), bytes),
-            Self::Resized { pane, cols, rows } => {
-                (KIND_RESIZED, Some(*pane), [cols.to_le_bytes(), rows.to_le_bytes()].concat(), &[])
-            }
             Self::Shell { channel, bytes } => (KIND_SHELL, Some(*channel), Vec::new(), bytes),
             Self::Previewed { picker, request, kind, line, bytes } => {
                 // No line is line nothing: they are counted from one.
@@ -869,7 +808,6 @@ impl Frame {
                 (KIND_PREVIEWED, Some(*picker), head, bytes)
             }
             Self::History { request, bytes } => (KIND_HISTORY, Some(*request), Vec::new(), bytes),
-            Self::Looked { look, bytes } => (KIND_LOOKED, Some(*look), Vec::new(), bytes),
             Self::Changed { watch, bytes } => (KIND_CHANGED, Some(*watch), Vec::new(), bytes),
             Self::Picture { pane, bytes } => (KIND_PICTURE, Some(*pane), Vec::new(), bytes),
             Self::File { request, extension, bytes } => {
@@ -892,16 +830,6 @@ impl Frame {
         out
     }
 
-    /// An output frame without building a `Frame` first, for the hot path.
-    pub fn encode_output(pane: PaneId, bytes: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(9 + bytes.len());
-        out.extend_from_slice(&((5 + bytes.len()) as u32).to_le_bytes());
-        out.push(KIND_OUTPUT);
-        out.extend_from_slice(&pane.to_le_bytes());
-        out.extend_from_slice(bytes);
-        out
-    }
-
     /// Decode the part of a frame after its length.
     pub fn decode(body: &[u8]) -> io::Result<Self> {
         let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
@@ -916,22 +844,10 @@ impl Frame {
             .ok_or_else(|| invalid("short frame"))?;
         let id = u32::from_le_bytes(*id);
         match kind {
-            KIND_OUTPUT => Ok(Self::Output { pane: id, bytes: bytes.to_vec() }),
-            KIND_INPUT => Ok(Self::Input { pane: id, bytes: bytes.to_vec() }),
             KIND_DONE => Ok(Self::Done { pane: id, bytes: bytes.to_vec() }),
-            KIND_SCREEN => Ok(Self::Screen { pane: id, bytes: bytes.to_vec() }),
             KIND_HISTORY => Ok(Self::History { request: id, bytes: bytes.to_vec() }),
-            KIND_LOOKED => Ok(Self::Looked { look: id, bytes: bytes.to_vec() }),
             KIND_CHANGED => Ok(Self::Changed { watch: id, bytes: bytes.to_vec() }),
             KIND_PICTURE => Ok(Self::Picture { pane: id, bytes: bytes.to_vec() }),
-            KIND_RESIZED => match bytes {
-                [c0, c1, r0, r1] => Ok(Self::Resized {
-                    pane: id,
-                    cols: u16::from_le_bytes([*c0, *c1]),
-                    rows: u16::from_le_bytes([*r0, *r1]),
-                }),
-                _ => Err(invalid("resized frame")),
-            },
             KIND_SHELL => Ok(Self::Shell { channel: id, bytes: bytes.to_vec() }),
             KIND_PREVIEWED => {
                 let (request, rest) = bytes.split_first_chunk::<8>().ok_or_else(|| invalid("previewed frame"))?;
@@ -994,12 +910,8 @@ mod tests {
 
     #[test]
     fn frames_round_trip() {
-        round_trip(Frame::Output { pane: 7, bytes: b"\x1b[31mred".to_vec() });
-        round_trip(Frame::Input { pane: 7, bytes: vec![] });
         round_trip(Frame::Done { pane: 7, bytes: vec![1, 2] });
-        round_trip(Frame::Screen { pane: 1, bytes: vec![0, 1, 2] });
-        round_trip(Frame::Looked { look: 7, bytes: vec![0, 1, 2] });
-        round_trip(Frame::Changed { watch: 7, bytes: vec![0, 1, 2] });
+        round_trip(Frame::Changed { watch: 7, bytes: vec![] });
         round_trip(Frame::Picture { pane: 7, bytes: vec![0, 1, 2] });
         let runs = Some("claude --resume a".to_owned());
         round_trip(Control::Split { pane: 2, float: false, focus: true, command: runs, cwd: Some(r"C:\a".into()) }.into());
@@ -1023,7 +935,6 @@ mod tests {
             Control::Hello {
                 protocol: PROTOCOL_VERSION,
                 ghostty: "abc".into(),
-                snapshot: 1,
                 command: Some("pwsh".into()),
                 directory: Some("~/work".into()),
             }
@@ -1035,7 +946,6 @@ mod tests {
         round_trip(Control::LayoutChange { request: 3, session: "a".into(), change: change.clone(), window: 2 }.into());
         round_trip(Control::WindowClosed { window: 2 }.into());
         round_trip(Control::EndSession { request: 5, session: "a".into(), window: 2 }.into());
-        round_trip(Control::Peek { pane: 1, look: 9 }.into());
         let changed = Control::LayoutChanged {
             session: "a".into(),
             window: 2,
@@ -1059,12 +969,6 @@ mod tests {
     }
 
     #[test]
-    fn the_hot_path_encoding_matches() {
-        let frame = Frame::Output { pane: 3, bytes: b"abc".to_vec() };
-        assert_eq!(Frame::encode_output(3, b"abc"), frame.encode());
-    }
-
-    #[test]
     fn messages_from_a_newer_version_are_tolerated() {
         let unknown = br#"{"type":"something_new","value":1}"#;
         let mut body = vec![KIND_CONTROL];
@@ -1075,7 +979,7 @@ mod tests {
         let extra = br#"{"type":"ready","pane":4,"reason":"new"}"#;
         let mut body = vec![KIND_CONTROL];
         body.extend_from_slice(extra);
-        assert_eq!(Frame::decode(&body).unwrap(), Control::Ready { pane: 4, output: true }.into());
+        assert_eq!(Frame::decode(&body).unwrap(), Control::Ready { pane: 4 }.into());
         assert_eq!(
             Frame::decode(&[200, 0, 0, 0, 0, 1]).unwrap(),
             Frame::Control(Control::Unknown)
@@ -1087,15 +991,13 @@ mod tests {
         let welcome = br#"{"type":"welcome","protocol":16,"ghostty":"g","pid":1,"session":"s"}"#;
         let mut body = vec![KIND_CONTROL];
         body.extend_from_slice(welcome);
-        let Frame::Control(Control::Welcome { files, machine, user, snapshot, nterm, .. }) =
+        let Frame::Control(Control::Welcome { files, machine, user, nterm, .. }) =
             Frame::decode(&body).unwrap()
         else {
             panic!("not a welcome");
         };
         // Nor does it say where it is, or what commit it was built from.
         assert!(!files && machine.is_empty() && user.is_empty() && nterm.is_empty());
-        // Nor what snapshots it writes, and no library's version is 0.
-        assert_eq!(snapshot, 0);
     }
 
     #[test]

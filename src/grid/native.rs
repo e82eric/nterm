@@ -115,7 +115,6 @@ unsafe extern "C" {
     pub(crate) fn ghostty_grid_edges(grid: *mut Grid, left: *mut u32, top: *mut u32);
     pub(crate) fn ghostty_grid_link_at(grid: *mut Grid, x: u16, y: u16, cells: *mut [u16; 4]) -> bool;
     pub(crate) fn ghostty_grid_take_frame(grid: *mut Grid, frame: *mut GpuFrame) -> bool;
-    fn ghostty_rows_free(rows: *const native::Rows);
 }
 
 /// Give `grid` the rows `changed` of `page`. After false, some of them may
@@ -163,14 +162,6 @@ fn span(span: &lines::Span) -> Span {
         Text::Filler => (4, "", 1),
     };
     Span { text: text.as_ptr(), text_len: text.len() as u32, cells, style: span.style, kind }
-}
-
-/// The page that `rows` are, which are freed. None for null rows.
-///
-/// # Safety
-/// `rows` must be null or have come from Ghostty and not been freed.
-pub(crate) unsafe fn take_rows(rows: *const native::Rows) -> Option<lines::Page> {
-    unsafe { native::take(rows, ghostty_rows_free) }
 }
 
 #[cfg(all(test, target_pointer_width = "64"))]

@@ -2,7 +2,7 @@
 //! a pane's, from the same bytes and in the same state. What goes to the grid
 //! has gone from the terminal's cells to a `Page` and back. Every pixel must
 //! be the same.
-use super::{Look, Grid, lines, native};
+use super::{Look, Picture, Renderer, lines, native};
 use crate::gpu::SharedGpu;
 use crate::graphics::Context;
 use crate::ghostty_ffi::{GpuFrame, native_error};
@@ -49,6 +49,36 @@ unsafe extern "C" {
     fn ghostty_grid_twin_draw(twin: *mut Twin, focused: bool, blink_visible: bool) -> bool;
     fn ghostty_grid_twin_take_frame(twin: *mut Twin, frame: *mut GpuFrame) -> bool;
     fn ghostty_grid_twin_rows(twin: *mut Twin) -> *const lines::native::Rows;
+    fn ghostty_rows_free(rows: *const lines::native::Rows);
+}
+
+/// Draws one page at a time, and keeps the frame last drawn. Drop it before the
+/// app.
+struct Grid {
+    renderer: Renderer,
+    picture: Picture,
+}
+
+impl Grid {
+    /// As `Renderer::new`.
+    fn new(app: native::App, context: &Context, scale: f64, font_size: Option<f32>, size: [u32; 2]) -> Result<Self, String> {
+        Ok(Self { renderer: Renderer::new(app, context, scale, font_size, size)?, picture: Picture::new(context) })
+    }
+
+    fn resize(&mut self, size: [u32; 2]) {
+        self.renderer.resize(size);
+    }
+
+    /// Show `page` from the next frame on.
+    fn show(&mut self, page: Page) -> Result<(), String> {
+        self.renderer.show(page)
+    }
+
+    /// As `Renderer::draw`.
+    fn draw(&mut self, focused: bool, blink_visible: bool) -> Result<(), String> {
+        self.picture.show(self.renderer.draw(&Look::plain(focused, blink_visible))?);
+        Ok(())
+    }
 }
 
 pub(crate) struct Fixture {
@@ -202,7 +232,7 @@ impl Terminal {
     }
 
     pub(crate) fn page(&self) -> Page {
-        unsafe { native::take_rows(ghostty_grid_twin_rows(self.raw)) }.expect("the rows of a twin")
+        unsafe { lines::native::take(ghostty_grid_twin_rows(self.raw), ghostty_rows_free) }.expect("the rows of a twin")
     }
 
     pub(crate) fn draw(&self, focused: bool, blink_visible: bool) -> Image {

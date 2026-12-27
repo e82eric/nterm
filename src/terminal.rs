@@ -20,7 +20,6 @@ mod spawn;
 mod surface;
 pub(crate) use surface::Wake;
 mod shown;
-pub(crate) mod trial;
 pub(crate) mod workspace;
 mod workspace_paint;
 pub(crate) mod workspace_picker;
@@ -53,9 +52,6 @@ pub(crate) struct TerminalView {
     requests_posted: bool,
     proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
     window: crate::graphics::PaneWindow,
-    /// None unless `NTERM_RENDERER_TRIAL` is set. Its grids are let go of
-    /// before the application.
-    trial: Option<trial::Trial>,
     /// The ghostty application, which every window shares.
     app: std::rc::Rc<GhosttyApp>,
     /// Set by the status bar's close button; the app then closes this window.
@@ -219,7 +215,6 @@ impl TerminalView {
             requests_posted: false,
             proxy,
             window,
-            trial: trial::Trial::new(),
             app,
         }
     }
@@ -255,18 +250,6 @@ impl TerminalView {
 
     pub(crate) fn window_error(&mut self, error: String) {
         self.show_error("Could not open terminal window", error);
-    }
-
-    /// Shows failures of the ghostty application's own work, which belong
-    /// to no terminal, as (operation, cause).
-    pub(crate) fn show_app_issues(&mut self, issues: Vec<(String, String)>) {
-        for (operation, cause) in issues {
-            self.toasts.push_error(
-                "Terminal operation failed".into(),
-                format!("{operation}: {cause}"),
-                10000,
-            );
-        }
     }
 
     pub(crate) fn acquire_frames(&mut self) -> bool {
@@ -1063,7 +1046,6 @@ impl TerminalView {
     /// usual; the ones still open keep theirs when the session daemon runs
     /// them.
     pub(crate) fn destroy(&mut self) {
-        self.trial = None;
         self.workspaces.destroy();
     }
 }

@@ -3,12 +3,11 @@
 //! What is typed in a pane, and the programs a picker runs, are written for
 //! `cmd.exe` on Windows and for `sh` elsewhere: see `os!`.
 
-use nterm_daemon::vt::Terminal;
 use nterm_session::{
     GHOSTTY_REVISION,
     input::{Button, Input, Mods, Mouse, MouseAct, Picture},
     lines::{
-        self, Page, Text,
+        self, Text,
         pictures::Piece,
         screen::{Change, Screen},
     },
@@ -81,6 +80,9 @@ fn space(size: Size) -> nterm_session::layout::Space {
         Cells { scale: 1.0, cell_width: size.cell_width, cell_height: size.cell_height, edge_x: 0, edge_y: 0, padding: 0.0 };
     nterm_session::layout::Space { cells, bounds: all, outer_gap: 0.0, inner_gap: 0.0, float: all }
 }
+
+/// The number a `Ui` watches the pane with that it shows.
+const SHOWN: u32 = 0;
 
 /// What `Ui::started` calls the workspace it has a shell's pane made in.
 const OWN: &str = "its own ";
@@ -217,8 +219,8 @@ struct Ui {
     writer: Writer,
     frames: Receiver<Frame>,
     welcome: Control,
-    /// What this UI's copy of a pane has been sent, in order.
-    mirror: Option<Terminal>,
+    /// The pane this UI shows, and its copy of the screen: see `show`.
+    shown: Option<(PaneId, Screen)>,
     /// The sessions as the daemon last gave them.
     sessions: Option<Vec<SessionInfo>>,
     /// The workspace `started` had each pane made in.
@@ -272,7 +274,7 @@ impl Ui {
             connection,
             frames,
             welcome: Control::Unknown,
-            mirror: None,
+            shown: None,
             sessions: None,
             own: Default::default(),
             told: Default::default(),
@@ -283,7 +285,6 @@ impl Ui {
         ui.send(Control::Hello {
             protocol: PROTOCOL_VERSION,
             ghostty: GHOSTTY_REVISION.into(),
-            snapshot: nterm_daemon::vt::snapshot_version(),
             command: None,
             directory: DIRECTORY.with(|said| said.borrow().clone()),
         });
@@ -296,22 +297,37 @@ impl Ui {
     }
 
     fn input(&mut self, pane: PaneId, text: &str) {
-        Frame::Input { pane, bytes: text.as_bytes().to_vec() }.write(&mut self.writer).unwrap();
+        self.done(pane, Input::Type(text.to_owned()));
     }
 
-    /// Keep the mirror terminal up to date with a frame, as a UI would.
+    fn done(&mut self, pane: PaneId, input: Input) {
+        Frame::Done { pane, bytes: input.encode() }.write(&mut self.writer).unwrap();
+    }
+
+    /// Take the pane, as the UI that shows its workspace, and watch it: the
+    /// copy of its screen is kept up to date by whatever reads frames.
+    fn show(&mut self, pane: PaneId) {
+        if let Some((pane, _)) = self.shown.replace((pane, Screen::blank())) {
+            self.send(Control::Unwatch { pane, watch: SHOWN });
+        }
+        self.send(Control::Ready { pane });
+        self.send(Control::Watch { pane, watch: SHOWN });
+        self.frame(|frame| matches!(frame, Frame::Changed { watch: SHOWN, .. }));
+    }
+
+    /// The rows of the pane this UI shows, one line per row.
+    fn text(&self) -> String {
+        self.shown.iter().flat_map(|(_, screen)| &screen.page.lines).map(|line| row_text(line) + "\n").collect()
+    }
+
+    /// Keep what this UI knows up to date with a frame, as a window would.
     fn absorb(&mut self, frame: &Frame) {
         match frame {
-            Frame::Screen { bytes, .. } => {
-                self.mirror = Some(Terminal::decode(bytes).expect("screen decodes"));
-            }
-            Frame::Output { bytes, .. } => {
-                // A UI's terminal is silent: its replies are dropped.
-                let _ = self.mirror.as_mut().expect("screen before output").feed(bytes);
-            }
-            Frame::Resized { cols, rows, .. } => {
-                let mirror = self.mirror.as_mut().expect("screen before a resize");
-                let _ = mirror.resize(size(*cols, *rows));
+            Frame::Changed { watch: SHOWN, bytes } => {
+                let (pane, copy) = self.shown.as_mut().expect("a pane that is shown");
+                copy.take(Change::decode(bytes).unwrap()).unwrap();
+                let pane = *pane;
+                self.send(Control::Took { pane, watch: SHOWN });
             }
             Frame::Control(Control::Sessions { sessions }) => {
                 self.sessions = Some(sessions.clone());
@@ -341,7 +357,7 @@ impl Ui {
     }
 
     /// The next frame that `wanted` accepts. Everything before it is applied
-    /// to the mirror and otherwise dropped.
+    /// and otherwise dropped.
     fn frame(&mut self, mut wanted: impl FnMut(&Frame) -> bool) -> Frame {
         let deadline = Instant::now() + WAIT;
         loop {
@@ -354,35 +370,27 @@ impl Ui {
         }
     }
 
-    /// Ask for what the daemon's terminal shows and compare it with the mirror
-    /// at the point in the output where it was made. The mirror is kept, not
-    /// replaced. Returns what differs, if anything does.
-    fn differs_from_daemon(&mut self, pane: PaneId) -> Option<String> {
-        self.send(Control::Peek { pane, look: 42 });
-        let Frame::Looked { bytes, .. } = self.frame(|frame| matches!(frame, Frame::Looked { look: 42, .. })) else {
-            unreachable!()
+    /// What differs between the copy of the screen, once nothing more comes for
+    /// it, and the whole screen as one that starts to watch is sent it.
+    fn differs_from_daemon(&mut self) -> Option<String> {
+        let (pane, _) = self.shown.as_ref()?;
+        let shown = |screen: &Screen| {
+            let page = &screen.page;
+            (page.columns, page.rows, page.cursor.at, page.lines.iter().map(row_text).collect::<Vec<_>>())
         };
-        let theirs = Page::decode(&bytes).expect("what it shows decodes");
-        let ours = self.mirror.as_mut().unwrap().page().unwrap();
-        let shown = |page: &Page| -> Vec<String> { page.lines.iter().map(row_text).collect() };
-        let (their_rows, our_rows) = (shown(&theirs), shown(&ours));
-        let (their_grid, our_grid) = ((theirs.columns, theirs.rows), (ours.columns, ours.rows));
-        if their_grid == our_grid && theirs.cursor.at == ours.cursor.at && their_rows == our_rows {
-            return None;
+        let (pane, deadline) = (*pane, Instant::now() + Duration::from_secs(5));
+        loop {
+            let mut whole = Watched::new(self, pane, 9);
+            whole.next(self, true);
+            self.send(Control::Unwatch { pane, watch: 9 });
+            let (theirs, ours) = (shown(&whole.copy), shown(&self.shown.as_ref()?.1));
+            if theirs == ours {
+                return None;
+            }
+            if Instant::now() > deadline {
+                return Some(format!("the daemon has {theirs:?}, and the copy is {ours:?}"));
+            }
         }
-        let rows_off: Vec<usize> = (0..their_rows.len().max(our_rows.len()))
-            .filter(|&row| their_rows.get(row) != our_rows.get(row))
-            .collect();
-        let end = |rows: &[String]| rows[rows.len().saturating_sub(3)..].to_vec();
-        Some(format!(
-            "grid daemon {their_grid:?} copy {our_grid:?}, cursor daemon {:?} copy \
-             {:?}, rows that differ {rows_off:?} of {}, the daemon's end {:?}, the copy's {:?}",
-            theirs.cursor.at,
-            ours.cursor.at,
-            their_rows.len(),
-            end(&their_rows),
-            end(&our_rows)
-        ))
     }
 
     /// The next control that `wanted` accepts.
@@ -393,11 +401,11 @@ impl Ui {
         }
     }
 
-    /// Read until the mirror's text satisfies `done`.
+    /// Read until the text of the shown pane satisfies `done`.
     fn until_text(&mut self, what: &str, mut done: impl FnMut(&str) -> bool) -> String {
         let deadline = Instant::now() + WAIT;
         loop {
-            let text = self.mirror.as_mut().map(|mirror| mirror.text()).unwrap_or_default();
+            let text = self.text();
             if done(&text) {
                 return text;
             }
@@ -406,6 +414,12 @@ impl Ui {
                 Ok(frame) => self.absorb(&frame),
                 Err(_) => panic!("never saw {what}; the screen is:\n{text}"),
             }
+        }
+    }
+
+    fn until_size(&mut self, cols: u16, rows: u16) {
+        while !self.shown.as_ref().is_some_and(|(_, screen)| (screen.page.columns, screen.page.rows) == (cols, rows)) {
+            self.frame(|frame| matches!(frame, Frame::Changed { watch: SHOWN, .. }));
         }
     }
 
@@ -706,17 +720,13 @@ fn spawn_type_resize_disconnect_reconnect_history() {
 fn lifecycle(session: &str) {
     let session = session.to_owned();
     let mut ui = Ui::connect(&session);
-    let Control::Welcome { protocol, ghostty, snapshot, pid, session: named, files, machine, user, nterm } =
+    let Control::Welcome { protocol, ghostty, pid, session: named, files, machine, user, nterm } =
         ui.welcome.clone()
     else {
         panic!("no welcome");
     };
     // The commit it was built from, which is this test's.
     assert_eq!(nterm, nterm_session::REVISION);
-    // The version at the start of the screens it sends.
-    let mut terminal = Terminal::new(size(80, 24), &TerminalSettings::default()).unwrap();
-    assert_eq!(terminal.screen()[8..10], snapshot.to_le_bytes());
-    assert_ne!(snapshot, 0);
     assert!(files, "the daemon says it keeps files");
     // And where it is: this machine, as this user, here or through a relay.
     if cfg!(windows) {
@@ -740,17 +750,14 @@ fn lifecycle(session: &str) {
     assert_eq!(pane.exited, None);
 
     // Ready for its screen, then type.
-    ui.send(Control::Ready { pane: pane.pane, output: true });
-    ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    ui.show(pane.pane);
     ui.prompt();
     ui.input(pane.pane, "echo first-marker\r");
     ui.until_text("the echoed line", |text| text.contains("\nfirst-marker"));
 
-    // Resize: the daemon says where in the output its terminal changed
-    // size, and the shell sees the new width.
+    // Resize: the screen has another size, and the shell sees the new width.
     ui.resize(pane.pane, size(100, 30));
-    ui.frame(|frame| matches!(frame, Frame::Resized { .. }));
-    assert_eq!(ui.mirror.as_mut().unwrap().grid(), (100, 30));
+    ui.until_size(100, 30);
     ui.prompt();
     ui.input(pane.pane, os!("mode con\r", "stty size\r"));
     ui.until_text("the new width", |text| {
@@ -793,12 +800,10 @@ fn lifecycle(session: &str) {
     assert!(text.contains("\nwhile-away-1\n"), "{text}");
 
     // Its workspace waits, with nothing showing it, and is taken.
-    // Shown at another size, which its pane is then: screen first, then
-    // live output.
+    // Shown at another size, which its pane is then.
     assert!(ui.take_at(pane.pane, size(90, 20)));
-    ui.send(Control::Ready { pane: pane.pane, output: true });
-    ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
-    assert_eq!(ui.mirror.as_mut().unwrap().grid(), (90, 20));
+    ui.show(pane.pane);
+    ui.until_size(90, 20);
     ui.until_text("the end of the loop", |text| text.contains("while-away-300"));
     ui.prompt();
     ui.input(pane.pane, "echo after-reattach\r");
@@ -824,8 +829,7 @@ fn a_ui_through_a_relay() {
     assert_ne!(pid, ui.connection.peer_pid(), "the peer is the relay");
 
     let pane = ui.spawn(SHELL, size(80, 24));
-    ui.send(Control::Ready { pane: pane.pane, output: true });
-    ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    ui.show(pane.pane);
     ui.prompt();
     ui.input(pane.pane, "echo through-the-relay\r");
     ui.until_text("the echoed line", |text| text.contains("\nthrough-the-relay"));
@@ -955,24 +959,19 @@ fn a_pane_goes_from_one_ui_to_another() {
     assert_eq!(daemon_pid(&first), daemon_pid(&second));
 
     let pane = first.spawn(SHELL, size(80, 24));
-    first.send(Control::Ready { pane: pane.pane, output: true });
-    first.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    first.show(pane.pane);
     first.prompt();
     first.input(pane.pane, "echo seen-by-first\r");
     first.until_text("the first UI's copy", |text| text.contains("\nseen-by-first"));
 
-    // A UI that has left a pane gets no more of its output; the one that
-    // takes the pane starts from its screen and gets what follows.
+    // The one that takes the pane starts from its screen.
     first.leave(pane.pane);
     assert!(second.take(pane.pane));
-    second.send(Control::Ready { pane: pane.pane, output: true });
-    second.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    second.show(pane.pane);
     second.until_text("the screen it starts from", |text| text.contains("\nseen-by-first"));
     second.prompt();
     second.input(pane.pane, "echo only-second\r");
     second.until_text("output after the attach", |text| text.contains("\nonly-second"));
-    first.panes();
-    assert!(!first.mirror.as_mut().unwrap().text().contains("only-second"));
 
     // Closing a running pane ends its shell: for the UI that shows its
     // workspace, and not for another.
@@ -1229,8 +1228,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     assert_eq!((info.size.cols, info.size.rows, info.size.cell_width, info.size.cell_height), (100, 30, 10, 20));
     assert_eq!(ui.ran(info.clone()).expect("its shell").size, info.size);
     // It is the UI's to take then, as any shell that runs is.
-    ui.send(Control::Ready { pane: first, output: true });
-    ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    ui.show(first);
 
     // A second shares the space with it, and is the size it has there.
     let add = |focus: bool| Change::AddPane { command: SHELL.into(), cwd: None, beside: Some(first), group: tiled, after: None, focus };
@@ -1240,16 +1238,14 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     assert_eq!(Some((info.size.cols, info.size.rows)), layout.grid_of(info.pane, &space));
     assert_eq!((info.size.cols, info.size.rows), (49, 30));
     // The first has less room, and the daemon makes it the size it has
-    // now: the UI that shows it is told, and asked nothing.
-    let resized = ui.frame(|frame| matches!(frame, Frame::Resized { .. }));
-    assert!(matches!(resized, Frame::Resized { pane, cols: 49, rows: 30 } if pane == first), "{resized:?}");
+    // now: the UI that shows it is asked nothing.
+    ui.until_size(49, 30);
     // And so when the UI shows the workspace somewhere else.
     let narrower = Space { bounds: Rect { right: 804.0, ..space.bounds }, ..space };
     ui.send(Control::Space { session: "w".into(), space: narrower, window: 0 });
-    let resized = ui.frame(|frame| matches!(frame, Frame::Resized { .. }));
-    assert!(matches!(resized, Frame::Resized { pane, cols: 39, rows: 30 } if pane == first), "{resized:?}");
+    ui.until_size(39, 30);
     ui.send(Control::Space { session: "w".into(), space, window: 0 });
-    ui.frame(|frame| matches!(frame, Frame::Resized { pane, cols: 49, .. } if *pane == first));
+    ui.until_size(49, 30);
     // And a float is the size of the space a float has.
     let float = Change::AddFloat { command: None, cwd: None, beside: Some(first) };
     ui.send(Control::LayoutChange { request: 5, session: "w".into(), change: float, window: 0 });
@@ -1306,10 +1302,9 @@ fn a_session_is_listed_with_its_panes_as_they_are_laid_out_and_a_hidden_floats_p
     let listed: Vec<PaneId> = told[0].panes.iter().map(|info| info.pane).collect();
     assert_eq!(listed, vec![b, a, f]);
 
-    // The float does not show, and its pane is the workspace's: a ready
-    // for it is answered with its screen, and what is typed reaches it.
-    ui.send(Control::Ready { pane: f, output: true });
-    ui.frame(|frame| matches!(frame, Frame::Screen { pane, .. } if *pane == f));
+    // The float does not show, and its pane is the workspace's: what is
+    // typed reaches it.
+    ui.show(f);
     ui.input(f, "echo hidden-float\r");
     ui.until_shown(f, "what was typed into the float", |text| text.contains("hidden-float"));
 
@@ -1662,47 +1657,33 @@ fn an_idle_daemon_exits_and_a_second_one_defers() {
 }
 
 #[test]
-fn a_ready_is_answered_with_the_screen_for_the_ui_that_shows_the_pane() {
+fn a_pane_is_the_uis_that_shows_it() {
     let session = session("exclusive");
     let mut first = Ui::connect(&session);
     let mut second = Ui::connect(&session);
     let pane = first.spawn(SHELL, size(80, 24));
-    // Whether a screen comes to a UI before the list it asks for next:
-    // one whose ready is not taken up is told nothing.
-    let screened = |ui: &mut Ui| {
-        ui.send(Control::List { request: 7 });
-        let next = ui.frame(|frame| matches!(frame, Frame::Screen { .. } | Frame::Control(Control::Panes { .. })));
-        let screen = matches!(next, Frame::Screen { .. });
-        if screen {
-            ui.control(|c| matches!(c, Control::Panes { .. }));
-        }
-        screen
-    };
+    let named = |ui: &mut Ui| ui.control(|control| matches!(control, Control::Named { pane: of, .. } if *of == pane.pane));
 
     // No such pane: nothing is said.
-    first.send(Control::Ready { pane: pane.pane + 100, output: true });
-    assert!(!screened(&mut first));
+    first.send(Control::Ready { pane: pane.pane + 100 });
+    logged(&session, "that there is none", |log| log.contains("is ready for it, and there is no such pane"));
 
-    // The UI that shows the pane's workspace is sent the screen, and
-    // again when it says it is ready again.
-    first.send(Control::Ready { pane: pane.pane, output: true });
-    assert!(screened(&mut first));
-    first.send(Control::Ready { pane: pane.pane, output: true });
-    assert!(screened(&mut first));
+    // The UI that shows the pane's workspace is told its name, and again when
+    // it says it is ready again.
+    first.send(Control::Ready { pane: pane.pane });
+    named(&mut first);
+    first.show(pane.pane);
 
-    // A second UI is sent nothing, and nothing is taken from the first:
-    // what the shell writes still comes to it.
-    second.send(Control::Ready { pane: pane.pane, output: true });
-    assert!(!screened(&mut second));
+    // A second UI is told nothing, nothing is taken from the first, and what is
+    // typed there reaches no shell.
+    second.send(Control::Ready { pane: pane.pane });
+    logged(&session, "that it is not the second's", |log| log.contains("is ready for it, and does not show its workspace"));
+    second.input(pane.pane, "echo the-seconds\r");
+    second.panes();
     first.prompt();
     first.input(pane.pane, "echo still-the-firsts\r");
-    first.until_text("what follows the screen", |text| text.contains("\nstill-the-firsts"));
-    // Once, for having been ready twice: the second took the place of
-    // the first, and what the shell writes is not sent for each.
-    first.prompt();
-    first.input(pane.pane, "echo and-once\r");
-    let text = first.until_text("what follows that", |text| text.contains("\nand-once"));
-    assert_eq!(text.matches("\nstill-the-firsts").count(), 1, "{text}");
+    let text = first.until_text("what follows", |text| text.contains("\nstill-the-firsts"));
+    assert!(!text.contains("the-seconds"), "{text}");
 
     // Nor is it given the pane's workspace, which the first shows.
     assert!(!second.take(pane.pane));
@@ -1714,10 +1695,8 @@ fn a_ready_is_answered_with_the_screen_for_the_ui_that_shows_the_pane() {
     assert!(second.take(pane.pane));
     assert!(!second.take(pane.pane));
     assert!(!first.take(pane.pane));
-    first.send(Control::Ready { pane: pane.pane, output: true });
-    assert!(!screened(&mut first));
-    second.send(Control::Ready { pane: pane.pane, output: true });
-    assert!(screened(&mut second));
+    second.send(Control::Ready { pane: pane.pane });
+    named(&mut second);
     assert_eq!(second.panes()[0].size, size(80, 24));
     second.shutdown();
 }
@@ -1790,8 +1769,7 @@ fn a_workspace_is_changed_by_the_ui_that_shows_it_and_no_other() {
 
     // What the daemon changes unasked is told to the UI that shows the
     // workspace: a shell that ends goes from it.
-    first.send(Control::Ready { pane: b, output: true });
-    first.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    first.show(b);
     first.input(b, "exit\r");
     let gone = first.control(|c| matches!(c, Control::LayoutChanged { request: None, .. }));
     assert_eq!(panes(gone), vec![a]);
@@ -1871,8 +1849,7 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
     let Control::LayoutChanged { panes, .. } = ask(&mut ui, 7, add(tiled)) else { panic!("no pane was added") };
     let info = one(&panes).expect("the pane that was added");
     let b = ui.ran(info).expect("its shell").pane;
-    ui.send(Control::Ready { pane: b, output: true });
-    ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    ui.show(b);
     ui.input(b, "exit\r");
     let gone = ui.control(|c| matches!(c, Control::LayoutChanged { request: None, layout, .. } if !layout.contains(b)));
     assert!(matches!(&gone, Control::LayoutChanged { window: 7, layout, .. } if layout.tiled.arranged.panes == [a]), "{gone:?}");
@@ -1918,47 +1895,6 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
     other.sessions("a session that waited, ended", |told| !told.iter().any(|told| told.id == "made"));
     assert!(ui.panes().iter().any(|pane| pane.pane == a && pane.exited.is_none()));
     ui.shutdown();
-}
-
-#[test]
-fn a_look_is_sent_the_rows_and_takes_nothing() {
-    let session = session("look");
-    let mut first = Ui::connect(&session);
-    let mut second = Ui::connect(&session);
-    let pane = first.spawn(SHELL, size(80, 24));
-
-    // What it shows comes, and again when asked again, to be drawn in the
-    // asker's colors.
-    // It comes as what looks asked for it, and not as the pane's own
-    // screen: the UI that shows the pane, asking to look at it too, is
-    // sent nothing that would start its copy of the pane again.
-    for look in [5, 6] {
-        second.send(Control::Peek { pane: pane.pane, look });
-        let sent = second.frame(|frame| matches!(frame, Frame::Looked { .. } | Frame::Screen { .. }));
-        let Frame::Looked { look: of, bytes } = sent else { panic!("not what was asked for") };
-        let page = nterm_session::lines::Page::decode(&bytes).unwrap();
-        assert_eq!((of, page.columns, page.rows, page.colors), (look, 80, 24, None));
-    }
-    // The pane is as it was: its size.
-    let listed = second.panes();
-    assert_eq!(listed[0].size, size(80, 24));
-
-    // So another UI can have it, and what the pane prints then goes to
-    // that one alone: none of it has come to the one that looked by the
-    // time it is sent the list it asks for after.
-    first.send(Control::Ready { pane: pane.pane, output: true });
-    first.frame(|frame| matches!(frame, Frame::Screen { .. }));
-    first.prompt();
-    first.input(pane.pane, "echo after-the-look\r");
-    first.until_text("the echoed line", |text| text.contains("\nafter-the-look"));
-    second.send(Control::List { request: 8 });
-    let next = second.frame(|frame| matches!(frame, Frame::Output { .. } | Frame::Control(Control::Panes { .. })));
-    assert!(matches!(next, Frame::Control(Control::Panes { .. })), "one that looked was sent the pane's output");
-
-    // A pane that is not there is nothing to one only looking.
-    second.send(Control::Peek { pane: pane.pane + 100, look: 7 });
-    second.panes();
-    second.shutdown();
 }
 
 /// What watches a pane, as a window does: its copy of the screen.
@@ -2014,7 +1950,7 @@ fn those_that_watch_a_pane_are_sent_what_changes_as_fast_as_they_take_it() {
     let mut ui = Ui::connect(&session);
     let mut other = Ui::connect(&session);
     let pane = ui.spawn(SHELL, size(80, 24)).pane;
-    ui.send(Control::Ready { pane, output: false });
+    ui.send(Control::Ready { pane });
     let mut shown = Watched::new(&mut ui, pane, 1);
     // One that does not show it, and that takes nothing yet.
     let mut slow = Watched::new(&mut other, pane, 1);
@@ -2022,7 +1958,9 @@ fn those_that_watch_a_pane_are_sent_what_changes_as_fast_as_they_take_it() {
     shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
     ui.input(pane, "echo wat^ched\r");
     ui.input(pane, os!("for /l %i in (1,1,3000) do @echo line %i\r", "i=1; while [ $i -le 3000 ]; do echo line $i; i=$((i+1)); done\r"));
-    shown.until(&mut ui, "the last line", |shown| shown.text().contains("\nline 3000\n"));
+    // The prompt after it too, which may come as a change of its own.
+    let through = |shown: &Watched| shown.text().split_once("\nline 3000\n").is_some_and(|(_, after)| !after.trim().is_empty());
+    shown.until(&mut ui, "the last line", through);
     // It was not sent every line, and no screen whole again.
     assert!(shown.changes < 3000 && shown.bytes < 3000 * 60, "{} changes, {} bytes", shown.changes, shown.bytes);
 
@@ -2123,7 +2061,7 @@ fn the_pictures_of_a_pane_are_sent_once_and_beside_what_it_prints() {
     let mut other = Ui::connect(&session);
     let pane = ui.spawn(SHELL, size(80, 24)).pane;
     ui.send(Control::Settings { settings: TerminalSettings { image_storage_limit: Some(1 << 26), ..Default::default() } });
-    ui.send(Control::Ready { pane, output: false });
+    ui.send(Control::Ready { pane });
     let mut shown = Watched::new(&mut ui, pane, 1);
     shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
     ui.input(pane, &both);
@@ -2177,7 +2115,7 @@ fn what_is_selected_at_a_pane_shows_and_is_given_to_the_one_that_shows_it() {
     let mut ui = Ui::connect(&session);
     let mut other = Ui::connect(&session);
     let pane = ui.spawn(SHELL, Size { cell_width: 8, cell_height: 16, ..size(80, 24) }).pane;
-    ui.send(Control::Ready { pane, output: false });
+    ui.send(Control::Ready { pane });
     let mut shown = Watched::new(&mut ui, pane, 1);
     shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
     ui.input(pane, "echo sel^ected\r");
@@ -2213,7 +2151,7 @@ fn a_screen_that_is_held_for_good_shows_all_the_same() {
     let session = session("hold");
     let mut ui = Ui::connect(&session);
     let pane = ui.spawn(SHELL, size(80, 24)).pane;
-    ui.send(Control::Ready { pane, output: false });
+    ui.send(Control::Ready { pane });
     let mut shown = Watched::new(&mut ui, pane, 1);
     shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
     // Every prompt begins a hold, and what is typed after it is held.
@@ -2268,11 +2206,6 @@ impl Ui {
     /// shell answers follows the prompt on its line.
     fn prompt(&mut self) {
         self.until_text("the prompt", |text| text.trim_end().ends_with('>'));
-    }
-
-    fn show(&mut self, pane: PaneId) {
-        self.send(Control::Ready { pane, output: true });
-        self.frame(|frame| matches!(frame, Frame::Screen { .. }));
     }
 
     /// Start the program in the pane's shell.
@@ -2427,7 +2360,7 @@ fn a_program_is_refused_for_no_pane_or_with_no_ui() {
         if text.contains(wanted) {
             break;
         }
-        let sent = ui.mirror.as_mut().map(|mirror| mirror.text()).unwrap_or_default();
+        let sent = ui.text();
         assert!(
             Instant::now() < deadline,
             "the program was not refused. The rows were given {answered} times, and the last are:\n{text}\nwhat this UI was sent \
@@ -2556,14 +2489,13 @@ fn a_copy_resized_in_order_stays_the_same_as_the_daemon() {
     each_conpty("ordered", ordered_resizes);
 }
 
-/// A UI's copy is resized where the daemon's terminal was, and never given
-/// the screen again. After every step it must be what the daemon has.
+/// A UI's copy of the screen is never given the whole again. After every step it
+/// must be what the daemon has.
 fn ordered_resizes(name: &str) {
     let session = session(name);
     let mut ui = Ui::connect(&session);
     let pane = ui.spawn(SHELL, size(80, 24));
-    ui.send(Control::Ready { pane: pane.pane, output: true });
-    ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
+    ui.show(pane.pane);
     ui.prompt();
     // More than a screen of lines, some of them longer than the screen is
     // wide, so there is history and there are wrapped lines.
@@ -2598,15 +2530,15 @@ fn ordered_resizes(name: &str) {
     ];
     for (at, (cols, rows)) in steps.into_iter().enumerate() {
         ui.resize(pane.pane, size(cols, rows));
-        ui.frame(|frame| matches!(frame, Frame::Resized { .. }));
-        if let Some(what) = ui.differs_from_daemon(pane.pane) {
+        ui.until_size(cols, rows);
+        if let Some(what) = ui.differs_from_daemon() {
             failures.push(format!("step {at} to {cols}x{rows}, at once: {what}"));
         }
         let marker = format!("step-{at}-done");
         ui.prompt();
         ui.input(pane.pane, &format!("echo {marker}\r"));
         ui.until_text("the step's echo", |text| text.contains(&format!("\n{marker}")));
-        if let Some(what) = ui.differs_from_daemon(pane.pane) {
+        if let Some(what) = ui.differs_from_daemon() {
             failures.push(format!("step {at} to {cols}x{rows}, after output: {what}"));
         }
     }
@@ -2618,7 +2550,7 @@ fn ordered_resizes(name: &str) {
     ui.input(pane.pane, "echo dragged\r");
     ui.until_text("the echo after the drag", |text| text.contains("\ndragged"));
     std::thread::sleep(Duration::from_millis(500));
-    if let Some(what) = ui.differs_from_daemon(pane.pane) {
+    if let Some(what) = ui.differs_from_daemon() {
         failures.push(format!("after a drag: {what}"));
     }
     ui.shutdown();
