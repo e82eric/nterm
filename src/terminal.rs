@@ -71,6 +71,11 @@ pub(crate) struct TerminalView {
     /// What Lua functions that ran for no pane asked for that answers
     /// later: a pane keeps its own.
     later: later::Laters,
+    /// What was typed after a shortcut in the same pass: the next pass has it.
+    later_events: Vec<egui::Event>,
+    /// The Lua functions that wait for a daemon to say what is selected, in the
+    /// order they were called for.
+    awaiting: std::collections::VecDeque<apply::Call>,
 }
 
 /// Which of the window's pages a page is, kept with it: what its answer
@@ -205,6 +210,8 @@ impl TerminalView {
             miniature: Default::default(),
             pages: Default::default(),
             later: Default::default(),
+            later_events: Vec::new(),
+            awaiting: Default::default(),
             picker_bindings,
             floating_padding,
             new_windows: 0,
@@ -269,15 +276,23 @@ impl TerminalView {
         acquired
     }
 
-    /// Whether a held copy's picture is being drawn that a pane on the screen
-    /// is to show. It wakes the window once it is there.
-    pub(crate) fn awaits_held_copy(&self) -> bool {
+    /// Whether a picture is being drawn that a pane on the screen is to show: of
+    /// a held copy, or of a shell that was not seen before. It wakes the window
+    /// once it is there.
+    pub(crate) fn awaits_picture(&self) -> bool {
         self.on_screen.iter().any(|pane| {
-            self.workspaces.terminal(*pane).is_some_and(|pane| pane.terminal().awaits_held())
+            self.workspaces.terminal(*pane).map(pane::PaneController::terminal).is_some_and(|pane| pane.awaits_held() || pane.awaits_picture())
         })
     }
 
     fn run_picker_callback(&mut self, origin: workspace::PaneAt, gl: &glow::Context, ctx: &egui::Context) {
+        let pending = self.workspaces.terminal(origin).is_some_and(|pane| pane.pending_callback.is_some());
+        if pending && !self.awaiting.iter().any(|call| matches!(call, apply::Call::Picker(at) if *at == origin)) {
+            self.call(apply::Call::Picker(origin), gl, ctx);
+        }
+    }
+
+    fn call_picker(&mut self, origin: workspace::PaneAt, selection: String, gl: &glow::Context, ctx: &egui::Context) {
         let Some(pane) = self.workspaces.terminal_mut(origin) else {
             return;
         };
@@ -285,7 +300,6 @@ impl TerminalView {
         let Some(pane::PendingCallback { action, generation }) = pane.pending_callback.clone() else {
             return;
         };
-        let selection = pane.selected_text();
         let result =
             action
                 .callback
@@ -580,19 +594,7 @@ impl TerminalView {
                     tiled.map(|(workspace, pane)| workspace::PaneAt { workspace, pane })
                 };
                 if let Some(lua_action) = lua_action {
-                    let selection = origin
-                        .and_then(|o| self.workspaces.terminal_mut(o))
-                        .map(|p| p.selected_text())
-                        .unwrap_or_default();
-                    let callback = lua_action.callback.clone();
-                    let result = callback
-                        .with_host(&mut |request| self.host_request(request, gl), || {
-                            callback.call_action(selection)
-                        });
-                    // With no pane it is the window's to do, as far as it
-                    // can be done there.
-                    let host = origin.map_or(apply::Host::Window, apply::Host::Pane);
-                    self.apply_lua(host, origin, apply::Origin::Action, result, ctx);
+                    self.call(apply::Call::Action { callback: lua_action.callback.clone(), origin }, gl, ctx);
                 } else if let Some(pane) = origin.and_then(|o| self.workspaces.terminal_mut(o)) {
                     if let Some(entry) = entry {
                         pane.open_picker(entry);
@@ -695,7 +697,7 @@ impl TerminalView {
         let selected = self.workspaces_picker().and_then(|picker| picker.previewed().cloned());
         let painter_factory = crate::grid::PainterFactory::new(self.app.clone(), gl);
         let style = miniature::Style { configured: &self.picker_bindings.workspace_appearance, floating_padding: self.floating_padding };
-        self.miniature.show(ctx, content, selected, &self.workspaces, &style, &painter_factory);
+        self.miniature.show(ctx, content, selected, &self.workspaces, &style, &painter_factory, &self.on_screen);
     }
     pub(crate) fn update(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         self.update_workspaces(ui, gl);

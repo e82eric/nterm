@@ -42,6 +42,8 @@ pub(super) struct Wait {
     bar: SearchUi,
     /// How many rows it keeps between its cursor and the edge.
     padding: u32,
+    /// What was typed meanwhile, which it does first once it has started.
+    typed: Vec<egui::Event>,
 }
 
 /// Copy mode on over the held copy `generation`.
@@ -60,6 +62,8 @@ pub(super) struct On {
     refresh: Option<u64>,
     /// The wheel opened it: scrolling back down to the end leaves.
     wheel: bool,
+    /// See `Wait::typed`.
+    typed: Vec<egui::Event>,
 }
 
 impl Copy {
@@ -70,7 +74,7 @@ impl Copy {
     pub(super) fn waiting(padding: u32, then: Option<AppAction>, wheel: bool) -> Self {
         let search = matches!(then, Some(AppAction::OpenSearch));
         let bar = if search { open_bar(true) } else { SearchUi::default() };
-        Self::Waiting(Wait { then: then.filter(|_| !search), wheel, bar, padding })
+        Self::Waiting(Wait { then: then.filter(|_| !search), wheel, bar, padding, typed: Vec::new() })
     }
 
     /// Copy mode over the held copy `generation`, started now, or why it
@@ -90,8 +94,9 @@ impl Copy {
         let title = if wait.bar.active { "Search unavailable" } else { "Copy mode failed" };
         let bar = std::mem::take(&mut wait.bar);
         match held.and_then(|generation| On::at(terminal, generation, wait.padding, bar, wait.wheel)) {
-            Ok(on) => {
+            Ok(mut on) => {
                 let then = wait.then.take();
+                on.typed = std::mem::take(&mut wait.typed);
                 *self = Self::On(Box::new(on));
                 then.and_then(|then| self.action(terminal, &then))
             }
@@ -102,27 +107,44 @@ impl Copy {
         }
     }
 
-    /// Copy mode's keys, `events`; while its bar is open the bar has them.
+    /// Copy mode's keys, this pass's events; while its bar is open the bar has
+    /// them. What came after the key that opens the bar or leaves is all that
+    /// is left of them.
     pub(super) fn keys(
         &mut self,
         terminal: &mut Terminal,
         mut over: Over<'_>,
         ctx: &egui::Context,
-        events: &[egui::Event],
         bindings: &Bindings,
     ) -> Option<Ended> {
         let on = match self {
             Self::On(on) => on,
-            // Only Escape, which leaves; the bar opened meanwhile has it first.
+            // Escape leaves, unless it is for what was typed before it. The bar
+            // opened meanwhile has the keys first.
             Self::Waiting(wait) => {
-                let escape = !wait.bar.active
-                    && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                return escape.then_some(Ended::Nothing);
+                if wait.bar.active {
+                    return None;
+                }
+                if wait.typed.is_empty() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    return Some(Ended::Nothing);
+                }
+                let typed = |event: &&egui::Event| matches!(event, egui::Event::Key { .. } | egui::Event::Text(_));
+                ctx.input(|input| wait.typed.extend(input.events.iter().filter(typed).cloned()));
+                return None;
             }
         };
         if on.bar.active {
             return None;
         }
+        let mut events = std::mem::take(&mut on.typed);
+        ctx.input(|input| events.extend(input.events.iter().cloned()));
+        // Egui may emit a key and its text together: the text is not for what
+        // the key opened, or left for.
+        let after = |index: usize| {
+            let text = matches!(events[index], egui::Event::Key { pressed: true, .. })
+                && matches!(events.get(index + 1), Some(egui::Event::Text(_)));
+            events[index + 1 + usize::from(text)..].to_vec()
+        };
         on.mode.set_scroll_padding(bindings.cursor_scroll_padding);
         on.mode.begin_input_batch();
         for (event_index, event) in events.iter().enumerate() {
@@ -137,22 +159,15 @@ impl Copy {
                 Ok(update)
             });
             if begins_search {
-                // Egui may emit a key and its text together. Neither trigger
-                // belongs in the newly opened search prompt.
-                let mut consumed = event_index + 1;
-                if matches!(event, egui::Event::Key { .. })
-                    && matches!(events.get(consumed), Some(egui::Event::Text(text)) if text == "/" || text == "?")
-                {
-                    consumed += 1;
-                }
-                ctx.input_mut(|input| {
-                    input.events.drain(..consumed);
-                });
+                ctx.input_mut(|input| input.events = after(event_index));
             }
             match step {
                 Ok(true) => {}
                 Ok(false) => break,
-                Err(ended) => return Some(ended),
+                Err(ended) => {
+                    ctx.input_mut(|input| input.events = after(event_index));
+                    return Some(ended);
+                }
             }
         }
         None
@@ -380,20 +395,21 @@ impl Copy {
             .and_then(|row| u32::try_from(row).ok())
     }
 
-    /// The text copy mode has selected, if any.
-    pub(super) fn selected_text(&self, terminal: &Terminal) -> String {
+    /// The text copy mode has selected, if any. None as `Terminal::selected_text`
+    /// is, whose it is until copy mode has started.
+    pub(super) fn selected_text(&self, terminal: &mut Terminal) -> Option<String> {
         let Self::On(on) = self else {
             return terminal.selected_text();
         };
         if let Some(text) = on.mode.reflow_selection_text() {
-            return text.to_owned();
+            return Some(text.to_owned());
         }
         let selection =
             on.mode.visual_selection_to(on.mode.cursor, |row| terminal.row(on.generation, row));
-        selection
+        let text = selection
             .zip(terminal.rows(on.generation))
-            .and_then(|(selection, rows)| selection_text(rows, &selection).ok())
-            .unwrap_or_default()
+            .and_then(|(selection, rows)| selection_text(rows, &selection).ok());
+        Some(text.unwrap_or_default())
     }
 
     /// The line the cursor is on, and the part of it before the cursor. A
@@ -495,6 +511,7 @@ impl On {
             query: None,
             refresh: None,
             wheel,
+            typed: Vec::new(),
         };
         copy.draw(terminal, copy.reveal());
         if copy.bar.active {

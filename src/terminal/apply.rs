@@ -22,6 +22,26 @@ pub(super) enum Host {
     Window,
 }
 
+/// A Lua function that is called for, with what is selected at a pane.
+pub(super) enum Call {
+    /// A key's, or a row's of the command palette, where a pane is active.
+    Action { callback: std::rc::Rc<crate::lua_callbacks::Callback>, origin: Option<PaneAt> },
+    /// The one that the pane keeps: see `PendingCallback`.
+    Picker(PaneAt),
+    /// Of a page of the window's own.
+    Window { action: crate::picker::CustomAction, subject: Option<PaneAt> },
+}
+
+impl Call {
+    fn pane(&self) -> Option<PaneAt> {
+        match self {
+            Self::Action { origin, .. } => *origin,
+            Self::Picker(at) => Some(*at),
+            Self::Window { subject, .. } => *subject,
+        }
+    }
+}
+
 /// What ran the function, which says what it may ask for.
 pub(super) enum Origin {
     /// A page's action: `accepted` if for a result the page accepted,
@@ -259,7 +279,68 @@ impl TerminalView {
         ctx: &egui::Context,
     ) {
         let subject = self.workspaces.active_pane();
-        let selection = subject.and_then(|at| self.workspaces.terminal(at)).map(|pane| pane.selected_text()).unwrap_or_default();
+        self.call(Call::Window { action, subject }, gl, ctx);
+    }
+
+    /// Call the Lua function of `call`, with what is selected at its pane: now,
+    /// or once the pane's daemon has said. What is done at the pane until then
+    /// comes after it.
+    pub(super) fn call(&mut self, call: Call, gl: &crate::graphics::Context, ctx: &egui::Context) {
+        if self.awaiting.is_empty()
+            && let Some(selection) = self.selected_at(call.pane())
+        {
+            return self.call_with(call, selection, gl, ctx);
+        }
+        if let Some(pane) = call.pane().and_then(|at| self.workspaces.terminal_mut(at)) {
+            pane.terminal_mut().hold_input();
+        }
+        self.awaiting.push_back(call);
+    }
+
+    /// Call those that waited for what is selected, as far as it is known. Each
+    /// pass.
+    pub(super) fn call_awaiting(&mut self, gl: &crate::graphics::Context, ctx: &egui::Context) {
+        while let Some(at) = self.awaiting.front().map(Call::pane) {
+            let Some(selection) = self.selected_at(at) else { return };
+            let call = self.awaiting.pop_front().expect("the first");
+            self.call_with(call, selection, gl, ctx);
+            if let Some(pane) = at.and_then(|at| self.workspaces.terminal_mut(at)) {
+                pane.terminal_mut().let_input_go();
+            }
+        }
+    }
+
+    /// What is selected at a pane: nothing where there is none. None while its
+    /// daemon is asked.
+    fn selected_at(&mut self, at: Option<PaneAt>) -> Option<String> {
+        match at.and_then(|at| self.workspaces.terminal_mut(at)) {
+            Some(pane) => pane.selected_text(),
+            None => Some(String::new()),
+        }
+    }
+
+    fn call_with(&mut self, call: Call, selection: String, gl: &crate::graphics::Context, ctx: &egui::Context) {
+        match call {
+            Call::Action { callback, origin } => {
+                let result = callback.with_host(&mut |request| self.host_request(request, gl), || callback.call_action(selection));
+                // With no pane it is the window's to do, as far as it can be
+                // done there.
+                let host = origin.map_or(Host::Window, Host::Pane);
+                self.apply_lua(host, origin, Origin::Action, result, ctx);
+            }
+            Call::Picker(origin) => self.call_picker(origin, selection, gl, ctx),
+            Call::Window { action, subject } => self.call_window(action, subject, selection, gl, ctx),
+        }
+    }
+
+    fn call_window(
+        &mut self,
+        action: crate::picker::CustomAction,
+        subject: Option<PaneAt>,
+        selection: String,
+        gl: &crate::graphics::Context,
+        ctx: &egui::Context,
+    ) {
         let result = action.callback.with_host(&mut |request| self.host_request(request, gl), || {
             action.callback.call_with_selection(
                 &action.text,

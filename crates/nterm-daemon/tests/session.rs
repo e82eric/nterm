@@ -6,6 +6,7 @@
 use nterm_daemon::vt::Terminal;
 use nterm_session::{
     GHOSTTY_REVISION,
+    input::{Button, Input, Mods, Mouse, MouseAct, Picture},
     lines::{
         self, Page, Text,
         screen::{Change, Screen},
@@ -2037,6 +2038,66 @@ fn those_that_watch_a_pane_are_sent_what_changes_as_fast_as_they_take_it() {
     let mut again = Watched::new(&mut other, pane, 2);
     again.next(&mut other, false);
     assert!(again.text().contains("\nafterwards\n"));
+    ui.shutdown();
+}
+
+/// What is done at a pane with the mouse, so many pixels from its left and in a
+/// row.
+fn mouse(x: f32, row: usize, act: MouseAct) -> Input {
+    let picture = Picture { size: [80 * 8, 24 * 16], edges: [0, 0] };
+    Input::Mouse(Mouse { act, mods: Mods::default(), at: [x, row as f32 * 16.0 + 8.0], picture })
+}
+
+#[test]
+fn what_is_selected_at_a_pane_shows_and_is_given_to_the_one_that_shows_it() {
+    let session = session("select");
+    let mut ui = Ui::connect(&session);
+    let mut other = Ui::connect(&session);
+    let pane = ui.spawn(SHELL, Size { cell_width: 8, cell_height: 16, ..size(80, 24) }).pane;
+    ui.send(Control::Ready { pane, output: false });
+    let mut shown = Watched::new(&mut ui, pane, 1);
+    shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
+    ui.input(pane, "echo sel^ected\r");
+    shown.until(&mut ui, "what is to be selected", |shown| shown.text().contains("\nselected\n"));
+    let y = shown.text().lines().position(|line| line == "selected").unwrap();
+
+    let done = |ui: &mut Ui, input: Input| Frame::Done { pane, bytes: input.encode() }.write(&mut ui.writer).unwrap();
+    let button = Button::Left;
+    // Nobody else does anything there.
+    for ui in [&mut other, &mut ui] {
+        let (press, release) = (MouseAct::Press { button, link: None }, MouseAct::Release { button, followed: false });
+        for (x, act) in [(1.0, press), (23.0, MouseAct::Move), (23.0, release)] {
+            done(ui, mouse(x, y, act));
+        }
+        ui.send(Control::SelectedAsk { ask: 7, pane });
+        let Control::Selected { text, .. } = ui.control(|control| matches!(control, Control::Selected { ask: 7, .. })) else { unreachable!() };
+        assert!(["", "sel"].contains(&text.as_str()), "{text:?}");
+        if text == "sel" {
+            shown.until(ui, "what is selected", |shown| shown.copy.page.lines.get(y).is_some_and(|line| line.selected == Some([0, 2])));
+        }
+    }
+    assert!(shown.copy.modes.selected);
+    done(&mut ui, mouse(0.0, 0, MouseAct::Press { button: Button::Right, link: None }));
+    let Control::Copied { text, program, .. } = ui.control(|control| matches!(control, Control::Copied { .. })) else { unreachable!() };
+    assert_eq!((text.as_str(), program), ("sel", false));
+    ui.shutdown();
+}
+
+/// A program that never ends its hold on the screen (mode 2026) holds it for a
+/// second.
+#[test]
+fn a_screen_that_is_held_for_good_shows_all_the_same() {
+    let session = session("hold");
+    let mut ui = Ui::connect(&session);
+    let pane = ui.spawn(SHELL, size(80, 24)).pane;
+    ui.send(Control::Ready { pane, output: false });
+    let mut shown = Watched::new(&mut ui, pane, 1);
+    shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
+    // Every prompt begins a hold, and what is typed after it is held.
+    ui.input(pane, os!("prompt $E[?2026hheld$G\r", "PS1='\\033[?2026hheld>'\r"));
+    shown.until(&mut ui, "the prompt that holds", |shown| shown.text().contains("\nheld>\n"));
+    ui.input(pane, "echo typed");
+    shown.until(&mut ui, "what was typed", |shown| shown.text().contains("held>echo typed"));
     ui.shutdown();
 }
 

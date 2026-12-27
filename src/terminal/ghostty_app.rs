@@ -6,6 +6,7 @@
 
 use crate::ghostty_ffi;
 use crate::native_error::FatalError;
+use nterm_session::input::{Act, Bound, Key, Mods};
 use std::ffi::{CString, c_char, c_void};
 use std::sync::Mutex;
 
@@ -126,6 +127,25 @@ impl GhosttyApp {
         let [mut precise, mut notch] = [0.0; 2];
         unsafe { ghostty_ffi::ghostty_app_host_scroll_multiplier(self.library(), &mut precise, &mut notch) };
         [precise, notch]
+    }
+
+    /// What a key that is pressed is bound to, if it is to anything.
+    pub(super) fn bound(&self, key: &Key) -> Option<Bound> {
+        let mut binding = ghostty_ffi::HostBinding { action: 0, adjust: 0, performable: false, consumed: false, len: 0, bytes: [0; 256] };
+        let text = key.text.as_deref().unwrap_or_default();
+        let Mods { shift, ctrl, alt } = key.mods;
+        let mods = i32::from(shift) | i32::from(ctrl) << 1 | i32::from(alt) << 2;
+        let bound = unsafe {
+            ghostty_ffi::ghostty_app_host_binding(self.library(), key.key, mods, key.unshifted, text.as_ptr(), text.len(), &mut binding)
+        };
+        let act = match binding.action {
+            1 => Act::Copy,
+            2 => Act::SelectAll,
+            3 => Act::Adjust(binding.adjust),
+            4 => Act::Write(binding.bytes[..binding.len.into()].to_vec()),
+            _ => Act::Nothing,
+        };
+        bound.then_some(Bound { act, performable: binding.performable, consumed: binding.consumed })
     }
 
     /// How a terminal of the app's is configured. None without memory for it.

@@ -38,6 +38,39 @@ struct Row {
     y: u16,
     wraps: bool,
     prompt: u8,
+    selected: native::Selected,
+}
+
+/// Cells of a row that are underlined as a link is.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LinkCells {
+    pub(crate) y: u16,
+    pub(crate) first: u16,
+    pub(crate) last: u16,
+}
+
+#[repr(C)]
+pub(crate) struct Look {
+    focused: bool,
+    blink_visible: bool,
+    composed: *const u8,
+    composed_len: usize,
+    links: *const LinkCells,
+    link_count: usize,
+}
+
+impl From<&super::Look<'_>> for Look {
+    fn from(look: &super::Look<'_>) -> Self {
+        Self {
+            focused: look.focused,
+            blink_visible: look.blink_visible,
+            composed: look.composed.as_ptr(),
+            composed_len: look.composed.len(),
+            links: look.links.as_ptr(),
+            link_count: look.links.len(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -57,7 +90,9 @@ unsafe extern "C" {
     pub(crate) fn ghostty_grid_free(grid: *mut Grid);
     pub(crate) fn ghostty_grid_set_size(grid: *mut Grid, width: u32, height: u32);
     fn ghostty_grid_set(grid: *mut Grid, content: *const Content) -> bool;
-    pub(crate) fn ghostty_grid_draw(grid: *mut Grid, focused: bool, blink_visible: bool) -> bool;
+    pub(crate) fn ghostty_grid_draw(grid: *mut Grid, look: *const Look) -> bool;
+    pub(crate) fn ghostty_grid_edges(grid: *mut Grid, left: *mut u32, top: *mut u32);
+    pub(crate) fn ghostty_grid_link_at(grid: *mut Grid, x: u16, y: u16, cells: *mut [u16; 4]) -> bool;
     pub(crate) fn ghostty_grid_take_frame(grid: *mut Grid, frame: *mut GpuFrame) -> bool;
     fn ghostty_rows_free(rows: *const native::Rows);
 }
@@ -80,6 +115,7 @@ pub(crate) unsafe fn set(grid: *mut Grid, page: &lines::Page, changed: &[u16]) -
             y: *y,
             wraps: line(*y).wraps,
             prompt: line(*y).prompt as u8,
+            selected: line(*y).selected.into(),
         })
         .collect();
     let styles: Vec<native::Style> = page.styles.iter().map(Into::into).collect();
@@ -124,6 +160,8 @@ mod abi_tests {
     fn types_have_the_native_layout() {
         assert_eq!(size_of::<super::Span>(), 24);
         assert_eq!(size_of::<super::Row>(), 24);
+        assert_eq!(size_of::<super::Look>(), 40);
+        assert_eq!(size_of::<super::LinkCells>(), 6);
         assert_eq!(offset_of!(super::Content, cursor), 48);
     }
 }

@@ -6,6 +6,9 @@ mod held;
 pub(super) use held::WAIT_SHOWN;
 use held::Holding;
 pub(super) use held::Scroll;
+#[path = "done.rs"]
+mod done;
+use done::Doing;
 
 use crate::app::UserEvent;
 use crate::ghostty_ffi::{self, GpuFrame, Host};
@@ -24,6 +27,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Instant;
 
 /// The pane's window, and what is told it of the pane from other threads.
 pub(crate) struct Wake {
@@ -35,6 +39,10 @@ pub(crate) struct Wake {
     /// The shell's working directory from OSC 7, if it reported one.
     pwd: std::sync::Mutex<Option<String>>,
     clipboard_text: std::sync::Mutex<Option<String>>,
+    /// Whether programs may write there.
+    programs_copy: AtomicBool,
+    /// What the daemon said is selected, and the number it was asked with.
+    selected: std::sync::Mutex<Option<(u32, String)>>,
     runtime_issues: std::sync::Mutex<Vec<(String, String)>>,
 }
 
@@ -49,6 +57,8 @@ impl Wake {
             pwd: std::sync::Mutex::new(None),
             runtime_issues: std::sync::Mutex::new(Vec::new()),
             clipboard_text: std::sync::Mutex::new(None),
+            programs_copy: AtomicBool::new(false),
+            selected: std::sync::Mutex::new(None),
         })
     }
 
@@ -98,7 +108,7 @@ fn folder_here(url: &str) -> Option<String> {
 /// have no terminal here. For as long as there is the other way.
 pub(super) fn live_panes() -> bool {
     static LIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LIVE.get_or_init(|| std::env::var("NTERM_LIVE").is_ok_and(|value| value == "1"))
+    *LIVE.get_or_init(|| std::env::var_os("NTERM_LIVE").is_none_or(|value| value != "0"))
 }
 
 #[unsafe(no_mangle)]
@@ -242,6 +252,10 @@ pub(super) struct Terminal {
     copy_painter: Option<Painter>,
     /// How far the wheel has been turned over it that is less than a row.
     unscrolled: f64,
+    doing: Doing,
+    /// Since when a held copy is gone whose picture stays until there is one of
+    /// what the shell shows now.
+    left: Option<Instant>,
     /// What that takes: let go of after it.
     app: Rc<GhosttyApp>,
     gpu: glow::Context,
@@ -280,7 +294,7 @@ impl Terminal {
                 .live(ctx, move || ready.frame_ready())
                 .map_err(|e| FatalError::new("draw a pane", e))?;
             let watched = Watched { live, watch: RefCell::new(None), seen: Cell::new(false), told: Cell::new(None) };
-            watched.configure(app, &session);
+            watched.configure(app, &session, &wake);
             session.attach(None);
             return Ok(Self::with(std::ptr::null_mut(), Some(watched), wake, session, app, gl));
         }
@@ -337,6 +351,8 @@ impl Terminal {
             copies: 0,
             copy_painter: None,
             unscrolled: 0.0,
+            doing: Doing::default(),
+            left: None,
             app: app.clone(),
             gpu: gl.clone(),
             toasts: crate::toast::Toasts::default(),
@@ -351,7 +367,7 @@ impl Terminal {
             if !watched.seen.take() {
                 watched.watch.take();
             }
-            watched.configure(&self.app, &self.session);
+            watched.configure(&self.app, &self.session, &self.wake);
         }
     }
 
@@ -360,7 +376,12 @@ impl Terminal {
     fn see(&self) {
         if let Some(Watched { live, watch, seen, .. }) = &self.watched {
             seen.set(true);
-            watch.borrow_mut().get_or_insert_with(|| self.session.watch(live.feeder()));
+            watch.borrow_mut().get_or_insert_with(|| {
+                // It may have been given the focus before the daemon could be
+                // told.
+                self.session.done(&Input::Focus(self.focused));
+                self.session.watch(live.feeder())
+            });
         }
     }
 
@@ -470,6 +491,7 @@ impl Terminal {
         if let Some(watched) = &self.watched {
             let Some(frame) = watched.live.take() else { return false };
             self.painter.lock().show(frame);
+            self.left.take_if(|_| watched.live.is_current());
             return true;
         }
         let mut frame = GpuFrame::default();
@@ -480,15 +502,21 @@ impl Terminal {
         true
     }
 
+    /// Whether the picture of it that the window has is of before it was
+    /// watched again, and another is on its way.
+    pub(super) fn awaits_picture(&self) -> bool {
+        self.watched.as_ref().is_some_and(|watched| watched.watch.borrow().is_some() && !watched.live.is_current())
+    }
+
     /// A callback that draws `pane`, with what the terminal shows in it,
-    /// fitted to a smaller rectangle.
-    pub(super) fn miniature(&self, pane: crate::painter::Shrunk) -> crate::painter::PaintCallback {
+    /// fitted to a smaller rectangle. `laid_out` if it is on the screen too.
+    pub(super) fn miniature(&self, pane: crate::painter::Shrunk, laid_out: bool) -> crate::painter::PaintCallback {
         match self.held_painter() {
             Some(painter) => painter.also_small(pane),
             None => {
                 self.see();
-                // One that has not been laid out is as large as its shell is.
-                if let Some(watched) = self.watched.as_ref().filter(|_| self.size == [0, 0]) {
+                // One that is not on the screen is as large as its shell is.
+                if let Some(watched) = self.watched.as_ref().filter(|_| !laid_out) {
                     let scale = self.context().pixels_per_point();
                     if let Some(cells) = self.app.cells(scale, 0.0) {
                         watched.live.fit(Fit::Cells(cells), scale);
@@ -556,22 +584,15 @@ impl Terminal {
     }
 
     /// What draws the held copy, or else the terminal: it does until there is
-    /// a picture of the copy, and is current again as soon as that is gone.
+    /// a picture of the copy, and again once that is gone. The terminal is not
+    /// watched behind the copy, so the copy's picture stays then until there is
+    /// one of the terminal as it is.
     pub(super) fn paint_callback(&self) -> crate::painter::PaintCallback {
-        self.held_painter().map_or_else(
-            || {
-                self.see();
-                self.paint_callback.clone()
-            },
-            Painter::callback,
-        )
-    }
-
-    /// Put what the shell wrote to the clipboard on the window's.
-    pub(super) fn drain_clipboard(&self, ctx: &egui::Context) {
-        if let Some(text) = self.wake.clipboard_text.lock().unwrap().take() {
-            ctx.copy_text(text);
+        if let Some(painter) = self.held_painter() {
+            return painter.callback();
         }
+        self.see();
+        self.left_painter().map_or_else(|| self.paint_callback.clone(), Painter::callback)
     }
 
     /// The terminal's font, or its bold one, for text drawn to match it.
@@ -632,10 +653,16 @@ impl Terminal {
     pub(super) fn set_focus(&mut self, focused: bool) {
         if self.focused != focused {
             self.focused = focused;
-            match &self.watched {
-                Some(watched) => watched.live.focus(focused),
-                None => unsafe { ghostty_ffi::nterm_host_focus(self.host, focused) },
+            let Some(watched) = &self.watched else {
+                unsafe { ghostty_ffi::nterm_host_focus(self.host, focused) };
+                return;
+            };
+            watched.live.focus(focused);
+            if !focused {
+                watched.live.point(None);
+                self.end_composing();
             }
+            self.done(vec![Event::Input(Input::Focus(focused))]);
         }
     }
 
@@ -643,10 +670,10 @@ impl Terminal {
     /// not the keys if `keyboard_blocked`. The wheel scrolls the held copy
     /// instead if there is one. Whether it was turned over one.
     pub(super) fn forward(&mut self, ui: &egui::Ui, rect: egui::Rect, keyboard_blocked: bool) -> bool {
-        let held = self.held().is_some();
         if self.watched.is_some() {
-            return self.take_events(ui, rect, keyboard_blocked, held);
+            return self.take_events(ui, rect, keyboard_blocked);
         }
+        let held = self.held().is_some();
         let turns = crate::input::forward(self.host, self.size, ui, rect, self.scale, keyboard_blocked, held);
         for turn in &turns {
             self.wheel_held(turn.y, turn.pixels);
@@ -711,27 +738,6 @@ impl Terminal {
         self.paste(text);
     }
 
-    /// As `forward`, for a pane that is watched.
-    fn take_events(&mut self, ui: &egui::Ui, rect: egui::Rect, keyboard_blocked: bool, held: bool) -> bool {
-        let mut turned = false;
-        for event in crate::input::events(self.size, ui, rect, self.scale, keyboard_blocked) {
-            match event {
-                Event::Input(input) => {
-                    self.session.done(&input);
-                    if let (Input::Key(_), Some(watched)) = (&input, &self.watched) {
-                        watched.live.typed();
-                    }
-                }
-                Event::Wheel(turn) if held => {
-                    self.wheel_held(turn.y, turn.pixels);
-                    turned = true;
-                }
-                Event::Wheel(_) => {}
-            }
-        }
-        turned
-    }
-
     /// Press and let go of the key `usb`.
     fn tap(&mut self, usb: u32) {
         unsafe {
@@ -743,18 +749,15 @@ impl Terminal {
     /// The live cursor's row in the view, if it is in it.
     pub(super) fn cursor_row(&self) -> Option<u32> {
         if let Some(watched) = &self.watched {
-            return watched.live.shows().cursor_row.map(u32::from);
+            return watched.live.shows().cursor.map(|[_, y]| y.into());
         }
         let mut cursor = ghostty_ffi::LiveCursor::default();
         unsafe { ghostty_ffi::nterm_host_live_cursor(self.host, &mut cursor) };
         cursor.in_viewport.then_some(cursor.row)
     }
 
-    /// The text selected on the live terminal.
-    pub(super) fn selected_text(&self) -> String {
-        if self.watched.is_some() {
-            return String::new();
-        }
+    /// The text selected on its surface.
+    fn surface_selected_text(&self) -> String {
         ghostty_ffi::selection_text(self.host)
             .map(|text| String::from_utf8_lossy(&text).into_owned())
             .unwrap_or_default()
@@ -764,10 +767,11 @@ impl Terminal {
 impl Watched {
     /// Tell the shell's daemon how the app's terminals are configured, if that
     /// is otherwise than when it was last told.
-    fn configure(&self, app: &GhosttyApp, session: &crate::session::Link) {
+    fn configure(&self, app: &GhosttyApp, session: &crate::session::Link, wake: &Wake) {
         if self.told.replace(Some(app.settings())) != Some(app.settings())
             && let Some(settings) = app.terminal_settings()
         {
+            wake.programs_copy.store(settings.clipboard_write, Ordering::Relaxed);
             session.configure(&settings);
         }
     }

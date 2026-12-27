@@ -940,13 +940,13 @@ impl Session {
                 }
                 // Text for the pane's shell, which is the daemon's own.
                 PaneStep::SendText { text } => {
-                    self.write_as(over, |terminal| terminal.done(&Input::Type(text)));
+                    self.do_at(over, &Input::Type(text));
                 }
                 PaneStep::Paste { text } => {
-                    self.write_as(over, |terminal| terminal.done(&Input::Paste(text)));
+                    self.do_at(over, &Input::Paste(text));
                 }
                 PaneStep::ReplacePrompt { text, before, after } => {
-                    self.write_as(over, |terminal| terminal.done(&Input::Replace { text, before, after }));
+                    self.do_at(over, &Input::Replace { text, before, after });
                 }
                 // Another picker, where this one was: it lists from the
                 // folder the pane's shell is in, unless told another.
@@ -968,14 +968,20 @@ impl Session {
         }
     }
 
-    /// Write to the shell of pane `pane` what `bytes` gives for the pane's
-    /// terminal as it is now: keys and pastes, as the shell's program
-    /// asked for them. It is written in turn with what a UI's user types.
-    /// False when the pane has no shell.
-    fn write_as(&self, pane: PaneId, bytes: impl FnOnce(&mut crate::vt::Terminal) -> Vec<u8>) -> bool {
-        let Some(pane) = self.shell(pane) else { return false };
-        let bytes = bytes(&mut pane.state.lock().unwrap().terminal);
-        bytes.is_empty() || pane.input.send(bytes).is_ok()
+    /// Do at `pane` what a user did there, and write its shell what that is to
+    /// it. What was copied, if it copies.
+    fn do_at(&self, pane: PaneId, input: &Input) -> Option<String> {
+        let pane = self.shell(pane)?;
+        let mut state = pane.state.lock().unwrap();
+        let turn = state.terminal.turn();
+        let done = state.terminal.done(input);
+        if !done.bytes.is_empty() {
+            let _ = pane.input.send(done.bytes);
+        }
+        if state.terminal.turn() != turn {
+            pane.changed.notify_all();
+        }
+        done.copied
     }
 
     /// Add a float to the workspace pane `beside` is in, and tell the
@@ -1373,6 +1379,11 @@ impl Session {
                             if state.outputs && state.fed.is_some() {
                                 state.send(Frame::encode_output(pane.id, bytes));
                             }
+                            // A terminal of the UI's own finds it in the output.
+                            let text = state.terminal.take_clipboard();
+                            if let Some(text) = text.filter(|_| state.wants_names()) {
+                                state.send(Frame::Control(Control::Copied { pane: pane.id, text, program: true }).encode());
+                            }
                         });
                     }
                 })
@@ -1758,7 +1769,9 @@ fn converse(
                 if session.shown_by(pane) == Some(id) {
                     match Input::decode(&bytes) {
                         Ok(input) => {
-                            session.write_as(pane, |terminal| terminal.done(&input));
+                            if let Some(text) = session.do_at(pane, &input) {
+                                send(Control::Copied { pane, text, program: false });
+                            }
                         }
                         Err(error) => log(format_args!("pane {pane}: what client {id} did there cannot be read: {error}")),
                     }
@@ -1833,6 +1846,12 @@ fn converse(
         // What is at a pane's cursor, read now, after the input the UI sent
         // before asking has been passed on: what the shell has not echoed of
         // it yet is not on the screen.
+        if let Control::SelectedAsk { ask, pane } = control {
+            let of = session.shell(pane).filter(|_| session.shown_by(pane) == Some(id));
+            let text = of.map(|of| of.state.lock().unwrap().terminal.selected_text()).unwrap_or_default();
+            send(Control::Selected { ask, pane, text });
+            continue;
+        }
         if let Control::AtCursorAsk { ask, pane } = control {
             send(match session.shell(pane) {
                 Some(of) => {

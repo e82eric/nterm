@@ -22,6 +22,8 @@ pub struct Modes {
     pub alternate: bool,
     /// It is told of the mouse.
     pub mouse: bool,
+    /// Something is selected, which need not be in view.
+    pub selected: bool,
 }
 
 /// What makes one screen of another.
@@ -236,7 +238,7 @@ struct Row<'a> {
 impl std::hash::Hash for Row<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         let Some(line) = self.line else { return };
-        (line.wraps, line.prompt, line.prompt_cells, line.input_column).hash(state);
+        (line.wraps, line.prompt, line.prompt_cells, line.input_column, line.selected).hash(state);
         for span in &line.spans {
             (&span.text, self.page.style(span), self.page.link(span)).hash(state);
         }
@@ -257,8 +259,8 @@ impl Page {
         let empty = Line::default();
         let ours = self.lines.get(y).unwrap_or(&empty);
         let theirs = other.lines.get(z).unwrap_or(&empty);
-        (ours.wraps, ours.prompt, ours.prompt_cells, ours.input_column)
-            == (theirs.wraps, theirs.prompt, theirs.prompt_cells, theirs.input_column)
+        (ours.wraps, ours.prompt, ours.prompt_cells, ours.input_column, ours.selected)
+            == (theirs.wraps, theirs.prompt, theirs.prompt_cells, theirs.input_column, theirs.selected)
             && ours.spans.len() == theirs.spans.len()
             && ours
                 .spans

@@ -57,6 +57,22 @@ struct RowInfo {
     cells: u16,
     wraps: bool,
     prompt: u8,
+    selected: Selected,
+}
+
+/// The first cell that is selected and the last: none if that is before it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Selected {
+    first: u16,
+    last: u16,
+}
+
+impl From<Option<[u16; 2]>> for Selected {
+    fn from(cells: Option<[u16; 2]>) -> Self {
+        let [first, last] = cells.unwrap_or([1, 0]);
+        Self { first, last }
+    }
 }
 
 #[repr(C)]
@@ -277,6 +293,7 @@ fn line(cells: &[Cell], info: &RowInfo, extra: &[u32]) -> lines::Line {
         },
         prompt_cells: cells.iter().any(|cell| cell.content == PROMPT),
         input_column: cells.iter().position(|cell| cell.content == INPUT).map(|x| x as u16),
+        selected: (info.selected.first <= info.selected.last).then_some([info.selected.first, info.selected.last]),
     }
 }
 
@@ -291,7 +308,7 @@ mod tests {
         assert_eq!(size_of::<super::lines::Colors>(), 774);
         assert_eq!(size_of::<super::Cursor>(), 14);
         assert_eq!(size_of::<super::Cell>(), 16);
-        assert_eq!(size_of::<super::RowInfo>(), 4);
+        assert_eq!(size_of::<super::RowInfo>(), 8);
         assert_eq!(offset_of!(super::Rows, colors), 72);
         assert_eq!(offset_of!(super::Rows, cursor), 846);
     }

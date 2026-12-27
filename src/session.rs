@@ -26,7 +26,7 @@ use nterm_session::{
     protocol::{
         Control, CursorStyle, Frame, Identity, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid,
         SessionInfo,
-        TerminalSettings,
+        MouseSettings, ShiftCapture, TerminalSettings,
     },
 };
 use std::{
@@ -1745,6 +1745,16 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     link.wake.named(title, pwd);
                 }
             }
+            Frame::Control(Control::Selected { ask, pane, text }) => {
+                if let Some(link) = daemon.pane(pane) {
+                    link.wake.selected(ask, text);
+                }
+            }
+            Frame::Control(Control::Copied { pane, text, program }) => {
+                if let Some(link) = daemon.pane(pane) {
+                    link.wake.copied(text, program);
+                }
+            }
             Frame::History { request, bytes } => {
                 let ask = daemon.histories.lock().unwrap().remove(&request);
                 // A long history takes a while to unpack, which neither what
@@ -2319,6 +2329,14 @@ impl Link {
         }
     }
 
+    /// Ask what is selected at the pane, once all was done that was sent
+    /// before. It comes to `Wake::selected` with `ask`.
+    pub(crate) fn ask_selected(&self, ask: u32) {
+        if let Some(pane) = self.attached() {
+            self.daemon.control(Control::SelectedAsk { ask, pane });
+        }
+    }
+
     /// Have the daemon's terminals configured as the window's `from` are, if
     /// they are not.
     pub(crate) fn configure(&self, from: &HostSettings) {
@@ -2509,13 +2527,7 @@ extern "C" fn on_resize(_userdata: *mut c_void, _cols: u16, _rows: u16, _width: 
 /// daemon's terminals must match or the two screens drift apart.
 extern "C" fn on_settings(userdata: *mut c_void, settings: *const HostSettings) {
     crate::native_error::ffi_boundary("send terminal settings to the session daemon", || {
-        let link = link(userdata);
-        let mut last = link.daemon.settings.lock().unwrap();
-        let settings = settings_of(unsafe { &*settings }, &last);
-        if *last != settings {
-            *last = settings.clone();
-            link.daemon.control(Control::Settings { settings });
-        }
+        link(userdata).configure(unsafe { &*settings });
     });
 }
 
@@ -2545,6 +2557,20 @@ fn settings_of(from: &HostSettings, last: &TerminalSettings) -> TerminalSettings
             conformance: from.da_conformance,
             features: from.da_features[..(from.da_features_len as usize).min(4)].to_vec(),
             secondary: from.da_secondary,
+        }),
+        mouse: Some(MouseSettings {
+            reporting: from.mouse_reporting,
+            shift: match from.mouse_shift_capture {
+                1 => ShiftCapture::Yes,
+                2 => ShiftCapture::Never,
+                3 => ShiftCapture::Always,
+                _ => ShiftCapture::No,
+            },
+            click_interval_ns: from.click_interval_ns,
+            word_boundaries: from.word_boundaries[..usize::from(from.word_boundary_count).min(64)].to_vec(),
+            scroll: [from.scroll_precision, from.scroll_discrete],
+            moves_cursor: from.cursor_click_to_move,
+            trims: from.clipboard_trim,
         }),
         // Known only when a surface is created; kept across changes.
         scrollback_bytes: last.scrollback_bytes,

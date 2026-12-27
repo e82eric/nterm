@@ -6,9 +6,11 @@
 //! in the window, or none is awaited, and draws it. So nothing is drawn that is
 //! never seen, what the shell showed in between is skipped by the daemon, and
 //! what it shows last is always drawn. The window waits for none of it.
+use super::lines::{Page, Text};
+use super::native::LinkCells;
 use super::page::Library;
 use super::thread::Returned;
-use super::Renderer;
+use super::{Look, Renderer};
 use crate::graphics::Context;
 use crate::painter::Frame;
 use nterm_session::arrange::Cells;
@@ -34,9 +36,10 @@ pub(crate) struct Live {
     made: Cell<Option<(f32, u64)>>,
 }
 
-/// Where what the daemon sends goes in.
+/// Where what the daemon sends goes in: from the whole screen on, as it began to
+/// be sent with this turn of being watched.
 #[derive(Clone)]
-pub(crate) struct Feeder(Arc<Shared>);
+pub(crate) struct Feeder(Arc<Shared>, u64);
 
 /// What a change is sent with: it is called once the change is taken.
 pub(crate) type Took = Box<dyn FnOnce() + Send>;
@@ -53,8 +56,33 @@ pub(crate) enum Fit {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Shows {
     pub(crate) modes: Modes,
-    /// The cursor's row, if it is in view.
-    pub(crate) cursor_row: Option<u16>,
+    /// The cursor's column and row, if it is in view.
+    pub(crate) cursor: Option<[u16; 2]>,
+    /// How far the first cell is from the left and the top of its picture.
+    pub(crate) edges: [u32; 2],
+}
+
+/// The mouse is over the pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pointed {
+    pub(crate) cell: [u16; 2],
+    /// A click there opens a link.
+    pub(crate) opens: bool,
+}
+
+/// The link that was found where the mouse is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Link {
+    pub(crate) at: Pointed,
+    pub(crate) to: To,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum To {
+    /// The program said so (OSC 8).
+    Said(String),
+    /// Text that reads as one, from its first cell to its last.
+    Read { text: String, cells: [[u16; 2]; 2] },
 }
 
 struct Shared {
@@ -63,9 +91,15 @@ struct Shared {
 }
 
 struct Slot {
-    /// What was sent and not yet taken.
+    /// How often the pane has begun to be watched.
+    turn: u64,
+    /// Whether the picture drawn last is of a screen that was sent since.
+    current: bool,
+    /// What was sent and not yet taken, of that turn.
     change: Option<(Vec<u8>, Took)>,
-    look: Look,
+    drawn_as: DrawnAs,
+    pointed: Option<Pointed>,
+    link: Option<Link>,
     /// What to draw with from now on.
     renderer: Option<Renderer>,
     /// The picture that the window has yet to take.
@@ -78,17 +112,23 @@ struct Slot {
 
 /// How the screen is drawn.
 #[derive(Clone, PartialEq)]
-struct Look {
+struct DrawnAs {
     /// None until the window has said.
     fit: Option<Fit>,
     focused: bool,
+    /// What an input method is composing.
+    composed: String,
 }
 
 impl Shared {
     fn new() -> Arc<Self> {
         let slot = Slot {
+            turn: 0,
+            current: false,
             change: None,
-            look: Look { fit: None, focused: false },
+            drawn_as: DrawnAs { fit: None, focused: false, composed: String::new() },
+            pointed: None,
+            link: None,
             renderer: None,
             drawn: None,
             shows: Shows::default(),
@@ -107,7 +147,12 @@ impl Feeder {
     /// Have `change` drawn, and `took` called once the next can be sent. It is
     /// of the screen that the ones before it made.
     pub(crate) fn feed(&self, change: Vec<u8>, took: Took) {
-        self.0.slot().change = Some((change, took));
+        let mut slot = self.0.slot();
+        // Of one watched before there may still be one on its way.
+        if slot.turn == self.1 {
+            slot.change = Some((change, took));
+        }
+        drop(slot);
         self.0.asked.notify_one();
     }
 }
@@ -116,7 +161,7 @@ impl Feeder {
 impl Feeder {
     /// Keeps what it is fed.
     pub(crate) fn to_nobody() -> Self {
-        Self(Shared::new())
+        Self(Shared::new(), 0)
     }
 
     /// Take what came last, and say so.
@@ -136,8 +181,22 @@ impl Live {
         Ok(Self { shared, library, context: context.clone(), made: Cell::new(None) })
     }
 
+    /// For what is sent from now on, which begins with the whole screen. The
+    /// picture stays as it is until there is one of that.
     pub(crate) fn feeder(&self) -> Feeder {
-        Feeder(self.shared.clone())
+        let mut slot = self.shared.slot();
+        slot.turn += 1;
+        slot.current = false;
+        let unused = (slot.change.take(), slot.drawn.take());
+        let turn = slot.turn;
+        drop(slot);
+        drop(unused);
+        Feeder(self.shared.clone(), turn)
+    }
+
+    /// Whether a picture was drawn since the last `feeder` was asked for.
+    pub(crate) fn is_current(&self) -> bool {
+        self.shared.slot().current
     }
 
     /// Have it drawn as large as `fit` says at `scale`, with the font and the
@@ -153,10 +212,10 @@ impl Live {
             });
         self.made.set(Some(made));
         let mut slot = self.shared.slot();
-        if renderer.is_none() && slot.look.fit == Some(fit) {
+        if renderer.is_none() && slot.drawn_as.fit == Some(fit) {
             return;
         }
-        slot.look.fit = Some(fit);
+        slot.drawn_as.fit = Some(fit);
         let unused = renderer.and_then(|renderer| slot.renderer.replace(renderer));
         drop(slot);
         self.shared.asked.notify_one();
@@ -166,10 +225,32 @@ impl Live {
 
     pub(crate) fn focus(&self, focused: bool) {
         let mut slot = self.shared.slot();
-        slot.look.focused = focused;
+        slot.drawn_as.focused = focused;
         slot.blinks = Instant::now();
         drop(slot);
         self.shared.asked.notify_one();
+    }
+
+    /// An input method is composing `text`, or no longer if it is empty.
+    pub(crate) fn compose(&self, text: &str) {
+        self.shared.slot().drawn_as.composed = text.to_owned();
+        self.shared.asked.notify_one();
+    }
+
+    /// The mouse is there, or no longer over the pane.
+    pub(crate) fn point(&self, at: Option<Pointed>) {
+        let mut slot = self.shared.slot();
+        if slot.pointed != at {
+            slot.pointed = at;
+            drop(slot);
+            self.shared.asked.notify_one();
+        }
+    }
+
+    /// The link where the mouse was said to be, if it has been looked for.
+    pub(crate) fn link(&self) -> Option<Link> {
+        let slot = self.shared.slot();
+        slot.link.clone().filter(|link| Some(link.at) == slot.pointed)
     }
 
     /// A key was pressed: a blinking cursor is seen.
@@ -231,15 +312,60 @@ struct Drawing {
     /// The rows that its grid does not have as they are now.
     changed: Vec<u16>,
     renderer: Option<Renderer>,
-    /// How it was last drawn, and whether a blinking cursor was seen then.
-    last: Option<(Look, bool)>,
-    /// None of the shell's has come yet.
-    blank: bool,
+    /// How it was last drawn, with a blinking cursor seen or not, and these
+    /// links underlined.
+    last: Option<(DrawnAs, bool, Vec<LinkCells>)>,
+    /// The turn of being watched that the screen is of: none is before any of
+    /// the shell's has come.
+    turn: u64,
+    pointed: Option<Pointed>,
+    link: Option<Link>,
+    /// What of it is underlined.
+    underlined: Vec<LinkCells>,
 }
 
 impl Drawing {
+    fn new() -> Self {
+        Self {
+            screen: Screen::blank(),
+            changed: Vec::new(),
+            renderer: None,
+            last: None,
+            turn: 0,
+            pointed: None,
+            link: None,
+            underlined: Vec::new(),
+        }
+    }
+
     fn shows(&self) -> Shows {
-        Shows { modes: self.screen.modes, cursor_row: self.screen.page.cursor.at.map(|[_, y]| y) }
+        let edges = self.renderer.as_ref().map_or([0, 0], Renderer::edges);
+        Shows { modes: self.screen.modes, cursor: self.screen.page.cursor.at, edges }
+    }
+
+    /// Look for the link where the mouse is. Its grid has to have the rows.
+    fn find_link(&mut self) {
+        (self.link, self.underlined) = (None, Vec::new());
+        let page = &self.screen.page;
+        let Some(at) = self.pointed.filter(|at| at.cell[0] < page.columns && at.cell[1] < page.rows) else { return };
+        let said = if at.opens { said_link(page, at.cell) } else { 0 };
+        if said != 0 {
+            self.underlined = cells_of_link(page, said);
+            self.link = Some(Link { at, to: To::Said(page.links[usize::from(said) - 1].clone()) });
+            return;
+        }
+        let Some(cells) = self.renderer.as_ref().and_then(|renderer| renderer.link_at(at.cell)) else { return };
+        if at.opens {
+            let [first, last] = cells;
+            self.underlined = (first[1]..=last[1])
+                .map(|y| LinkCells {
+                    y,
+                    first: if y == first[1] { first[0] } else { 0 },
+                    last: if y == last[1] { last[0] } else { page.columns - 1 },
+                })
+                .collect();
+        }
+        self.link = Some(Link { at, to: To::Read { text: text_of(page, cells), cells } });
     }
 
     /// Whether the cursor blinks, where there is one to be seen.
@@ -250,13 +376,13 @@ impl Drawing {
 
     /// Whether it is known what to draw: before the shell's first screen that
     /// is a pane with nothing in it, which has to have a size.
-    fn has_what_to_draw(&self, look: &Look) -> bool {
-        look.fit.is_some_and(|fit| !self.blank || matches!(fit, Fit::Size(_)))
+    fn has_what_to_draw(&self, drawn_as: &DrawnAs) -> bool {
+        drawn_as.fit.is_some_and(|fit| self.turn != 0 || matches!(fit, Fit::Size(_)))
     }
 
-    fn draw(&mut self, look: &Look, seen: bool) -> Result<Frame, String> {
+    fn draw(&mut self, drawn_as: &DrawnAs, seen: bool) -> Result<Frame, String> {
         let page = &self.screen.page;
-        let size = match look.fit.ok_or("a pane that has no size")? {
+        let size = match drawn_as.fit.ok_or("a pane that has no size")? {
             Fit::Size(size) => size,
             Fit::Cells(cells) => cells.size(page.columns, page.rows),
         };
@@ -266,18 +392,85 @@ impl Drawing {
         self.changed.retain(|y| *y < page.rows);
         renderer.give(page, &self.changed)?;
         self.changed.clear();
-        renderer.draw(look.focused, seen)
+        self.find_link();
+        let look = Look {
+            focused: drawn_as.focused,
+            blink_visible: seen,
+            composed: &drawn_as.composed,
+            links: &self.underlined,
+        };
+        self.renderer.as_mut().ok_or("nothing to draw with")?.draw(&look)
     }
 }
 
+/// The cells of each span of row `y`: the first, how many, and its link.
+fn spans(page: &Page, y: u16) -> impl Iterator<Item = (u16, u16, u16)> {
+    let mut next = 0;
+    page.lines.get(usize::from(y)).into_iter().flat_map(|line| &line.spans).map(move |span| {
+        let cells = match &span.text {
+            Text::Narrow(text) => text.chars().count() as u16,
+            Text::Wide(text) => 2 * text.chars().count() as u16,
+            Text::Cluster { cells, .. } => u16::from(*cells),
+            Text::Blank(cells) => *cells,
+            Text::Filler => 1,
+        };
+        next += cells;
+        (next - cells, cells, span.link)
+    })
+}
+
+/// The link that the program gave a cell, or zero.
+fn said_link(page: &Page, [x, y]: [u16; 2]) -> u16 {
+    spans(page, y).find(|(first, cells, _)| (*first..first + cells).contains(&x)).map_or(0, |(_, _, link)| link)
+}
+
+/// Every cell with that link.
+fn cells_of_link(page: &Page, link: u16) -> Vec<LinkCells> {
+    let of = |y| spans(page, y).filter(|(_, _, of)| *of == link).map(move |(first, cells, _)| LinkCells { y, first, last: first + cells - 1 });
+    (0..page.rows).flat_map(of).collect()
+}
+
+/// The text from one cell to another, whose rows go on in each other.
+fn text_of(page: &Page, [first, last]: [[u16; 2]; 2]) -> String {
+    let mut text = String::new();
+    for (y, line) in (first[1]..=last[1]).zip(page.lines.iter().skip(first[1].into())) {
+        let mut x = 0;
+        let mut add = |cells: u16, part: &str| {
+            if ([first[1], first[0]]..=[last[1], last[0]]).contains(&[y, x]) {
+                text.push_str(part);
+            }
+            x += cells;
+        };
+        for span in &line.spans {
+            match &span.text {
+                Text::Narrow(of) => of.chars().for_each(|c| add(1, c.encode_utf8(&mut [0; 4]))),
+                Text::Wide(of) => of.chars().for_each(|c| add(2, c.encode_utf8(&mut [0; 4]))),
+                Text::Cluster { text, cells } => add((*cells).into(), text),
+                Text::Blank(cells) => (0..*cells).for_each(|_| add(1, " ")),
+                Text::Filler => add(1, ""),
+            }
+        }
+    }
+    text
+}
+
 fn run(shared: &Shared, returned: &Returned, wake: &impl Fn()) {
-    let mut drawing = Drawing { screen: Screen::blank(), changed: Vec::new(), renderer: None, last: None, blank: true };
-    while let Some((change, look)) = next(shared, returned, &mut drawing) {
-        if let Some((bytes, took)) = change {
+    let mut drawing = Drawing::new();
+    while let Some(next) = next(shared, returned, &mut drawing) {
+        let (change, drawn_as) = match next {
+            Next::Draw(change, drawn_as) => (change, drawn_as),
+            Next::Point(at) => {
+                drawing.pointed = at;
+                drawing.find_link();
+                shared.slot().link = drawing.link.clone();
+                continue;
+            }
+        };
+        if let Some((turn, bytes, took)) = change {
             match Change::decode(&bytes).and_then(|change| drawing.screen.take(change)) {
                 Ok(rows) => {
                     drawing.changed.extend(rows);
-                    drawing.blank = false;
+                    drawing.turn = turn;
                 }
                 Err(error) => say("What a shell shows cannot be read", &error),
             }
@@ -285,13 +478,16 @@ fn run(shared: &Shared, returned: &Returned, wake: &impl Fn()) {
             // The next is on its way while this is drawn.
             took();
         }
-        let (seen, _) = shared.slot().blink(look.focused && drawing.blinks());
-        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drawing.draw(&look, seen)))
+        let (seen, _) = shared.slot().blink(drawn_as.focused && drawing.blinks());
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drawing.draw(&drawn_as, seen)))
             .unwrap_or_else(|panic| Err(crate::native_error::panic_detail(panic.as_ref())));
-        drawing.last = Some((look, seen));
+        drawing.last = Some((drawn_as, seen, drawing.underlined.clone()));
         match drawn {
             Ok(frame) => {
                 let mut slot = shared.slot();
+                slot.current = drawing.turn == slot.turn;
+                slot.link = drawing.link.clone();
+                slot.shows = drawing.shows();
                 // One that nobody takes is released here: no frame of the
                 // window's has sampled it.
                 if !slot.closing {
@@ -309,10 +505,16 @@ fn run(shared: &Shared, returned: &Returned, wake: &impl Fn()) {
     }
 }
 
+enum Next {
+    /// What has come, with its turn, and how it is to be drawn.
+    Draw(Option<(u64, Vec<u8>, Took)>, DrawnAs),
+    /// The mouse is somewhere else.
+    Point(Option<Pointed>),
+}
+
 /// Wait until there is something else to draw and the window has taken what was
-/// drawn: what has come, and how it is to be drawn. None once the pane is
-/// closed.
-fn next(shared: &Shared, returned: &Returned, drawing: &mut Drawing) -> Option<(Option<(Vec<u8>, Took)>, Look)> {
+/// drawn. None once the pane is closed.
+fn next(shared: &Shared, returned: &Returned, drawing: &mut Drawing) -> Option<Next> {
     let mut slot = shared.slot();
     loop {
         if slot.closing {
@@ -328,16 +530,21 @@ fn next(shared: &Shared, returned: &Returned, drawing: &mut Drawing) -> Option<(
                 returned.give_back(old);
             }
         }
-        let (seen, until) = slot.blink(slot.look.focused && drawing.blinks());
-        let can = slot.drawn.is_none() && drawing.renderer.is_some() && slot.look.fit.is_some();
-        if can && slot.change.is_some() {
+        if slot.pointed != drawing.pointed && drawing.renderer.is_some() && drawing.changed.is_empty() {
+            return Some(Next::Point(slot.pointed));
+        }
+        let (seen, until) = slot.blink(slot.drawn_as.focused && drawing.blinks());
+        let can = slot.drawn.is_none() && drawing.renderer.is_some() && slot.drawn_as.fit.is_some();
+        if can && let Some((bytes, took)) = slot.change.take() {
             slot.see();
             // Whether it blinks is for what has come to say.
-            return Some((slot.change.take(), slot.look.clone()));
+            return Some(Next::Draw(Some((slot.turn, bytes, took)), slot.drawn_as.clone()));
         }
-        let looks_as = |(look, was): &(Look, bool)| *look == slot.look && *was == seen;
-        if can && drawing.has_what_to_draw(&slot.look) && !drawing.last.as_ref().is_some_and(looks_as) {
-            return Some((None, slot.look.clone()));
+        let looks_as = |(drawn_as, was, underlined): &(DrawnAs, bool, Vec<LinkCells>)| {
+            (drawn_as, *was, underlined) == (&slot.drawn_as, seen, &drawing.underlined)
+        };
+        if can && drawing.has_what_to_draw(&slot.drawn_as) && !drawing.last.as_ref().is_some_and(looks_as) {
+            return Some(Next::Draw(None, slot.drawn_as.clone()));
         }
         slot = match until.filter(|_| can) {
             Some(until) => {

@@ -11,6 +11,9 @@ use std::time::Instant;
 /// comes sooner shows nothing of it.
 pub(in crate::terminal) const WAIT_SHOWN: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// How long the picture of a held copy that is gone stays for want of another.
+const LEFT_SHOWN: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// The terminal's held copy of itself, which copy mode, and the search
 /// bar, quick select and history pickers, show or read.
 #[derive(Default)]
@@ -200,8 +203,21 @@ impl Terminal {
         if let Holding::At(_) = std::mem::take(&mut self.holding)
             && let Some(painter) = &self.copy_painter
         {
-            painter.leave();
+            // The shell is watched again from now on.
+            self.see();
+            if painter.shows_rows() && self.awaits_picture() {
+                self.left = Some(Instant::now());
+                self.wake.context.request_repaint_after(LEFT_SHOWN);
+            } else {
+                painter.leave();
+            }
         }
+    }
+
+    /// What draws a held copy that is gone, while there is nothing to show in
+    /// its place.
+    pub(super) fn left_painter(&self) -> Option<&Painter> {
+        self.copy_painter.as_ref().filter(|_| self.left.is_some_and(|since| since.elapsed() < LEFT_SHOWN))
     }
 
     /// Scroll the held copy.
@@ -277,7 +293,7 @@ impl Terminal {
     /// Let go of what drew a held copy that is gone. Not before the frame it
     /// was last in is on the screen, so this is called as another begins.
     pub(super) fn drop_painter(&mut self) {
-        if !matches!(self.holding, Holding::At(_)) {
+        if !matches!(self.holding, Holding::At(_)) && self.left_painter().is_none() {
             self.copy_painter = None;
         }
     }

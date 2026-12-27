@@ -373,7 +373,7 @@ fn a_page_has_its_background_past_the_last_column() {
                 // A color in every cell of every row, up to the last.
                 twin.write(b"\x1b[44m\x1b[2J\x1b[H\x1b[?25l");
                 renderer.show(twin.page()).unwrap();
-                let image = Image::take(&fixture.context, renderer.frame(true, true).unwrap());
+                let image = Image::take(&fixture.context, renderer.frame(&Look::plain(true, true)).unwrap());
                 let at = |x: u32, y: u32| image.rgba[((y * size[0] + x) * 4) as usize..][..4].to_vec();
                 let [red, green, blue] = twin.page().colors.unwrap().background;
                 let background = [red, green, blue, 255];

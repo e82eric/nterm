@@ -11,7 +11,7 @@
 use crate::server::{Outbox, Shell};
 use nterm_session::lines::screen::Screen;
 use nterm_session::protocol::{Control, Frame, PaneId};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long a program can hold its screen (mode 2026): as long as a terminal
@@ -27,7 +27,7 @@ pub(crate) struct Watcher {
     client: u64,
     outbox: Outbox,
     /// The screen it has once it took all that was sent.
-    sent: Arc<Mutex<Option<Arc<Screen>>>>,
+    sent: Option<Arc<Screen>>,
     /// The turn of the terminal's which that is of.
     turn: Option<u64>,
     /// It has yet to say that it took the last.
@@ -36,7 +36,7 @@ pub(crate) struct Watcher {
 
 impl Watcher {
     pub(crate) fn new(client: u64, number: u32, outbox: Outbox) -> Self {
-        Self { number, client, outbox, sent: Arc::default(), turn: None, waits: false }
+        Self { number, client, outbox, sent: None, turn: None, waits: false }
     }
 
     pub(crate) fn is(&self, client: u64, number: u32) -> bool {
@@ -90,21 +90,23 @@ pub(crate) fn run(shell: &Shell) {
             if let Some(rows) = rows {
                 last = Some((turn, Arc::new(rows.screen())));
             }
-            let mut same = Vec::new();
+            let mut done = Vec::new();
             for (client, number, outbox, sent) in due {
-                let mut sent = sent.lock().unwrap();
                 let change = last.as_ref().and_then(|(_, screen)| screen.since(sent.as_deref()));
-                match change {
-                    Some(change) => {
-                        *sent = last.as_ref().map(|(_, screen)| screen.clone());
-                        let _ = outbox.send(Frame::Changed { watch: number, bytes: change.encode() }.encode());
-                    }
-                    None => same.push((client, number)),
+                done.push((client, number, change.is_some()));
+                if let Some(change) = change {
+                    let _ = outbox.send(Frame::Changed { watch: number, bytes: change.encode() }.encode());
                 }
             }
             state = shell.state.lock().unwrap();
-            for watcher in state.watchers.iter_mut().filter(|watcher| same.contains(&(watcher.client, watcher.number))) {
-                watcher.took();
+            for (client, number, changed) in done {
+                for watcher in state.watchers.iter_mut().filter(|watcher| watcher.is(client, number)) {
+                    if changed {
+                        watcher.sent = last.as_ref().map(|(_, screen)| screen.clone());
+                    } else {
+                        watcher.took();
+                    }
+                }
             }
             continue;
         }
@@ -118,7 +120,7 @@ pub(crate) fn run(shell: &Shell) {
         if state.has_ended() {
             return;
         }
-        let until = held.filter(|_| wanted).into_iter().chain(name).min();
+        let until = held.into_iter().chain(name).min();
         state = match until {
             Some(until) => shell.changed.wait_timeout(state, until.saturating_duration_since(now)).unwrap().0,
             None => shell.changed.wait(state).unwrap(),

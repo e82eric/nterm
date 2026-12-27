@@ -269,7 +269,7 @@ impl WindowUi {
         shared: &SharedUi,
     ) -> Self {
         let viewport_id = viewport_id(window.id());
-        // Direct keyboard input is used by this host; disable native IME once.
+        // Until there is a pane to compose at: see `run`.
         window.set_ime_allowed(false);
         Self {
             egui_ctx: shared.ctx.clone(),
@@ -332,8 +332,10 @@ impl WindowUi {
             );
         }
         let mut platform_output = std::mem::take(&mut output.platform_output);
-        // Avoid composition interruption and cursor-area calls during typing.
-        platform_output.ime = None;
+        // An input method composes at a pane, which says where. In a picker it
+        // would be told of the cursor's place with each letter typed, which
+        // holds typing up.
+        platform_output.ime.take_if(|ime| ime.purpose != egui::IMEPurpose::Terminal);
         self.state.handle_platform_output(window, platform_output);
         (output, changed)
     }

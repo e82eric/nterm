@@ -40,6 +40,9 @@ pub struct Line {
     pub prompt_cells: bool,
     /// The first cell of what was typed at a prompt.
     pub input_column: Option<u16>,
+    /// The cells that are selected, by the first and the last. Rows of a
+    /// history say nothing of it.
+    pub selected: Option<[u16; 2]>,
 }
 
 /// Text of one style. Its style and link are indices into the page's tables,
@@ -263,6 +266,7 @@ impl Line {
     fn check(&self, columns: u16, page: &Page) -> Result<(), &'static str> {
         if self.spans.iter().map(|span| span.text.cells()).sum::<usize>() > usize::from(columns)
             || self.input_column.is_some_and(|column| column >= columns)
+            || self.selected.is_some_and(|[first, last]| first > last || last >= columns)
         {
             return Err("a row wider than the page");
         }
@@ -369,6 +373,7 @@ mod tests {
                 prompt: Prompt::Primary,
                 prompt_cells: true,
                 input_column: Some(2),
+                selected: Some([1, 3]),
             },
             Line::default(),
             Line { prompt: Prompt::Continuation, ..Line::default() },
@@ -418,6 +423,7 @@ mod tests {
         assert_eq!(refused(&|page| page.cursor.at = Some([312, 0])), "a cursor outside the page");
         assert_eq!(refused(&|page| page.lines[0].spans[3].text = Text::Blank(301)), "a row wider than the page");
         assert_eq!(refused(&|page| page.lines[1].input_column = Some(312)), "a row wider than the page");
+        assert_eq!(refused(&|page| page.lines[1].selected = Some([3, 312])), "a row wider than the page");
         assert_eq!(refused(&|page| page.lines[0].spans[0].style = 3), "a style or a link that is not there");
         assert_eq!(refused(&|page| page.links.clear()), "a style or a link that is not there");
     }

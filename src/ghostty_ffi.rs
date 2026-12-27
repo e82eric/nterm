@@ -1,4 +1,4 @@
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_int, c_void};
 
 unsafe extern "C" {
     pub(crate) fn nterm_app_create(
@@ -13,6 +13,15 @@ unsafe extern "C" {
     pub(crate) fn nterm_app_library(app: *mut App) -> crate::grid::App;
     pub(crate) fn ghostty_app_host_scroll_multiplier(app: crate::grid::App, precision: *mut f64, discrete: *mut f64);
     pub(crate) fn ghostty_app_host_settings(app: crate::grid::App, result: *mut HostSettings) -> bool;
+    pub(crate) fn ghostty_app_host_binding(
+        app: crate::grid::App,
+        key: c_int,
+        mods: c_int,
+        unshifted: u32,
+        text: *const u8,
+        text_len: usize,
+        result: *mut HostBinding,
+    ) -> bool;
     pub(crate) fn ghostty_app_host_read_font(app: crate::grid::App, scale: f64, bold: bool, result: *mut FontData) -> bool;
     pub(crate) fn nterm_app_tick(app: *mut App);
     pub(crate) fn nterm_app_apply_settings(
@@ -114,6 +123,27 @@ pub(crate) struct HostSettings {
     pub(crate) da_features: [u16; 4],
     pub(crate) da_features_len: u16,
     pub(crate) da_secondary: [u16; 3],
+    pub(crate) mouse_reporting: bool,
+    pub(crate) mouse_shift_capture: u8,
+    pub(crate) cursor_click_to_move: bool,
+    pub(crate) clipboard_write: bool,
+    pub(crate) clipboard_trim: bool,
+    pub(crate) click_interval_ns: u64,
+    pub(crate) scroll_precision: f64,
+    pub(crate) scroll_discrete: f64,
+    pub(crate) word_boundaries: [u32; 64],
+    pub(crate) word_boundary_count: u16,
+}
+
+/// ghostty_host_binding_s: what the configuration has bound to a key.
+#[repr(C)]
+pub(crate) struct HostBinding {
+    pub(crate) action: u8,
+    pub(crate) adjust: u8,
+    pub(crate) performable: bool,
+    pub(crate) consumed: bool,
+    pub(crate) len: u16,
+    pub(crate) bytes: [u8; 256],
 }
 
 #[repr(C)]

@@ -53,11 +53,12 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
         };
         let mut sent: Option<Screen> = None;
         let (took, taken) = mpsc::channel();
+        let feeder = live.feeder();
         let mut feed = |twin: &Terminal| {
             let screen = Screen { page: twin.page(), modes: Modes::default() };
             let took = took.clone();
             let took: Took = Box::new(move || took.send(()).unwrap());
-            live.feeder().feed(screen.since(sent.as_ref()).expect("another screen").encode(), took);
+            feeder.feed(screen.since(sent.as_ref()).expect("another screen").encode(), took);
             sent = Some(screen);
         };
         for scale in [1.0, 1.5] {
@@ -162,5 +163,92 @@ fn a_held_copy_is_drawn_as_its_terminal_is() {
         }
         painter.settle();
         assert!(painter.take_rows(&ctx) && painter.is_shown());
+    });
+}
+
+/// The mouse over a link, and text that an input method composes.
+#[test]
+fn a_link_is_found_and_underlined_under_the_mouse_and_composed_text_is_at_the_cursor() {
+    use crate::grid::live::{Fit, Link, Live, Pointed, To};
+    use nterm_session::lines::screen::{Modes, Screen};
+    use std::sync::mpsc;
+    on_app_thread(|fixture| {
+        let app = Rc::new(App::new(""));
+        let ctx = egui::Context::default();
+        let (ready, pictures) = mpsc::channel();
+        let live = Live::new(app.clone(), &fixture.context, &ctx, move || ready.send(()).unwrap()).unwrap();
+        let mut picture = crate::grid::Picture::new(&fixture.context);
+        let mut next = || {
+            pictures.recv_timeout(std::time::Duration::from_secs(20)).expect("a picture");
+            picture.show(live.take().expect("the picture"));
+            let (size, rgba) = picture.read().unwrap();
+            Image { size, rgba }
+        };
+        let size = app.size(1.0, 20, 5);
+        live.fit(Fit::Size(size), 1.0);
+        let _ = next();
+        let draw = |bytes: &str| {
+            let twin = Terminal::new(&app, &fixture.context, 1.0, None, size);
+            twin.write(bytes.as_bytes());
+            twin
+        };
+        // One link in two spans, and one that is only text, over two rows.
+        let feeder = live.feeder();
+        assert!(!live.is_current());
+        let said = "\x1b]8;;file:///srv\x07";
+        let twin = draw(&format!("{said}a \x1b[1mlink\x1b]8;;\x07\x1b[m\r\n--- see https://exa.org/one/two ---"));
+        let screen = Screen { page: twin.page(), modes: Modes::default() };
+        feeder.feed(screen.since(None).unwrap().encode(), Box::new(|| {}));
+        let plain = next();
+        assert!(live.is_current());
+        let changes = |a: &Image, b: &Image| a.differing(b).0 > 0;
+
+        let to = |cell, opens| {
+            let at = Pointed { cell, opens };
+            live.point(Some(at));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            let link = loop {
+                match live.link() {
+                    None if std::time::Instant::now() < deadline => std::thread::yield_now(),
+                    link => break link,
+                }
+            };
+            link.map(|Link { at: of, to }| {
+                assert_eq!(of, at);
+                to
+            })
+        };
+        let read = || Some(To::Read { text: "https://exa.org/one/two".into(), cells: [[8, 1], [10, 2]] });
+        // It is found without being underlined, for a double click.
+        assert_eq!(to([9, 1], false), read());
+        assert_eq!(to([10, 2], true), read());
+        let underlined = next();
+        assert!(changes(&underlined, &plain));
+        assert_eq!(to([1, 0], true), Some(To::Said("file:///srv".into())));
+        assert!(changes(&next(), &underlined));
+        // Where there is none, and with the mouse gone.
+        live.point(Some(Pointed { cell: [7, 0], opens: true }));
+        assert_eq!(next().differing(&plain), (0, None));
+        assert_eq!(live.link(), None);
+        assert_eq!(to([1, 0], true), Some(To::Said("file:///srv".into())));
+        assert!(changes(&next(), &plain));
+        live.point(None);
+        assert_eq!(next().differing(&plain), (0, None));
+
+        // What is composed is where the cursor is, and leaves nothing behind.
+        live.compose("\u{4e2d}");
+        assert!(changes(&next(), &plain));
+        live.compose("");
+        assert_eq!(next().differing(&plain), (0, None));
+
+        // Another that watches begins with the whole screen, and the picture of
+        // the one before is not of it.
+        let again = live.feeder();
+        feeder.feed(Vec::new(), Box::new(|| panic!("it was taken")));
+        assert!(!live.is_current());
+        again.feed(Screen { page: draw("other").page(), modes: Modes::default() }.since(None).unwrap().encode(), Box::new(|| {}));
+        assert!(changes(&next(), &plain) && live.is_current());
+        drop(live);
+        crate::grid::Library::threads(&*app).finish();
     });
 }

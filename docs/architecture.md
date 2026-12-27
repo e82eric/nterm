@@ -112,8 +112,8 @@ has the rows and the marks of one moment. Nothing waits for it: the last one
 stands until it is there, and of pages asked for meanwhile only the last is drawn.
 The live terminal's picture stands until the first of the copy, and its newest is
 shown again once the copy is let go. A held copy has no pictures (Kitty graphics):
-the cells they take are blank. A grid does not draw custom shaders or a background
-image either, so a pane is without them meanwhile.
+the cells they take are blank. A grid does not draw custom shaders
+(`custom-shader`) or a background image (`background-image`), so no pane has them.
 
 ## Drawing previews and pages
 
@@ -198,6 +198,7 @@ cursor query receives coordinates from the updated terminal. These diagnostics
 contain coordinates only, not terminal text.
 
 
-Native IME composition is disabled to avoid blocking Windows composition
-calls during typing. Keyboard input, clipboard paste, and Unicode display are
-unaffected.
+An input method composes at a pane: the window draws what is composed at the
+cursor and sends what comes of it. Windows is told of the cursor's place only
+while something is composed, as telling it with each key would hold up typing.
+In a picker native IME composition is disabled for that reason.

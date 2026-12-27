@@ -4,6 +4,8 @@
 //! writes, holds the history, and is the terminal the program talks to: every
 //! reply to a query comes from here, whether or not a UI is attached.
 
+mod pointer;
+
 use nterm_session::input::{Action, Input, Key, Mods};
 use nterm_session::lines::{
     self, Page,
@@ -72,6 +74,7 @@ const OPT_KITTY_IMAGE_STORAGE_LIMIT: i32 = 16;
 const OPT_DEFAULT_CURSOR_STYLE: i32 = 23;
 const OPT_DEFAULT_CURSOR_BLINK: i32 = 24;
 const OPT_PWD_CHANGED: i32 = 26;
+const OPT_CLIPBOARD_WRITE: i32 = 27;
 const OPT_SCROLLBACK_MAX_BYTES: i32 = 28;
 const OPT_SCROLLBACK_MAX_LINES: i32 = 29;
 const OPT_CONTINUATION_MAX_BYTES: i32 = 32;
@@ -91,6 +94,7 @@ const DATA_TITLE: i32 = 12;
 const DATA_PWD: i32 = 13;
 const DATA_TOTAL_ROWS: i32 = 14;
 
+const FORMATTER_OPT_UNWRAP: i32 = 2;
 const FORMATTER_OPT_TRIM: i32 = 3;
 const FORMATTER_OPT_SELECTION: i32 = 4;
 const POINT_ACTIVE: i32 = 0;
@@ -152,8 +156,34 @@ const _: () = {
 const DECODER_OPT_MAX_CONTINUATION_BYTES: i32 = 1;
 const DECODER_OPT_RETAIN_CONTINUATION: i32 = 2;
 
+/// GhosttyClipboardWrite.
+#[repr(C)]
+struct ClipboardWrite {
+    location: i32,
+    contents: *const [Text; 2],
+    contents_len: usize,
+    name: Text,
+    granted: bool,
+    can_remember: bool,
+    ctx: *const c_void,
+    reply: extern "C" fn(*const ClipboardWrite, *const ClipboardWriteReply),
+}
+
+/// GhosttyClipboardWriteReply.
+#[repr(C)]
+struct ClipboardWriteReply {
+    size: usize,
+    result: i32,
+    remember: bool,
+}
+
+const CLIPBOARD_STANDARD: i32 = 0;
+const CLIPBOARD_WRITE_SUCCESS: i32 = 0;
+const CLIPBOARD_WRITE_UNSUPPORTED: i32 = 2;
+
 /// DEC private mode 2027; DEC modes carry no flag bit.
 const MODE_GRAPHEME_CLUSTER: u16 = 2027;
+const MODE_FOCUS_EVENT: u16 = 1004;
 const MODE_BRACKETED_PASTE: u16 = 2004;
 const MODE_SYNCHRONIZED_OUTPUT: u16 = 2026;
 const DATA_MODE: i32 = 37;
@@ -239,6 +269,8 @@ unsafe extern "C" {
         buf_len: usize,
         written: *mut usize,
     ) -> i32;
+    fn ghostty_focus_encode(event: i32, buf: *mut u8, len: usize, written: *mut usize) -> i32;
+    fn ghostty_terminal_focus(terminal: Raw, focused: bool);
 }
 
 const OUT_OF_SPACE: i32 = -3;
@@ -246,9 +278,16 @@ const OUT_OF_SPACE: i32 = -3;
 const KEY_BACKSPACE: i32 = 53;
 const KEY_ENTER: i32 = 58;
 const KEY_DELETE: i32 = 68;
+const KEY_ESCAPE: i32 = 120;
 const MODS_SHIFT: u16 = 1 << 0;
 const MODS_CTRL: u16 = 1 << 1;
 const MODS_ALT: u16 = 1 << 2;
+
+fn bits(mods: Mods) -> u16 {
+    [(mods.shift, MODS_SHIFT), (mods.ctrl, MODS_CTRL), (mods.alt, MODS_ALT)]
+        .iter()
+        .fold(0, |bits, (held, bit)| if *held { bits | bit } else { bits })
+}
 
 const SYS_OPT_DECODE_PNG: i32 = 2;
 const BUILD_INFO_SNAPSHOT_VERSION: i32 = 20;
@@ -374,6 +413,8 @@ struct Hooks {
     watched: bool,
     /// The shell has given another title or folder.
     renamed: bool,
+    /// What its program last wrote to the clipboard.
+    clipboard: Option<String>,
 }
 
 /// What a terminal shows, read and not yet made into a screen.
@@ -390,7 +431,7 @@ impl Shown {
             ghostty_terminal_get(raw, DATA_ACTIVE_SCREEN, (&raw mut screen).cast());
             ghostty_terminal_get(raw, DATA_MOUSE_TRACKING, (&raw mut mouse).cast());
         }
-        Some(Self { rows, modes: Modes { alternate: screen != 0, mouse } })
+        Some(Self { rows, modes: Modes { alternate: screen != 0, mouse, selected: Terminal::is_selected(raw) } })
     }
 
     pub fn screen(self) -> Screen {
@@ -408,6 +449,21 @@ extern "C" fn render_hold(raw: Raw, userdata: *mut c_void, held: bool) {
 
 extern "C" fn renamed(_: Raw, userdata: *mut c_void) {
     unsafe { &mut *userdata.cast::<Hooks>() }.renamed = true;
+}
+
+/// Its text goes to whoever shows the pane, who says whether it is written.
+/// There is nobody to ask while the program waits.
+extern "C" fn write_clipboard(_: Raw, userdata: *mut c_void, write: *const ClipboardWrite) {
+    let write = unsafe { &*write };
+    let bytes = |text: &Text| if text.len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(text.ptr, text.len) } };
+    let contents = if write.contents_len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(write.contents, write.contents_len) } };
+    let text = contents.iter().find(|[mime, _]| bytes(mime).starts_with(b"text/plain"));
+    let taken = write.location == CLIPBOARD_STANDARD && text.is_some();
+    if let Some([_, text]) = text.filter(|_| taken) {
+        unsafe { &mut *userdata.cast::<Hooks>() }.clipboard = Some(String::from_utf8_lossy(bytes(text)).into_owned());
+    }
+    let result = if taken { CLIPBOARD_WRITE_SUCCESS } else { CLIPBOARD_WRITE_UNSUPPORTED };
+    (write.reply)(write, &ClipboardWriteReply { size: size_of::<ClipboardWriteReply>(), result, remember: false });
 }
 
 extern "C" fn report_xtversion(_: Raw, userdata: *mut c_void) -> Text {
@@ -512,6 +568,28 @@ pub struct Terminal {
     hooks: Box<Hooks>,
     /// See `turn`.
     turn: u64,
+    pointer: pointer::Pointer,
+    focused: bool,
+    /// The key that went to the program and is down.
+    down: Option<Key>,
+    /// The key that did something else instead, whose letting go the program is
+    /// not told of either.
+    consumed: Option<(i32, u32, Mods)>,
+}
+
+/// What follows from something done at a pane.
+#[derive(Debug, Default, PartialEq)]
+pub struct Done {
+    /// What the shell is written.
+    pub bytes: Vec<u8>,
+    /// What is put on the clipboard.
+    pub copied: Option<String>,
+}
+
+impl From<Vec<u8>> for Done {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self { bytes, copied: None }
+    }
 }
 
 // The library keeps no thread affinity; the owner serializes access.
@@ -573,8 +651,18 @@ impl Terminal {
             ghostty_terminal_set(raw, OPT_RENDER_HOLD, render_hold as *const c_void);
             ghostty_terminal_set(raw, OPT_TITLE_CHANGED, renamed as *const c_void);
             ghostty_terminal_set(raw, OPT_PWD_CHANGED, renamed as *const c_void);
+            ghostty_terminal_set(raw, OPT_CLIPBOARD_WRITE, write_clipboard as *const c_void);
+            ghostty_terminal_focus(raw, false);
         }
-        let mut terminal = Self { raw, hooks, turn: 0 };
+        let mut terminal = Self {
+            raw,
+            hooks,
+            turn: 0,
+            pointer: pointer::Pointer::new(),
+            focused: false,
+            down: None,
+            consumed: None,
+        };
         let (cols, rows) = terminal.grid();
         terminal.hooks.size.columns = cols;
         terminal.hooks.size.rows = rows;
@@ -642,6 +730,9 @@ impl Terminal {
         if settings.identity.is_some() {
             self.hooks.identity.clone_from(&settings.identity);
         }
+        if let Some(mouse) = &settings.mouse {
+            self.pointer.settings.clone_from(mouse);
+        }
         self.turn += 1;
         refused
     }
@@ -655,6 +746,11 @@ impl Terminal {
             self.turn += 1;
         }
         std::mem::take(&mut self.hooks.replies)
+    }
+
+    /// What its program wrote to the clipboard since the last time.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.hooks.clipboard.take()
     }
 
     /// Another number whenever what is to be seen of it may be another screen:
@@ -933,20 +1029,30 @@ impl Terminal {
     fn cells(&mut self, start: Point, end: Point, trim: bool) -> String {
         let empty = GridRef { node: std::ptr::null_mut(), x: 0, y: 0 };
         let mut selection = Selection { start: empty, end: empty, rectangle: false };
-        let mut out = Vec::new();
         unsafe {
             // Both points are made from the cursor and the grid.
             let result = ghostty_terminal_grid_ref(self.raw, start, &mut selection.start);
             assert_eq!(result, 0, "ghostty_terminal_grid_ref failed for the start");
             let result = ghostty_terminal_grid_ref(self.raw, end, &mut selection.end);
             assert_eq!(result, 0, "ghostty_terminal_grid_ref failed for the end");
+        }
+        self.format(&selection, trim, false)
+    }
+
+    /// The text of `selection`. With `unwrap`, rows that go on in the next are
+    /// one line with it.
+    fn format(&mut self, selection: &Selection, trim: bool, unwrap: bool) -> String {
+        let mut out = Vec::new();
+        unsafe {
             let mut formatter = std::ptr::null_mut();
             let result =
                 ghostty_formatter_terminal_new(std::ptr::null(), &mut formatter, self.raw);
             assert_eq!(result, 0, "ghostty_formatter_terminal_new failed");
             let result = ghostty_formatter_set(formatter, FORMATTER_OPT_TRIM, (&raw const trim).cast());
             assert_eq!(result, 0, "ghostty_formatter_set failed for trim");
-            let result = ghostty_formatter_set(formatter, FORMATTER_OPT_SELECTION, (&raw const selection).cast());
+            let result = ghostty_formatter_set(formatter, FORMATTER_OPT_UNWRAP, (&raw const unwrap).cast());
+            assert_eq!(result, 0, "ghostty_formatter_set failed for unwrap");
+            let result = ghostty_formatter_set(formatter, FORMATTER_OPT_SELECTION, std::ptr::from_ref(selection).cast());
             assert_eq!(result, 0, "ghostty_formatter_set failed for the selection");
             let writer = Writer { write: collect, userdata: (&raw mut out).cast() };
             let result = ghostty_formatter_format(formatter, writer);
@@ -959,13 +1065,13 @@ impl Terminal {
 
 /// What is done at a pane, as the shell's program asked to be told of it.
 impl Terminal {
-    /// What the shell is written for it.
+    /// What follows from it.
     #[must_use]
-    pub fn done(&mut self, input: &Input) -> Vec<u8> {
+    pub fn done(&mut self, input: &Input) -> Done {
         match input {
-            Input::Key(key) => self.key_event(key),
-            Input::Paste(text) => self.pasted(text),
-            Input::Type(text) => self.typed(text),
+            Input::Key(key) => self.key(key),
+            Input::Paste(text) => self.pasted(text).into(),
+            Input::Type(text) => self.typed(text).into(),
             Input::Replace { text, before, after } => {
                 let mut bytes = Vec::new();
                 for (key, count) in [(KEY_DELETE, *after), (KEY_BACKSPACE, *before)] {
@@ -974,20 +1080,70 @@ impl Terminal {
                     }
                 }
                 bytes.extend(self.pasted(text));
-                bytes
+                bytes.into()
+            }
+            Input::Mouse(mouse) => self.mouse(mouse),
+            Input::Focus(focused) => self.focus(*focused).into(),
+        }
+    }
+
+    /// A key of the user's: what it is bound to, or else what the program is
+    /// told of it.
+    fn key(&mut self, key: &Key) -> Done {
+        let mut done = Done::default();
+        let this = (key.key, key.unshifted, key.mods);
+        if key.action == Action::Release {
+            if self.consumed == Some(this) {
+                return done;
+            }
+        } else if let Some(bound) = &key.bound {
+            self.consumed = None;
+            let performed = self.act(&bound.act, &mut done);
+            if bound.consumed && (performed || !bound.performable) {
+                self.consumed = Some(this);
+                return done;
             }
         }
+        let bytes = self.key_event(key);
+        if key.key != 0 {
+            self.down = (key.action != Action::Release).then(|| key.clone());
+        }
+        if key.key == KEY_ESCAPE && !bytes.is_empty() {
+            self.select(None);
+        }
+        done.bytes.extend(bytes);
+        done
+    }
+
+    fn focus(&mut self, focused: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if std::mem::replace(&mut self.focused, focused) == focused {
+            return bytes;
+        }
+        unsafe { ghostty_terminal_focus(self.raw, focused) };
+        // What is let go elsewhere is not heard of here.
+        if let Some(down) = self.down.take_if(|_| !focused) {
+            bytes = self.key_event(&Key { action: Action::Release, text: None, ..down });
+        }
+        if self.mode(MODE_FOCUS_EVENT) {
+            let (mut out, mut written) = ([0u8; 8], 0usize);
+            unsafe { ghostty_focus_encode((!focused).into(), out.as_mut_ptr(), out.len(), &mut written) };
+            bytes.extend(&out[..written]);
+        }
+        bytes
+    }
+
+    /// Whether the program has a DEC mode on.
+    fn mode(&self, mode: u16) -> bool {
+        let mut config = ModeConfig { mode, value: false };
+        unsafe { ghostty_terminal_get(self.raw, DATA_MODE, (&raw mut config).cast()) };
+        config.value
     }
 
     /// What one key event is to the shell. Nothing when the program is told
     /// nothing of it.
     fn key_event(&mut self, key: &Key) -> Vec<u8> {
         let text = key.text.as_deref().unwrap_or_default();
-        let bits = |mods: Mods| {
-            [(mods.shift, MODS_SHIFT), (mods.ctrl, MODS_CTRL), (mods.alt, MODS_ALT)]
-                .iter()
-                .fold(0, |bits, (held, bit)| if *held { bits | bit } else { bits })
-        };
         // A printable shifted key has already used Shift to produce its text.
         let consumed = if key.text.is_some() && key.mods.shift { MODS_SHIFT } else { 0 };
         let (mut encoder, mut event) = (std::ptr::null_mut(), std::ptr::null_mut());
@@ -1052,14 +1208,13 @@ impl Terminal {
         if text.is_empty() {
             return Vec::new();
         }
-        let mut mode = ModeConfig { mode: MODE_BRACKETED_PASTE, value: false };
-        unsafe { ghostty_terminal_get(self.raw, DATA_MODE, (&raw mut mode).cast()) };
+        let marked = self.mode(MODE_BRACKETED_PASTE);
         let mut data = text.as_bytes().to_vec();
         let mut out = vec![0u8; data.len() + 16];
         let mut written = 0usize;
         unsafe {
             let encode = |data: &mut Vec<u8>, out: &mut Vec<u8>, written: &mut usize| {
-                ghostty_paste_encode(data.as_mut_ptr(), data.len(), mode.value, out.as_mut_ptr(), out.len(), written)
+                ghostty_paste_encode(data.as_mut_ptr(), data.len(), marked, out.as_mut_ptr(), out.len(), written)
             };
             let mut result = encode(&mut data, &mut out, &mut written);
             if result == OUT_OF_SPACE {
@@ -1077,6 +1232,7 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        self.pointer.free(self.raw);
         unsafe { ghostty_terminal_free(self.raw) };
     }
 }
@@ -1097,7 +1253,11 @@ fn report(size: Size) -> SizeReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nterm_session::input::{Act, Bound, Button, Mouse, MouseAct, Picture};
     use nterm_session::lines::screen::Change;
+    use nterm_session::protocol::MouseSettings;
+
+    const GHOSTTY_KEY_A: i32 = 20;
 
     fn size(cols: u16, rows: u16) -> Size {
         Size { cols, rows, cell_width: 9, cell_height: 18 }
@@ -1544,6 +1704,7 @@ mod tests {
             image_storage_limit: Some(1 << 20),
             dark: Some(false),
             identity: Some(identity()),
+            mouse: Some(MouseSettings::default()),
         };
         let mut terminal = Terminal::new(size(80, 24), &settings).unwrap();
         let _ = terminal.feed(b"some output\r\n");
@@ -1701,5 +1862,201 @@ mod tests {
             cases += 1;
         }
         assert!(cases > 5);
+    }
+
+    /// The mouse so many pixels into a cell, in a picture with something clear
+    /// around the cells.
+    fn within(cell: [u16; 2], x: f32, act: MouseAct, mods: Mods) -> Input {
+        let edges = [4, 2];
+        let at = [f32::from(cell[0]) * 9.0 + 4.0 + x, f32::from(cell[1]) * 18.0 + 2.0 + 9.0];
+        Input::Mouse(Mouse { act, mods, at, picture: Picture { size: [80 * 9 + 8, 24 * 18 + 4], edges } })
+    }
+
+    fn at(cell: [u16; 2], act: MouseAct, mods: Mods) -> Input {
+        within(cell, 1.0, act, mods)
+    }
+
+    const PLAIN: Mods = Mods { shift: false, ctrl: false, alt: false };
+    const SHIFT: Mods = Mods { shift: true, ..PLAIN };
+
+    fn press(button: Button) -> MouseAct {
+        MouseAct::Press { button, link: None }
+    }
+
+    fn release(button: Button) -> MouseAct {
+        MouseAct::Release { button, followed: false }
+    }
+
+    impl Terminal {
+        /// What a drag with the left button writes, over all of both cells, or a
+        /// click at one.
+        fn drag(&mut self, from: [u16; 2], to: [u16; 2], mods: Mods) -> String {
+            let x = if from == to { 1.0 } else { 8.0 };
+            let mut bytes = self.done(&at(from, press(Button::Left), mods)).bytes;
+            bytes.extend(self.done(&within(to, x, MouseAct::Move, mods)).bytes);
+            bytes.extend(self.done(&within(to, x, release(Button::Left), mods)).bytes);
+            String::from_utf8(bytes).unwrap()
+        }
+
+        fn at_mouse(&mut self, cell: [u16; 2], act: MouseAct, mods: Mods) -> String {
+            String::from_utf8(self.done(&at(cell, act, mods)).bytes).unwrap()
+        }
+
+        fn marks(&mut self) -> Vec<Option<[u16; 2]>> {
+            self.read().unwrap().screen().page.lines.iter().map(|line| line.selected).collect()
+        }
+    }
+
+    #[test]
+    fn the_mouse_selects_cells_words_lines_and_blocks() {
+        let mut terminal = terminal();
+        let _ = terminal.feed(b"some words here\r\nand more\r\nlast");
+        assert_eq!(terminal.selected_text(), "");
+        let turn = terminal.turn();
+        assert_eq!(terminal.drag([5, 0], [2, 1], PLAIN), "");
+        assert_eq!(terminal.selected_text(), "words here\nand");
+        assert_ne!(terminal.turn(), turn);
+        assert_eq!(&terminal.marks()[..3], [Some([5, 79]), Some([0, 2]), None]);
+        assert!(terminal.read().unwrap().screen().modes.selected);
+
+        let block = Mods { ctrl: true, alt: true, ..PLAIN };
+        // Not a second click where the last drag began.
+        terminal.drag([1, 2], [1, 2], PLAIN);
+        terminal.drag([5, 0], [7, 1], block);
+        assert_eq!(terminal.selected_text(), "wor\nore");
+        assert_eq!(&terminal.marks()[..3], [Some([5, 7]), Some([5, 7]), None]);
+
+        // One click selects nothing, the second a word and the third a line.
+        for text in ["", "words", "some words here"] {
+            terminal.drag([7, 0], [7, 0], PLAIN);
+            assert_eq!(terminal.selected_text(), text);
+        }
+        // A link is selected whole, if the window says that there is one.
+        terminal.drag([1, 2], [1, 2], PLAIN);
+        for _ in 0..2 {
+            let link = Some([[5, 0], [2, 1]]);
+            terminal.at_mouse([7, 0], MouseAct::Press { button: Button::Left, link }, PLAIN);
+            terminal.at_mouse([7, 0], release(Button::Left), PLAIN);
+        }
+        assert_eq!(terminal.selected_text(), "words here\nand");
+
+        // The right button copies and unselects.
+        let done = terminal.done(&at([0, 0], press(Button::Right), PLAIN));
+        assert_eq!(done, Done { bytes: Vec::new(), copied: Some("words here\nand".into()) });
+        assert!(!terminal.read().unwrap().screen().modes.selected);
+        assert_eq!(terminal.done(&at([0, 0], press(Button::Right), PLAIN)), Done::default());
+    }
+
+    #[test]
+    fn a_program_that_asks_is_told_of_the_mouse_and_shift_selects_all_the_same() {
+        let mut terminal = terminal();
+        let _ = terminal.feed(b"some words\x1b[?1000h\x1b[?1006h");
+        assert!(terminal.read().unwrap().screen().modes.mouse);
+        assert_eq!(terminal.drag([5, 0], [7, 0], PLAIN), "\x1b[<0;6;1M\x1b[<0;8;1m");
+        assert_eq!(terminal.drag([5, 0], [7, 0], SHIFT), "");
+        assert_eq!(terminal.selected_text(), "wor");
+        // Motion with a button down, once for each cell, and any motion.
+        let _ = terminal.feed(b"\x1b[?1002h");
+        assert_eq!(terminal.drag([5, 0], [7, 0], PLAIN), "\x1b[<0;6;1M\x1b[<32;8;1M\x1b[<0;8;1m");
+        assert_eq!(terminal.selected_text(), "");
+        assert_eq!(terminal.at_mouse([1, 1], MouseAct::Move, PLAIN), "");
+        let _ = terminal.feed(b"\x1b[?1003h");
+        assert_eq!(terminal.at_mouse([2, 1], MouseAct::Move, PLAIN), "\x1b[<35;3;2M");
+        assert_eq!(terminal.at_mouse([2, 1], MouseAct::Move, PLAIN), "");
+        // One that takes Shift too gets it.
+        let _ = terminal.feed(b"\x1b[>1s");
+        assert_eq!(terminal.at_mouse([0, 0], press(Button::Left), SHIFT), "\x1b[<39;1;1M\x1b[<4;1;1M");
+        terminal.at_mouse([0, 0], release(Button::Left), SHIFT);
+        // Nothing is told where the user has turned that off.
+        let mouse = MouseSettings { reporting: false, ..MouseSettings::default() };
+        terminal.apply(&TerminalSettings { mouse: Some(mouse), ..TerminalSettings::default() });
+        assert_eq!(terminal.drag([5, 0], [7, 0], PLAIN), "");
+        assert_eq!(terminal.selected_text(), "wor");
+    }
+
+    #[test]
+    fn the_wheel_goes_to_a_program_that_takes_it() {
+        let mut terminal = terminal();
+        let wheel = |x, y, pixels| MouseAct::Wheel { turned: [x, y], pixels };
+        assert_eq!(terminal.at_mouse([0, 0], wheel(0.0, 1.0, false), PLAIN), "");
+        // Three rows a notch: cursor keys on the alternate screen, in the form
+        // that the program asked for.
+        let _ = terminal.feed(b"\x1b[?1049h");
+        assert_eq!(terminal.at_mouse([0, 0], wheel(0.0, 1.0, false), PLAIN), "\x1b[A\x1b[A\x1b[A");
+        let _ = terminal.feed(b"\x1b[?1h");
+        assert_eq!(terminal.at_mouse([0, 0], wheel(0.0, -1.0, false), PLAIN), "\x1bOB\x1bOB\x1bOB");
+        // Buttons for one that is told of the mouse, and pixels add up.
+        let _ = terminal.feed(b"\x1b[?1000h\x1b[?1006h");
+        assert_eq!(terminal.at_mouse([1, 0], wheel(0.0, 10.0, true), PLAIN), "");
+        assert_eq!(terminal.at_mouse([1, 0], wheel(0.0, 10.0, true), PLAIN), "\x1b[<64;2;1M");
+        assert_eq!(terminal.at_mouse([1, 0], wheel(-1.0, 0.0, false), PLAIN), "\x1b[<67;2;1M");
+    }
+
+    #[test]
+    fn a_click_at_a_prompt_moves_the_cursor_there() {
+        let mut terminal = terminal();
+        let _ = terminal.feed(b"\x1b]133;A;cl=line\x07> \x1b]133;B\x07echo hi");
+        assert_eq!(terminal.drag([4, 0], [4, 0], PLAIN), "\x1b[D".repeat(5));
+        // Not one that opened a link, or dragged.
+        terminal.at_mouse([4, 0], press(Button::Left), PLAIN);
+        let followed = MouseAct::Release { button: Button::Left, followed: true };
+        assert_eq!(terminal.at_mouse([4, 0], followed, PLAIN), "");
+        assert_eq!(terminal.drag([4, 0], [6, 0], PLAIN), "");
+    }
+
+    #[test]
+    fn a_program_is_told_whether_what_is_typed_goes_to_it() {
+        let mut terminal = terminal();
+        assert_eq!(terminal.done(&Input::Focus(true)), Done::default());
+        // At once when it asks, and then of every change.
+        assert_eq!(terminal.feed(b"\x1b[?1004h"), b"\x1b[I");
+        assert_eq!(terminal.feed(b"\x1b[?1004h"), b"\x1b[I");
+        assert_eq!(terminal.feed(b"\x1b[?1004l\x1bc"), b"");
+        assert_eq!(terminal.feed(b"\x1b[?1004h"), b"\x1b[I");
+        assert_eq!(terminal.done(&Input::Focus(false)).bytes, b"\x1b[O");
+        // A key that is down then is let go, for a program that hears of that.
+        let _ = terminal.feed(b"\x1b[>11u");
+        let key = Key { key: GHOSTTY_KEY_A, unshifted: 'a'.into(), text: Some("a".into()), ..Key::default() };
+        let _ = terminal.done(&Input::Focus(true));
+        assert_eq!(terminal.done(&Input::Key(key)).bytes, b"\x1b[97u");
+        assert_eq!(terminal.done(&Input::Focus(false)).bytes, b"\x1b[97;1:3u\x1b[O");
+        assert_eq!(terminal.done(&Input::Focus(false)), Done::default());
+    }
+
+    #[test]
+    fn a_bound_key_does_what_it_is_bound_to_and_is_not_told_of() {
+        let mut terminal = terminal();
+        // One that hears of keys that are let go.
+        let _ = terminal.feed(b"some words\x1b[>11u");
+        let key = |action, act: Act, performable| {
+            let bound = Some(Bound { act, performable, consumed: true }).filter(|_| action != Action::Release);
+            Input::Key(Key { action, key: GHOSTTY_KEY_A, unshifted: 'a'.into(), text: Some("a".into()), bound, ..Key::default() })
+        };
+        // Bound only where something is selected.
+        assert_eq!(terminal.done(&key(Action::Press, Act::Copy, true)).bytes, b"\x1b[97u");
+        assert_eq!(terminal.done(&key(Action::Release, Act::Copy, true)).bytes, b"\x1b[97;1:3u");
+        assert_eq!(terminal.done(&key(Action::Press, Act::SelectAll, false)), Done::default());
+        assert_eq!(terminal.done(&key(Action::Release, Act::SelectAll, false)), Done::default());
+        assert_eq!(terminal.selected_text(), "some words");
+        assert_eq!(terminal.done(&key(Action::Press, Act::Copy, true)), Done { bytes: Vec::new(), copied: Some("some words".into()) });
+        assert_eq!(terminal.done(&key(Action::Press, Act::Adjust(0), true)), Done::default());
+        assert_eq!(terminal.selected_text(), "some word");
+        assert_eq!(terminal.done(&key(Action::Press, Act::Write(b"text".into()), false)).bytes, b"text");
+        // Escape unselects.
+        let escape = Key { key: KEY_ESCAPE, ..Key::default() };
+        assert_eq!(terminal.done(&Input::Key(escape)).bytes, b"\x1b[27u");
+        assert_eq!(terminal.selected_text(), "");
+    }
+
+    #[test]
+    fn what_a_program_puts_on_the_clipboard_is_taken_once() {
+        let mut terminal = terminal();
+        assert_eq!(terminal.take_clipboard(), None);
+        assert_eq!(terminal.feed(b"\x1b]52;c;aGVsbG8=\x07"), b"");
+        assert_eq!(terminal.take_clipboard().as_deref(), Some("hello"));
+        assert_eq!(terminal.take_clipboard(), None);
+        // One that asks for it is not answered.
+        assert_eq!(terminal.feed(b"\x1b]52;c;?\x07"), b"");
+        assert_eq!(terminal.take_clipboard(), None);
     }
 }

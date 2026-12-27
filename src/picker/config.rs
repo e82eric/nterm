@@ -1919,18 +1919,22 @@ impl Bindings {
         &self,
         events: &mut Vec<egui::Event>,
     ) -> (Option<crate::actions::AppAction>, bool) {
-        self.consume_when(events, |_, _| true)
+        let (action, place) = self.consume_when(events, |_, _| true);
+        (action, place.is_some())
     }
 
+    /// Take the keys that are bound out of `events`, as far as the first that
+    /// does something: what it does, and how many of the events left came
+    /// before it. Without one, whether there was one that does nothing.
     pub(crate) fn consume_when(
         &self,
         events: &mut Vec<egui::Event>,
         allows: impl Fn(&crate::actions::AppAction, egui::Modifiers) -> bool,
-    ) -> (Option<crate::actions::AppAction>, bool) {
+    ) -> (Option<crate::actions::AppAction>, Option<usize>) {
         let mut incoming = std::mem::take(events).into_iter().peekable();
         let mut open = None;
-        let mut consumed = false;
-        while let Some(event) = incoming.next() {
+        let mut place = None;
+        while open.is_none() && let Some(event) = incoming.next() {
             let binding = if let egui::Event::Key {
                 key,
                 physical_key,
@@ -1955,7 +1959,7 @@ impl Bindings {
                 else {
                     unreachable!()
                 };
-                consumed = true;
+                place = Some(events.len());
                 if pressed && (!repeat || binding.action.allows_key_repeat()) {
                     open = Some(binding.action.clone());
                 }
@@ -1966,7 +1970,8 @@ impl Bindings {
                 events.push(event);
             }
         }
-        (open, consumed)
+        events.extend(incoming);
+        (open, place)
     }
 }
 
@@ -2018,7 +2023,7 @@ mod tests {
             let mut events = vec![key_event(key, mods, true, repeat)];
             assert_eq!(
                 bindings.consume_when(&mut events, |a, m| ActionContext::default().allows(a, m)),
-                (expected, true)
+                (expected, Some(0))
             );
             assert!(events.is_empty());
         }
@@ -2371,7 +2376,7 @@ mod tests {
             let mut events = original.clone();
             assert_eq!(
                 bindings.consume_when(&mut events, |action, mods| context.allows(action, mods)),
-                (None, false)
+                (None, None)
             );
             assert_eq!(events, original);
         }
@@ -2382,10 +2387,16 @@ mod tests {
         let mut events = original.clone();
         assert_eq!(
             bindings.consume_when(&mut events, |action, mods| search.allows(action, mods)),
-            (None, false)
+            (None, None)
         );
         assert_eq!(events, original);
         let defaults = Bindings::default();
+        // What was typed before a shortcut and what was after it stay apart.
+        let typed = |text: &str| egui::Event::Text(text.into());
+        let shortcut = key_event(egui::Key::Slash, egui::Modifiers::CTRL | egui::Modifiers::SHIFT, true, false);
+        let mut events = vec![typed("a"), typed("b"), shortcut, typed("/"), typed("c")];
+        let (_, place) = defaults.consume_when(&mut events, |action, mods| search.allows(action, mods));
+        assert_eq!((place, events), (Some(2), vec![typed("a"), typed("b"), typed("c")]));
         let mut events = vec![key_event(
             egui::Key::Slash,
             egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
@@ -2394,7 +2405,7 @@ mod tests {
         )];
         assert_eq!(
             defaults.consume_when(&mut events, |action, mods| search.allows(action, mods)),
-            (Some(AppAction::OpenSearch), true)
+            (Some(AppAction::OpenSearch), Some(0))
         );
         assert!(events.is_empty());
         assert!(!search.allows(&AppAction::NewWindow, egui::Modifiers::NONE));

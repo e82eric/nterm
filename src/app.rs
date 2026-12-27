@@ -261,7 +261,7 @@ impl NativeWindow {
             .run(self.surface.window(), |ui| shell.ui(ui, &self.gl));
         self.presentation.ui_dirty |= changed;
         let now = Instant::now();
-        self.presentation.hold(shell.terminal.awaits_held_copy(), now);
+        self.presentation.hold(shell.terminal.awaits_picture(), now);
         let paced = self
             .presentation
             .present_deadline(now)

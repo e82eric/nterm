@@ -423,11 +423,25 @@ impl PaneController {
         }
     }
 
-    pub(super) fn selected_text(&self) -> String {
+    /// As `Terminal::selected_text`, or what copy mode has selected.
+    pub(super) fn selected_text(&mut self) -> Option<String> {
         if let Some(copy) = &self.copy {
-            return copy.selected_text(&self.terminal);
+            return copy.selected_text(&mut self.terminal);
         }
         self.terminal.selected_text()
+    }
+
+    pub(super) fn terminal_mut(&mut self) -> &mut Terminal {
+        &mut self.terminal
+    }
+
+    /// Take the first `count` events of the pass, which came before a shortcut
+    /// of the window's, if they are for the shell.
+    pub(super) fn typed_before(&mut self, count: usize, ui: &egui::Ui) {
+        if count > 0 && self.top() == Top::Shell && !ui.ctx().egui_wants_keyboard_input() {
+            let events: Vec<_> = ui.input_mut(|input| input.events.drain(..count).collect());
+            self.terminal.typed_before(&events, ui);
+        }
     }
 
     /// The Lua functions of this pane whose answers have come, or have
@@ -691,10 +705,13 @@ impl PaneController {
         let Some(copy) = &mut self.copy else {
             return;
         };
-        let events = ui.input(|input| input.events.clone());
         let over = Over { quick_select: &mut self.quick_select, pages: &mut self.pages };
-        let ended = copy.keys(&mut self.terminal, over, ui.ctx(), &events, bindings);
-        self.copy_ended(ended);
+        let ended = copy.keys(&mut self.terminal, over, ui.ctx(), bindings);
+        if ended.is_some() {
+            self.copy_ended(ended);
+            // The shell has what was typed after that.
+            self.typed_before(ui.input(|input| input.events.len()), ui);
+        }
     }
 
     /// Copy mode's frame: see `Copy::frame`. Its search results and yank

@@ -53,7 +53,7 @@ impl Grid {
 
     /// As `Renderer::draw`.
     pub(crate) fn draw(&mut self, focused: bool, blink_visible: bool) -> Result<(), String> {
-        self.picture.show(self.renderer.draw(focused, blink_visible)?);
+        self.picture.show(self.renderer.draw(&Look::plain(focused, blink_visible))?);
         Ok(())
     }
 
@@ -216,21 +216,54 @@ impl Renderer {
         if unsafe { native::set(self.raw, page, changed) } { Ok(()) } else { Err(native_error("take the rows of a grid")) }
     }
 
-    /// Draw what it shows. `focused` and `blink_visible` are for the cursor:
-    /// hollow without focus, and gone for half of a blink.
-    fn draw(&mut self, focused: bool, blink_visible: bool) -> Result<Frame, String> {
-        let frame = self.frame(focused, blink_visible)?;
+    /// Draw what it shows.
+    fn draw(&mut self, look: &Look<'_>) -> Result<Frame, String> {
+        let frame = self.frame(look)?;
         Ok(unsafe { Frame::new(&self.context, frame) })
     }
 
     /// Draw a frame, which is the caller's to release.
-    fn frame(&mut self, focused: bool, blink_visible: bool) -> Result<GpuFrame, String> {
+    fn frame(&mut self, look: &Look<'_>) -> Result<GpuFrame, String> {
         let mut frame = GpuFrame::default();
         let drawn = unsafe {
-            native::ghostty_grid_draw(self.raw, focused, blink_visible)
-                && native::ghostty_grid_take_frame(self.raw, &mut frame)
+            native::ghostty_grid_draw(self.raw, &look.into()) && native::ghostty_grid_take_frame(self.raw, &mut frame)
         };
         if drawn { Ok(frame) } else { Err(native_error("draw a grid")) }
+    }
+
+    /// How far its first cell is from the left and the top, in pixels, as last
+    /// drawn.
+    fn edges(&self) -> [u32; 2] {
+        let [mut left, mut top] = [0; 2];
+        unsafe { native::ghostty_grid_edges(self.raw, &mut left, &mut top) };
+        [left, top]
+    }
+
+    /// The first and the last cell of the link that a cell of its rows is in, of
+    /// those that Ghostty is configured to find in text.
+    fn link_at(&self, [x, y]: [u16; 2]) -> Option<[[u16; 2]; 2]> {
+        let mut cells = [0; 4];
+        let found = unsafe { native::ghostty_grid_link_at(self.raw, x, y, &mut cells) };
+        let [x, y, last_x, last_y] = cells;
+        found.then_some([[x, y], [last_x, last_y]])
+    }
+}
+
+/// How a grid is drawn, other than what it shows.
+struct Look<'a> {
+    /// For the cursor: hollow without focus, and gone for half of a blink.
+    focused: bool,
+    blink_visible: bool,
+    /// Text that an input method is composing, which is drawn at the cursor.
+    composed: &'a str,
+    /// What is underlined as a link under the mouse is.
+    links: &'a [native::LinkCells],
+}
+
+impl Look<'_> {
+    /// With nothing composed and nothing pointed at.
+    fn plain(focused: bool, blink_visible: bool) -> Self {
+        Self { focused, blink_visible, composed: "", links: &[] }
     }
 }
 

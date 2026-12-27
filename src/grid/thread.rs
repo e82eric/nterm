@@ -7,7 +7,7 @@
 //! what it is drawing, and hands its grid to `Threads`, which frees it on the
 //! app's thread.
 use super::page::{Asked, Source};
-use super::{Renderer, cells};
+use super::{Look, Renderer, cells};
 use crate::painter::Frame;
 use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -288,7 +288,7 @@ fn draw(shared: &Shared, renderer: &mut Renderer, job: &Job) -> Result<Frame, St
         Source::Rows(rows) => ((**rows).clone(), false),
     };
     renderer.show(rows)?;
-    renderer.draw(focused, true)
+    renderer.draw(&Look::plain(focused, true))
 }
 
 /// What a test has the thread do, and hears of it.

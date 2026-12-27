@@ -1241,16 +1241,36 @@ impl TerminalView {
         if self.close_requested {
             return;
         }
+        self.call_awaiting(gl, &ctx);
+        if !self.later_events.is_empty() {
+            ui.input_mut(|input| drop(input.events.splice(0..0, std::mem::take(&mut self.later_events))));
+        }
         // A window with no workspace says why, or asks what to show.
         if self.workspaces.is_empty() {
             self.update_empty(ui, gl);
             return;
         }
         let context = self.action_context();
-        let (shortcut, consumed) = ui.input_mut(|i| {
+        let (shortcut, place) = ui.input_mut(|i| {
             self.picker_bindings
                 .consume_when(&mut i.events, |a, m| context.allows(a, m))
         });
+        let consumed = place.is_some() && !super::surface::live_panes();
+        if shortcut.is_some()
+            && let Some(place) = place
+        {
+            // What comes after it is for what it opens or goes to: in the next
+            // pass, as another shortcut in it is. What came before it is not.
+            self.later_events = ui.input_mut(|input| input.events.split_off(place));
+            if !self.later_events.is_empty() {
+                ctx.request_repaint();
+            }
+            if self.pages.is_empty()
+                && let Some(pane) = self.workspaces.active_pane().and_then(|at| self.workspaces.terminal_mut(at))
+            {
+                pane.typed_before(place, ui);
+            }
+        }
         let shortcut = match shortcut {
             Some(a) if a.is_global() => {
                 self.execute_action(a, false, &ctx, gl);

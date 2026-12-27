@@ -2525,7 +2525,7 @@ mod tests {
                 bindings.consume_when(&mut events, |action, mods| {
                     crate::actions::ActionContext::default().allows(action, mods)
                 }),
-                (Some(expected), true),
+                (Some(expected), Some(0)),
                 "Alt+{}",
                 key.name()
             );

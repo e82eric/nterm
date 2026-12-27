@@ -2,7 +2,7 @@ use crate::ghostty_ffi::{
     Host, nterm_host_key, nterm_host_mouse_button, nterm_host_mouse_pos, nterm_host_mouse_scroll,
     nterm_host_preedit, nterm_host_text,
 };
-use nterm_session::input::{Action, Input, Key, Mods};
+use nterm_session::input::{Action, Bound, Button, Input, Key, Mods, MouseAct};
 use std::ffi::CString;
 
 /// A turn of the wheel, in pixels, or else in notches. Up is positive.
@@ -15,17 +15,39 @@ pub(crate) struct Turn {
 pub(crate) enum Event {
     /// For its shell.
     Input(Input),
-    Wheel(Turn),
+    /// With the mouse, so many pixels from the left and the top of the pane.
+    Mouse { act: MouseAct, mods: Mods, at: [f32; 2] },
+    /// An input method is composing this, or no longer if it is empty.
+    Composed(String),
 }
 
-/// What was done at the pane in `rect`, in order; no keys if `keyboard_blocked`.
-pub(crate) fn events(size: [u32; 2], ui: &egui::Ui, rect: egui::Rect, scale: f32, keyboard_blocked: bool) -> Vec<Event> {
-    let events = ui.input(|input| input.events.clone());
+/// A pane that something may be done at.
+pub(crate) struct At<'a> {
+    pub(crate) rect: egui::Rect,
+    pub(crate) scale: f32,
+    /// In pixels.
+    pub(crate) size: [u32; 2],
+    pub(crate) keyboard_blocked: bool,
+    /// What the terminal's configuration has bound to a key.
+    pub(crate) bound: &'a dyn Fn(&Key) -> Option<Bound>,
+}
+
+/// What was done at a pane by `events`, in order.
+pub(crate) fn events(events: &[egui::Event], ui: &egui::Ui, pane: &At<'_>) -> Vec<Event> {
     let pointer_owned = ui.ctx().egui_wants_pointer_input();
-    let keyboard_owned = keyboard_blocked || ui.ctx().egui_wants_keyboard_input();
+    let keyboard_owned = pane.keyboard_blocked || ui.ctx().egui_wants_keyboard_input();
+    let mouse_owned = pointer_owned || pane.keyboard_blocked;
+    let (modifiers, hovered) = ui.input(|input| (input.modifiers, input.pointer.hover_pos()));
     let mut done = Vec::new();
-    let key = |key: Key| Event::Input(Input::Key(key));
+    let key = |mut key: Key| {
+        key.bound = (key.action != Action::Release).then(|| (pane.bound)(&key)).flatten();
+        Event::Input(Input::Key(key))
+    };
     let text = |text: &str| Some(text.to_owned()).filter(|text| !text.contains('\0'));
+    let mouse = |act, mods, at: egui::Pos2| {
+        let at = (at - pane.rect.min) * pane.scale;
+        Event::Mouse { act, mods: held(mods), at: [at.x, at.y] }
+    };
 
     for (index, event) in events.iter().enumerate() {
         match event {
@@ -34,7 +56,7 @@ pub(crate) fn events(size: [u32; 2], ui: &egui::Ui, rect: egui::Rect, scale: f32
             egui::Event::Copy if !keyboard_owned => {
                 let (c, unshifted) = library_key(egui::Key::C).expect("C has a number");
                 for action in [Action::Press, Action::Release] {
-                    done.push(key(Key { action, key: c, mods: held(egui::Modifiers::CTRL), unshifted, text: None }));
+                    done.push(key(Key { action, key: c, mods: held(egui::Modifiers::CTRL), unshifted, ..Key::default() }));
                 }
             }
             egui::Event::Key { key: logical, physical_key, pressed, repeat, modifiers, .. } if !keyboard_owned => {
@@ -44,7 +66,7 @@ pub(crate) fn events(size: [u32; 2], ui: &egui::Ui, rect: egui::Rect, scale: f32
                     (true, false) => Action::Press,
                 };
                 // The text of a key comes right after it, and is part of it.
-                let typed = paired_key_text(&events, index).filter(|_| *pressed).and_then(text);
+                let typed = paired_key_text(events, index).filter(|_| *pressed).and_then(text);
                 let native = physical_key.unwrap_or(*logical);
                 #[cfg(windows)]
                 if let Some(sequence) = win32_picker_key(native, *modifiers, *pressed) {
@@ -57,28 +79,46 @@ pub(crate) fn events(size: [u32; 2], ui: &egui::Ui, rect: egui::Rect, scale: f32
                 let Some((number, unshifted)) = library_key(native).or_else(|| typed.as_ref().map(|_| (0, 0))) else {
                     continue;
                 };
-                done.push(key(Key { action, key: number, mods: held(*modifiers), unshifted, text: typed }));
+                done.push(key(Key { action, key: number, mods: held(*modifiers), unshifted, text: typed, bound: None }));
             }
-            egui::Event::Text(typed) if !keyboard_owned && !text_follows_key(&events, index) => {
+            egui::Event::Text(typed) if !keyboard_owned && !text_follows_key(events, index) => {
                 if let Some(typed) = text(typed) {
-                    done.push(key(Key { mods: held(ui.input(|input| input.modifiers)), text: Some(typed), ..Key::default() }));
+                    done.push(key(Key { mods: held(modifiers), text: Some(typed), ..Key::default() }));
                 }
             }
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) if !keyboard_owned => done.push(Event::Composed(text.clone())),
             egui::Event::Ime(egui::ImeEvent::Commit(typed)) if !keyboard_owned => {
+                done.push(Event::Composed(String::new()));
                 if let Some(typed) = text(typed) {
                     done.push(key(Key { text: Some(typed), ..Key::default() }));
                 }
             }
             egui::Event::Paste(text) if !keyboard_owned => done.push(Event::Input(Input::Paste(text.clone()))),
-            egui::Event::MouseWheel { unit, delta, .. }
-                if !pointer_owned && ui.input(|input| input.pointer.hover_pos().is_some_and(|at| rect.contains(at))) =>
-            {
-                let (factor, pixels) = match unit {
-                    egui::MouseWheelUnit::Point => (f64::from(scale), true),
-                    egui::MouseWheelUnit::Line => (1.0, false),
-                    egui::MouseWheelUnit::Page => (f64::from(size[1]), true),
+            egui::Event::PointerMoved(at) if !mouse_owned && pane.rect.contains(*at) => {
+                done.push(mouse(MouseAct::Move, modifiers, *at));
+            }
+            egui::Event::PointerButton { pos, button, pressed, modifiers } if !mouse_owned && pane.rect.contains(*pos) => {
+                let button = match button {
+                    egui::PointerButton::Primary => Button::Left,
+                    egui::PointerButton::Secondary => Button::Right,
+                    egui::PointerButton::Middle => Button::Middle,
+                    _ => continue,
                 };
-                done.push(Event::Wheel(Turn { y: f64::from(delta.y) * factor, pixels }));
+                let act = match pressed {
+                    true => MouseAct::Press { button, link: None },
+                    false => MouseAct::Release { button, followed: false },
+                };
+                done.push(mouse(act, *modifiers, *pos));
+            }
+            egui::Event::MouseWheel { unit, delta, .. } if !pointer_owned => {
+                let Some(at) = hovered.filter(|at| pane.rect.contains(*at)) else { continue };
+                let (factor, pixels) = match unit {
+                    egui::MouseWheelUnit::Point => (f64::from(pane.scale), true),
+                    egui::MouseWheelUnit::Line => (1.0, false),
+                    egui::MouseWheelUnit::Page => (f64::from(pane.size[1]), true),
+                };
+                let turned = [f64::from(delta.x) * factor, f64::from(delta.y) * factor];
+                done.push(mouse(MouseAct::Wheel { turned, pixels }, modifiers, at));
             }
             _ => {}
         }
@@ -520,6 +560,79 @@ mod tests {
             Some((0x0007_0028, '\r' as u32))
         );
         assert_eq!(key_to_usb(egui::Key::A), Some((0x0007_0004, 'a' as u32)));
+    }
+
+    /// Keys, text and the mouse, one after another; and only what is over the
+    /// pane.
+    #[test]
+    fn what_is_done_at_a_pane_is_given_in_order() {
+        use super::*;
+        use nterm_session::input::Act;
+        let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let click = |pos: [f32; 2], pressed| egui::Event::PointerButton {
+            pos: pos.into(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        let done = vec![
+            egui::Event::PointerMoved([20.0, 30.0].into()),
+            key(egui::Key::A, true),
+            egui::Event::Text("a".into()),
+            click([20.0, 30.0], true),
+            egui::Event::Paste("two\nlines".into()),
+            click([5.0, 30.0], false),
+            key(egui::Key::A, false),
+            egui::Event::Ime(egui::ImeEvent::Preedit { text: "ni".into(), active_range_chars: None }),
+            egui::Event::Ime(egui::ImeEvent::Commit("\u{4f60}".into())),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let ctx = egui::Context::default();
+        let given = |keyboard_blocked| {
+            // In a window that has been drawn, what is not over a widget is the pane's.
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+            let mut said = Vec::new();
+            let input = egui::RawInput { events: done.clone(), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                let bound = |key: &Key| (key.key == 20).then(|| Bound { act: Act::Copy, performable: true, consumed: true });
+                let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0));
+                let pane = At { rect, scale: 2.0, size: [200, 200], keyboard_blocked, bound: &bound };
+                said = events(&ui.input(|input| input.events.clone()), ui, &pane)
+                    .into_iter()
+                    .map(|event| match event {
+                        Event::Input(Input::Key(key)) => format!("{:?} {:?} {}", key.action, key.text, key.bound.is_some()),
+                        Event::Input(Input::Paste(text)) => format!("paste {text:?}"),
+                        Event::Input(input) => format!("{input:?}"),
+                        Event::Composed(text) => format!("composes {text:?}"),
+                        Event::Mouse { act, mods, at } => {
+                            let act = format!("{act:?}");
+                            format!("{} {} {at:?}", act.split(' ').next().unwrap(), mods.shift)
+                        }
+                    })
+                    .collect();
+            });
+            output.textures_delta.clear();
+            said
+        };
+        assert_eq!(
+            given(false),
+            [
+                "Move false [20.0, 40.0]",
+                "Press Some(\"a\") true",
+                "Press true [20.0, 40.0]",
+                "paste \"two\\nlines\"",
+                "Release None false",
+                "composes \"ni\"",
+                "composes \"\"",
+                "Press Some(\"\u{4f60}\") false",
+            ]
+        );
+        assert_eq!(given(true), Vec::<String>::new());
     }
 
     #[test]

@@ -14,7 +14,7 @@
 //! selection left is drawn until each has a frame. The daemon does not count
 //! any of it as showing the session.
 
-use super::{TerminalView, shown::ShownWorkspaces, workspace_paint::Painting};
+use super::{TerminalView, shown::ShownWorkspaces, workspace::PaneAt, workspace_paint::Painting};
 use crate::actions::AppAction;
 use crate::grid::live::{Fit, Live};
 use crate::grid::{PainterFactory, Picture};
@@ -197,7 +197,8 @@ impl Miniature {
     /// middle of the preview: one of the window's `workspaces`, or a
     /// waiting session. `content` is where the window lays out its panes.
     /// Called every frame: it also looks at a waiting session, and no more, as
-    /// the selection changes. `painters` make what draws one.
+    /// the selection changes. `painters` make what draws one, and `on_screen`
+    /// are the panes that the window shows.
     pub(super) fn show(
         &mut self,
         ctx: &egui::Context,
@@ -206,6 +207,7 @@ impl Miniature {
         workspaces: &ShownWorkspaces,
         style: &Style,
         painters: &PainterFactory,
+        on_screen: &[PaneAt],
     ) {
         let session = match &selected {
             Some((AppAction::AttachSession(held), _)) => Some(held),
@@ -251,7 +253,10 @@ impl Miniature {
             // keep.
             AppAction::SelectWorkspaceId(id) => {
                 let Some(workspace) = workspaces.by_id(id) else { return };
-                let picture = |pane, shrunk| Some(workspace.terminal(pane)?.terminal().miniature(shrunk));
+                let picture = |pane, shrunk| {
+                    let laid_out = on_screen.contains(&PaneAt { workspace: id, pane });
+                    Some(workspace.terminal(pane)?.terminal().miniature(shrunk, laid_out))
+                };
                 draw(ctx, content, frame, &workspace.layout, style, picture);
             }
             // A waiting session, by those of the grids that draw it.

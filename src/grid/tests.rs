@@ -2,7 +2,7 @@
 //! a pane's, from the same bytes and in the same state. What goes to the grid
 //! has gone from the terminal's cells to a `Page` and back. Every pixel must
 //! be the same.
-use super::{Grid, lines, native};
+use super::{Look, Grid, lines, native};
 use crate::gpu::SharedGpu;
 use crate::graphics::Context;
 use crate::ghostty_ffi::{GpuFrame, native_error};
@@ -303,7 +303,7 @@ impl Pair {
     fn compare(&mut self, name: &str, focused: bool, blink_visible: bool) -> Image {
         let expected = self.twin.draw(focused, blink_visible);
         self.grid.show(self.twin.page()).unwrap();
-        let frame = self.grid.renderer.frame(focused, blink_visible).unwrap();
+        let frame = self.grid.renderer.frame(&Look::plain(focused, blink_visible)).unwrap();
         let drawn = Image::take(&self.twin.context, frame);
         let (count, first) = drawn.differing(&expected);
         println!("{name}: {count} of {} pixels differ, {} colors", drawn.pixels().count(), drawn.colors());
@@ -427,7 +427,7 @@ fn a_terminal_keeps_a_ligature_as_it_was_when_the_cursor_moves_along_its_row() {
             pair.twin.write(format!("\x1b[1;{to}H").as_bytes());
             let terminal = pair.twin.draw(true, true);
             pair.grid.show(pair.twin.page()).unwrap();
-            let grid = Image::take(&fixture.context, pair.grid.renderer.frame(true, true).unwrap());
+            let grid = Image::take(&fixture.context, pair.grid.renderer.frame(&Look::plain(true, true)).unwrap());
             let (count, first) = grid.differing(&terminal);
             println!("cursor moved {what} along the row: {count} pixels differ, the first at {first:?}");
             assert!(count > 0, "Ghostty now draws the row again: the cursor's test needs no new twins");
@@ -478,7 +478,7 @@ fn a_grid_takes_another_size() {
             twin.write(case("git_log"));
             grid.resize(size);
             grid.show(twin.page()).unwrap();
-            let drawn = Image::take(&fixture.context, grid.renderer.frame(true, true).unwrap());
+            let drawn = Image::take(&fixture.context, grid.renderer.frame(&Look::plain(true, true)).unwrap());
             assert_eq!(drawn.differing(&twin.draw(true, true)), (0, None));
         }
     });
@@ -506,7 +506,7 @@ fn a_grid_takes_a_size_of_as_many_cells() {
                     }
                     grid.resize(size);
                     grid.show(page).unwrap();
-                    let drawn = Image::take(&fixture.context, grid.renderer.frame(true, true).unwrap());
+                    let drawn = Image::take(&fixture.context, grid.renderer.frame(&Look::plain(true, true)).unwrap());
                     assert_eq!(drawn.size, size);
                     assert_eq!(drawn.differing(&twin.draw(true, true)), (0, None), "{name} at {size:?}, {settings:?}");
                 }
@@ -526,7 +526,7 @@ fn one_different_cell_is_found() {
         let page = pair.twin.page();
         let mut draw = |page| {
             pair.grid.show(page).unwrap();
-            Image::take(&fixture.context, pair.grid.renderer.frame(true, true).unwrap()).differing(&expected)
+            Image::take(&fixture.context, pair.grid.renderer.frame(&Look::plain(true, true)).unwrap()).differing(&expected)
         };
         assert_eq!(draw(page.clone()), (0, None));
 
@@ -620,7 +620,7 @@ fn a_grid_gives_back_all_it_had_on_the_gpu() {
         drop(Grid::new(app.0, &fixture.context, 1.0, None, size).unwrap());
         let mut grid = Grid::new(app.0, &fixture.context, 1.0, None, size).unwrap();
         grid.show(page).unwrap();
-        let frame = grid.renderer.frame(true, true).unwrap();
+        let frame = grid.renderer.frame(&Look::plain(true, true)).unwrap();
         drop(grid);
         assert_eq!(fixture.context.usage().0, before.0 + 1);
         assert!(Image::take(&fixture.context, frame).colors() > 2);
