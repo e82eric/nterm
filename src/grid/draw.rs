@@ -102,7 +102,7 @@ impl Built {
 impl Drawer {
     /// One that draws as a pane is drawn, at `scale` pixels to a point.
     pub(super) fn terminal(library: &dyn Library, context: &Context, scale: f32) -> Result<Self, String> {
-        let mut drawer = Self::new(library, context, scale, [0, 0])?;
+        let mut drawer = Self::bare(library, context, scale)?;
         // Asked now, the font is there and is not loaded for it alone.
         drawer.edge = library.edges(scale).ok_or("the font has no cells")?;
         Ok(drawer)
@@ -111,15 +111,11 @@ impl Drawer {
     /// One for a page in a place of its own, with nothing around its cells. What a
     /// picture has past the last of them is the background.
     pub(super) fn bare(library: &dyn Library, context: &Context, scale: f32) -> Result<Self, String> {
-        Self::new(library, context, scale, [0, 0])
-    }
-
-    fn new(library: &dyn Library, context: &Context, scale: f32, edge: [u32; 2]) -> Result<Self, String> {
         Ok(Self {
             context: context.clone(),
             sheet: library.sheets().at(library, context, scale)?,
             theme: library.theme(),
-            edge,
+            edge: [0, 0],
             shown: None,
             canvas: Canvas::new(context),
             builder: Default::default(),
