@@ -1121,6 +1121,7 @@ mod tests {
                 selection_background,
                 selection_foreground: 0,
                 cursor: 0,
+                cursor_text: 0,
                 flags: 1,
                 palette: [0; 256],
             })

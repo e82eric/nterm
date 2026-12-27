@@ -1,11 +1,10 @@
-//! The pictures that a grid draws among its rows: those that programs show in a
-//! terminal elsewhere, as its daemon sends them. A terminal's own are drawn
-//! with the same code of Ghostty's.
-use super::{Renderer, lines, native, native_error};
+//! The pictures that are drawn among rows: those that programs show in a terminal
+//! elsewhere, as its daemon sends them.
+use super::lines;
 use lines::pictures::{Pictures, Placed};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 /// The most pixels a picture has: as many as a terminal takes.
 const LARGEST: u64 = 10_000 * 10_000;
@@ -13,7 +12,7 @@ const LARGEST: u64 = 10_000 * 10_000;
 /// A picture's pixels, which are never others.
 pub(crate) struct Image {
     /// Its program's number for it.
-    image: u32,
+    pub(super) image: u32,
     /// In pixels.
     pub(super) size: [u32; 2],
     /// Four bytes a pixel. The colors are not multiplied by the alpha.
@@ -76,53 +75,4 @@ pub(crate) fn image_of<'a>(album: &'a Album, placed: &Placed) -> Option<(u64, &'
         let others = album.iter().filter(|(_, image)| image.image == placed.image);
         others.max_by_key(|(pixels, _)| **pixels).map(|(pixels, image)| (*pixels, image))
     })
-}
-
-impl Renderer {
-    /// Draw `pictures` from the next frame on, and no others: those that are in
-    /// `album`.
-    pub(super) fn place(&mut self, pictures: &Pictures, album: &Album) -> Result<(), String> {
-        let mut images: Vec<native::Image> = Vec::new();
-        let mut placements = Vec::new();
-        // The sizes are for the cells that the terminal has where it is.
-        let scaled = |[x, y]: [u32; 2]| {
-            let side = |value: u32, i: usize| match pictures.cell[i] {
-                0 => value,
-                theirs => (u64::from(value) * u64::from(self.cell[i])).div_ceil(theirs.into()) as u32,
-            };
-            [side(x, 0), side(y, 1)]
-        };
-        for placed in &pictures.placed {
-            let Some((pixels, image)) = image_of(album, placed).filter(|(_, image)| image.has(placed.source)) else { continue };
-            if let Err(error) = self.context.fits(image.size) {
-                if !image.refused.swap(true, Ordering::Relaxed) {
-                    crate::error_log::error("pane", "A picture is too large to be drawn", &error);
-                }
-                continue;
-            }
-            let id = placed.image.into();
-            if images.iter().all(|other| other.id != id) {
-                images.push(native::Image {
-                    id,
-                    generation: pixels,
-                    rgba: image.rgba.as_ptr(),
-                    rgba_len: image.rgba.len(),
-                    width: image.size[0],
-                    height: image.size[1],
-                });
-            }
-            placements.push(native::Placement {
-                image: id,
-                cell: placed.cell,
-                offset: scaled(placed.offset),
-                size: scaled(placed.size),
-                source: placed.source,
-                layer: placed.layer as u8,
-            });
-        }
-        let taken = unsafe {
-            native::ghostty_grid_set_images(self.raw, images.as_ptr(), images.len(), placements.as_ptr(), placements.len())
-        };
-        if taken { Ok(()) } else { Err(native_error("take the pictures of a grid")) }
-    }
 }

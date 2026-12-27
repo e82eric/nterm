@@ -24,6 +24,8 @@ unsafe extern "C" {
 /// load. Open and drop it on the app's thread, and drop it before the app.
 pub(crate) struct Ghostty {
     raw: *mut Raw,
+    #[cfg(debug_assertions)]
+    opened_on: std::thread::ThreadId,
     /// One text is shaped at a time. Several at once wait for each other all the
     /// same, for a lock that Ghostty takes for every character, and that takes longer.
     shaping: Mutex<()>,
@@ -37,12 +39,23 @@ impl Ghostty {
     /// At `scale` pixels to a point.
     pub(crate) fn open(app: App, scale: f64) -> Result<Self, String> {
         let raw = unsafe { ghostty_fonts_open(app, scale) };
-        if raw.is_null() { Err(native_error("open the font")) } else { Ok(Self { raw, shaping: Mutex::new(()) }) }
+        if raw.is_null() {
+            Err(native_error("open the font"))
+        } else {
+            Ok(Self {
+                raw,
+                #[cfg(debug_assertions)]
+                opened_on: std::thread::current().id(),
+                shaping: Mutex::new(()),
+            })
+        }
     }
 }
 
 impl Drop for Ghostty {
     fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(self.opened_on, std::thread::current().id(), "a font is closed where it was opened");
         unsafe { ghostty_fonts_close(self.raw) };
     }
 }

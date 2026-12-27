@@ -190,8 +190,8 @@ impl Compositor {
     }
 }
 
-/// A frame taken from Ghostty. Dropping it returns its texture to Ghostty's
-/// pool, so drop it only after the egui frame that last sampled it has been
+/// A frame with a terminal's picture or a page's. Dropping it returns its texture
+/// to the pool of what drew it, so drop it only after the egui frame that last sampled it has been
 /// submitted.
 pub(crate) struct Frame {
     context: Context,
@@ -202,8 +202,7 @@ pub(crate) struct Frame {
 
 impl Frame {
     /// # Safety
-    /// `frame` must have been taken from Ghostty, by a renderer that draws
-    /// with `context`, and is this one's to release from now on.
+    /// `frame` must be one that `context` exported, and is this one's to release from now on.
     pub(crate) unsafe fn new(context: &Context, frame: GpuFrame) -> Self {
         let exported = unsafe { context.exported(frame.texture) };
         Self {

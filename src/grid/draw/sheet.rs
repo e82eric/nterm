@@ -1,8 +1,10 @@
 //! What all that draw with one font share: the glyphs of the text they had, and
 //! the textures that those are in.
+use super::ghostty::Ghostty;
 use super::fonts::{Char, Face, Fit, Fonts, Glyph, Mark, Placed, Shaped};
 use crate::gpu::cells::{Bound, Part, Textures};
 use crate::graphics::Context;
+use crate::grid::Library;
 use std::cell::RefCell;
 use ahash::HashMap;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, Weak};
@@ -90,11 +92,6 @@ impl Sheet {
         }
         placed
     }
-
-    #[cfg(test)]
-    pub(crate) fn bytes(&self) -> u64 {
-        self.textures.lock().unwrap().textures.bytes()
-    }
 }
 
 fn face_of(face: Face) -> usize {
@@ -176,18 +173,25 @@ impl Reader<'_> {
 /// The sheets of an app that something draws with, one for each scale and each
 /// `Library::settings` that its font is of. It is the app's thread's.
 #[derive(Default)]
-pub(crate) struct Sheets(RefCell<Vec<((u64, f64), Weak<Sheet>)>>);
+pub(crate) struct Sheets(RefCell<Vec<((u64, f32), Weak<Sheet>)>>);
 
 impl Sheets {
-    /// The one with `settings` at `scale`, which `open` gives if there is none.
-    pub(crate) fn at(&self, settings: u64, scale: f64, open: impl FnOnce() -> Result<Sheet, String>) -> Result<Arc<Sheet>, String> {
+    /// The one with the font that there is now, at `scale` pixels to a point.
+    pub(super) fn at(&self, library: &dyn Library, context: &Context, scale: f32) -> Result<Arc<Sheet>, String> {
+        let settings = library.settings();
         let mut sheets = self.0.borrow_mut();
         sheets.retain(|(_, sheet)| sheet.strong_count() > 0);
         if let Some(sheet) = sheets.iter().find(|(of, _)| *of == (settings, scale)).and_then(|(_, sheet)| sheet.upgrade()) {
             return Ok(sheet);
         }
-        let sheet = Arc::new(open()?);
+        let sheet = Arc::new(Sheet::new(Box::new(Ghostty::open(library.app(), scale.into())?), context));
         sheets.push(((settings, scale), Arc::downgrade(&sheet)));
         Ok(sheet)
+    }
+
+    /// Have all that ask draw with `sheet`, for as long as it is there.
+    #[cfg(test)]
+    pub(crate) fn put(&self, library: &dyn Library, scale: f32, sheet: &Arc<Sheet>) {
+        self.0.borrow_mut().push(((library.settings(), scale), Arc::downgrade(sheet)));
     }
 }

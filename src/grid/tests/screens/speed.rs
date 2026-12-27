@@ -134,7 +134,7 @@ fn measure(kinds: &'static [&'static Kind]) {
                 let before = fixture.context.usage().2;
                 let mut way = (kind.make)(fixture, made);
                 way.draw(&showing(&page, &every, &none, size)).unwrap();
-                memory.push(fixture.context.usage().2 - before + way.memory());
+                memory.push(fixture.context.usage().2 - before);
                 ways.push(way);
             }
             let mut time = |what: &str, changed: &[u16], next: &mut dyn FnMut() -> Page| {

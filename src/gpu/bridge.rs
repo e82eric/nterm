@@ -81,6 +81,9 @@ struct Core {
     /// The handles Zig or the host has yet to release.
     #[cfg(test)]
     live: Mutex<std::collections::HashSet<usize>>,
+    /// The bytes of what each `Counted` is of.
+    #[cfg(test)]
+    counted: Mutex<HashMap<u64, u64>>,
 }
 
 // The table points into the Arc-owned Core. wgpu's device and queue are
@@ -247,11 +250,15 @@ impl Context {
             cells: OnceLock::new(),
             #[cfg(test)]
             live: Default::default(),
+            #[cfg(test)]
+            counted: Default::default(),
         });
         Self { core }
     }
 
-    /// The dispatch table handed to Ghostty.
+    /// The dispatch table handed to Ghostty, which only the comparison screens have
+    /// draw.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn driver(&self) -> *mut c_void {
         (&self.core.driver as *const Driver).cast_mut().cast()
     }
@@ -273,7 +280,7 @@ impl Context {
         &self.core.device
     }
 
-    /// The texture of a frame taken from Ghostty.
+    /// The texture of an exported frame.
     ///
     /// # Safety
     /// `handle` must be an exported frame that has not been released.
@@ -287,7 +294,7 @@ impl Context {
         }
     }
 
-    /// Release a frame taken from Ghostty. Release it only after submitting
+    /// Release an exported frame. Release it only after submitting
     /// every read of it: its texture may then be rendered again.
     ///
     /// # Safety
@@ -316,7 +323,7 @@ impl Context {
         self.core.queue.submit([commands]);
     }
 
-    /// Hand a frame out, to be released as one of Ghostty's is.
+    /// Hand a frame out, to be given to `release`.
     pub(super) fn export(&self, frame: Exported) -> crate::ghostty_ffi::GpuFrame {
         let [width, height] = frame.size;
         crate::ghostty_ffi::GpuFrame { texture: boxed(&self.core, Resource::Exported(frame)), width, height }
@@ -338,7 +345,7 @@ impl Context {
         Self::with_frame_usage(gpu, Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING | Usage::COPY_SRC)
     }
 
-    /// The bytes of a frame taken from Ghostty, row by row, as RGBA.
+    /// The bytes of an exported frame, row by row, as RGBA.
     ///
     /// # Safety
     /// `handle` must be an exported frame that has not been released.
@@ -377,7 +384,8 @@ impl Context {
 #[cfg(test)]
 impl Context {
     /// How many resources have yet to be released, how many bind groups are
-    /// kept, and the bytes of the buffers and textures among them.
+    /// kept, and the bytes of the buffers and textures among them. What `cells`
+    /// has is among them, each canvas and font as one.
     pub(crate) fn usage(&self) -> (usize, usize, u64) {
         let live = self.core.live.lock().unwrap();
         let bytes = live.iter().map(|handle| match unsafe { resource(*handle) } {
@@ -392,7 +400,32 @@ impl Context {
             }
             _ => 0,
         });
-        (live.len(), self.core.bind_groups.lock().unwrap().len(), bytes.sum())
+        let counted = self.core.counted.lock().unwrap();
+        (live.len() + counted.len(), self.core.bind_groups.lock().unwrap().len(), bytes.sum::<u64>() + counted.values().sum::<u64>())
+    }
+
+    pub(super) fn count(&self) -> Counted {
+        let id = self.core.next_id.fetch_add(1, Ordering::Relaxed);
+        self.core.counted.lock().unwrap().insert(id, 0);
+        Counted(self.clone(), id)
+    }
+}
+
+/// Something with resources that are not made by Ghostty: see `usage`.
+#[cfg(test)]
+pub(super) struct Counted(Context, u64);
+
+#[cfg(test)]
+impl Counted {
+    pub(super) fn has(&self, bytes: u64) {
+        self.0.core.counted.lock().unwrap().insert(self.1, bytes);
+    }
+}
+
+#[cfg(test)]
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.core.counted.lock().unwrap().remove(&self.1);
     }
 }
 

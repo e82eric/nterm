@@ -1,5 +1,5 @@
 //! Links that are underlined as the mouse is on them.
-use super::{Screen, Stage, native::LinkCells};
+use super::{Screen, Stage, LinkCells};
 
 fn on(cells: &'static [(u16, u16, u16)]) -> impl FnOnce(Stage) -> Stage {
     move |stage| Stage { links: cells.iter().map(|&(y, first, last)| LinkCells { y, first, last }).collect(), ..stage }

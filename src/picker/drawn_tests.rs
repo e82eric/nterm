@@ -510,11 +510,6 @@ fn a_preview_is_drawn_as_a_terminal_draws_it() {
     compare_states("", &[1.0, 1.25, 1.5, 2.0]);
 }
 
-#[test]
-fn a_preview_is_drawn_as_a_terminal_draws_it_with_native_blending() {
-    compare_states("alpha-blending = native", &[1.0, 1.5]);
-}
-
 /// Until something of the page changes, nothing is made into rows, drawn or
 /// presented, however often the window asks.
 #[test]

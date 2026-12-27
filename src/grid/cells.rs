@@ -1,4 +1,4 @@
-//! A page of npicker's cells as the rows a grid draws. Its colors are already
+//! A page of npicker's cells as the rows of a grid. Its colors are already
 //! resolved, and what is marked in it, the cursor and the selection among
 //! it, is in the cells' own colors.
 use super::lines::{Color, Colors, Cursor, Line, Page, Span, Style, Styles, Text, Underline};

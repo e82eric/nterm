@@ -19,7 +19,6 @@ use super::*;
 use crate::grid::lines::pictures::{Layer, Pictures, Placed};
 use crate::grid::lines::screen::Screen as Shows;
 use crate::grid::{Album, Image as Pixels};
-use native::LinkCells;
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -65,10 +64,6 @@ trait Way {
     /// Draw a picture, which is kept until it is read or the next is drawn.
     fn draw(&mut self, shown: &Shown<'_>) -> Result<(), String>;
     fn read(&mut self) -> Image;
-    /// What it has on the GPU that `Context::usage` does not say.
-    fn memory(&self) -> u64 {
-        0
-    }
 }
 
 struct Kind {
@@ -109,7 +104,7 @@ impl Ported {
 impl Way for Ported {
     fn draw(&mut self, shown: &Shown<'_>) -> Result<(), String> {
         self.release();
-        self.frame = Some(self.drawer.draw(&Scene {
+        self.frame = Some(self.drawer.frame(&Scene {
             page: shown.page,
             changed: shown.changed,
             pictures: shown.pictures,
@@ -122,10 +117,6 @@ impl Way for Ported {
 
     fn read(&mut self) -> Image {
         Image::take(&self.context, self.frame.take().expect("a picture"))
-    }
-
-    fn memory(&self) -> u64 {
-        self.drawer.bytes()
     }
 }
 

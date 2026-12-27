@@ -7,11 +7,11 @@
 //! never seen, what the shell showed in between is skipped by the daemon, and
 //! what it shows last is always drawn. The window waits for none of it.
 use super::lines::{Page, Text};
-use super::native::LinkCells;
+use super::draw::{Drawer, Scene, link_at};
 use super::page::Library;
 use super::pictures::completes;
 use super::thread::Returned;
-use super::{Album, Look, Renderer};
+use super::{Album, LinkCells, Look};
 use crate::graphics::Context;
 use crate::painter::Frame;
 use nterm_session::arrange::Cells;
@@ -33,7 +33,7 @@ pub(crate) struct Live {
     shared: Arc<Shared>,
     library: Rc<dyn Library>,
     context: Context,
-    /// The scale and the settings the thread's grid was made for.
+    /// The scale and the settings that the thread's renderer was made for.
     made: Cell<Option<(f32, u64)>>,
 }
 
@@ -104,7 +104,7 @@ struct Slot {
     pointed: Option<Pointed>,
     link: Option<Link>,
     /// What to draw with from now on.
-    renderer: Option<Renderer>,
+    renderer: Option<Drawer>,
     /// The picture that the window has yet to take.
     drawn: Option<Frame>,
     shows: Shows,
@@ -214,7 +214,7 @@ impl Live {
     pub(crate) fn fit(&self, fit: Fit, scale: f32) {
         let made = (scale, self.library.settings());
         let renderer = (self.made.get() != Some(made))
-            .then(|| Renderer::terminal(&*self.library, &self.context, scale))
+            .then(|| Drawer::terminal(&*self.library, &self.context, scale))
             .transpose()
             .unwrap_or_else(|error| {
                 say("A pane cannot be drawn", &error);
@@ -321,9 +321,9 @@ struct Drawing {
     screen: Screen,
     /// The pictures it was last drawn with.
     album: Arc<Album>,
-    /// The rows that its grid does not have as they are now.
+    /// The rows that were not drawn as they are now.
     changed: Vec<u16>,
-    renderer: Option<Renderer>,
+    renderer: Option<Drawer>,
     /// How it was last drawn, with a blinking cursor seen or not, and these
     /// links underlined.
     last: Option<(DrawnAs, bool, Vec<LinkCells>)>,
@@ -352,13 +352,21 @@ impl Drawing {
     }
 
     fn shows(&self) -> Shows {
-        let edges = self.renderer.as_ref().map_or([0, 0], Renderer::edges);
+        let edges = self.renderer.as_ref().map_or([0, 0], Drawer::edges);
         Shows { modes: self.screen.modes, cursor: self.screen.page.cursor.at, edges }
     }
 
-    /// Look for the link where the mouse is. Its grid has to have the rows.
+    /// Look for the link where the mouse is. There is none if that panics: the
+    /// pane is drawn without one, and it is looked for again with what comes next.
     fn find_link(&mut self) {
         (self.link, self.underlined) = (None, Vec::new());
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.look_for_link())) {
+            (self.link, self.underlined) = (None, Vec::new());
+            say("The link under the mouse could not be looked for", &crate::native_error::panic_detail(panic.as_ref()));
+        }
+    }
+
+    fn look_for_link(&mut self) {
         let page = &self.screen.page;
         let Some(at) = self.pointed.filter(|at| at.cell[0] < page.columns && at.cell[1] < page.rows) else { return };
         let said = if at.opens { said_link(page, at.cell) } else { 0 };
@@ -367,7 +375,7 @@ impl Drawing {
             self.link = Some(Link { at, to: To::Said(page.links[usize::from(said) - 1].clone()) });
             return;
         }
-        let Some(cells) = self.renderer.as_ref().and_then(|renderer| renderer.link_at(at.cell)) else { return };
+        let Some(cells) = link_at(page, at.cell) else { return };
         if at.opens {
             let [first, last] = cells;
             self.underlined = (first[1]..=last[1])
@@ -394,26 +402,23 @@ impl Drawing {
     }
 
     fn draw(&mut self, drawn_as: &DrawnAs, seen: bool) -> Result<Frame, String> {
+        self.find_link();
         let page = &self.screen.page;
         let size = match drawn_as.fit.ok_or("a pane that has no size")? {
             Fit::Size(size) => size,
             Fit::Cells(cells) => cells.size(page.columns, page.rows),
         };
         let renderer = self.renderer.as_mut().ok_or("nothing to draw with")?;
-        renderer.context.fits(size)?;
-        renderer.resize(size);
-        self.changed.retain(|y| *y < page.rows);
-        renderer.give(page, &self.changed)?;
-        self.changed.clear();
-        renderer.place(&self.screen.pictures, &self.album)?;
-        self.find_link();
         let look = Look {
             focused: drawn_as.focused,
             blink_visible: seen,
             composed: &drawn_as.composed,
             links: &self.underlined,
         };
-        self.renderer.as_mut().ok_or("nothing to draw with")?.draw(&look)
+        let (pictures, album) = (&self.screen.pictures, &self.album);
+        let frame = renderer.draw(&Scene { page, changed: &self.changed, pictures, album, look: &look, size })?;
+        self.changed.clear();
+        Ok(frame)
     }
 }
 
@@ -505,7 +510,7 @@ fn run(shared: &Shared, returned: &Returned, wake: &impl Fn()) {
                 wake();
             }
             Err(error) => {
-                // Its grid may have some of the rows and not others.
+                // Some of the rows may have been built and others not.
                 drawing.changed = (0..drawing.screen.page.rows).collect();
                 say("What a shell shows could not be drawn", &error);
             }

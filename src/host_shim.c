@@ -87,8 +87,8 @@ void nterm_window_detach(void *window) {
 
 extern void nterm_config_issue(void *userdata, const char *message);
 typedef struct {
-    uint32_t background, foreground, selection_background, selection_foreground, cursor;
-    // Of the last three, those there are.
+    uint32_t background, foreground, selection_background, selection_foreground, cursor, cursor_text;
+    // Of the last four, those there are.
     uint32_t flags;
     uint32_t palette[256];
 } NtermThemeColors;
@@ -119,6 +119,10 @@ static void report_theme_colors(ghostty_config_t config, void *userdata) {
     if (ghostty_config_get(config, &color, "cursor-color", strlen("cursor-color"))) {
         colors.cursor = pack_color(color);
         colors.flags |= 4;
+    }
+    if (ghostty_config_get(config, &color, "cursor-text", strlen("cursor-text"))) {
+        colors.cursor_text = pack_color(color);
+        colors.flags |= 8;
     }
     ghostty_config_theme_name_s name = {0};
     ghostty_config_get(config, &name, "theme", strlen("theme"));

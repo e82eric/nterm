@@ -63,7 +63,7 @@ pub(crate) struct FontData {
 /// The pixels a terminal keeps clear of cells at each edge: see
 /// `ghostty_app_host_cells`.
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Edges {
     pub(crate) left: u32,
     pub(crate) right: u32,
@@ -74,7 +74,7 @@ pub(crate) struct Edges {
 /// The pixels of a cell and the edges of a terminal the app would make
 /// now, as `ghostty_app_host_cells` gives them.
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct AppCells {
     pub(crate) cell_width: u32,
     pub(crate) cell_height: u32,

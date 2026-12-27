@@ -5,7 +5,7 @@ use super::fonts::{Char, Face, Fit, Mark, Placed, Shaped};
 use super::sheet::Reader;
 use crate::gpu::cells::{Fill, Glyph, Kind};
 use crate::grid::lines::{Color, Colors, Line, Page, Style, Text, Underline};
-use crate::grid::native::LinkCells;
+use crate::grid::LinkCells;
 use std::ops::Range;
 
 /// Where a program can have a picture drawn, by a protocol that nterm's rows know

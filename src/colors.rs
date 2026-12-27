@@ -127,23 +127,43 @@ pub(crate) struct ThemeColors {
     pub selection_background: u32,
     pub selection_foreground: u32,
     pub cursor: u32,
-    /// Of the last three, those there are.
+    pub cursor_text: u32,
+    /// Of the last four, those there are.
     pub flags: u32,
     pub palette: [u32; 256],
 }
 
 impl ThemeColors {
+    /// What panes are drawn with.
+    pub(crate) fn theme(&self) -> crate::grid::Theme {
+        let of = |flag: u32, rgb: u32| (self.flags & flag != 0).then(|| parts(rgb));
+        crate::grid::Theme {
+            colors: nterm_session::lines::Colors {
+                foreground: parts(self.foreground),
+                background: parts(self.background),
+                palette: self.palette.map(parts),
+            },
+            cursor: of(4, self.cursor),
+            cursor_text: of(8, self.cursor_text),
+            selection_foreground: of(2, self.selection_foreground),
+            selection_background: of(1, self.selection_background),
+        }
+    }
+
     /// What a terminal is told of them.
     pub(crate) fn settings(&self) -> TerminalSettings {
-        let color = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
         TerminalSettings {
-            foreground: Some(color(self.foreground)),
-            background: Some(color(self.background)),
-            cursor: (self.flags & 4 != 0).then(|| color(self.cursor)),
-            palette: self.palette.map(color).to_vec(),
+            foreground: Some(parts(self.foreground)),
+            background: Some(parts(self.background)),
+            cursor: (self.flags & 4 != 0).then(|| parts(self.cursor)),
+            palette: self.palette.map(parts).to_vec(),
             scrollback_bytes: None,
         }
     }
+}
+
+fn parts(rgb: u32) -> [u8; 3] {
+    [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]
 }
 
 fn unpack(rgb: u32) -> Color32 {
@@ -575,6 +595,7 @@ mod tests {
             selection_background: 0x345678,
             selection_foreground: 0xfedcba,
             cursor: 0,
+            cursor_text: 0,
             flags: 3,
             palette: [background; 256],
         }

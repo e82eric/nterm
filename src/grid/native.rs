@@ -1,13 +1,9 @@
 //! Ghostty's side of a grid: see `ghostty_grid_new` in ghostty_host.h, which
 //! these types match. Those of rows are in `nterm_session::lines::native`.
 use super::lines::{self, native};
+pub(crate) use super::{App, LinkCells};
 use crate::ghostty_ffi::GpuFrame;
 use std::ffi::c_void;
-
-/// `ghostty_app_t`, which is not nterm's own `ghostty_ffi::App`.
-#[repr(transparent)]
-#[derive(Clone, Copy)]
-pub(crate) struct App(pub(super) *mut c_void);
 
 #[repr(C)]
 pub(crate) struct Grid(c_void);
@@ -39,15 +35,6 @@ struct Row {
     wraps: bool,
     prompt: u8,
     selected: native::Selected,
-}
-
-/// Cells of a row that are underlined as a link is.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct LinkCells {
-    pub(crate) y: u16,
-    pub(crate) first: u16,
-    pub(crate) last: u16,
 }
 
 #[repr(C)]

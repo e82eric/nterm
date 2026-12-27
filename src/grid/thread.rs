@@ -4,33 +4,34 @@
 //!
 //! A page has a thread of its own, from the first time it is drawn until it is
 //! closed. Nothing waits for one that is closed: it ends once it has drawn
-//! what it is drawing, and hands its grid to `Threads`, which frees it on the
+//! what it is drawing, and hands its `Drawer` to `Threads`, which drops it on the
 //! app's thread.
 use super::page::{Asked, Source};
-use super::{Look, Renderer, cells};
+use super::draw::Drawer;
+use super::{Look, cells};
 use crate::painter::Frame;
 use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Every thread that draws a page of the app's, and the grids that they are
-/// done with. It is the app's thread's.
+/// Every thread that draws a page of the app's, and what they are done
+/// drawing with. It is the app's thread's.
 #[derive(Default)]
 pub(crate) struct Threads {
     running: RefCell<Vec<JoinHandle<()>>>,
-    returned: Arc<Mutex<Vec<Renderer>>>,
+    returned: Arc<Mutex<Vec<Drawer>>>,
 }
 
-/// Where a thread puts a grid that it is done with.
+/// Where a thread puts what it is done drawing with.
 pub(super) struct Returned {
-    to: Arc<Mutex<Vec<Renderer>>>,
+    to: Arc<Mutex<Vec<Drawer>>>,
     ctx: egui::Context,
 }
 
 impl Returned {
     /// The window is woken to free it.
-    pub(super) fn give_back(&self, renderer: Renderer) {
+    pub(super) fn give_back(&self, renderer: Drawer) {
         self.to.lock().unwrap_or_else(|error| error.into_inner()).push(renderer);
         crate::app::wake(&self.ctx);
     }
@@ -42,8 +43,7 @@ impl Threads {
         let returned = Returned { to: self.returned.clone(), ctx: ctx.clone() };
         let thread = std::thread::Builder::new()
             .name(name.into())
-            // What Ghostty draws with has been seen to touch a tenth of one MiB
-            // of it, and Windows is asked for all of it at once.
+            // Little of it is used, and Windows is asked for all of it at once.
             .stack_size(2 << 20)
             .spawn(move || work(&returned))
             .map_err(|error| format!("start a thread to draw a {name}: {error}"))?;
@@ -51,16 +51,16 @@ impl Threads {
         Ok(())
     }
 
-    /// Free the grids that were handed back. A thread that hands one back
-    /// wakes the windows, so that this is called.
+    /// Drop what was handed back. A thread that hands something back wakes the
+    /// windows, so that this is called.
     pub(crate) fn collect(&self) {
         let returned = std::mem::take(&mut *self.returned.lock().unwrap_or_else(|error| error.into_inner()));
         drop(returned);
         self.running.borrow_mut().retain(|thread| !thread.is_finished());
     }
 
-    /// Wait for the threads to end, once every page is closed, and free their
-    /// grids: the app may be freed after that.
+    /// Wait for the threads to end, once every page is closed, and drop
+    /// what they drew with: the app may be freed after that.
     pub(crate) fn finish(&self) {
         for thread in self.running.take() {
             let _ = thread.join();
@@ -96,7 +96,7 @@ struct Slot {
     /// The page to draw next. One it takes the place of is never drawn.
     next: Option<Job>,
     /// What to draw it and the following ones with, in place of what there is.
-    renderer: Option<Renderer>,
+    renderer: Option<Drawer>,
     /// The frame drawn last, until it is taken. One that is not is released.
     drawn: Option<Drawn>,
     /// The turn that could not be drawn, and why. The thread has nothing to
@@ -147,7 +147,7 @@ impl Drawing {
     /// Draw `job` next, and with `renderer` from it on if there is one. The two
     /// go together: an earlier page is never drawn with a later one's. `wake`
     /// if nothing asks for the answer before the window is woken for it.
-    pub(super) fn ask(&self, job: Job, renderer: Option<Renderer>, wake: bool) {
+    pub(super) fn ask(&self, job: Job, renderer: Option<Drawer>, wake: bool) {
         let mut slot = self.shared.slot();
         slot.next = Some(job);
         slot.wake |= wake;
@@ -225,8 +225,8 @@ impl Drop for Drawing {
 
 /// What the thread does.
 fn run(shared: &Shared, returned: &Returned, ctx: &egui::Context) {
-    let give_back = |renderer: Renderer| returned.give_back(renderer);
-    let mut renderer: Option<Renderer> = None;
+    let give_back = |renderer: Drawer| returned.give_back(renderer);
+    let mut renderer: Option<Drawer> = None;
     loop {
         let (job, new) = {
             let mut slot = shared.slot();
@@ -278,23 +278,15 @@ fn run(shared: &Shared, returned: &Returned, ctx: &egui::Context) {
 }
 
 /// Draw a page.
-fn draw(shared: &Shared, renderer: &mut Renderer, job: &Job) -> Result<Frame, String> {
+fn draw(shared: &Shared, renderer: &mut Drawer, job: &Job) -> Result<Frame, String> {
     #[cfg(test)]
     shared.test.fails()?;
     let _ = shared;
-    renderer.resize(job.asked.size);
-    let focused = match &job.asked.source {
-        Source::Page(page) => {
-            renderer.show(cells::rows(page))?;
-            true
-        }
-        Source::Rows(rows) => {
-            renderer.show(rows.page.clone())?;
-            renderer.place(&rows.pictures, &rows.album)?;
-            false
-        }
-    };
-    renderer.draw(&Look::plain(focused, true))
+    let size = job.asked.size;
+    match &job.asked.source {
+        Source::Page(page) => renderer.show(cells::rows(page), &Default::default(), &Default::default(), &Look::plain(true, true), size),
+        Source::Rows(rows) => renderer.show(rows.page.clone(), &rows.pictures, &rows.album, &Look::plain(false, true), size),
+    }
 }
 
 /// What a test has the thread do, and hears of it.

@@ -1,4 +1,4 @@
-//! Draws one of npicker's pages with a grid, as the page's host: see
+//! Draws one of npicker's pages as terminals are drawn, as the page's host: see
 //! `nfm_egui::PagePainter`. And small, the rows a terminal elsewhere shows: see
 //! `Painter::small`.
 //!
@@ -11,7 +11,8 @@
 use super::lines::{self, pictures::Pictures};
 use super::live::Live;
 use super::thread::{Drawing, Job, Threads};
-use super::{Album, App, Picture, Renderer};
+use super::draw::Drawer;
+use super::{Album, App, Picture, Sheets, Theme};
 use crate::graphics::Context;
 use crate::painter::{PaintCallback, Shrunk};
 use nfm_egui::GridPage;
@@ -28,13 +29,20 @@ use std::time::{Duration, Instant};
 /// worth waiting for: see `tests::page_timing`.
 pub(crate) const WAIT: Duration = Duration::from_millis(4);
 
-/// What a painter has of the app, and keeps for as long as it has a grid.
+/// What a painter has of the app, and keeps for as long as it draws.
 pub(crate) trait Library {
     fn app(&self) -> App;
     /// Another number once the font or the configuration is another.
     fn settings(&self) -> u64;
     /// How a terminal fits cells, at `scale` pixels to a point.
     fn cells(&self, scale: f32) -> Option<Cells>;
+    /// How far a pane's first cell is from its left and its top, in pixels, at
+    /// `scale` of them to a point.
+    fn edges(&self, scale: f32) -> Option<[u32; 2]>;
+    /// The colors there are now.
+    fn theme(&self) -> Arc<Theme>;
+    /// What all that draw with this app share.
+    fn sheets(&self) -> &Sheets;
     /// The threads that draw with this app: it waits for them before it goes.
     fn threads(&self) -> &Threads;
 }
@@ -67,7 +75,7 @@ impl PainterFactory {
         self.library.cells(scale)
     }
 
-    /// One for a page that has none yet. It has a thread and a grid from the
+    /// One for a page that has none yet. It has a thread and a renderer from the
     /// first time it is asked to draw.
     pub(crate) fn painter(&self) -> Rc<Painter> {
         Rc::new(Painter::new(self.library.clone(), &self.context))
@@ -85,7 +93,7 @@ pub(crate) struct Painter {
 struct State {
     /// From the first page on.
     drawing: Option<Drawing>,
-    /// The scale and the settings of the grid that the thread was last given,
+    /// The scale and the settings of the renderer that the thread was last given,
     /// unless it could not draw with it.
     made: Option<(f32, u64)>,
     /// The page last asked for.
@@ -190,12 +198,12 @@ impl Painter {
             Some(drawing) => drawing,
             none => none.insert(Drawing::start(self.library.threads(), ctx)?),
         };
-        // A grid has the font and the settings that there were when it was made.
+        // It has the font and the settings that there were when it was made.
         let made = (asked.scale, asked.settings);
         let renderer = match asked.source {
             _ if state.made == Some(made) => None,
-            Source::Page(_) => Some(Renderer::bare(self.library.app(), &self.context, asked.scale.into(), asked.size)?),
-            Source::Rows(_) => Some(Renderer::terminal(&*self.library, &self.context, asked.scale)?),
+            Source::Page(_) => Some(Drawer::bare(&*self.library, &self.context, asked.scale)?),
+            Source::Rows(_) => Some(Drawer::terminal(&*self.library, &self.context, asked.scale)?),
         };
         state.made = Some(made);
         state.turn += 1;
@@ -231,7 +239,7 @@ impl Painter {
                 return Err(error);
             }
             // It was an earlier page. This one has yet to be tried, with
-            // another grid.
+            // another renderer.
             self.say(state, &error);
             let asked = state.asked.clone().expect("it waits for a page");
             self.ask(state, ctx, asked, false)?;

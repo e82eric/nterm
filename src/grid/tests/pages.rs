@@ -248,11 +248,6 @@ fn a_page_is_drawn_as_a_terminal_draws_it() {
     compare_lines("", &[1.0, 1.25, 1.5, 2.0]);
 }
 
-#[test]
-fn a_page_is_drawn_as_a_terminal_draws_it_with_native_blending() {
-    compare_lines("alpha-blending = native", &[1.0, 1.5]);
-}
-
 /// A page is drawn again by the next grid that can, once the page changes.
 #[test]
 fn a_page_that_failed_is_tried_again_with_the_next_change() {

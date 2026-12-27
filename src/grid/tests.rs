@@ -2,8 +2,8 @@
 //! a pane's, from the same bytes and in the same state. What goes to the grid
 //! has gone from the terminal's cells to a `Page` and back. Every pixel must
 //! be the same.
-use super::draw::{self, Drawer, Scene, Sheet, Sheets, Theme};
-use super::{Look, Picture, Renderer, lines, native};
+use super::draw::{Drawer, Scene};
+use super::{LinkCells, Look, Picture, Renderer, Sheets, Theme, lines, native};
 use crate::gpu::SharedGpu;
 use crate::graphics::Context;
 use crate::ghostty_ffi::{GpuFrame, native_error};
@@ -219,11 +219,8 @@ impl App {
 }
 
 impl App {
-    /// One that draws as its panes are drawn, or as `Renderer::bare` does.
     fn drawer(&self, context: &Context, scale: f64, bare: bool) -> Result<Drawer, String> {
-        let sheet = self.3.sheets.at(self.2.get(), scale, || Ok(Sheet::new(Box::new(draw::Ghostty::open(self.0, scale)?), context)))?;
-        let edges = self.cells(scale).edges;
-        Ok(Drawer::new(context, sheet, self.3.theme.borrow().clone(), if bare { [0, 0] } else { [edges.left, edges.top] }))
+        if bare { Drawer::bare(self, context, scale as f32) } else { Drawer::terminal(self, context, scale as f32) }
     }
 
     fn cells(&self, scale: f64) -> crate::ghostty_ffi::AppCells {
@@ -246,6 +243,19 @@ impl super::Library for App {
         let crate::ghostty_ffi::AppCells { cell_width, cell_height, edges } = self.cells(scale.into());
         let (edge_x, edge_y) = (edges.left + edges.right, edges.top + edges.bottom);
         Some(nterm_session::arrange::Cells { scale, cell_width, cell_height, edge_x, edge_y, padding: 0.0 })
+    }
+
+    fn edges(&self, scale: f32) -> Option<[u32; 2]> {
+        let edges = self.cells(scale.into()).edges;
+        Some([edges.left, edges.top])
+    }
+
+    fn theme(&self) -> std::sync::Arc<Theme> {
+        self.3.theme.borrow().clone()
+    }
+
+    fn sheets(&self) -> &Sheets {
+        &self.3.sheets
     }
 
     fn threads(&self) -> &super::Threads {

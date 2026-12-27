@@ -7,7 +7,7 @@ use crate::ghostty_ffi;
 use crate::native_error::FatalError;
 use nterm_session::protocol::TerminalSettings;
 use std::ffi::{CString, c_char, c_void};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub(crate) struct GhosttyApp {
     raw: *mut ghostty_ffi::App,
@@ -17,16 +17,17 @@ pub(crate) struct GhosttyApp {
     /// and keeps pointers into.
     _args: Vec<CString>,
     _argv: Vec<*mut c_char>,
-    /// What `cells` has found, by the scale it found it for: the same
+    /// What `fit` has found, by the scale it found it for: the same
     /// until the settings change. Windows are not all at one scale, and
     /// each asks every frame.
-    fits: std::cell::RefCell<Vec<(f32, [u32; 4])>>,
+    fits: std::cell::RefCell<Vec<(f32, ghostty_ffi::AppCells)>>,
     settings: std::cell::Cell<u64>,
-    /// What draws pages with grids of this app.
+    /// What draws pages with this app, and what they share.
     threads: crate::grid::Threads,
+    sheets: crate::grid::Sheets,
 }
 
-/// How many scales `GhosttyApp::cells` remembers what it found for: more
+/// How many scales `GhosttyApp::fit` remembers what it found for: more
 /// than there are windows at scales of their own.
 const SCALES_KEPT: usize = 16;
 
@@ -36,6 +37,8 @@ struct State {
     config_issues: Mutex<Vec<String>>,
     /// What a terminal is told of the theme.
     colors: Mutex<TerminalSettings>,
+    /// What panes are drawn with of it. None before it is loaded.
+    theme: Mutex<Option<Arc<crate::grid::Theme>>>,
 }
 
 impl GhosttyApp {
@@ -46,6 +49,7 @@ impl GhosttyApp {
             context: ctx.clone(),
             config_issues: Mutex::default(),
             colors: Mutex::default(),
+            theme: Mutex::default(),
         });
         let mut argv: Vec<*mut c_char> = args.iter().map(|arg| arg.as_ptr().cast_mut()).collect();
         let mut error = [0 as c_char; 2048];
@@ -70,10 +74,11 @@ impl GhosttyApp {
             fits: Default::default(),
             settings: Default::default(),
             threads: Default::default(),
+            sheets: Default::default(),
         })
     }
 
-    /// Ghostty's own app, for a grid.
+    /// Ghostty's own app, for its fonts.
     pub(super) fn library(&self) -> crate::grid::App {
         unsafe { ghostty_ffi::nterm_app_library(self.raw) }
     }
@@ -86,26 +91,26 @@ impl GhosttyApp {
     /// scale. The library is asked once for a scale, and again when the
     /// settings have changed.
     pub(crate) fn cells(&self, scale: f32, padding: f32) -> Option<nterm_session::arrange::Cells> {
-        let known = self.fits.borrow().iter().find(|(of, _)| *of == scale).map(|(_, fits)| *fits);
-        let [cell_width, cell_height, edge_x, edge_y] = match known {
-            Some(fits) => fits,
-            None => {
-                let mut has = ghostty_ffi::AppCells::default();
-                if !unsafe { ghostty_ffi::nterm_app_cells(self.raw, scale.into(), &mut has) } {
-                    return None;
-                }
-                let edges = has.edges;
-                let fits = [has.cell_width, has.cell_height, edges.left + edges.right, edges.top + edges.bottom];
-                let mut kept = self.fits.borrow_mut();
-                if kept.len() == SCALES_KEPT {
-                    kept.remove(0);
-                }
-                kept.push((scale, fits));
-                fits
-            }
-        };
+        let ghostty_ffi::AppCells { cell_width, cell_height, edges } = self.fit(scale)?;
+        let (edge_x, edge_y) = (edges.left + edges.right, edges.top + edges.bottom);
         let cells = nterm_session::arrange::Cells { scale, cell_width, cell_height, edge_x, edge_y, padding };
         cells.sound().then_some(cells)
+    }
+
+    fn fit(&self, scale: f32) -> Option<ghostty_ffi::AppCells> {
+        let known = self.fits.borrow().iter().find(|(of, _)| *of == scale).map(|(_, fits)| *fits);
+        known.or_else(|| {
+            let mut fits = ghostty_ffi::AppCells::default();
+            if !unsafe { ghostty_ffi::nterm_app_cells(self.raw, scale.into(), &mut fits) } {
+                return None;
+            }
+            let mut kept = self.fits.borrow_mut();
+            if kept.len() == SCALES_KEPT {
+                kept.remove(0);
+            }
+            kept.push((scale, fits));
+            Some(fits)
+        })
     }
 
     /// A number that is another whenever the settings have been changed.
@@ -191,6 +196,18 @@ impl crate::grid::Library for GhosttyApp {
         self.cells(scale, 0.0)
     }
 
+    fn edges(&self, scale: f32) -> Option<[u32; 2]> {
+        self.fit(scale).map(|fits| [fits.edges.left, fits.edges.top])
+    }
+
+    fn theme(&self) -> Arc<crate::grid::Theme> {
+        self.state.theme.lock().unwrap().clone().expect("the colors that were loaded as the app was made")
+    }
+
+    fn sheets(&self) -> &crate::grid::Sheets {
+        &self.sheets
+    }
+
     fn threads(&self) -> &crate::grid::Threads {
         &self.threads
     }
@@ -242,6 +259,7 @@ extern "C" fn nterm_theme_colors(
         };
         let (state, colors) = (state(userdata), unsafe { &*colors });
         *state.colors.lock().unwrap() = colors.settings();
+        *state.theme.lock().unwrap() = Some(Arc::new(colors.theme()));
         crate::colors::COLORS.apply_theme(&state.context, colors, name);
     });
 }

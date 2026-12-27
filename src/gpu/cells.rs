@@ -203,6 +203,8 @@ pub(crate) struct Textures {
     made: u64,
     /// It was said that one cannot be as large as the font's.
     full: bool,
+    #[cfg(test)]
+    counted: Option<super::bridge::Counted>,
 }
 
 /// A part of a texture, from its first corner to its last.
@@ -256,6 +258,11 @@ impl Textures {
             wgpu::TexelCopyBufferLayout { offset: u64::from((top * side + left) * texel), bytes_per_row: Some(side * texel), rows_per_image: None },
             wgpu::Extent3d { width: right - left, height: bottom - top, depth_or_array_layers: 1 },
         );
+        #[cfg(test)]
+        {
+            let bytes = self.bytes();
+            self.counted.get_or_insert_with(|| context.count()).has(bytes);
+        }
     }
 
     /// What `Canvas` draws glyphs with.
@@ -278,7 +285,7 @@ impl Textures {
     }
 
     #[cfg(test)]
-    pub(crate) fn bytes(&self) -> u64 {
+    fn bytes(&self) -> u64 {
         self.of.iter().flatten().map(|texture| u64::from(texture.width()).pow(2) * u64::from(texture.format().block_copy_size(None).unwrap())).sum()
     }
 }
@@ -344,6 +351,8 @@ pub(crate) struct Canvas {
     placed: Vec<(Layer, u64)>,
     pictures: HashMap<u64, wgpu::BindGroup>,
     pub(crate) bound: Bound,
+    #[cfg(test)]
+    counted: super::bridge::Counted,
 }
 
 /// All that a picture is drawn from but for `Canvas::set`.
@@ -376,6 +385,8 @@ impl Canvas {
             placed: Default::default(),
             pictures: Default::default(),
             bound: Default::default(),
+            #[cfg(test)]
+            counted: context.count(),
         }
     }
 
@@ -476,12 +487,14 @@ impl Canvas {
             self.draw_pictures(&mut pass, pipelines, &globals, Layer::OverText);
         }
         self.context.submit(encoder.finish());
+        #[cfg(test)]
+        self.counted.has(self.bytes());
         self.context.export(Exported { frame: output, size: view.size })
     }
 
     /// Of what it has on the GPU, but for pictures and the textures of its font.
     #[cfg(test)]
-    pub(crate) fn bytes(&self) -> u64 {
+    fn bytes(&self) -> u64 {
         let buffers = [&self.fills, &self.glyphs, &self.cursor, &self.quads].into_iter().filter_map(|vertices| vertices.buffer.as_ref()).map(wgpu::Buffer::size);
         buffers.sum::<u64>() + self.target.as_ref().map_or(0, Target::bytes)
     }

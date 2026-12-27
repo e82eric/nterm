@@ -32,10 +32,9 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
     use crate::grid::live::{Fit, Live, Took};
     use nterm_session::lines::screen::Screen;
     use std::sync::mpsc;
-    let around = "window-padding-color = extend\nwindow-padding-balance = true\nbackground-opacity = 0.7";
     let colors = "background = #102030\nforeground = #ddeeff\npalette = 1=#ff8800\ncursor-color = #00ff88";
     on_app_thread(move |fixture| {
-        let app = Rc::new(App::new(&format!("{around}\n{colors}")));
+        let app = Rc::new(App::new(colors));
         let ctx = egui::Context::default();
         let (ready, pictures) = mpsc::channel();
         let live = Live::new(app.clone(), &fixture.context, &ctx, move || ready.send(()).unwrap()).unwrap();
@@ -119,9 +118,8 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
 #[test]
 fn a_held_copy_is_drawn_as_its_terminal_is() {
     use crate::terminal::rows::HeldRows;
-    let settings = "window-padding-color = extend\nwindow-padding-balance = true\nbackground-opacity = 0.7";
     on_app_thread(move |fixture| {
-        let app = Rc::new(App::new(settings));
+        let app = Rc::new(App::new(""));
         let ctx = egui::Context::default();
         let painter = Painter::new(app.clone(), &fixture.context);
         let size = app.size(1.0, 80, 24);

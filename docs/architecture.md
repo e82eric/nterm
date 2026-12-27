@@ -7,10 +7,10 @@ How nterm is put together, for working on its code.
 The Rust source is divided by responsibility: `app.rs` owns the native window
 and event loop, `terminal.rs` handles pane layout, `terminal/pane.rs`
 coordinates one of them, `terminal/surface.rs` shows its shell's terminal,
-`grid.rs` draws rows with Ghostty's renderer, `session.rs` talks to the session
+`grid.rs` draws rows of cells, `session.rs` talks to the session
 daemon, `ghostty_ffi.rs`
-contains the C boundary, `painter.rs` composites Ghostty's frames into egui, `gpu.rs` and
-`gpu/bridge.rs` own the shared device and run Ghostty's GPU work,
+contains the C boundary, `painter.rs` composites their frames into egui, `gpu.rs` and
+`gpu/bridge.rs` own the shared device, `gpu/cells.rs` is what rows are drawn with on it,
 `picker.rs` and its `picker/` support modules implement the fuzzy picker,
 `input.rs` translates egui input, and `search.rs` owns search state and
 matching. `presentation.rs` owns presentation pacing and detects changes to
@@ -21,9 +21,15 @@ loads Lua settings through `config.rs`, collects process arguments, and starts t
 
 Windows also share one egui context, font atlas, and GPU device. Each window
 has its own swapchain, while input, focus, DPI, and presentation timing remain
-per window. Ghostty's grids record their GPU work on the
-same device through a dispatch table (`gpu/bridge.rs`, driven by
-`ghostty/src/renderer/Wgpu.zig`).
+per window.
+
+Terminals and pages are drawn by nterm itself (`src/grid/draw.rs`): it builds what
+is drawn for each row that changed, and draws all rows with wgpu
+(`src/gpu/cells.rs`). Ghostty's library finds the fonts, shapes text and draws the
+glyphs into a texture, which all that draw with one font share
+(`src/grid/draw/ghostty.rs`, `sheet.rs`). Ghostty's own renderer, on the same device
+through a dispatch table (`gpu/bridge.rs`, driven by
+`ghostty/src/renderer/Wgpu.zig`), is only there for tests to compare with.
 
 A pane's painter owns the current exported frame, which returns to the texture
 pool when the next frame replaces it.
@@ -50,8 +56,8 @@ behind a slow window (`crates/nterm-daemon/src/watch.rs`). A pane that is not
 seen is not watched. A program that holds its screen back (synchronized output)
 is waited for, and for no longer than a second.
 
-In the window, `src/grid/live.rs` keeps the screen it was sent and draws it with a
-grid on a thread of the pane's own. The thread that runs the window waits for none
+In the window, `src/grid/live.rs` keeps the screen it was sent and draws it on
+a thread of the pane's own. The thread that runs the window waits for none
 of it. When changes come faster than pictures, pictures are skipped, and the last
 state is always drawn. The pixels of a picture (Kitty graphics) are sent once for
 each connection and pane, in pieces, beside the changes.
@@ -131,8 +137,8 @@ The window has the top of the view, and what is marked on the rows
 yank pulse and quick select's labels are layers and labels over the cells in view.
 At the end of a pass that changed any of it, the rows in view are made into a page
 (`src/terminal/rows/drawn.rs`), the marks are put on it (`src/terminal/marks.rs`,
-which any page may be given to), and a grid of the pane's own
-size draws that on its own thread, as a picker's page is drawn. A picture always
+which any page may be given to), and that is
+drawn at the pane's own size on its own thread, as a picker's page is drawn. A picture always
 has the rows and the marks of one moment. Nothing waits for it: the last one
 stands until it is there, and of pages asked for meanwhile only the last is drawn.
 The live terminal's picture stands until the first of the copy, and its newest is
@@ -140,13 +146,13 @@ shown again once the copy is let go.
 
 ## Drawing previews and pages
 
-A picker's preview and an `Output` page are drawn by a Ghostty grid each, on a
-thread of its own (`src/grid/page.rs`). NFM lays the page out and hands over its
+A picker's preview and an `Output` page are drawn as terminals are, each on
+a thread of its own (`src/grid/page.rs`). NFM lays the page out and hands over its
 cells, with a preview's line numbers as the first columns and all that is marked in
 them, so that one frame has all of a page. It is painted pixel for pixel. A frame
 that is not there within 4 ms is painted when it comes, and the last one stands
-until then. The grid is made with the first page of a picker and ends with the
-picker. A page whose grid cannot draw is drawn by NFM with egui, and so are lists,
+until then. What draws is made with the first page of a picker and ends with
+the picker. A page that cannot be drawn so is drawn by NFM with egui, and so are lists,
 prompts and previews of pictures.
 
 ## Preview documents

@@ -10,19 +10,21 @@ mod links;
 mod pictures;
 mod row;
 mod sheet;
-pub(crate) use ghostty::Ghostty;
-pub(crate) use links::link_at;
-pub(crate) use sheet::{Sheet, Sheets};
+pub(super) use links::link_at;
+pub(crate) use sheet::Sheets;
+#[cfg(test)]
+pub(super) use {fonts::{Char, Face, Fit, Fonts, Glyph as FontGlyph, Mark, Placed, Shaped}, ghostty::Ghostty};
 
 use super::lines::pictures::Pictures;
 use super::lines::{Colors, Line, Page};
-use super::native::LinkCells;
-use super::{Album, Look};
+use super::{Album, Library, LinkCells, Look};
 use crate::ghostty_ffi::GpuFrame;
 use crate::gpu::cells::{Canvas, Fill, Glyph, View};
 use crate::graphics::Context;
+use crate::painter::Frame;
 use cursor::Composed;
 use row::{Around, Builder, Row};
+pub(super) use sheet::Sheet;
 use std::sync::Arc;
 
 /// The colors of a page that says none, and those that no page says.
@@ -49,13 +51,20 @@ pub(crate) struct Scene<'a> {
     pub(crate) size: [u32; 2],
 }
 
-/// Draws one picture after the other. Any thread may use it.
+/// Draws one picture after the other. Make and drop it on the app's thread, and
+/// drop it before the app. In between any thread may use it.
+///
+/// It has the font and the colors that the app had when it was made: make another
+/// after they change.
 pub(crate) struct Drawer {
     context: Context,
     sheet: Arc<Sheet>,
     theme: Arc<Theme>,
     /// What is left of and above the first cell, in pixels.
     edge: [u32; 2],
+    /// The page that `show` had last, to tell which rows of the next differ. None
+    /// if the rows may not all be of it.
+    shown: Option<Page>,
     canvas: Canvas,
     builder: Builder,
     rows: Vec<Row>,
@@ -91,23 +100,58 @@ impl Built {
 }
 
 impl Drawer {
-    pub(crate) fn new(context: &Context, sheet: Arc<Sheet>, theme: Arc<Theme>, edge: [u32; 2]) -> Self {
-        Self {
+    /// One that draws as a pane is drawn, at `scale` pixels to a point.
+    pub(super) fn terminal(library: &dyn Library, context: &Context, scale: f32) -> Result<Self, String> {
+        let edge = library.edges(scale).ok_or("the font has no cells")?;
+        Self::new(library, context, scale, edge)
+    }
+
+    /// One for a page in a place of its own, with nothing around its cells. What a
+    /// picture has past the last of them is the background.
+    pub(super) fn bare(library: &dyn Library, context: &Context, scale: f32) -> Result<Self, String> {
+        Self::new(library, context, scale, [0, 0])
+    }
+
+    fn new(library: &dyn Library, context: &Context, scale: f32, edge: [u32; 2]) -> Result<Self, String> {
+        Ok(Self {
             context: context.clone(),
-            sheet,
-            theme,
+            sheet: library.sheets().at(library, context, scale)?,
+            theme: library.theme(),
             edge,
+            shown: None,
             canvas: Canvas::new(context),
             builder: Default::default(),
             rows: Default::default(),
             built: None,
             fills: Default::default(),
             glyphs: Default::default(),
-        }
+        })
+    }
+
+    /// How far the first cell is from the left and the top, in pixels.
+    pub(super) fn edges(&self) -> [u32; 2] {
+        self.edge
+    }
+
+    /// Draw `page`, by who does not know what of it is another than of the one
+    /// before.
+    pub(super) fn show(&mut self, page: Page, pictures: &Pictures, album: &Album, look: &Look<'_>, size: [u32; 2]) -> Result<Frame, String> {
+        let shown = self.shown.take().filter(|shown| (shown.columns, shown.rows) == (page.columns, page.rows));
+        let changed: Vec<u16> = (0..page.rows)
+            .filter(|y| shown.as_ref().is_none_or(|shown| !page.draws_as(shown, usize::from(*y))))
+            .collect();
+        let frame = self.draw(&Scene { page: &page, changed: &changed, pictures, album, look, size })?;
+        self.shown = Some(page);
+        Ok(frame)
+    }
+
+    pub(super) fn draw(&mut self, scene: &Scene<'_>) -> Result<Frame, String> {
+        let frame = self.frame(scene)?;
+        Ok(unsafe { Frame::new(&self.context, frame) })
     }
 
     /// Draw a frame, which is the caller's to release.
-    pub(crate) fn draw(&mut self, scene: &Scene<'_>) -> Result<GpuFrame, String> {
+    pub(crate) fn frame(&mut self, scene: &Scene<'_>) -> Result<GpuFrame, String> {
         let Scene { page, look, .. } = *scene;
         self.context.fits(scene.size)?;
         if page.columns == 0 || page.rows == 0 {
@@ -170,11 +214,5 @@ impl Drawer {
             }
             self.canvas.set(&self.fills, &self.glyphs);
         }
-    }
-
-    /// Of what it has on the GPU, with what it shares.
-    #[cfg(test)]
-    pub(crate) fn bytes(&self) -> u64 {
-        self.canvas.bytes() + self.sheet.bytes()
     }
 }
