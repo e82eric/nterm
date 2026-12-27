@@ -83,10 +83,8 @@ Unmodified arrow and page keys continue to navigate the results.
 
 Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> to open the scrollback fuzzy
 picker from terminal or copy mode. Nonblank logical lines stream newest first
-from the held copy of the pane into `nfm-search-core`. In a pane whose shell runs in the
-session daemon, the picker opens at once and the lines come when the daemon has
-sent the pane's history; the query can be typed meanwhile, and if the history
-does not come the picker's error line says why. Type to filter;
+from the held copy of the pane into `nfm-search-core`, where the shell runs. The
+picker opens at once, and the query can be typed before there are lines. Type to filter;
 Ctrl+N, arrows, and Page Up/Down move through results. Enter enters copy mode at
 the first nonblank cell of the selected line. Escape returns to the originating
 mode.
@@ -925,8 +923,7 @@ preview = {
 For a scrollback picker, `preview = { type = "Scrollback", rows = 12 }` instead
 shows the frozen terminal rows around the selected match, retaining their
 colors and text attributes and highlighting the match. The row count can be
-1–12. The source loads text and style runs once; selection changes render only the
-visible rows from the shared Rust document.
+1–12.
 Set `preview_visible = false` on any picker definition to start with its
 preview hidden. The default is `true`. While the picker is open, Ctrl+P
 toggles the preview, and Ctrl+PageUp or Ctrl+PageDown scrolls it by half a page.

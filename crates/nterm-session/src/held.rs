@@ -205,12 +205,6 @@ impl Row<'_> {
 }
 
 impl HeldRows {
-    /// The rows of a history as `lines::encode_history` packs it.
-    pub fn unpack(history: &[u8]) -> Result<Self, String> {
-        let (colors, pictures, pages) = lines::decode_history(history)?;
-        Self::new(&colors, pictures, pages)
-    }
-
     /// The rows of these pages, as the terminal they are of wrapped them, with
     /// the pictures among them. A long history is large while it is in pages, so
     /// each is let go before the next is taken.

@@ -15,8 +15,8 @@ mod pictures;
 mod thread;
 pub(crate) use native::App;
 pub(crate) use nterm_session::lines;
-pub(crate) use page::{Library, Painter, PainterFactory, Rows};
-pub(crate) use pictures::{Album, Image, image_of};
+pub(crate) use page::{Library, Painter, PainterFactory};
+pub(crate) use pictures::{Album, Image};
 #[cfg(test)]
 pub(crate) use page::{WAIT, spent};
 pub(crate) use thread::Threads;

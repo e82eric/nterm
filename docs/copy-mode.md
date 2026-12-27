@@ -7,33 +7,26 @@ Press Escape to return to the live terminal; if a selection or search is active,
 Escape clears it first, so another press may be needed. The section below covers
 all entry points, motions, selections, searches, and yank commands.
 
-Copy mode captures an independently owned copy of the full terminal and
-scrollback when it opens. Search, copy, and quick select read this fixed copy
+Copy mode is on a copy of the full terminal and scrollback, made when it opens
+where the shell runs. Search, copy, and quick select read this fixed copy
 while shell output continues updating the live terminal. Exiting returns to the
 live terminal. The copy stays in memory until then; large histories require more
 memory and take longer to capture at mode entry. Pictures that a program put in
-the terminal are in the copy too.
-A pane whose shell runs in the session daemon has its copy from the daemon.
-Copy mode, quick select and search open at once and wait for it over the live
-screen: the status line shows the mode (COPY, QUICK SELECT), and after a moment
-"waiting for history…"; the search bar, which opens copy mode beneath it, shows
-its own wait. Meanwhile keys, clicks and the wheel do not reach the shell. In copy
-mode, keys typed before the copy comes are done once it does. Escape as the first
-of them leaves the mode, or closes the search bar first. A motion that entered copy
-mode, such as previous command, moves once the copy comes; more pressed meanwhile
-do nothing. When the copy comes it opens in the pane that asked for it, whether or
-not that pane is still the one in use; one that comes after the mode was left is
-dropped, so leaving and entering again fetches the copy again.
+the terminal are in the copy too. Each window has a copy and a copy mode of its
+own: another one on the same pane goes on showing the shell. A lost connection to
+the shell's machine ends copy mode.
+Copy mode, quick select and search open at once: the status line shows the mode
+(COPY, QUICK SELECT), and after a moment "waiting for history…" if the copy is not
+there. Keys, clicks and the wheel do not reach the shell meanwhile. They are done
+once the copy is there, in the order they came in, and so are the letters typed
+for a quick select; Escape leaves that at once.
 
 Quick select and a scrollback picker opened over the live terminal read the
 copy with no copy mode beneath them: the terminal shows frozen, without a copy
 cursor, and leaving them returns to the live terminal. Choosing a place in them,
 such as a line in a scrollback picker or a label that navigates, starts copy
-mode there. If copy mode cannot find the terminal's cursor in the copy, it says
-so ("Could not locate the cursor in the saved terminal view. Try again."), and
-so does search opened over the live terminal. A scrollback picker lists its
-lines when the copy comes; if it does not come, the picker says why, and
-otherwise a toast does.
+mode there. A scrollback picker lists its lines as they are found in the copy; if
+it cannot, the picker says why.
 
 ## Copy mode
 
@@ -245,9 +238,7 @@ terminal. Enter closes the search field and moves the copy cursor to the
 selected match's first cell. If a query is still running, Enter waits for its
 result; no matches or an invalid regex leave search open. In copy mode,
 <kbd>n</kbd>/<kbd>N</kbd> can continue navigating the matches. The mouse wheel
-scrolls the held copy beneath the open field. A search that cannot start once
-copy mode has its copy closes the field, says why, and leaves copy mode open
-rather than returning to the live terminal.
+scrolls the held copy beneath the open field.
 In the floating pane, Enter places its copy cursor at the selected match;
 the same copy-mode motions and selections work there.
 

@@ -101,8 +101,9 @@ struct Session {
     over_none: Mutex<std::collections::HashSet<PaneId>>,
     /// The pickers the daemon is running for programs in shells.
     pickers: Pickers,
-    /// What the UIs were last told of the machine's prompts: see
-    /// `tell_prompts`. Held while a UI that joins is told of them.
+    /// The machine's prompts as last read, for the copies of panes: see
+    /// `read_prompts`. Held while a UI that joins is told why they could not
+    /// be.
     prompts: Mutex<crate::configured::Prompts>,
 }
 
@@ -423,24 +424,20 @@ impl Session {
         }
     }
 
-    /// Tells the UIs of the machine's prompts when they, or why its file
-    /// could not be read, are not what the UIs were last told. Only the
-    /// thread that tells of the sessions calls this, so a slow file holds
-    /// up no UI that connects: see `serve`. A file saved again with the
-    /// same error is not told of again.
-    fn tell_prompts(&self) {
+    /// Reads the machine's prompts again, and tells the UIs why its file
+    /// could not be read when that is another reason. Only the thread that
+    /// tells of the sessions calls this, so a slow file holds up no UI that
+    /// connects: see `serve`. A file saved again with the same error is not
+    /// told of again.
+    fn read_prompts(&self) {
         let prompts = self.pickers.prompts();
-        let mut told = self.prompts.lock().unwrap();
-        if *told == prompts {
-            return;
-        }
-        let frames = prompt_frames(&prompts);
-        for outbox in self.clients.lock().unwrap().values() {
-            for frame in &frames {
-                let _ = outbox.send(frame.clone());
+        let mut last = self.prompts.lock().unwrap();
+        if let Some(note) = prompts_note(&prompts).filter(|_| *last != prompts) {
+            for outbox in self.clients.lock().unwrap().values() {
+                let _ = outbox.send(note.clone());
             }
         }
-        *told = prompts;
+        *last = prompts;
     }
 
     /// The sessions may have changed, or where one is shown: the shells
@@ -1625,7 +1622,7 @@ pub fn run(options: Options) -> io::Result<()> {
                     told = frame;
                 }
                 // The machine's file may have changed what its prompts are.
-                session.tell_prompts();
+                session.read_prompts();
             }
         })?;
     }
@@ -1647,16 +1644,11 @@ pub fn run(options: Options) -> io::Result<()> {
     }
 }
 
-/// What a UI is told of the machine's prompts: the patterns, and with them
-/// why the file could not be read, if it could not.
-fn prompt_frames(prompts: &crate::configured::Prompts) -> Vec<Vec<u8>> {
-    let mut frames = vec![Frame::Control(Control::Prompts { patterns: prompts.patterns.clone() }).encode()];
-    if let Some(message) = &prompts.error {
-        let title = Some(crate::configured::FILE.to_owned());
-        let note = Control::Note { pane: None, title, message: message.clone(), duration_ms: None, error: true };
-        frames.push(Frame::Control(note).encode());
-    }
-    frames
+/// What a UI is told if the file with the machine's prompts could not be read.
+fn prompts_note(prompts: &crate::configured::Prompts) -> Option<Vec<u8>> {
+    let message = prompts.error.clone()?;
+    let title = Some(crate::configured::FILE.to_owned());
+    Some(Frame::Control(Control::Note { pane: None, title, message, duration_ms: None, error: true }).encode())
 }
 
 fn serve(session: &Arc<Session>, connection: Connection) {
@@ -1784,17 +1776,17 @@ fn converse(
     ));
     session.defaults.lock().unwrap().insert(id, (command, directory));
     // A UI starts from what there is, and hears of changes from then on:
-    // the sessions, and then the machine's prompts as last read, which it
-    // reads after them. The file is not read here: a daemon's first UI is
-    // told of none, and then of the file's within a second. Under
-    // `prompts`, so a reading told of meanwhile comes after these, once.
-    let told = session.prompts.lock().unwrap();
+    // the sessions, and why the machine's prompts could not be read when
+    // they last were. The file is not read here: a daemon's first UI is told
+    // of it within a second. Under `prompts`, so a reading told of meanwhile
+    // comes after this, once.
+    let prompts = session.prompts.lock().unwrap();
     session.clients.lock().unwrap().insert(id, outbox.clone());
     send(Control::Sessions { sessions: session.sessions() });
-    for frame in prompt_frames(&told) {
-        let _ = outbox.send(frame);
+    if let Some(note) = prompts_note(&prompts) {
+        let _ = outbox.send(note);
     }
-    drop(told);
+    drop(prompts);
 
     loop {
         let frame = match Frame::read(&mut reader) {
@@ -1846,11 +1838,7 @@ fn converse(
             }
             Frame::Changed { .. }
             | Frame::Previewed { .. }
-            | Frame::Picture { .. }
-            | Frame::History { .. } => continue,
-        };
-        let missing = |request: Option<u32>, pane: PaneId| {
-            fail(request, format!("no pane {pane}"));
+            | Frame::Picture { .. } => continue,
         };
         if let Control::Picker { picker, said } = &control {
             session.pickers.from_ui(id, *picker, said);
@@ -2038,20 +2026,6 @@ fn converse(
                     None => log(format_args!("workspace {name}: window {window} of client {id} says where it is shown, and does not show it")),
                 }
             }
-            Control::History { request, pane: pane_id } => {
-                let Some(pane) = session.shell(pane_id) else {
-                    missing(Some(request), pane_id);
-                    continue;
-                };
-                // The pane's output waits while its rows are read, and no longer.
-                let state = &mut *pane.state.lock().unwrap();
-                let (pictures, bytes) = state.terminal.history();
-                let _ = outbox.send(Frame::History { request, bytes }.encode());
-                let alternate = state.terminal.is_alternate();
-                state.gallery(pane.id, id, outbox).hold(pictures::of(&pictures), alternate);
-                pictures::send(&pane, state);
-            }
-
             Control::EndSession { request, session: name, window } => {
                 if let Err(message) = session.end(id, &name) {
                     log(format_args!("workspace {name}: window {window} of client {id} asks to end it: {message}"));

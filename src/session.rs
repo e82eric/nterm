@@ -1110,9 +1110,6 @@ struct Daemon {
     kept: Mutex<HashMap<u32, Kept>>,
     /// The sessions the daemon holds, as it last gave them.
     sessions: Mutex<Arc<Listing>>,
-    /// The patterns of the prompts of the daemon's machine, as it last
-    /// sent them: see `Control::Prompts`. None until it has.
-    prompts: Mutex<Arc<nterm_session::prompts::Patterns>>,
     /// What the daemon said for no pane, until the window takes it: see
     /// `notes`.
     notes: Mutex<Vec<Note>>,
@@ -1297,7 +1294,6 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
         build: Build { nterm, ghostty, pid },
         kept: Mutex::default(),
         sessions: Mutex::new(Arc::new(Listing { sessions, daemon: number, place: client.place.clone() })),
-        prompts: Mutex::new(Arc::new(nterm_session::prompts::Patterns::none())),
         notes: Mutex::default(),
         next_request: AtomicU32::new(1),
         settings: Mutex::default(),
@@ -1810,17 +1806,6 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     wake_ui();
                 }
             }
-            // The machine's prompts, after the greeting and whenever its
-            // file changes them. The daemon checked them, so they are
-            // patterns; a daemon of another build may not have.
-            Frame::Control(Control::Prompts { patterns }) => {
-                let patterns = nterm_session::prompts::Patterns::compile(&patterns).unwrap_or_else(|error| {
-                    report("The session daemon's prompt patterns are not used", &error);
-                    nterm_session::prompts::Patterns::none()
-                });
-                *daemon.prompts.lock().unwrap() = Arc::new(patterns);
-                wake_ui();
-            }
             Frame::Control(Control::LayoutChanged { session, window, layout, request, panes, .. }) => {
                 let request = request.map(|request| Ticket { connection: daemon.number, request });
                 let panes = panes.into_iter().map(|info| Adopt { info, daemon: daemon.number }).collect();
@@ -2240,12 +2225,6 @@ impl Link {
     /// Where the shell runs.
     pub(crate) fn place(&self) -> Place {
         self.daemon.client.place.clone()
-    }
-
-    /// The patterns of the prompts of the machine the shell runs on, as
-    /// its daemon last sent them.
-    pub(crate) fn prompts(&self) -> Arc<nterm_session::prompts::Patterns> {
-        self.daemon.prompts.lock().unwrap().clone()
     }
 
     /// A link for a pane that shows a shell its daemon runs, at `place`.

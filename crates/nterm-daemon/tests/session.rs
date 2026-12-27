@@ -50,19 +50,6 @@ fn row_text(line: &lines::Line) -> String {
     row
 }
 
-/// The text of every row a `Frame::History` has, one line per row.
-fn history_text(bytes: &[u8]) -> String {
-    let (_, _, pages) = lines::decode_history(bytes).expect("the rows decode");
-    let mut text = String::new();
-    for page in pages.map(Result::unwrap) {
-        for y in 0..usize::from(page.rows) {
-            text += &page.lines.get(y).map(row_text).unwrap_or_default();
-            text.push('\n');
-        }
-    }
-    text
-}
-
 /// The one pane a change's answer tells of, if it tells of one.
 fn one(panes: &[PaneInfo]) -> Option<PaneInfo> {
     // Every pane of the session is told of each time, and a pane is
@@ -662,27 +649,13 @@ impl Ui {
         }
     }
 
-    /// The text of every row the daemon has of the pane, one line per row.
-    fn history(&mut self, pane: PaneId) -> String {
-        self.send(Control::History { request: 42, pane });
-        match self.frame(|frame| matches!(frame, Frame::History { request: 42, .. })) {
-            Frame::History { bytes, .. } => history_text(&bytes),
-            _ => unreachable!(),
-        }
-    }
-
-    /// The pane's rows as the daemon has them, once `done` says it has
-    /// what is waited for.
+    /// The pane's screen as the daemon has it, shown or not, once `done` says it
+    /// has what is waited for.
     fn until_shown(&mut self, pane: PaneId, what: &str, done: impl Fn(&str) -> bool) -> String {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let text = self.history(pane);
-            if done(&text) {
-                return text;
-            }
-            assert!(Instant::now() < deadline, "never saw {what}; the screen is:\n{text}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let mut watched = Watched::new(self, pane, UNSHOWN);
+        watched.until(self, what, |watched| done(&watched.text()));
+        self.send(Control::Unwatch { pane, watch: UNSHOWN });
+        watched.text()
     }
 
     /// Wait until the daemon has pane `pane` no more.
@@ -795,18 +768,8 @@ fn lifecycle(session: &str) {
     assert_eq!(panes.len(), 1);
     assert_eq!((panes[0].pid, panes[0].creation_time), (pane.pid, pane.creation_time));
 
-    // The whole history is there even though nobody was attached for it.
-    let deadline = Instant::now() + WAIT;
-    let text = loop {
-        let text = ui.history(pane.pane);
-        if text.contains("\nwhile-away-300") {
-            break text;
-        }
-        assert!(Instant::now() < deadline, "the loop never finished:\n{text}");
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert!(text.contains("\nfirst-marker"), "{text}");
-    assert!(text.contains("\nwhile-away-1\n"), "{text}");
+    // The loop ends though nobody was attached.
+    ui.until_shown(pane.pane, "the end of the loop", |text| text.contains("\nwhile-away-300"));
 
     // Its workspace waits, with nothing showing it, and is taken.
     // Shown at another size, which its pane is then.
@@ -815,6 +778,20 @@ fn lifecycle(session: &str) {
     ui.until_size(90, 20);
     ui.until_text("the end of the loop", |text| text.contains("while-away-300"));
     ui.prompt();
+    // The whole history is there.
+    ui.done(pane.pane, Input::Copying(Copying::Open { number: 1, size: [90, 20] }));
+    ui.done(pane.pane, Input::Copying(Copying::Start(Start { number: 1, wheel: false, padding: 0, words: Vec::new() })));
+    for text in ["first-marker", "while-away-1"] {
+        for search in [
+            Search::Open { backward: false },
+            Search::Query { text: format!("^{text}$"), regex: true },
+            Search::Accept,
+        ] {
+            ui.done(pane.pane, Input::Copying(Copying::Search(search)));
+        }
+        ui.until_text("a row of the history", |shown| shown.lines().any(|line| line.trim_end() == text));
+    }
+    ui.done(pane.pane, Input::Copying(Copying::Close));
     ui.input(pane.pane, "echo after-reattach\r");
     ui.until_text("output after reattach", |text| text.contains("\nafter-reattach"));
 
@@ -842,8 +819,7 @@ fn a_ui_through_a_relay() {
     ui.prompt();
     ui.input(pane.pane, "echo through-the-relay\r");
     ui.until_text("the echoed line", |text| text.contains("\nthrough-the-relay"));
-    // Every row of the terminal, as one large frame.
-    assert!(ui.history(pane.pane).contains("through-the-relay"));
+    ui.until_shown(pane.pane, "it to one more that watches", |text| text.contains("\nthrough-the-relay"));
 
     // The UI goes: the relay goes with it, and the daemon and shell stay.
     let relay = ui.connection.peer_pid();
@@ -1027,9 +1003,6 @@ fn errors_are_reported_and_the_daemon_carries_on() {
         // The pane goes once its shell has: it is listed until then.
         ui.until_gone(info.pane);
     }
-    ui.send(Control::History { request: 10, pane: 999 });
-    let error = ui.control(|c| matches!(c, Control::Error { request: Some(10), .. }));
-    assert!(matches!(error, Control::Error { request: Some(10), .. }), "{error:?}");
 
     // A pane has the size it has where its workspace is shown: none is
     // made where no terminal could be.
@@ -1908,6 +1881,8 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
 
 /// The number that a miniature watches with, which sees no copy of the rows.
 const MINIATURE: u32 = 77;
+/// And the one that a test does, to read a pane that is not shown.
+const UNSHOWN: u32 = 78;
 
 /// What watches a pane, as a window does: its copy of the screen.
 struct Watched {
@@ -2096,17 +2071,17 @@ fn the_pictures_of_a_pane_are_sent_once_and_beside_what_it_prints() {
     let (second, pixels) = picture(&mut ui, pane);
     assert!(second.image == 2 && pixels == small);
 
-    // Whoever watches again has them, also one that has only the history, which
-    // says where they are.
+    // Whoever watches again has them, and so has another.
     ui.send(Control::Unwatch { pane, watch: 1 });
     let mut shown = Watched::new(&mut ui, pane, 2);
     shown.next(&mut ui, false);
     assert_eq!(shown.copy.pictures.placed.len(), 2);
-    other.send(Control::History { request: 9, pane });
-    let Frame::History { bytes, .. } = other.frame(|frame| matches!(frame, Frame::History { .. })) else { unreachable!() };
-    assert_eq!(lines::decode_history(&bytes).unwrap().1.placed.len(), 2);
+    let mut elsewhere = Watched::new(&mut other, pane, 1);
+    elsewhere.next(&mut other, false);
+    assert_eq!(elsewhere.copy.pictures.placed.len(), 2);
     let [first_again, second_again] = [(); 2].map(|()| picture(&mut other, pane).1);
     assert!(first_again == large && second_again == small);
+    other.send(Control::Unwatch { pane, watch: 1 });
 
     // It has other pixels, and others again while those are sent: the first go
     // once the second have been sent, though the third are there by then.
@@ -2729,33 +2704,7 @@ fn a_program_is_refused_for_no_pane_or_with_no_ui() {
     ui.show(pane);
     ui.run_program(pane);
     ui.change(pane, nterm_session::layout::Change::Leave);
-    let wanted = "was:refused:no window is showing this pane";
-    // What the daemon has of the pane, each time it is asked: a failure
-    // says what that was, and what this UI was sent before it left.
-    let deadline = Instant::now() + WAIT;
-    let mut answered = 0;
-    loop {
-        ui.send(Control::History { request: 42, pane });
-        let answer = ui.frame(|frame| {
-            matches!(frame, Frame::History { request: 42, .. } | Frame::Control(Control::Error { request: Some(42), .. }))
-        });
-        let text = match answer {
-            Frame::History { bytes, .. } => history_text(&bytes),
-            Frame::Control(error) => panic!("the daemon gave no rows, after {answered} that it gave: {error:?}"),
-            _ => unreachable!(),
-        };
-        answered += 1;
-        if text.contains(wanted) {
-            break;
-        }
-        let sent = ui.text();
-        assert!(
-            Instant::now() < deadline,
-            "the program was not refused. The rows were given {answered} times, and the last are:\n{text}\nwhat this UI was sent \
-             of the pane:\n{sent}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    ui.until_shown(pane, "that it was refused", |text| text.contains("was:refused:no window is showing this pane"));
     ui.shutdown();
 }
 
@@ -4380,7 +4329,7 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
 }
 
 #[test]
-fn a_window_is_told_the_prompts_of_the_machines_file_and_told_again_when_it_changes() {
+fn a_window_is_told_why_the_prompts_of_the_machines_file_cannot_be_read() {
     let session = session("prompts");
     let folder = Tree::new("prompts");
     let file = folder.0.join("nterm-daemon.lua");
@@ -4396,27 +4345,13 @@ fn a_window_is_told_the_prompts_of_the_machines_file_and_told_again_when_it_chan
         }
     };
     let _daemon = daemon_with_file(&session, &folder.0, r#"return { prompt_patterns = { [[^\d+:\d+>\s*]] } }"#);
-    let prompts = |ui: &mut Ui| match ui.control(|c| matches!(c, Control::Prompts { .. })) {
-        Control::Prompts { patterns } => patterns,
-        _ => unreachable!(),
-    };
-
-    // After the sessions, which a window waits for when it connects. The
-    // file is not read for it: none, and then the file's within a second.
+    // After the sessions, which a window waits for when it connects.
     let mut ui = Ui::connect(&session);
-    let first = ui.control(|c| matches!(c, Control::Sessions { .. } | Control::Prompts { .. }));
+    let first = ui.control(|c| matches!(c, Control::Sessions { .. } | Control::Note { .. }));
     assert!(matches!(first, Control::Sessions { .. }), "{first:?}");
-    assert_eq!(prompts(&mut ui), Vec::<String>::new());
-    assert_eq!(prompts(&mut ui), [r"^\d+:\d+>\s*"]);
 
-    // The file changed: told again, without asking.
-    write(r#"return { prompt_patterns = { [[^PS [^>]*>\s*]], "^› " } }"#);
-    assert_eq!(prompts(&mut ui), [r"^PS [^>]*>\s*", "^› "]);
-
-    // A list with one that is not a pattern: the file gives nothing, and
-    // the window is told why.
+    // A list with one that is not a pattern: the file gives nothing.
     write(r#"return { prompt_patterns = { "ok", "[" }, pickers = { Fixed = { type = "Items", items = {} } } }"#);
-    assert_eq!(prompts(&mut ui), Vec::<String>::new());
     let failed = |ui: &mut Ui| {
         let Control::Note { pane, title, message, error, .. } = ui.control(|c| matches!(c, Control::Note { .. })) else {
             unreachable!()
@@ -4428,18 +4363,31 @@ fn a_window_is_told_the_prompts_of_the_machines_file_and_told_again_when_it_chan
     failed(&mut ui);
     // A window that connects now hears the same at once.
     let mut other = Ui::connect(&session);
-    assert_eq!(prompts(&mut other), Vec::<String>::new());
     failed(&mut other);
     drop(other);
 
     // A list that is not one fails the file too; none at all is no prompts.
     write(r#"return { prompt_patterns = "^> " }"#);
-    assert_eq!(prompts(&mut ui), Vec::<String>::new());
     let Control::Note { message, .. } = ui.control(|c| matches!(c, Control::Note { .. })) else { unreachable!() };
     assert!(message.contains("prompt_patterns is not a list of text"), "{message}");
-    write("return { pickers = {} }");
-    assert_eq!(prompts(&mut ui), Vec::<String>::new());
-    ui.shutdown();
+    write(r#"return { prompt_patterns = { [[^line \d*7$]] } }"#);
+    drop(ui);
+
+    // They are those of the copies made once it is read.
+    let mut one = Copied::new(&session);
+    let deadline = Instant::now() + WAIT;
+    for number in 1.. {
+        one.open(number);
+        one.does(Copying::Command { forward: false });
+        let shown = one.seen("the copy", |shown| shown.number == number && shown.mode.is_some());
+        if cursor(&shown).y == one.row("line 97") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the prompts of the file were never those of a copy");
+        one.does(Copying::Close);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    one.ui.shutdown();
 }
 
 #[test]

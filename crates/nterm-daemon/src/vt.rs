@@ -755,19 +755,6 @@ impl Terminal {
         })
     }
 
-    /// Every row, history included, packed to be sent, and the pictures in them,
-    /// which are in that too.
-    pub fn history(&mut self) -> (Pictures, Vec<u8>) {
-        let pictures = self.all_pictures();
-        let step = lines::history_step(self.grid().0);
-        let read = |first| {
-            let rows = unsafe { Taken::new(ghostty_terminal_screen_rows(self.raw, first, step), ghostty_rows_free) }?;
-            Some((rows.count(), rows))
-        };
-        let bytes = lines::encode_history(&pictures, read, Taken::page).expect("ghostty_terminal_screen_rows failed");
-        (pictures, bytes)
-    }
-
     /// The text of the screen and history, one line per row.
     pub fn text(&mut self) -> String {
         let mut out = Vec::new();
@@ -1557,27 +1544,14 @@ mod tests {
             let _ = terminal.feed(format!("\x1b[3{}m{line}\x1b[0m 中文 e\u{301}\r\n", line % 8).as_bytes());
         }
         let _ = terminal.feed(b"\x1b[2;5H");
-        let (_, history) = terminal.history();
-        let (colors, _, pages) = lines::decode_history(&history).unwrap();
-        let pages: Vec<Page> = pages.map(Result::unwrap).collect();
-        assert_eq!(Some(&colors), terminal.read().unwrap().screen().page.colors.as_ref());
-        let rows: Vec<(&Page, usize)> =
-            pages.iter().flat_map(|page| (0..usize::from(page.rows)).map(move |y| (page, y))).collect();
+        let (_, rows) = terminal.rows().unwrap();
+        assert_eq!(Some(rows.colors()), terminal.read().unwrap().screen().page.colors.as_ref());
         assert_eq!(rows.len(), 1001);
-        assert!(pages.len() > 5);
-        for (line, (page, at)) in rows.iter().take(1000).enumerate() {
-            let text = &page.lines[*at].spans[0];
-            assert_eq!(text.text, lines::Text::Narrow(line.to_string()));
-            assert_eq!(page.style(text).unwrap().foreground, lines::Color::Palette((line % 8) as u8));
+        for line in 0..1000 {
+            assert_eq!(rows.row(line).unwrap().text, format!("{line} 中文 e\u{301}"));
+            assert_eq!(rows.styles(line)[0].1.foreground, lines::Color::Palette((line % 8) as u8));
         }
-        let mut above = 0;
-        let cursors: Vec<_> = (pages.iter())
-            .filter_map(|page| {
-                above += usize::from(page.rows);
-                page.cursor.at.map(|[x, y]| (x, above - usize::from(page.rows) + usize::from(y)))
-            })
-            .collect();
-        assert_eq!(cursors, [(4, 1001 - 24 + 1)]);
+        assert_eq!((rows.cursor().x, rows.cursor().y), (4, 1001 - 24 + 1));
     }
 
     /// The rows of a terminal are those of one in the library that nterm draws

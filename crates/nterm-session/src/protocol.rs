@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 /// Bumped when a frame kind or a required field changes meaning.
 pub const PROTOCOL_VERSION: u32 = 63;
 
-/// The rows of a very long history are the largest frame.
+/// More than any frame has: one that says so is damaged.
 pub const MAX_FRAME: usize = 1 << 30;
 
 pub type PaneId = u32;
@@ -263,9 +263,6 @@ pub enum Control {
     /// What is selected at the pane, which the asker shows, as text, once all
     /// was done that it sent before. Answered `Selected`.
     SelectedAsk { ask: u32, pane: PaneId },
-    /// Ask for every row of the pane's terminal, those of its history first,
-    /// in `Frame::History`.
-    History { request: u32, pane: PaneId },
     /// End every shell of session `session`, and so the session, if
     /// nothing shows it. It is the daemon that knows whether anything
     /// does: one a window has taken since the asker last heard is left as
@@ -459,11 +456,6 @@ pub enum Control {
     /// Every session, to every UI: once after `Welcome`, and again whenever
     /// one changes.
     Sessions { sessions: Vec<SessionInfo> },
-    /// The patterns of the prompts of the daemon's machine, as its user lists
-    /// them in its `nterm-daemon.lua`: to every UI, once after `Sessions`,
-    /// and again whenever the file changes. None when it lists none, or
-    /// cannot be read.
-    Prompts { patterns: Vec<String> },
     /// The daemon changed session `session`: this is how it was laid out
     /// after `changes` changes of the daemon's, to how it is laid out,
     /// who shows it, or what a pane of it has of its shell.
@@ -694,14 +686,11 @@ pub enum Frame {
     /// which the daemon passes on unread. A program's frames carry channel
     /// 0; the daemon knows a program by its connection.
     Shell { channel: u32, bytes: Vec<u8> },
-    /// Every row of a terminal as it is at one moment, answering
-    /// `Control::History`: `lines::encode_history` gave the bytes.
-    History { request: u32, bytes: Vec<u8> },
     /// What is different in what a pane shows, for `Control::Watch` with this
     /// `watch`: `lines::screen::Change::encode` gave the bytes.
     Changed { watch: u32, bytes: Vec<u8> },
-    /// A part of a picture that the pane shows, or had when its history was
-    /// asked for: `lines::pictures::Piece::encode` gave the bytes. Each is
+    /// A part of a picture that the pane shows, or that a copy of its rows has:
+    /// `lines::pictures::Piece::encode` gave the bytes. Each is
     /// answered with `Control::PieceTaken`, and a few are on their way at a time.
     Picture { pane: PaneId, bytes: Vec<u8> },
     /// To a UI: what shows for the row it asked of with `request`, where
@@ -741,7 +730,6 @@ impl PreviewKind {
 }
 
 const KIND_CONTROL: u8 = 0;
-const KIND_HISTORY: u8 = 4;
 const KIND_SHELL: u8 = 5;
 const KIND_PREVIEWED: u8 = 7;
 const KIND_FILE: u8 = 8;
@@ -766,7 +754,6 @@ impl Frame {
                 let head = [request.to_le_bytes().as_slice(), &[kind.byte()], &line].concat();
                 (KIND_PREVIEWED, Some(*picker), head, bytes)
             }
-            Self::History { request, bytes } => (KIND_HISTORY, Some(*request), Vec::new(), bytes),
             Self::Changed { watch, bytes } => (KIND_CHANGED, Some(*watch), Vec::new(), bytes),
             Self::Picture { pane, bytes } => (KIND_PICTURE, Some(*pane), Vec::new(), bytes),
             Self::File { request, extension, bytes } => {
@@ -804,7 +791,6 @@ impl Frame {
         let id = u32::from_le_bytes(*id);
         match kind {
             KIND_DONE => Ok(Self::Done { pane: id, bytes: bytes.to_vec() }),
-            KIND_HISTORY => Ok(Self::History { request: id, bytes: bytes.to_vec() }),
             KIND_CHANGED => Ok(Self::Changed { watch: id, bytes: bytes.to_vec() }),
             KIND_PICTURE => Ok(Self::Picture { pane: id, bytes: bytes.to_vec() }),
             KIND_SHELL => Ok(Self::Shell { channel: id, bytes: bytes.to_vec() }),
@@ -875,7 +861,6 @@ mod tests {
         let runs = Some("claude --resume a".to_owned());
         round_trip(Control::Split { pane: 2, float: false, focus: true, command: runs, cwd: Some(r"C:\a".into()) }.into());
         round_trip(Control::SplitAdded { pane: 6 }.into());
-        round_trip(Frame::History { request: 9, bytes: vec![255; 300] });
         round_trip(Frame::Previewed { picker: 4, request: u64::MAX - 1, kind: PreviewKind::Image, line: None, bytes: vec![0, 137, 80] });
         round_trip(Frame::Previewed { picker: 4, request: 2, kind: PreviewKind::Ansi, line: Some(70_000), bytes: vec![] });
         round_trip(Frame::File { request: 3, extension: "png".into(), bytes: vec![137, 80, 0, 255] });
@@ -888,8 +873,6 @@ mod tests {
         let at = AtCursor { line: "$ git st".into(), before: "$ git".into(), column: 5, recent, copy_line: "one two".into(), copy_line_before: "one".into() };
         round_trip(Control::AtCursor { ask: 7, at }.into());
         round_trip(Control::AtCursorRefused { ask: 7, message: "no pane 2".into() }.into());
-        round_trip(Control::Prompts { patterns: vec![r"^PS [^>]*>\s*".into()] }.into());
-        round_trip(Control::Prompts { patterns: vec![] }.into());
         round_trip(
             Control::Hello {
                 protocol: PROTOCOL_VERSION,

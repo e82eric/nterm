@@ -66,12 +66,15 @@ impl Twin {
 
     /// Read as the session daemon reads its own.
     fn held(&self, columns: u16) -> HeldRows {
-        let read = |first| {
-            let rows = unsafe { ghostty_rows_twin_rows(self.0, first, lines::history_step(columns)) };
-            let rows = unsafe { native::Taken::new(rows, ghostty_rows_free) }?;
-            Some((rows.count(), rows))
-        };
-        HeldRows::unpack(&lines::encode_history(&Default::default(), read, native::Taken::page).unwrap()).unwrap()
+        let mut first = 0;
+        let pages = std::iter::from_fn(|| {
+            let page = self.page(first, lines::history_step(columns));
+            first += u64::from(page.rows);
+            (page.rows > 0).then_some(Ok(page))
+        });
+        let mut pages = pages.peekable();
+        let colors = pages.peek().unwrap().as_ref().unwrap().colors.clone().unwrap();
+        HeldRows::new(&colors, Default::default(), pages).unwrap()
     }
 
     /// Up to `count` of its rows from `first` on, as they are.

@@ -30,8 +30,7 @@ pool when the next frame replaces it.
 
 Input updates run promptly, independently of presentation pacing. Completed
 terminal frame notifications are coalesced, and the host acquires the newest
-frame when a presentation is due. A terminal that its held copy covers wakes the
-window for none: its newest frame is taken once the copy is gone. The terminal paint callback has a stable
+frame when a presentation is due. The terminal paint callback has a stable
 identity and draws the painter's current texture. UI changes (including search
 and caret blinking) are detected by comparing egui drawing commands, without
 copying or comparing terminal pixels. A separate cleanup deadline polls GPU
@@ -68,7 +67,7 @@ Links, what an input method composes and the clipboard are the window's.
 All nterm pickers now embed the shared `nfm-egui` control used by
 SimpleWindowManager. It owns result rows, query input, streaming search, structured
 headers, `/` completion, keybinding help, and preview drawing. Ghostty supplies
-its existing Lua sources/actions, owned scrollback cell ranges, preview documents,
+its existing Lua sources/actions, preview documents,
 theme colors, and exported terminal fonts and cell metrics. Main and floating
 pane bounds determine compact sizing and placement; inactive pane pickers cannot
 consume input or steal focus. Ctrl+P/Ctrl+Space toggle previews, Ctrl+Page Up/Down page previews,
@@ -87,9 +86,10 @@ Matched positions use bold text in the `picker_match_highlight` color (see
 [UI colors](ui-colors.md)); selection uses a background highlight.
 Unsupported non-SFNT font formats use egui's monospace fallback.
 
-Copy mode uses the shared `nfm-egui::copy_mode` engine. nterm supplies the held
-rows, their drawing, clipboard operations, and terminal-specific actions such as
-hint yank and line splits.
+Copy mode uses the shared `nfm-copy-mode` engine, in the session daemon for a
+pane and in the window for a preview. nterm supplies the held rows, their drawing,
+clipboard operations, and terminal-specific actions such as hint yank and line
+splits.
 
 ## Search
 
@@ -101,14 +101,14 @@ Both paths limit a logical line to 4 MiB and search results to 200,000 matches;
 exceeding either bound reports a search error. NFM's `SearchSession` handles
 copy-mode query revisions and navigation queued while a search is pending.
 NFM's `SearchService` owns the reusable worker, superseded-query cancellation,
-stale-result filtering, completion notifications, and worker recovery. nterm
-supplies the held rows through `SearchDocument::visit_text` and retains the
-terminal search UI.
+stale-result filtering, completion notifications, and worker recovery. For a pane
+all of it is in the session daemon, which supplies the held rows through
+`SearchDocument::visit_text`; the search bar is the window's, and what is found
+comes back with the screen.
 
 Scrollback picker previews also support Ctrl+W copy-mode focus. NFM reads the
-picker's own document, so motions, wide-cell resolution, search, and yanks can
-extend beyond the displayed page. Full-history preview search runs on a
-cancellable worker.
+rows around the selected one that the window has, so motions, wide-cell
+resolution, search, and yanks can extend beyond the displayed page.
 
 Search matching runs on a dedicated Rust worker thread. It is given the held
 rows a logical line at a time, with the terminal cell of every UTF-8 byte, so the
@@ -120,23 +120,32 @@ current results.
 
 ## The held copy
 
-What copy mode, search, quick select and the scrollback pickers read of a pane,
-and what the pane shows meanwhile, is `HeldRows` (`src/terminal/rows.rs`): every
-row of the history and the screen, as plain data. The session daemon sends them,
-and they are unpacked on a thread of their own. Lines are kept whole, with a list
-of where each row starts.
+What copy mode, search, quick select and the scrollback pickers read of a pane is
+in the session daemon: `HeldRows` (`crates/nterm-session/src/held.rs`), every row
+of the history and the screen, as plain data. Lines are kept whole, with a list of
+where each row starts. A window asks for a copy of its own, which other windows on
+the pane do not see, and the daemon reads the rows from the terminal then.
 
-The window has the top of the view, and what is marked on the rows
-(`src/terminal/held.rs`): the selection, the matches, the copy cursor, the
-yank pulse and quick select's labels are layers and labels over the cells in view.
-At the end of a pass that changed any of it, the rows in view are made into a page
-(`src/terminal/rows/drawn.rs`), the marks are put on it (`src/terminal/marks.rs`,
-which any page may be given to), and a grid of the pane's own
-size draws that on its own thread, as a picker's page is drawn. A picture always
-has the rows and the marks of one moment. Nothing waits for it: the last one
-stands until it is there, and of pages asked for meanwhile only the last is drawn.
-The live terminal's picture stands until the first of the copy, and its newest is
-shown again once the copy is let go.
+A thread for each copy (`crates/nterm-daemon/src/copying.rs`) runs copy mode on it.
+The window sends what is done and not what it means: keys, turns of the wheel, what
+the search bar says, the patterns of a quick select
+(`crates/nterm-session/src/copying.rs`). It is done in that order, also what came
+before the rows were read. The rows in view, with the marks on them, go to the
+window as its screen of the pane, by the same changes as a live one
+(`lines/screen.rs`), and are drawn as that is. The window makes marks of what the
+daemon says is marked, in its own colors (`src/terminal/marks.rs`), and draws quick
+select's labels, which it also lets the user type.
+
+The window hears of what a key opened or left a trip later. Each key has a number,
+which the daemon says with what came of it. What was typed after one that opened a
+picker is given to that; what was done after one that left copy mode is done by
+the daemon as if the window had known, by the program or by copy mode that was
+started again.
+
+A scrollback picker runs in the daemon as its other pickers do, on the copy
+(`copying/listing.rs`), and the window is sent the rows it shows. With the preview of
+one come the rows around it. Each has its range in the copy, which the window gives
+back for copy mode to land there.
 
 ## Drawing previews and pages
 
@@ -152,18 +161,14 @@ prompts and previews of pictures.
 ## Preview documents
 
 Text and ANSI picker previews now use NFM's complete-document byte API.
-Scrollback previews use NFM's compact `styled_document::DocumentPreviewProvider`.
-The source exports text and resolved style runs once, retaining hard line breaks
-and joining soft wraps into logical lines. Search candidates reference byte
-ranges in that same chunked text store. NFM builds one row-layout map per width,
-then renders only the requested viewport as a styled grid. Selecting another
-result reuses the layout; copy navigation, search, and yank use the same owned
-document. No preview terminal is cloned or reflowed, and selection changes do
-not acquire Ghostty's renderer mutex.
+Scrollback previews use NFM's compact `styled_document`, of the rows around the
+selected one (`src/picker/copied.rs`).
+NFM builds one row-layout map per width, then renders only the requested viewport as
+a styled grid. A result near the last one selected has the same rows, for others the
+daemon is asked; copy navigation, search, and yank use them too. No preview terminal
+is cloned or reflowed, and selection changes do not acquire Ghostty's renderer mutex.
 
-The initial document load runs on the scrollback worker before candidates are
-published. A pane resize leaves it alone: loading goes on, and loaded pickers
-retain their document and results. Old
+A pane resize leaves loaded pickers with their rows and results. Old
 immutable documents can safely outlive the host. Command/Lua previews resolve an owned
 command specification on a dedicated Lua worker. NFM's shared command executor runs
 it with concurrent bounded stdout/stderr reads and cancellation, then retains
@@ -187,27 +192,20 @@ how many cells of the line are before it, which are the same at every width; so
 are the cursor, the selection and the first row in view. The rows are wrapped as
 Ghostty wraps a terminal's, and a test compares them (`src/terminal/rows/tests.rs`).
 
-nterm then updates copy-mode dimensions and saved search-origin state, clears prompt
-caches and yank flashes, restarts search, and rebuilds quick-select hints with
-an empty prefix. Loaded scrollback pickers and line splitters retain their
-document, query, results, and selected item. Preview copy mode resets and the
-preview wraps at its new width. Candidates keep the cells of the rows they were
-listed from, which the picker holds; navigation, positional callbacks, and
-splitting a selected line carry them to the rows as they are now. No
-per-candidate position table is added. A picker that is still loading goes on,
-over the rows it was given.
+The daemon then updates copy-mode dimensions and saved search-origin state, clears
+prompt caches and yank flashes, restarts search, and finds what a quick select
+hints again; the window empties what was typed of a label. Scrollback pickers and
+line splitters retain their query, results, and selected item. Preview copy mode
+resets and the preview wraps at its new width. Candidates keep the cells of the rows
+they were listed from; navigation, positional callbacks, and splitting a selected
+line say how wide those rows were, and the daemon carries the cells to the rows as
+they are now. No per-candidate position table is added.
 
 Selections retain their exact copied text through repeated resizes. Block
 selections translate one range per selected row, so their highlights can become
 disjoint after reflow. Characterwise and linewise endpoints translate too.
 Moving a retained selection starts ordinary characterwise selection in the
 new layout; yanking an unchanged selection uses its captured text.
-
-A scrollback preview shares immutable Rust text and style runs with its search
-source. Width-specific layouts contain row boundaries and retain that content;
-copy mode keeps its layout fixed while focused. A pane resize exits preview
-copy mode and discards its viewport while retaining the loaded source and selection.
-Preview interaction and copying have no native terminal lease to drain.
 
 ## Errors and diagnostics
 
