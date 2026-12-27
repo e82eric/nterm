@@ -20,6 +20,7 @@ use crossbeam_channel::{Receiver, Sender};
 use nfm_egui::fed::{Asked, Feed, Found, Page, Row, Rows};
 use nterm_session::lines::pictures::Piece;
 use nterm_session::{
+    copying::Said,
     DEFAULT_SESSION, GHOSTTY_REVISION,
     input::Input,
     pipe::{self, Connection},
@@ -306,14 +307,15 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    /// What is sent goes to `feeder`.
-    fn start(daemon: &Arc<Daemon>, pane: PaneId, feeder: Feeder) -> Self {
+    /// What is sent goes to `feeder`: with `copy`, this program's own copy of the
+    /// rows while it has one.
+    fn start(daemon: &Arc<Daemon>, pane: PaneId, copy: bool, feeder: Feeder) -> Self {
         let number = daemon.next_request.fetch_add(1, Ordering::Relaxed);
         let galleries = daemon.galleries.lock().unwrap();
         feeder.show(galleries.get(&pane).map(|gallery| gallery.album.clone()).unwrap_or_default());
         daemon.watching.lock().unwrap().insert(number, (pane, feeder));
         drop(galleries);
-        daemon.control(Control::Watch { pane, watch: number });
+        daemon.control(Control::Watch { pane, watch: number, copy });
         Self { daemon: daemon.clone(), pane, number }
     }
 }
@@ -458,7 +460,7 @@ impl Listing {
     /// Watch the shell `pane`. None once the connection that gave this is lost.
     pub(crate) fn watch(&self, pane: PaneId, feeder: Feeder) -> Option<Watch> {
         let daemon = daemon(&self.place).filter(|daemon| daemon.number == self.daemon)?;
-        Some(Watch::start(&daemon, pane, feeder))
+        Some(Watch::start(&daemon, pane, false, feeder))
     }
 }
 
@@ -1453,6 +1455,8 @@ pub(crate) enum Event {
     /// Every row of the pane's terminal, those of its history first, asked for
     /// with the number `ask`: see `Link::ask_history`.
     History { ask: u64, rows: HeldRows },
+    /// Something of the copy that the pane has of its rows, by its number.
+    Copying { copy: u32, said: Said },
     /// The session daemon has a note to show over the pane: what a
     /// function of its file asked to be said, or, with `error`, what it
     /// could not do for one.
@@ -1784,6 +1788,12 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             Frame::Control(Control::Selected { ask, pane, text }) => {
                 if let Some(link) = daemon.pane(pane) {
                     link.wake.selected(ask, text);
+                }
+            }
+            Frame::Control(Control::Copying { pane, copy, said }) => {
+                if let Some(link) = daemon.pane(pane) {
+                    let _ = link.requests.0.send(Event::Copying { copy, said });
+                    link.wake_pane();
                 }
             }
             Frame::Control(Control::Copied { pane, text }) => {
@@ -2307,15 +2317,9 @@ impl Link {
         }
     }
 
-    /// Have what the shell shows sent to `feeder`.
+    /// Have what the shell shows sent to `feeder`, or the copy of its rows.
     pub(crate) fn watch(&self, feeder: Feeder) -> Watch {
-        Watch::start(&self.daemon, self.pane, feeder)
-    }
-
-    /// The pictures of its that have come.
-    pub(crate) fn album(&self) -> Arc<Album> {
-        let galleries = self.daemon.galleries.lock().unwrap();
-        galleries.get(&self.pane).map(|gallery| gallery.album.clone()).unwrap_or_default()
+        Watch::start(&self.daemon, self.pane, true, feeder)
     }
 
     /// Send the shell what was done at its pane.

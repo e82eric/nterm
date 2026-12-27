@@ -33,8 +33,6 @@ pub(super) struct Here {
     /// The row a picker shown at the cursor goes by: copy mode's cursor's,
     /// or the terminal's.
     pub(super) cursor_row: Option<u32>,
-    /// The line at copy mode's cursor, and the part of it before the cursor.
-    pub(super) copy_line: (String, String),
     pub(super) search: bool,
     pub(super) quick_select: bool,
 }
@@ -104,10 +102,6 @@ struct AskedAtCursor {
     entry: crate::picker::config::PickerEntry,
     params: Option<std::collections::BTreeMap<String, String>>,
     open: PickerOpen,
-    /// What is at copy mode's cursor, the window's own, read when it was
-    /// asked for: copy mode may have ended by the time the answer comes.
-    copy_line: String,
-    copy_line_before_cursor: String,
 }
 
 impl Pages {
@@ -165,19 +159,16 @@ impl Pages {
         if !self.stack.iter().any(|page| page.waits_for_copy()) {
             return;
         }
-        let Some(generation) = terminal.read_held() else {
+        let Some(copy) = terminal.read_held() else {
             return;
         };
-        let copy = generation.and_then(|_| {
-            terminal.held_copy().cloned().ok_or_else(|| "Unable to read the scrollback snapshot".to_owned())
-        });
         for picker in self.stack.iter_mut().filter_map(Page::picker_mut) {
             picker.give(copy.clone());
         }
     }
 
-    /// The held copy was laid out again, as `held`: every page that reads it
-    /// is told, not only the one showing.
+    /// The rows were laid out again, as `held` if they are held: every page that
+    /// reads them is told, not only the one showing.
     pub(super) fn reflowed(&mut self, held: &Held) {
         for picker in self.stack.iter_mut().filter_map(Page::picker_mut) {
             picker.reflowed(held);
@@ -282,11 +273,10 @@ impl Pages {
         // A definition that is a function of what is at the cursor: the
         // session daemon says what is, and the picker opens when it has.
         // The window goes on meanwhile, and keys typed go to the shell.
-        let (copy_line, copy_line_before_cursor) = here.copy_line.clone();
         match terminal.session().ask_at_cursor() {
             Ok(ask) => {
                 let params = request_params;
-                let waits = Waits::AtCursor(AskedAtCursor { entry, params, open, copy_line, copy_line_before_cursor });
+                let waits = Waits::AtCursor(AskedAtCursor { entry, params, open });
                 self.pending = Some(Pending { ask, overlays: self.overlays(here), waits });
                 true
             }
@@ -364,9 +354,8 @@ impl Pages {
             // Whether it opens with its preview showing, as `preview_visible`
             // says of any picker.
             params.entry("preview".into()).or_insert_with(|| options.preview_visible.to_string());
-            // What is at this window's own cursor over what it copies from,
-            // which the daemon cannot see. The shell's cursor and what it
-            // printed are the daemon's to read.
+            // What was at copy mode's cursor when it was asked for: copy mode may
+            // have ended since.
             if !context.copy_line.is_empty() {
                 params.entry("copy_line".into()).or_insert_with(|| context.copy_line.clone());
                 params
@@ -511,8 +500,8 @@ impl Pages {
                         cursor_column: u32::from(at.column),
                         recent_lines: at.recent,
                         cwd: terminal.pwd(),
-                        copy_line: asked.copy_line,
-                        copy_line_before_cursor: asked.copy_line_before_cursor,
+                        copy_line: at.copy_line,
+                        copy_line_before_cursor: at.copy_line_before,
                     };
                     self.open_with_context(terminal, asked.entry, asked.params, asked.open, &context, here);
                     ctx.request_repaint();
@@ -534,7 +523,7 @@ impl Pages {
                 }
             }
             // The pane's own.
-            Event::Note(_) | Event::History { .. } => {}
+            Event::Note(_) | Event::History { .. } | Event::Copying { .. } => {}
         }
     }
 

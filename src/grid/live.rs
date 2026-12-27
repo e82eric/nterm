@@ -14,6 +14,8 @@ use super::thread::Returned;
 use super::{Album, Look, Renderer};
 use crate::graphics::Context;
 use crate::painter::Frame;
+use crate::terminal::marks::{Labels, Marks};
+use nterm_session::copying::Shown;
 use nterm_session::arrange::Cells;
 use nterm_session::lines::screen::{Change, Modes, Screen};
 use std::cell::Cell;
@@ -54,13 +56,15 @@ pub(crate) enum Fit {
 }
 
 /// What the screen last taken says of itself.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Shows {
     pub(crate) modes: Modes,
     /// The cursor's column and row, if it is in view.
     pub(crate) cursor: Option<[u16; 2]>,
     /// How far the first cell is from the left and the top of its picture.
     pub(crate) edges: [u32; 2],
+    /// If it is of a copy of the rows.
+    pub(crate) copy: Option<Arc<Shown>>,
 }
 
 /// The mouse is over the pane.
@@ -121,6 +125,8 @@ struct DrawnAs {
     focused: bool,
     /// What an input method is composing.
     composed: String,
+    /// What a screen with hints is marked with.
+    labels: Option<Arc<Labels>>,
 }
 
 impl Shared {
@@ -130,7 +136,7 @@ impl Shared {
             current: false,
             change: None,
             album: Arc::default(),
-            drawn_as: DrawnAs { fit: None, focused: false, composed: String::new() },
+            drawn_as: DrawnAs { fit: None, focused: false, composed: String::new(), labels: None },
             pointed: None,
             link: None,
             renderer: None,
@@ -247,6 +253,12 @@ impl Live {
         self.shared.asked.notify_one();
     }
 
+    /// Have the screen that has their hints marked with these.
+    pub(crate) fn label(&self, labels: Labels) {
+        self.shared.slot().drawn_as.labels = Some(Arc::new(labels));
+        self.shared.asked.notify_one();
+    }
+
     /// The mouse is there, or no longer over the pane.
     pub(crate) fn point(&self, at: Option<Pointed>) {
         let mut slot = self.shared.slot();
@@ -279,7 +291,7 @@ impl Live {
     }
 
     pub(crate) fn shows(&self) -> Shows {
-        self.shared.slot().shows
+        self.shared.slot().shows.clone()
     }
 }
 
@@ -319,6 +331,10 @@ fn say(what: &str, error: &str) {
 /// What the thread keeps of what it draws.
 struct Drawing {
     screen: Screen,
+    /// What it says of the copy that it is of.
+    copy: Option<Arc<Shown>>,
+    /// The rows that its grid has marks on.
+    marked: Vec<u16>,
     /// The pictures it was last drawn with.
     album: Arc<Album>,
     /// The rows that its grid does not have as they are now.
@@ -340,6 +356,8 @@ impl Drawing {
     fn new() -> Self {
         Self {
             screen: Screen::blank(),
+            copy: None,
+            marked: Vec::new(),
             album: Arc::default(),
             changed: Vec::new(),
             renderer: None,
@@ -353,7 +371,7 @@ impl Drawing {
 
     fn shows(&self) -> Shows {
         let edges = self.renderer.as_ref().map_or([0, 0], Renderer::edges);
-        Shows { modes: self.screen.modes, cursor: self.screen.page.cursor.at, edges }
+        Shows { modes: self.screen.modes, cursor: self.screen.page.cursor.at, edges, copy: self.copy.clone() }
     }
 
     /// Look for the link where the mouse is. Its grid has to have the rows.
@@ -402,8 +420,20 @@ impl Drawing {
         let renderer = self.renderer.as_mut().ok_or("nothing to draw with")?;
         renderer.context.fits(size)?;
         renderer.resize(size);
+        // Of rows with marks on them others are given, now and as they go.
+        let marks = self.screen.copy.as_ref().map(|copy| (copy.top, marks_of(copy, drawn_as.labels.as_deref())));
+        self.changed.append(&mut self.marked);
+        self.marked.extend(marks.iter().flat_map(|(top, marks)| marks.rows(*top, page.rows)));
+        self.changed.extend(&self.marked);
         self.changed.retain(|y| *y < page.rows);
-        renderer.give(page, &self.changed)?;
+        match marks.filter(|_| !self.marked.is_empty()) {
+            Some((top, marks)) => {
+                let mut page = page.clone();
+                marks.put_on(&mut page, top);
+                renderer.give(&page, &self.changed)?;
+            }
+            None => renderer.give(page, &self.changed)?,
+        }
         self.changed.clear();
         renderer.place(&self.screen.pictures, &self.album)?;
         self.find_link();
@@ -414,6 +444,14 @@ impl Drawing {
             links: &self.underlined,
         };
         self.renderer.as_mut().ok_or("nothing to draw with")?.draw(&look)
+    }
+}
+
+/// What is marked on a copy's rows: what a quick select does if it is over that.
+fn marks_of(copy: &Shown, labels: Option<&Labels>) -> Marks {
+    match copy.hints {
+        Some(hints) => labels.filter(|labels| (labels.copy, labels.hints) == (copy.number, hints)).map_or_else(Marks::default, |labels| labels.marks.clone()),
+        None => Marks::of(copy),
     }
 }
 
@@ -478,6 +516,7 @@ fn run(shared: &Shared, returned: &Returned, wake: &impl Fn()) {
             match Change::decode(&bytes).and_then(|change| drawing.screen.take(change)) {
                 Ok(rows) => {
                     drawing.changed.extend(rows);
+                    drawing.copy = drawing.screen.copy.clone().map(Arc::new);
                     drawing.turn = turn;
                 }
                 Err(error) => say("What a shell shows cannot be read", &error),

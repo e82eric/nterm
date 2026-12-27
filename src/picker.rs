@@ -612,8 +612,9 @@ impl Picker {
             {
                 if let Some(selection) = self.shared.selection() {
                     if let (Some(held), Some(range)) = (&self.held, self.selected_range(&selection.item)) {
-                        match PickerSource::split_line(&held.rows, range.start.y) {
-                            Ok(source) => {
+                        match PickerSource::split_line(&held.rows, 0, range.start.y) {
+                            Ok(mut source) => {
+                                source.lists(held.rows.clone());
                                 self.enter_line_split(ctx, source);
                             }
                             Err(error) => *self.error.lock().unwrap() = Some(error),
@@ -846,17 +847,19 @@ impl Picker {
         self.shared.set_external_preview(false);
     }
 
+    /// The parts of row `row` of a copy, which is among `rows`.
     pub(crate) fn start_line_split(
-        held: Held,
+        rows: nterm_session::held::Part,
         row: u64,
         ctx: egui::Context,
         builtin_pickers: config::BuiltinPickers,
     ) -> Result<Self, String> {
-        let source = PickerSource::split_line(&held.rows, row)?;
+        let first = rows.first;
+        let source = PickerSource::split_line(&rows.rows()?, first, row)?;
         // An empty source avoids starting a whole-scrollback scan. The completed
         // split source uses the same frozen snapshot and preview lifetime.
         let mut picker = Self::start(
-            Some(held),
+            None,
             ctx.clone(),
             config::Options {
                 keys: Vec::new(),

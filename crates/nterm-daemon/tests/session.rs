@@ -3,8 +3,11 @@
 //! What is typed in a pane, and the programs a picker runs, are written for
 //! `cmd.exe` on Windows and for `sh` elsewhere: see `os!`.
 
+use nfm_copy_mode::copy_mode::CellPosition;
+use nfm_copy_mode::keys::{self, Key, Modifiers};
 use nterm_session::{
     GHOSTTY_REVISION,
+    copying::{Copying, Found, Mark, Said, Search, Selects, Shown, Start},
     input::{Button, Input, Mods, Mouse, MouseAct, Picture},
     lines::{
         self, Text,
@@ -315,7 +318,7 @@ impl Ui {
             self.send(Control::Unwatch { pane, watch: SHOWN });
         }
         self.send(Control::Ready { pane });
-        self.send(Control::Watch { pane, watch: SHOWN });
+        self.send(Control::Watch { pane, watch: SHOWN, copy: true });
         self.frame(|frame| matches!(frame, Frame::Changed { watch: SHOWN, .. }));
     }
 
@@ -1902,6 +1905,9 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
     ui.shutdown();
 }
 
+/// The number that a miniature watches with, which sees no copy of the rows.
+const MINIATURE: u32 = 77;
+
 /// What watches a pane, as a window does: its copy of the screen.
 struct Watched {
     pane: PaneId,
@@ -1914,7 +1920,7 @@ struct Watched {
 
 impl Watched {
     fn new(ui: &mut Ui, pane: PaneId, watch: u32) -> Self {
-        ui.send(Control::Watch { pane, watch });
+        ui.send(Control::Watch { pane, watch, copy: watch != MINIATURE });
         Self { pane, watch, copy: Screen::blank(), changes: 0, bytes: 0 }
     }
 
@@ -2190,6 +2196,224 @@ fn what_is_selected_at_a_pane_shows_and_is_given_to_the_one_that_shows_it() {
     let Control::Copied { text, .. } = ui.control(|control| matches!(control, Control::Copied { .. })) else { unreachable!() };
     assert_eq!(text, "sel");
     ui.shutdown();
+}
+
+/// Keys as a window types them while it has copy mode on: each says what it is
+/// there, and to the shell.
+fn keys(typed: &str) -> impl Iterator<Item = Input> {
+    typed.chars().map(|typed| {
+        let key = match typed {
+            letter if letter.is_ascii_alphabetic() => Key::Letter(letter.to_ascii_uppercase()),
+            digit if digit.is_ascii_digit() => Key::Digit(digit as u8 - b'0'),
+            '\x1b' => Key::Escape,
+            '\r' => Key::Enter,
+            '/' => Key::Slash,
+            _ => Key::Other,
+        };
+        let modifiers = Modifiers { shift: typed.is_ascii_uppercase(), ..Modifiers::NONE };
+        let mut keys = vec![keys::Event::Key { key, modifiers }];
+        keys.extend((!typed.is_control()).then(|| keys::Event::Text(typed.into())));
+        Input::Typed { keys, or: vec![Input::Type(typed.into())] }
+    })
+}
+
+/// A pane with copy mode on, as the window that shows it has it.
+struct Copied {
+    ui: Ui,
+    pane: PaneId,
+    shown: Watched,
+}
+
+impl Copied {
+    /// A pane that has printed "line 1" to "line 100", with no copy yet.
+    fn new(session: &str) -> Self {
+        let mut ui = Ui::connect(session);
+        let pane = ui.spawn(SHELL, size(80, 24)).pane;
+        ui.send(Control::Ready { pane });
+        let mut shown = Watched::new(&mut ui, pane, 1);
+        shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
+        ui.input(pane, os!("for /l %i in (1,1,100) do @echo line %i\r", "i=1; while [ $i -le 100 ]; do echo line $i; i=$((i+1)); done\r"));
+        shown.until(&mut ui, "the last line", |shown| shown.text().contains("\nline 100\n") && shown.text().trim_end().ends_with('>'));
+        Self { ui, pane, shown }
+    }
+
+    fn does(&mut self, what: Copying) {
+        self.ui.done(self.pane, Input::Copying(what));
+    }
+
+    fn open(&mut self, number: u32) {
+        self.does(Copying::Open { number, size: [80, 24] });
+        self.does(Copying::Start(Start { wheel: false, padding: 0, words: vec![r"\S+".into()] }));
+    }
+
+    fn types(&mut self, typed: &str) {
+        keys(typed).for_each(|input| self.ui.done(self.pane, input));
+    }
+
+    /// What is seen of the copy once that is as `wanted`.
+    fn seen(&mut self, what: &str, wanted: impl Fn(&Shown) -> bool) -> Shown {
+        self.shown.until(&mut self.ui, what, |shown| shown.copy.copy.as_ref().is_some_and(&wanted));
+        self.shown.copy.copy.clone().unwrap()
+    }
+
+    fn said(&mut self) -> Said {
+        let Control::Copying { said, .. } = self.ui.control(|control| matches!(control, Control::Copying { .. })) else { unreachable!() };
+        said
+    }
+
+    /// The row on the screen that reads `text`.
+    fn row(&self, text: &str) -> u64 {
+        let row = self.shown.text().lines().position(|line| line == text).unwrap_or_else(|| panic!("no {text}:\n{}", self.shown.text()));
+        self.shown.copy.copy.as_ref().unwrap().top + row as u64
+    }
+
+    fn copied(&mut self) -> String {
+        let Control::Copied { text, .. } = self.ui.control(|control| matches!(control, Control::Copied { .. })) else { unreachable!() };
+        text
+    }
+}
+
+fn cursor(shown: &Shown) -> CellPosition {
+    shown.mode.as_ref().expect("copy mode").cursor
+}
+
+#[test]
+fn copy_mode_is_on_a_copy_that_only_the_window_with_it_sees() {
+    let session = session("copy");
+    let mut one = Copied::new(&session);
+    let mut other = Ui::connect(&session);
+    let mut live = Watched::new(&mut other, one.pane, 1);
+    let mut small = Watched::new(&mut one.ui, one.pane, MINIATURE);
+    // What is typed right after is for it, before there is anything to see.
+    one.open(1);
+    one.types("gg");
+    let shown = one.seen("the first rows", |shown| shown.mode.is_some() && shown.top == 0);
+    assert_eq!((shown.number, cursor(&shown).y), (1, 0));
+    assert_eq!(shown.marks.iter().map(|(mark, _)| *mark).collect::<Vec<_>>(), [Mark::Cursor]);
+    let first = one.row("line 1");
+
+    // What is not typed in it goes to the shell, and is not seen there.
+    let pane = one.pane;
+    one.ui.input(pane, "echo else^where\r");
+    live.until(&mut other, "what was typed elsewhere", |live| live.text().contains("\nelsewhere\n"));
+    small.until(&mut one.ui, "that in the miniature", |small| small.text().contains("\nelsewhere\n"));
+    assert!(live.copy.copy.is_none() && small.copy.copy.is_none());
+    one.types("G");
+    let last = one.seen("the last row", |shown| shown.top > 0);
+    assert!(!one.shown.text().contains("elsewhere"), "{}", one.shown.text());
+
+    // Two lines from a count, copied where they are typed.
+    one.types(&format!("{}G0Vj", first + 1));
+    let shown = one.seen("a selection of lines", |shown| cursor(shown).y == first + 1);
+    assert_eq!(shown.mode.unwrap().selects, Some(Selects::Lines));
+    one.ui.send(Control::SelectedAsk { ask: 7, pane });
+    let Control::Selected { text, .. } = one.ui.control(|control| matches!(control, Control::Selected { ask: 7, .. })) else { unreachable!() };
+    assert_eq!(text, "line 1\nline 2\n");
+    one.types("y");
+    assert_eq!(one.copied(), "line 1\nline 2\n");
+    let yanked = |shown: &Shown| shown.marks.iter().any(|(mark, _)| matches!(mark, Mark::Yanked(_)));
+    one.seen("the yank", yanked);
+    one.seen("no yank", |shown| !yanked(shown));
+
+    // What is at both cursors.
+    one.ui.send(Control::AtCursorAsk { ask: 8, pane });
+    let Control::AtCursor { at, .. } = one.ui.control(|control| matches!(control, Control::AtCursor { .. })) else { unreachable!() };
+    assert_eq!((at.copy_line.as_str(), at.copy_line_before.as_str()), ("line 2", ""));
+    assert!(at.line.ends_with('>'), "{at:?}");
+
+    // What is typed after the key that leaves is for the shell.
+    one.types("\x1becho af^ter\r");
+    assert_eq!(one.said(), Said::Ended);
+    one.shown.until(&mut one.ui, "the shell again", |shown| shown.copy.copy.is_none() && shown.text().contains("\nafter\n"));
+    // Another copy has what there is by then, and goes when the window says.
+    one.open(2);
+    one.seen("another copy", |shown| shown.number == 2 && shown.top > last.top);
+    assert!(one.shown.text().contains("\nafter\n"));
+    one.does(Copying::Close);
+    one.shown.until(&mut one.ui, "the shell", |shown| shown.copy.copy.is_none());
+    one.ui.shutdown();
+}
+
+#[test]
+fn a_search_in_a_copy_is_picked_from_in_the_bar_that_a_key_opens() {
+    let session = session("copy-search");
+    let mut one = Copied::new(&session);
+    one.open(1);
+    one.types("gg/6");
+    // The bar's, once the window says that it has the keys.
+    assert_eq!(one.said(), Said::Search { typed: 3, backward: false });
+    one.does(Copying::Search(Search::Open { backward: false }));
+    one.does(Copying::TakenUp);
+    one.does(Copying::Search(Search::Query { text: r"line \d5$".into(), regex: true }));
+    let found = |shown: &Shown| shown.mode.as_ref()?.found.clone();
+    let shown = one.seen("the matches", |shown| found(shown).is_some_and(|found| found.matches == 9));
+    let mark = |shown: &Shown, wanted| shown.marks.iter().find(|(mark, _)| *mark == wanted).map(|(_, ranges)| ranges.clone());
+    // The first from the top, which the cursor goes to only once it is accepted.
+    let picked = one.row("line 15");
+    assert_eq!((found(&shown), cursor(&shown).y), (Some(Found { matches: 9, picked: Some(8), error: None }), 0));
+    assert_eq!(mark(&shown, Mark::Picked).unwrap()[0].start, CellPosition { x: 0, y: picked });
+    assert_eq!(mark(&shown, Mark::Cursor), None);
+
+    // It is accepted before the matches of what was typed last are there, and
+    // what comes after is done from there.
+    one.does(Copying::Search(Search::Query { text: "line 2".into(), regex: false }));
+    one.does(Copying::Search(Search::Accept));
+    one.types("nj");
+    let shown = one.seen("the match after", |shown| shown.mode.as_ref().unwrap().found.is_none() && cursor(shown).y > 0);
+    assert_eq!(cursor(&shown).y, one.row("line 21"));
+
+    // One that is canceled leaves the last, and the cursor.
+    one.does(Copying::Search(Search::Open { backward: true }));
+    one.does(Copying::Search(Search::Query { text: "(".into(), regex: true }));
+    one.seen("what is wrong with it", |shown| found(shown).is_some_and(|found| found.error.is_some()));
+    one.does(Copying::Search(Search::Cancel));
+    let shown = one.seen("the last search", |shown| found(shown).is_none() && mark(shown, Mark::Found).is_some());
+    assert_eq!(cursor(&shown).y, one.row("line 21"));
+
+    // A narrower one has the same lines, found again.
+    one.does(Copying::Resize([4, 24]));
+    let shown = one.seen("the narrower copy", |shown| cursor(shown).y > 40 && mark(shown, Mark::Found).is_some());
+    assert_eq!(one.shown.copy.page.columns, 4);
+    assert_eq!(cursor(&shown).y % 2, one.row("line") % 2);
+    one.ui.shutdown();
+}
+
+#[test]
+fn a_copy_is_hinted_scrolled_and_split() {
+    let session = session("copy-hints");
+    let mut one = Copied::new(&session);
+    // A quick select over the shell needs no copy mode.
+    one.does(Copying::Open { number: 1, size: [80, 24] });
+    one.does(Copying::Hints { patterns: vec![r"9\d$".into(), "(".into()] });
+    let hints = |said| if let Said::Hints(hints) = said { hints } else { panic!("{said:?}") };
+    let found = hints(one.said());
+    let shown = one.seen("the hints", |shown| shown.hints == Some(found.number));
+    assert_eq!((shown.mode, shown.top, found.typed, found.origin), (None, found.top, None, None));
+    let texts: Vec<_> = found.hints.iter().map(|hint| hint.text.as_str()).collect();
+    assert_eq!(texts, ["90", "91", "92", "93", "94", "95", "96", "97", "98", "99"]);
+    one.does(Copying::PageHints { down: false });
+    assert!(hints(one.said()).top < found.top);
+
+    // Copy mode lands on one, and yanks from there to a line that is hinted.
+    let target = found.hints[2].range.start;
+    one.does(Copying::Start(Start { wheel: true, padding: 0, words: vec![r"\S+".into()] }));
+    one.does(Copying::Land(target));
+    one.types("Yab");
+    let found = hints(one.said());
+    assert_eq!((found.typed, found.origin), (Some(1), Some(target)));
+    let to = found.hints.iter().find(|hint| hint.range.start.y == target.y + 2).unwrap().range.start;
+    one.does(Copying::TakenUp);
+    one.does(Copying::YankTo(to));
+    assert_eq!(one.copied(), "line 92\nline 93\nline 94\n");
+
+    // The wheel, which opened it, leaves it at the end.
+    one.does(Copying::Scroll { rows: -9, down: false });
+    let shown = one.seen("rows further up", |shown| shown.mode.is_some() && shown.hints.is_none());
+    one.does(Copying::Scroll { rows: 1, down: true });
+    one.seen("one down", |now| now.top == shown.top + 1);
+    one.does(Copying::Scroll { rows: 99, down: true });
+    assert_eq!(one.said(), Said::Ended);
+    one.ui.shutdown();
 }
 
 /// A program that never ends its hold on the screen (mode 2026) holds it for a

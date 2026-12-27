@@ -221,22 +221,21 @@ impl PickerSource {
             runtime.listed = Some(rows);
         }
     }
-    pub(super) fn split_line(rows: &Arc<HeldRows>, row: u64) -> Result<Self, String> {
-        let start = row.saturating_sub(10);
-        let end = row.saturating_add(11).min(rows.len());
+    /// The parts of row `row` of a copy, of which `rows` are those from `first` on.
+    pub(super) fn split_line(rows: &HeldRows, first: u64, row: u64) -> Result<Self, String> {
+        let start = row.saturating_sub(10).max(first);
+        let end = row.saturating_add(11).min(first + rows.len());
         let mut lines = Vec::new();
         let mut document = nfm_egui::styled_document::DocumentBuilder::default()
             .with_source_origin(start as usize);
         for y in start..end {
-            let text = read_row(rows, y);
-            document.push_row(&text.text, &text.columns, text.wraps_to_next, &crate::terminal::rows::styles(&rows, y))?;
+            let text = read_row(rows, y - first);
+            document.push_row(&text.text, &text.columns, text.wraps_to_next, &crate::terminal::rows::styles(rows, y - first))?;
             lines.push(split_line_cells(y, &text, rows.columns() as usize));
         }
         let target = usize::try_from(row - start).map_err(|_| "Invalid line-split row")?;
-        let mut source =
-            Self::split_candidates(nfm_picker_sources::line_split::split(&lines, target, &[]));
+        let source = Self::split_candidates(nfm_picker_sources::line_split::split(&lines, target, &[]));
         let _ = source.runtime().document.set(document.finish());
-        source.lists(rows.clone());
         Ok(source)
     }
 

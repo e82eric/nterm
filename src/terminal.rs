@@ -7,7 +7,7 @@ mod empty;
 pub(crate) mod floating;
 pub(crate) mod ghostty_app;
 mod layout;
-mod marks;
+pub(crate) mod marks;
 mod miniature;
 mod later;
 mod apply;
@@ -269,7 +269,7 @@ impl TerminalView {
     /// once it is there.
     pub(crate) fn awaits_picture(&self) -> bool {
         self.on_screen.iter().any(|pane| {
-            self.workspaces.terminal(*pane).map(pane::PaneController::terminal).is_some_and(|pane| pane.awaits_held() || pane.awaits_picture())
+            self.workspaces.terminal(*pane).map(pane::PaneController::terminal).is_some_and(|pane| pane.awaits_picture())
         })
     }
 

@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 pub mod commands;
 mod drawn;
+pub use drawn::Part;
 
 pub struct HeldRows {
     lines: Arc<Lines>,

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 61;
+pub const PROTOCOL_VERSION: u32 = 62;
 
 /// The rows of a very long history are the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -136,6 +136,12 @@ pub struct AtCursor {
     /// row and the 255 above it: the last is the cursor's row when that is
     /// not blank.
     pub recent: Vec<String>,
+    /// The line at the cursor of copy mode, if the asker has it on there, and
+    /// the part of it before the cursor.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copy_line: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copy_line_before: String,
 }
 
 /// One row a picker shows.
@@ -221,7 +227,10 @@ pub enum Control {
     /// it took the last, with `Took`, and what the pane showed in between is not
     /// sent. The pane is not resized, and the asker need not be what shows it.
     /// Nothing is answered when there is no such pane.
-    Watch { pane: PaneId, watch: u32 },
+    ///
+    /// With `copy` it is the asker's own copy of the pane's rows that is sent,
+    /// while it has one: see `copying`.
+    Watch { pane: PaneId, watch: u32, copy: bool },
     /// `Frame::Changed` was taken, and the next can be sent.
     Took { pane: PaneId, watch: u32 },
     /// A `Frame::Picture` came, and another can be sent.
@@ -416,6 +425,9 @@ pub enum Control {
         pwd: Option<String>,
     },
     Selected { ask: u32, pane: PaneId, text: String },
+    /// To the UI that has a copy of the pane's rows: something of the one with
+    /// this number.
+    Copying { pane: PaneId, copy: u32, said: crate::copying::Said },
     /// To the UI that shows the pane: text for its clipboard, copied at the pane
     /// by its user, or by a program that writes there (OSC 52).
     Copied { pane: PaneId, text: String },

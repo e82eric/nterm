@@ -8,6 +8,7 @@ mod pictures;
 mod pointer;
 pub use pictures::Pixels;
 
+use nterm_session::held::HeldRows;
 use nterm_session::input::{Action, Input, Key, Mods};
 use nterm_session::lines::{
     self,
@@ -398,18 +399,22 @@ pub struct Shown {
 impl Shown {
     fn read(raw: Raw, size: &SizeReport) -> Option<Self> {
         let rows = unsafe { Taken::new(ghostty_terminal_rows(raw), ghostty_rows_free) }?;
-        let mut mouse = false;
-        unsafe { ghostty_terminal_get(raw, DATA_MOUSE_TRACKING, (&raw mut mouse).cast()) };
         Some(Self {
             rows,
             pictures: pictures::shown(raw, [size.cell_width, size.cell_height]),
-            modes: Modes { alternate: is_alternate(raw), mouse, selected: Terminal::is_selected(raw) },
+            modes: modes(raw),
         })
     }
 
     pub fn screen(self) -> Screen {
-        Screen { page: self.rows.page(), pictures: self.pictures, modes: self.modes }
+        Screen { page: self.rows.page(), pictures: self.pictures, modes: self.modes, copy: None }
     }
+}
+
+fn modes(raw: Raw) -> Modes {
+    let mut mouse = false;
+    unsafe { ghostty_terminal_get(raw, DATA_MOUSE_TRACKING, (&raw mut mouse).cast()) };
+    Modes { alternate: is_alternate(raw), mouse, selected: Terminal::is_selected(raw) }
 }
 
 fn is_alternate(raw: Raw) -> bool {
@@ -718,6 +723,38 @@ impl Terminal {
         is_alternate(self.raw)
     }
 
+    pub fn modes(&self) -> Modes {
+        modes(self.raw)
+    }
+
+    /// Every row, history included, and the pictures in them, which are in those
+    /// too. None if the library has no memory for it.
+    pub fn rows(&mut self) -> Option<(Pictures, HeldRows)> {
+        let pictures = self.all_pictures();
+        let step = lines::history_step(self.grid().0);
+        std::thread::scope(|scope| {
+            // Reading waits when it is this many ahead.
+            let (give, parts) = std::sync::mpsc::sync_channel(8);
+            let among = pictures.clone();
+            let kept = scope.spawn(move || {
+                let mut pages = parts.into_iter().map(Taken::page).peekable();
+                let colors = pages.peek()?.colors.clone()?;
+                HeldRows::new(&colors, among, pages.map(Ok)).ok()
+            });
+            let mut first = 0;
+            loop {
+                let rows = unsafe { Taken::new(ghostty_terminal_screen_rows(self.raw, first, step), ghostty_rows_free) }?;
+                if rows.count() == 0 {
+                    break;
+                }
+                first += u64::from(rows.count());
+                give.send(rows).ok()?;
+            }
+            drop(give);
+            Some((pictures, kept.join().ok()??))
+        })
+    }
+
     /// Every row, history included, packed to be sent, and the pictures in them,
     /// which are in that too.
     pub fn history(&mut self) -> (Pictures, Vec<u8>) {
@@ -837,7 +874,7 @@ impl Terminal {
             .map(str::to_owned)
             .collect();
         recent.reverse();
-        AtCursor { line, before, column, recent }
+        AtCursor { line, before, column, recent, ..AtCursor::default() }
     }
 
     /// Whether the cell at `at` has text, or is the second half of a wide
@@ -915,6 +952,14 @@ impl Terminal {
             }
             Input::Mouse(mouse) => self.mouse(mouse),
             Input::Focus(focused) => self.focus(*focused).into(),
+            Input::Typed { or, .. } => or.iter().fold(Done::default(), |mut all, input| {
+                let done = self.done(input);
+                all.bytes.extend(done.bytes);
+                all.copied = done.copied.or(all.copied);
+                all
+            }),
+            // It is the pane's that keeps copies.
+            Input::Copying(_) => Done::default(),
         }
     }
 

@@ -4,6 +4,8 @@ use nterm_session::input::{Act, Action, Button, Input, Key, Mods, MouseAct};
 pub(crate) enum Event {
     /// For its shell.
     Input(Input),
+    /// Typed for copy mode, and made of these.
+    Typed { input: Input, from: Vec<egui::Event> },
     /// With the mouse, so many pixels from the left and the top of the pane.
     Mouse { act: MouseAct, mods: Mods, at: [f32; 2] },
     /// An input method is composing this, or no longer if it is empty.
@@ -17,6 +19,8 @@ pub(crate) struct At {
     /// In pixels.
     pub(crate) size: [u32; 2],
     pub(crate) keyboard_blocked: bool,
+    /// What is typed is for copy mode.
+    pub(crate) copying: bool,
 }
 
 /// Say before each `Copy` what is held then, which it doesn't say itself. What
@@ -37,8 +41,8 @@ pub(crate) fn say_what_copies(held: &mut egui::Modifiers, events: &mut Vec<egui:
 /// What was done at a pane by `events`, in order.
 pub(crate) fn events(events: &[egui::Event], ui: &egui::Ui, pane: &At) -> Vec<Event> {
     let pointer_owned = ui.ctx().egui_wants_pointer_input();
-    let keyboard_owned = pane.keyboard_blocked || ui.ctx().egui_wants_keyboard_input();
-    let mouse_owned = pointer_owned || pane.keyboard_blocked;
+    let keyboard_owned = pane.keyboard_blocked || !pane.copying && ui.ctx().egui_wants_keyboard_input();
+    let mouse_owned = pointer_owned || pane.keyboard_blocked || pane.copying;
     let (modifiers, hovered) = ui.input(|input| (input.modifiers, input.pointer.hover_pos()));
     let mut done = Vec::new();
     let key = |mut key: Key| {
@@ -126,6 +130,34 @@ pub(crate) fn events(events: &[egui::Event], ui: &egui::Ui, pane: &At) -> Vec<Ev
                 done.push(mouse(MouseAct::Wheel { turned, pixels }, modifiers, at));
             }
             _ => {}
+        }
+    }
+    done
+}
+
+/// What was done by `events` at a pane that has copy mode on, in order. What was
+/// typed is said as what it is to copy mode, and to the shell.
+pub(crate) fn copying(events: &[egui::Event], ui: &egui::Ui, pane: &At) -> Vec<Event> {
+    // What comes with a key, or is said for a copy, stays with that.
+    let one = |first: &egui::Event, next: &egui::Event| {
+        matches!(
+            (first, next),
+            (egui::Event::Key { pressed: true, .. }, egui::Event::Text(_)) | (egui::Event::ModifiersChanged(_), egui::Event::Copy)
+        )
+    };
+    let mut done = Vec::new();
+    for from in events.chunk_by(one) {
+        let mut or = Vec::new();
+        for event in self::events(from, ui, pane) {
+            match event {
+                Event::Input(input) => or.push(input),
+                Event::Mouse { .. } => done.push(event),
+                Event::Typed { .. } | Event::Composed(_) => {}
+            }
+        }
+        let keys: Vec<_> = from.iter().filter_map(nfm_egui::keys::typed).collect();
+        if !(keys.is_empty() && or.is_empty()) {
+            done.push(Event::Typed { input: Input::Typed { keys, or }, from: from.to_vec() });
         }
     }
     done
@@ -401,7 +433,7 @@ mod tests {
             say_what_copies(held, &mut events);
             let mut given = Vec::new();
             let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
-                let pane = At { rect: egui::Rect::NOTHING, scale: 1.0, size: [0; 2], keyboard_blocked: false };
+                let pane = At { rect: egui::Rect::NOTHING, scale: 1.0, size: [0; 2], keyboard_blocked: false, copying: false };
                 given = super::events(&events, ui, &pane);
             });
             output.textures_delta.clear();
@@ -448,21 +480,24 @@ mod tests {
             },
         ];
         let ctx = egui::Context::default();
-        let given = |keyboard_blocked| {
+        let given = |keyboard_blocked, copying| {
             // In a window that has been drawn, what is not over a widget is the pane's.
             ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
             let mut said = Vec::new();
             let input = egui::RawInput { events: done.clone(), ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
                 let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0));
-                let pane = At { rect, scale: 2.0, size: [200, 200], keyboard_blocked };
-                said = events(&ui.input(|input| input.events.clone()), ui, &pane)
+                let pane = At { rect, scale: 2.0, size: [200, 200], keyboard_blocked, copying };
+                let events = ui.input(|input| input.events.clone());
+                said = if copying { super::copying(&events, ui, &pane) } else { super::events(&events, ui, &pane) }
                     .into_iter()
                     .map(|event| match event {
                         Event::Input(Input::Key(key)) => format!("{:?} {:?}", key.action, key.text),
                         Event::Input(Input::Paste(text)) => format!("paste {text:?}"),
                         Event::Input(input) => format!("{input:?}"),
                         Event::Composed(text) => format!("composes {text:?}"),
+                        Event::Typed { input: Input::Typed { keys, or }, from } => format!("{} {} {}", from.len(), keys.len(), or.len()),
+                        Event::Typed { .. } => unreachable!(),
                         Event::Mouse { act, mods, at } => {
                             let act = format!("{act:?}");
                             format!("{} {} {at:?}", act.split(' ').next().unwrap(), mods.shift)
@@ -474,7 +509,7 @@ mod tests {
             said
         };
         assert_eq!(
-            given(false),
+            given(false, false),
             [
                 "Move false [20.0, 40.0]",
                 "Press Some(\"a\")",
@@ -486,7 +521,11 @@ mod tests {
                 "Press Some(\"\u{4f60}\")",
             ]
         );
-        assert_eq!(given(true), Vec::<String>::new());
+        assert_eq!(given(true, false), Vec::<String>::new());
+        // In copy mode, how many events each key is made of, and how many it is to
+        // copy mode and to the shell; and nothing with the mouse. Letting go of a
+        // key is nothing to copy mode, nor is what is pasted or composed.
+        assert_eq!(given(false, true), ["2 2 1", "1 0 1", "1 0 1", "1 0 1"]);
     }
 
     #[test]

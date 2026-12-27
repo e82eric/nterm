@@ -8,8 +8,9 @@
 //!
 //! A pane has one thread for it, which has the pane's lock only while it reads
 //! the rows.
+use crate::copying::Copy;
 use crate::pictures;
-use crate::server::{Outbox, Shell};
+use crate::server::{Outbox, Shell, State};
 use nterm_session::lines::screen::Screen;
 use nterm_session::protocol::{Control, Frame, PaneId};
 use std::sync::Arc;
@@ -21,23 +22,28 @@ const HOLD: Duration = Duration::from_secs(1);
 /// The shortest time between two names that a window is told of a pane.
 const NAMES: Duration = Duration::from_millis(100);
 
+/// Which screen it is: that of a copy with this number, or else the terminal's,
+/// at that turn of its.
+type Turn = (Option<u32>, u64);
+
 /// One that watches a pane, which need not be the window that shows it.
 pub(crate) struct Watcher {
     /// The client's number for this, which may watch a pane more than once.
     number: u32,
     client: u64,
+    /// It is shown the client's copy of the rows while there is one.
+    copy: bool,
     outbox: Outbox,
     /// The screen it has once it took all that was sent.
     sent: Option<Arc<Screen>>,
-    /// The turn of the terminal's which that is of.
-    turn: Option<u64>,
+    turn: Option<Turn>,
     /// It has yet to say that it took the last.
     waits: bool,
 }
 
 impl Watcher {
-    pub(crate) fn new(client: u64, number: u32, outbox: Outbox) -> Self {
-        Self { number, client, outbox, sent: None, turn: None, waits: false }
+    pub(crate) fn new(client: u64, number: u32, copy: bool, outbox: Outbox) -> Self {
+        Self { number, client, copy, outbox, sent: None, turn: None, waits: false }
     }
 
     pub(crate) fn is(&self, client: u64, number: u32) -> bool {
@@ -53,7 +59,17 @@ impl Watcher {
         self.waits = false;
     }
 
-    fn is_due(&self, turn: u64) -> bool {
+    /// What it is shown in place of the terminal's screen, if anything.
+    fn copy(&self, copies: &[Copy]) -> Option<(Turn, Arc<Screen>)> {
+        copies.iter().find(|copy| self.copy && copy.of(self.client)).and_then(Copy::shown)
+    }
+
+    /// Whether it is one of `client`'s and is shown the terminal's screen.
+    pub(crate) fn sees_terminal(&self, client: u64, copies: &[Copy]) -> bool {
+        self.client == client && self.copy(copies).is_none()
+    }
+
+    fn is_due(&self, turn: Turn) -> bool {
         !self.waits && self.turn != Some(turn)
     }
 }
@@ -70,32 +86,40 @@ pub(crate) fn run(shell: &Arc<Shell>) {
         if held.is_some_and(|until| now >= until) {
             state.terminal.end_hold();
         }
-        let moves = if state.watchers.is_empty() { None } else { state.terminal.animate() };
-        let turn = state.terminal.turn();
-        let wanted = state.watchers.iter().any(|watcher| watcher.is_due(turn));
+        let State { watchers, copies, terminal, .. } = &mut *state;
+        let seen = watchers.iter().any(|watcher| watcher.copy(copies).is_none());
+        let moves = if seen { terminal.animate() } else { None };
+        let turn = terminal.turn();
+        let wanted = watchers.iter().any(|watcher| watcher.copy(copies).is_none() && watcher.is_due((None, turn)));
         let known = last.as_ref().is_some_and(|(of, _)| *of == turn);
-        if wanted && (known || state.terminal.can_be_read()) {
-            if !known {
+        let reads = wanted && (known || terminal.can_be_read());
+        let due: Vec<_> = (watchers.iter_mut())
+            .filter_map(|watcher| {
+                let (turn, copy) = match watcher.copy(copies) {
+                    Some((turn, screen)) => (turn, Some(screen)),
+                    None => ((None, turn), None),
+                };
+                if !watcher.is_due(turn) || copy.is_none() && !reads {
+                    return None;
+                }
+                (watcher.turn, watcher.waits) = (Some(turn), true);
+                Some((watcher.client, watcher.number, watcher.outbox.clone(), watcher.sent.clone(), copy))
+            })
+            .collect();
+        if !due.is_empty() {
+            if reads && !known {
                 last = None;
             }
-            let rows = if known { None } else { state.terminal.read() };
-            let due: Vec<_> = state
-                .watchers
-                .iter_mut()
-                .filter(|watcher| watcher.is_due(turn))
-                .map(|watcher| {
-                    (watcher.turn, watcher.waits) = (Some(turn), true);
-                    (watcher.client, watcher.number, watcher.outbox.clone(), watcher.sent.clone())
-                })
-                .collect();
+            let rows = if reads && !known { terminal.read() } else { None };
             drop(state);
             if let Some(rows) = rows {
                 last = Some((turn, Arc::new(rows.screen())));
             }
             let mut done = Vec::new();
-            for (client, number, outbox, sent) in due {
-                let change = last.as_ref().and_then(|(_, screen)| screen.since(sent.as_deref()));
-                done.push((client, number, change.is_some()));
+            for (client, number, outbox, sent, copy) in due {
+                let screen = copy.or_else(|| last.as_ref().map(|(_, screen)| screen.clone()));
+                let change = screen.as_ref().and_then(|screen| screen.since(sent.as_deref()));
+                done.push((client, number, screen.filter(|_| change.is_some())));
                 if let Some(change) = change {
                     let _ = outbox.send(Frame::Changed { watch: number, bytes: change.encode() }.encode());
                 }
@@ -103,14 +127,14 @@ pub(crate) fn run(shell: &Arc<Shell>) {
             state = shell.state.lock().unwrap();
             for (client, number, changed) in done {
                 for watcher in state.watchers.iter_mut().filter(|watcher| watcher.is(client, number)) {
-                    if changed {
-                        watcher.sent = last.as_ref().map(|(_, screen)| screen.clone());
+                    if changed.is_some() {
+                        watcher.sent = changed.clone();
                     } else {
                         watcher.took();
                     }
                 }
             }
-            if let Some((_, screen)) = &last {
+            if let Some((_, screen)) = last.as_ref().filter(|_| reads) {
                 state.shows = pictures::of(&screen.pictures);
                 pictures::send(shell, &mut state);
             }

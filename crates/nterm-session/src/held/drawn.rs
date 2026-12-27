@@ -1,10 +1,34 @@
 //! The rows of a held copy that are in view, as a grid draws them.
 use super::{HeldRows, Kind, Row};
 use crate::lines::pictures::{Pictures, Placed};
-use crate::lines::{Cursor, Line, Page, Prompt, Span, Styles, Text, push};
+use crate::lines::{Colors, Cursor, Line, Page, Prompt, Span, Styles, Text, push};
+use serde::{Deserialize, Serialize};
+
+/// Some rows of a held copy, to be sent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    /// Which row of the copy its first is.
+    pub first: u64,
+    page: Page,
+    /// Those of the page, which does not say them when it is sent.
+    colors: Colors,
+}
+
+impl Part {
+    /// Its rows as those of a copy that has no others.
+    pub fn rows(self) -> Result<HeldRows, String> {
+        HeldRows::new(&self.colors, Pictures::default(), std::iter::once(Ok(self.page)))
+    }
+}
 
 impl HeldRows {
+    /// The `count` rows from `first` on, without the pictures in them.
+    pub fn part(&self, first: u64, count: u32) -> Part {
+        Part { first, page: self.page(first, count), colors: self.lines.colors.clone() }
+    }
+
     /// The `height` rows from `top` on.
+
     pub fn page(&self, top: u64, height: u32) -> Page {
         let mut styles = Styles::default();
         let lines = (top..top + u64::from(height))
@@ -49,7 +73,8 @@ impl HeldRows {
             draw(piece.style, text);
         }
         if row.to - row.from < self.columns {
-            draw(row.style_after(), Text::Blank(1));
+            // Of a row that goes on only the cell before a wide character is free.
+            draw(row.style_after(), if row.wraps { Text::Filler } else { Text::Blank(1) });
         }
         if spans.last().is_some_and(|last| last.style == 0 && matches!(last.text, Text::Blank(_))) {
             spans.pop();
@@ -57,6 +82,6 @@ impl HeldRows {
         // Whether there is a mark is all that is drawn of one: the row's
         // background is then not drawn on into the padding.
         let marked = row.line.prompts.iter().any(|cells| cells.start < row.to && row.from < cells.end);
-        Line { spans, prompt: if marked { Prompt::Primary } else { Prompt::None }, ..Line::default() }
+        Line { spans, prompt: if marked { Prompt::Primary } else { Prompt::None }, wraps: row.wraps, ..Line::default() }
     }
 }
