@@ -62,13 +62,15 @@ fn measure(kind: &'static Kind) {
             }
 
             let (mut fresh, mut loaded) = (Times::default(), Times::default());
-            for _ in 0..5 {
+            for _ in 0..11 {
                 let app = app();
-                fresh.add(fixture, &mut *(kind.make)(fixture, &app, 1.0), &showing(&pages[0], &every, &none, size));
+                // The font has its glyphs for as long as something draws with it.
+                let mut first = (kind.make)(fixture, &app, 1.0);
+                fresh.add(fixture, &mut *first, &showing(&pages[0], &every, &none, size));
                 loaded.add(fixture, &mut *(kind.make)(fixture, &app, 1.0), &showing(&pages[0], &every, &none, size));
             }
             fresh.report(&name("the first, with glyphs to load"));
-            loaded.report(&name("the first"));
+            loaded.report(&name("the first of another grid, with the glyphs there"));
 
             let mut way = (kind.make)(fixture, &one, 1.0);
             let (mut all, mut row, mut same) = (Times::default(), Times::default(), Times::default());
