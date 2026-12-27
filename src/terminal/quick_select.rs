@@ -4,7 +4,7 @@ use super::pane::Ended;
 use super::rows::{Label, Layer, Marks, Paint};
 use super::surface::{Scroll, Terminal};
 use crate::config::quick_selects::{Accept, Definition};
-use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange, SnapshotView};
+use nfm_egui::copy_mode::{CellPosition, CellRange, View as CopyView};
 use nfm_egui::quick_select::{InputAction, Purpose, QuickSelect as Labels};
 use std::rc::Rc;
 
@@ -84,7 +84,7 @@ impl QuickSelect {
     }
 
     /// Where a linewise yank starts, if it is one: a resize carries it.
-    pub(super) fn origin(&self) -> Option<SnapshotCell> {
+    pub(super) fn origin(&self) -> Option<CellPosition> {
         let Self::Open(open) = self else {
             return None;
         };
@@ -99,8 +99,8 @@ impl QuickSelect {
     pub(super) fn resized(
         &self,
         terminal: &Terminal,
-        view: SnapshotView,
-        origin: Option<SnapshotCell>,
+        view: CopyView,
+        origin: Option<CellPosition>,
     ) -> Option<Self> {
         let open = match self {
             Self::Open(open) => open,
@@ -182,7 +182,7 @@ impl Open {
         definition: Rc<Definition>,
         generation: u64,
         from_copy: bool,
-        view: SnapshotView,
+        view: CopyView,
         purpose: Purpose,
     ) -> Option<Self> {
         let mut state = Labels::new_matching(
@@ -203,7 +203,7 @@ impl Open {
         &self,
         terminal: &mut Terminal,
         ctx: &egui::Context,
-        cell: SnapshotCell,
+        cell: CellPosition,
         shifted: bool,
     ) -> Ended {
         match self.accept(shifted) {
@@ -247,9 +247,9 @@ impl Open {
     fn read(
         &self,
         terminal: &mut Terminal,
-        cell: SnapshotCell,
+        cell: CellPosition,
         failure: &str,
-    ) -> Option<(SnapshotCellRange, String)> {
+    ) -> Option<(CellRange, String)> {
         let read = self.text(terminal, cell);
         if read.is_none() {
             terminal.show_error(failure, "Unable to read the selected text".into());
@@ -269,7 +269,7 @@ impl Open {
 
     /// The hint starting at `target` and its text, as Ghostty formats a
     /// selection: Unicode, and soft-wrapped rows joined.
-    fn text(&self, terminal: &Terminal, target: SnapshotCell) -> Option<(SnapshotCellRange, String)> {
+    fn text(&self, terminal: &Terminal, target: CellPosition) -> Option<(CellRange, String)> {
         let range = self
             .state
             .hints
@@ -304,9 +304,9 @@ impl Open {
         // cursorline bar. It sits after the hints because earlier layers win.
         let origin = Layer {
             ranges: (quick.origin_row().into_iter())
-                .map(|y| SnapshotCellRange {
-                    start: SnapshotCell { x: 0, y },
-                    end: SnapshotCell { x: quick.view.columns.saturating_sub(1), y },
+                .map(|y| CellRange {
+                    start: CellPosition { x: 0, y },
+                    end: CellPosition { x: quick.view.columns.saturating_sub(1), y },
                 })
                 .collect(),
             paint: Paint {
@@ -333,7 +333,7 @@ mod tests {
             action: Accept::Copy,
             alphabet: Default::default(),
         });
-        let view = SnapshotView {
+        let view = CopyView {
             viewport_rows: 1,
             total_rows: 1,
             columns: 8,
@@ -354,7 +354,7 @@ mod tests {
         };
         assert!(matches!(hints.accept(false), Accept::Copy));
         assert!(matches!(hints.accept(true), Accept::Paste));
-        let origin = SnapshotCell { x: 0, y: 0 };
+        let origin = CellPosition { x: 0, y: 0 };
         hints.state.set_purpose(Purpose::YankLines { origin });
         assert!(matches!(hints.accept(false), Accept::Navigate));
         assert!(matches!(hints.accept(true), Accept::Navigate));

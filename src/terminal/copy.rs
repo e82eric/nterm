@@ -8,11 +8,12 @@ use super::pane::{Ended, Over};
 use super::rows::{HeldRows, Layer, Marks, Paint};
 use super::surface::{Scroll, Terminal};
 use crate::actions::AppAction;
-use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange, SnapshotView};
 use crate::picker::config::Bindings;
-use crate::search::{SearchResult, SearchUi, SnapshotSearchAdapter};
+use crate::search::{HeldSearch, SearchResult, SearchUi};
 use nfm_egui::copy_controller::{CopyController, CopyEffect, CopyUpdate};
-use nfm_egui::copy_mode::{CopyMode, CopySelection, Motion, TextRow, VisualMode};
+use nfm_egui::copy_mode::{
+    CellPosition, CellRange, CopyMode, CopySelection, Motion, TextRow, View as CopyView, VisualMode,
+};
 #[cfg(test)]
 use nfm_egui::copy_mode::{
     CopyTextObject, ViewportPosition, copy_digit, copy_jump_prefix, copy_motion,
@@ -52,7 +53,7 @@ pub(super) struct On {
     boundaries: command_blocks::Boundaries,
     /// The search bar over copy mode; closed while not `active`.
     bar: SearchUi,
-    worker: SnapshotSearchAdapter,
+    worker: HeldSearch,
     /// Copy mode's search, which a resize runs again: the query, whether it
     /// is a regex, and whether n goes forward.
     query: Option<(String, bool, bool)>,
@@ -237,7 +238,7 @@ impl Copy {
     /// Land at `target`, which a picker chose. A search still pending does
     /// not move the cursor after; copy mode's own search stays for n and N.
     /// Copy mode still waiting starts first, over the copy the terminal has.
-    pub(super) fn land(&mut self, terminal: &mut Terminal, target: SnapshotCell) -> Option<Ended> {
+    pub(super) fn land(&mut self, terminal: &mut Terminal, target: CellPosition) -> Option<Ended> {
         if let Some(ended) = self.start(terminal) {
             return Some(ended);
         }
@@ -254,8 +255,8 @@ impl Copy {
     pub(super) fn yank_lines(
         &mut self,
         terminal: &mut Terminal,
-        origin: SnapshotCell,
-        target: SnapshotCell,
+        origin: CellPosition,
+        target: CellPosition,
     ) -> Option<Ended> {
         let Self::On(on) = self else {
             return None;
@@ -414,7 +415,7 @@ impl Copy {
     pub(super) fn cells(
         &mut self,
         rows: &HeldRows,
-        cells: &mut Vec<SnapshotCell>,
+        cells: &mut Vec<CellPosition>,
     ) -> Result<Option<Anchors>, String> {
         let Self::On(on) = self else {
             return Ok(None);
@@ -432,8 +433,8 @@ impl Copy {
         &mut self,
         terminal: &mut Terminal,
         anchors: Anchors,
-        cells: &[SnapshotCell],
-        view: SnapshotView,
+        cells: &[CellPosition],
+        view: CopyView,
         hints: bool,
     ) -> Result<(), String> {
         let Self::On(on) = self else {
@@ -490,7 +491,7 @@ impl On {
             pulse: None,
             boundaries: Default::default(),
             bar,
-            worker: SnapshotSearchAdapter::new(terminal.context().clone()),
+            worker: HeldSearch::new(terminal.context().clone()),
             query: None,
             refresh: None,
             wheel,
@@ -517,13 +518,13 @@ impl On {
         terminal: &mut Terminal,
         open: Option<(&Bindings, &mut Over<'_>)>,
         expired: &str,
-        ask: impl FnOnce(CopyController<'_, SnapshotNavigationDocument<'_>>) -> Result<CopyUpdate, String>,
+        ask: impl FnOnce(CopyController<'_, HeldDocument<'_>>) -> Result<CopyUpdate, String>,
     ) -> Result<bool, Ended> {
         let patterns = terminal.session().prompts();
         let update = (terminal.view(self.generation).zip(terminal.rows(self.generation)))
             .ok_or_else(|| expired.to_owned())
             .and_then(|(view, rows)| {
-                let document = SnapshotNavigationDocument {
+                let document = HeldDocument {
                     rows,
                     generation: self.generation,
                     commands: command_blocks::Commands { boundaries: &self.boundaries, patterns: &patterns },
@@ -622,7 +623,7 @@ impl On {
         &mut self,
         terminal: &mut Terminal,
         motion: Motion,
-        requested: SnapshotCell,
+        requested: CellPosition,
         snap_right: bool,
     ) -> Result<(), Ended> {
         let generation = self.generation;
@@ -875,7 +876,7 @@ impl On {
             },
             Layer {
                 // No cursor while the search bar is open: what it picks is shown.
-                ranges: if self.bar.active { Vec::new() } else { seen(SnapshotCellRange { start: cell, end: cell }, false, view) },
+                ranges: if self.bar.active { Vec::new() } else { seen(CellRange { start: cell, end: cell }, false, view) },
                 paint: Paint {
                     foreground: Some(palette.background),
                     background: palette.copy_cursor_background.unwrap_or(palette.accent),
@@ -912,12 +913,12 @@ fn failed(terminal: &mut Terminal, error: String) -> Ended {
     Ended::Nothing
 }
 
-fn in_view(range: &SnapshotCellRange, view: SnapshotView) -> bool {
+fn in_view(range: &CellRange, view: CopyView) -> bool {
     range.start.y < view.viewport_top + u64::from(view.viewport_rows) && range.end.y >= view.viewport_top
 }
 
 /// What is in `view` of a range, which may be a rectangle.
-fn seen(range: SnapshotCellRange, rectangle: bool, view: SnapshotView) -> Vec<SnapshotCellRange> {
+fn seen(range: CellRange, rectangle: bool, view: CopyView) -> Vec<CellRange> {
     if rectangle {
         nfm_egui::copy_mode::rectangle_row_ranges(range, view.viewport_top, view.viewport_rows.into())
     } else {
@@ -927,7 +928,7 @@ fn seen(range: SnapshotCellRange, rectangle: bool, view: SnapshotView) -> Vec<Sn
 
 /// The matches in `view`. They are given from the last to the first, and there
 /// can be many.
-fn matches_seen(matches: &[SnapshotCellRange], view: SnapshotView) -> &[SnapshotCellRange] {
+fn matches_seen(matches: &[CellRange], view: CopyView) -> &[CellRange] {
     let end = view.viewport_top + u64::from(view.viewport_rows);
     let matches = &matches[matches.partition_point(|range| range.start.y >= end)..];
     &matches[..matches.partition_point(|range| range.end.y >= view.viewport_top)]
@@ -953,18 +954,18 @@ fn yank_paint(strength: f32) -> Paint {
 
 /// The held copy as copy mode's controller reads it, which `ic`/`ac` select
 /// commands of.
-struct SnapshotNavigationDocument<'a> {
+struct HeldDocument<'a> {
     rows: &'a HeldRows,
     generation: u64,
     commands: command_blocks::Commands<'a>,
 }
-impl nfm_egui::copy_controller::CopyNavigationDocument for SnapshotNavigationDocument<'_> {
+impl nfm_egui::copy_controller::CopyNavigationDocument for HeldDocument<'_> {
     fn host_object(
         &self,
         key: char,
         object: nfm_egui::copy_mode::WordObject,
         count: u32,
-        cursor: SnapshotCell,
+        cursor: CellPosition,
     ) -> Result<Option<CopySelection>, String> {
         Ok((key == command_blocks::OBJECT_KEY)
             .then(|| self.commands.selection(self.rows, self.generation, object, count, cursor.y))
@@ -973,7 +974,7 @@ impl nfm_egui::copy_controller::CopyNavigationDocument for SnapshotNavigationDoc
     fn text_row(&self, row: u64) -> Result<Option<TextRow>, String> {
         Ok(self.rows.row(row))
     }
-    fn resolve_cell(&self, cell: SnapshotCell, right: bool) -> Result<SnapshotCell, String> {
+    fn resolve_cell(&self, cell: CellPosition, right: bool) -> Result<CellPosition, String> {
         self.rows.resolve(cell, right).ok_or_else(|| "Unable to resolve copy-mode snapshot cell".into())
     }
     fn selection_text(&self, selection: &CopySelection) -> Result<String, String> {
@@ -1000,7 +1001,7 @@ pub(super) struct Anchors {
 fn capture(
     mode: &CopyMode,
     rows: &HeldRows,
-    cells: &mut Vec<SnapshotCell>,
+    cells: &mut Vec<CellPosition>,
 ) -> Result<Anchors, String> {
     let offset = cells.len();
     cells.push(mode.cursor);
@@ -1043,8 +1044,8 @@ fn capture(
 fn restore(
     mode: &mut CopyMode,
     anchors: Anchors,
-    cells: &[SnapshotCell],
-    view: SnapshotView,
+    cells: &[CellPosition],
+    view: CopyView,
     rows: &HeldRows,
 ) -> Result<(), String> {
     let cursor = cells[anchors.offset];
@@ -1052,7 +1053,7 @@ fn restore(
     let start = anchors.offset + 1 + usize::from(anchors.has_anchor);
     let ranges = cells[start..start + anchors.range_count * 2]
         .chunks_exact(2)
-        .map(|pair| SnapshotCellRange {
+        .map(|pair| CellRange {
             start: pair[0],
             end: pair[1],
         })
@@ -1081,9 +1082,9 @@ mod tests {
 
     #[test]
     fn matches_are_marked_only_in_view() {
-        let row = |y| SnapshotCellRange { start: SnapshotCell { x: 3, y }, end: SnapshotCell { x: 8, y: y + 1 } };
+        let row = |y| CellRange { start: CellPosition { x: 3, y }, end: CellPosition { x: 8, y: y + 1 } };
         let matches: Vec<_> = [40, 29, 22, 19, 18, 4].map(row).into();
-        let view = |viewport_top| SnapshotView { viewport_top, viewport_rows: 10, ..Default::default() };
+        let view = |viewport_top| CopyView { viewport_top, viewport_rows: 10, ..Default::default() };
         assert_eq!(matches_seen(&matches, view(20)), &matches[1..4]);
         assert_eq!(matches_seen(&matches, view(30)), &matches[1..2]);
         assert_eq!(matches_seen(&matches, view(6)), &[]);
@@ -1127,8 +1128,8 @@ mod resize_tests {
     #[test]
     fn snapshot_resize_captures_every_block_segment_and_restores_exact_text() {
         let mut mode = CopyMode::default();
-        let view = SnapshotView {
-            cursor: SnapshotCell { x: 1, y: 0 },
+        let view = CopyView {
+            cursor: CellPosition { x: 1, y: 0 },
             total_rows: 3,
             columns: 8,
             viewport_rows: 3,
@@ -1136,7 +1137,7 @@ mod resize_tests {
         };
         mode.start(1, view);
         mode.toggle_visual(VisualMode::Blockwise);
-        mode.moved(Motion::CharacterJump, SnapshotCell { x: 3, y: 2 });
+        mode.moved(Motion::CharacterJump, CellPosition { x: 3, y: 2 });
         let mut cells = Vec::new();
         let rows = HeldRows::of(8, &["abcdefgh"; 3]);
         let anchors = capture(&mode, &rows, &mut cells).unwrap();
@@ -1148,14 +1149,14 @@ mod resize_tests {
         for cell in &mut cells {
             *cell = narrow.carried(&rows, *cell).unwrap();
         }
-        let resized = SnapshotView {
+        let resized = CopyView {
             total_rows: 6,
             columns: 4,
             ..view
         };
         restore(&mut mode, anchors, &cells, resized, &narrow).unwrap();
-        assert_eq!(mode.cursor, SnapshotCell { x: 3, y: 4 });
-        assert_eq!(mode.visual_anchor, Some(SnapshotCell { x: 1, y: 0 }));
+        assert_eq!(mode.cursor, CellPosition { x: 3, y: 4 });
+        assert_eq!(mode.visual_anchor, Some(CellPosition { x: 1, y: 0 }));
         assert_eq!(mode.reflow_selection_text(), Some("bcd\nbcd\nbcd"));
         assert_eq!(mode.reflow_selection_ranges().unwrap().len(), 3);
         let mut next = Vec::new();
@@ -1167,8 +1168,8 @@ mod resize_tests {
     fn snapshot_resize_block_movement_keeps_rectangle_after_widening() {
         use nfm_egui::copy_controller::CopyController;
         let mut mode = CopyMode::default();
-        let view = SnapshotView {
-            cursor: SnapshotCell { x: 1, y: 0 },
+        let view = CopyView {
+            cursor: CellPosition { x: 1, y: 0 },
             total_rows: 3,
             columns: 4,
             viewport_rows: 3,
@@ -1176,14 +1177,14 @@ mod resize_tests {
         };
         mode.start(1, view);
         mode.toggle_visual(VisualMode::Blockwise);
-        mode.moved(Motion::CharacterJump, SnapshotCell { x: 3, y: 1 });
+        mode.moved(Motion::CharacterJump, CellPosition { x: 3, y: 1 });
         let mut cells = Vec::new();
         let rows = HeldRows::of(4, &["abcd"; 3]);
         let anchors = capture(&mode, &rows, &mut cells).unwrap();
-        let widened = SnapshotView { columns: 8, ..view };
+        let widened = CopyView { columns: 8, ..view };
         let rows = rows.rewrapped(8).ending(0, 3);
         restore(&mut mode, anchors, &cells, widened, &rows).unwrap();
-        let document = SnapshotNavigationDocument {
+        let document = HeldDocument {
             rows: &rows,
             generation: 1,
             commands: command_blocks::Commands {
@@ -1205,17 +1206,17 @@ mod resize_tests {
                 .visual_selection_to(mode.cursor, |row| rows.row(row))
                 .unwrap();
             assert!(selection.rectangle);
-            assert_eq!(selection.range.start, SnapshotCell { x: 1, y: 0 });
+            assert_eq!(selection.range.start, CellPosition { x: 1, y: 0 });
         }
-        assert_eq!(mode.cursor, SnapshotCell { x: 2, y: 2 });
+        assert_eq!(mode.cursor, CellPosition { x: 2, y: 2 });
         assert!(mode.reflow_selection_ranges().is_none());
     }
 
     #[test]
     fn snapshot_resize_linewise_selection_expands_translated_text_to_full_wrapped_rows() {
         let mut mode = CopyMode::default();
-        let view = SnapshotView {
-            cursor: SnapshotCell { x: 1, y: 0 },
+        let view = CopyView {
+            cursor: CellPosition { x: 1, y: 0 },
             total_rows: 3,
             columns: 8,
             viewport_rows: 3,
@@ -1229,10 +1230,10 @@ mod resize_tests {
             // Simulate translated endpoints landing inside a wrapped logical
             // line and at its last text cell instead of the row's right edge.
             let cells = [
-                SnapshotCell { x: 1, y: 1 },
-                SnapshotCell { x: 1, y: 1 },
-                SnapshotCell { x: 0, y: 1 },
-                SnapshotCell { x: 2, y: 2 },
+                CellPosition { x: 1, y: 1 },
+                CellPosition { x: 1, y: 1 },
+                CellPosition { x: 0, y: 1 },
+                CellPosition { x: 2, y: 2 },
             ];
             restore(
                 &mut mode,
@@ -1243,7 +1244,7 @@ mod resize_tests {
                     text: Some("original selected text\n".into()),
                 },
                 &cells,
-                SnapshotView { columns, ..view },
+                CopyView { columns, ..view },
                 &rows,
             )
             .unwrap();
@@ -1251,9 +1252,9 @@ mod resize_tests {
                 mode.visual_selection_to(mode.cursor, |row| rows.row(row))
                 .unwrap()
                 .range,
-                SnapshotCellRange {
-                    start: SnapshotCell { x: 0, y: 0 },
-                    end: SnapshotCell {
+                CellRange {
+                    start: CellPosition { x: 0, y: 0 },
+                    end: CellPosition {
                         x: columns - 1,
                         y: 2
                     },
@@ -1265,23 +1266,23 @@ mod resize_tests {
             );
             let mut next = Vec::new();
             capture(&mode, &rows, &mut next).unwrap();
-            assert_eq!(next[2], SnapshotCell { x: 0, y: 0 });
+            assert_eq!(next[2], CellPosition { x: 0, y: 0 });
             assert_eq!(
                 next[3],
-                SnapshotCell {
+                CellPosition {
                     x: columns - 1,
                     y: 2
                 }
             );
-            mode.moved_with_rows(Motion::Down, SnapshotCell { x: 1, y: 2 }, |row| rows.row(row));
+            mode.moved_with_rows(Motion::Down, CellPosition { x: 1, y: 2 }, |row| rows.row(row));
             assert_eq!(mode.visual_mode, VisualMode::Linewise);
-            assert_eq!(mode.cursor, SnapshotCell { x: 1, y: 2 });
+            assert_eq!(mode.cursor, CellPosition { x: 1, y: 2 });
             assert_eq!(
                 mode.visual_selection_to(mode.cursor, |row| rows.row(row))
                 .unwrap()
                 .range
                 .start,
-                SnapshotCell { x: 0, y: 0 }
+                CellPosition { x: 0, y: 0 }
             );
         }
     }
@@ -1289,8 +1290,8 @@ mod resize_tests {
     #[test]
     fn snapshot_resize_character_selection_captures_cursor_anchor_and_range() {
         let mut mode = CopyMode::default();
-        let view = SnapshotView {
-            cursor: SnapshotCell { x: 1, y: 0 },
+        let view = CopyView {
+            cursor: CellPosition { x: 1, y: 0 },
             total_rows: 3,
             columns: 8,
             viewport_rows: 3,
@@ -1298,7 +1299,7 @@ mod resize_tests {
         };
         mode.start(1, view);
         mode.toggle_visual(VisualMode::Characterwise);
-        mode.moved(Motion::Right, SnapshotCell { x: 3, y: 0 });
+        mode.moved(Motion::Right, CellPosition { x: 3, y: 0 });
         let mut cells = Vec::new();
         capture(&mode, &HeldRows::of(8, &["abcdefgh"; 3]), &mut cells).unwrap();
         assert_eq!(cells.len(), 4);

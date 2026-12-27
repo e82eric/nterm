@@ -1,7 +1,7 @@
 //! Lua callbacks and the queued Ghostty commands they produce.
 //! Shared by named actions, picker selections, item providers, and previews.
 
-use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
+use nfm_egui::copy_mode::{CellPosition, CellRange};
 use mlua::{Lua, LuaSerdeExt, RegistryKey, Table, UserData, UserDataMethods};
 use serde::Deserialize;
 use std::{
@@ -638,14 +638,14 @@ mod tests {
     #[test]
     fn navigation_uses_snapshot_cells_and_rejects_files() {
         let callback = callback("return function(app, item) app:navigate(item) end");
-        let cell = SnapshotCell { x: 3, y: 42 };
+        let cell = CellPosition { x: 3, y: 42 };
         let commands = callback
             .call(
                 "word",
                 "word",
                 false,
                 Some(7),
-                Some(SnapshotCellRange {
+                Some(CellRange {
                     start: cell,
                     end: cell,
                 }),
@@ -793,7 +793,7 @@ pub(crate) enum Command {
         before: u32,
         after: u32,
     },
-    Navigate(SnapshotCell),
+    Navigate(CellPosition),
     ShowToast {
         title: String,
         message: String,
@@ -1126,7 +1126,7 @@ impl UserData for App {
             }
             let range: Table = item.get("range")?;
             let start: Table = range.get("start")?;
-            app.push(Command::Navigate(SnapshotCell {
+            app.push(Command::Navigate(CellPosition {
                 x: start.get("x")?,
                 y: start.get("y")?,
             }))
@@ -1260,7 +1260,7 @@ impl Callback {
         value: &str,
         filesystem: bool,
         generation: Option<u64>,
-        range: Option<SnapshotCellRange>,
+        range: Option<CellRange>,
         params: &std::collections::BTreeMap<String, String>,
     ) -> Result<Vec<Command>, String> {
         self.call_with_selection(
@@ -1280,7 +1280,7 @@ impl Callback {
         value: &str,
         filesystem: bool,
         generation: Option<u64>,
-        range: Option<SnapshotCellRange>,
+        range: Option<CellRange>,
         params: &std::collections::BTreeMap<String, String>,
         selection: String,
     ) -> Result<Vec<Command>, String> {

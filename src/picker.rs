@@ -14,7 +14,7 @@ mod shared_tests;
 mod source;
 pub(crate) mod wire;
 
-use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
+use nfm_egui::copy_mode::{CellPosition, CellRange};
 use crate::grid::{Painter, PainterFactory};
 use crate::terminal::Held;
 pub(crate) use fed::{Accept, Fed};
@@ -29,7 +29,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-type Items = nfm_search_core::store::StreamingItemSnapshotWithPayload<SnapshotCellRange>;
+type Items = nfm_search_core::store::StreamingItemSnapshotWithPayload<CellRange>;
 
 const RESULT_ROWS: usize = 7;
 /// About how many rows a picker takes besides its results and its preview:
@@ -105,7 +105,7 @@ pub(crate) enum Action {
     Cancel,
     /// A result was accepted and nothing more comes of it: end the pickers.
     Close,
-    Navigate(SnapshotCell),
+    Navigate(CellPosition),
     SendInput(String),
 }
 /// A Lua action and the item it runs with.
@@ -117,7 +117,7 @@ pub(crate) struct CustomAction {
     /// The item is a path from a file source.
     pub(crate) filesystem: bool,
     /// Where the item is in the terminal snapshot, if it came from there.
-    pub(crate) range: Option<SnapshotCellRange>,
+    pub(crate) range: Option<CellRange>,
     /// The item's value, which is not always what is shown.
     pub(crate) value: String,
     pub(crate) params: std::collections::BTreeMap<String, String>,
@@ -524,11 +524,11 @@ impl Picker {
     }
     /// Where the candidate is in the held copy as it is laid out now, which
     /// may not be how it was when the candidate was listed.
-    fn selected_range(&self, candidate: &source::Candidate) -> Option<SnapshotCellRange> {
+    fn selected_range(&self, candidate: &source::Candidate) -> Option<CellRange> {
         let listed = self.source.listed()?;
         let rows = &self.held.as_ref()?.rows;
         let range = candidate.range?;
-        Some(SnapshotCellRange { start: rows.carried(listed, range.start)?, end: rows.carried(listed, range.end)? })
+        Some(CellRange { start: rows.carried(listed, range.start)?, end: rows.carried(listed, range.end)? })
     }
     fn show_in_bounds_mode(
         &mut self,
@@ -980,9 +980,9 @@ mod tests {
     fn nfm_streaming_search_preserves_candidate_cell_payload() {
         let store = Arc::new(SnapshotStore::<Items>::new());
         let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
-        let range = SnapshotCellRange {
-            start: SnapshotCell { x: 2, y: 40 },
-            end: SnapshotCell { x: 18, y: 40 },
+        let range = CellRange {
+            start: CellPosition { x: 2, y: 40 },
+            end: CellPosition { x: 18, y: 40 },
         };
         publisher.add_item(b"WindowsTerminal", range);
         publisher.publish();
@@ -1001,7 +1001,7 @@ mod tests {
                 .payload(first.results[0].node_index),
             range
         );
-        publisher.add_item(b"Windows Terminal second", SnapshotCellRange::default());
+        publisher.add_item(b"Windows Terminal second", CellRange::default());
         publisher.complete();
         let (tx, rx) = crossbeam_channel::unbounded();
         let session = FuzzySearchSession::new(988, store, "wndtrm".into(), tx);
@@ -1048,8 +1048,8 @@ mod tests {
             items.iter().map(|item| item.0.as_str()).collect::<Vec<_>>(),
             ["猫", "x"]
         );
-        assert_eq!(items[0].1.start, SnapshotCell { x: 0, y: 10 });
-        assert_eq!(items[0].1.end, SnapshotCell { x: 0, y: 10 });
+        assert_eq!(items[0].1.start, CellPosition { x: 0, y: 10 });
+        assert_eq!(items[0].1.end, CellPosition { x: 0, y: 10 });
         let older_items = newest_logical_items(&older, &regex, &mut seen);
         assert_eq!(older_items.len(), 1);
         assert_eq!(older_items[0].0, "X");
@@ -1081,15 +1081,15 @@ mod tests {
         ];
         let (text, range) = logical_item(&rows).unwrap();
         assert_eq!(text, "界foo");
-        assert_eq!(range.start, SnapshotCell { x: 2, y: 3 });
-        assert_eq!(range.end, SnapshotCell { x: 2, y: 4 });
+        assert_eq!(range.start, CellPosition { x: 2, y: 3 });
+        assert_eq!(range.end, CellPosition { x: 2, y: 4 });
         let matches = logical_items(&rows, &regex::Regex::new("界f|oo").unwrap());
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].0, "界f");
-        assert_eq!(matches[0].1.start, SnapshotCell { x: 2, y: 3 });
-        assert_eq!(matches[0].1.end, SnapshotCell { x: 0, y: 4 });
+        assert_eq!(matches[0].1.start, CellPosition { x: 2, y: 3 });
+        assert_eq!(matches[0].1.end, CellPosition { x: 0, y: 4 });
         assert_eq!(matches[1].0, "oo");
-        assert_eq!(matches[1].1.start, SnapshotCell { x: 1, y: 4 });
+        assert_eq!(matches[1].1.start, CellPosition { x: 1, y: 4 });
         assert!(
             logical_item(&[(
                 0,

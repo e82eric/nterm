@@ -1,7 +1,7 @@
 //! The terminal's held copy of itself: taken, waited for, drawn on and let
 //! go here, and nowhere else.
 use super::Terminal;
-use crate::ghostty_ffi::{SnapshotCell, SnapshotView};
+use nfm_egui::copy_mode::{CellPosition, View as CopyView};
 use crate::grid::{Painter, PainterFactory, lines::Page};
 use crate::terminal::rows::{Held, HeldRows, Marks};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ pub(in crate::terminal) const WAIT_SHOWN: std::time::Duration = std::time::Durat
 /// The terminal's held copy of itself, which copy mode, and the search
 /// bar, quick select and history pickers, show or read.
 #[derive(Default)]
-pub(super) enum Snapshot {
+pub(super) enum Holding {
     /// None is held: the terminal shows itself live.
     #[default]
     Live,
@@ -43,15 +43,15 @@ pub(in crate::terminal) enum Scroll {
     Stay,
     /// No further than it takes to have the cell's row in view, with this many
     /// rows around it.
-    Reveal(SnapshotCell, u32),
+    Reveal(CellPosition, u32),
     /// To this row as the first.
     Top(u64),
 }
 
 impl Copied {
-    fn view(&self) -> SnapshotView {
+    fn view(&self) -> CopyView {
         let rows = &self.held.rows;
-        SnapshotView {
+        CopyView {
             cursor: rows.cursor(),
             viewport_top: self.top,
             total_rows: rows.len(),
@@ -89,15 +89,15 @@ fn revealed(top: u64, height: u32, row: u64, padding: u32) -> u64 {
 impl Terminal {
     /// The held copy, while there is one.
     pub(in crate::terminal) fn held_copy(&self) -> Option<&Held> {
-        match &self.snapshot {
-            Snapshot::At(copied) => Some(&copied.held),
+        match &self.holding {
+            Holding::At(copied) => Some(&copied.held),
             _ => None,
         }
     }
 
     fn copied(&mut self) -> Option<&mut Copied> {
-        match &mut self.snapshot {
-            Snapshot::At(copied) => Some(copied),
+        match &mut self.holding {
+            Holding::At(copied) => Some(copied),
             _ => None,
         }
     }
@@ -114,25 +114,25 @@ impl Terminal {
 
     /// The held copy `generation`: its size and where it is scrolled to. None
     /// once it has gone.
-    pub(in crate::terminal) fn view(&self, generation: u64) -> Option<SnapshotView> {
-        match &self.snapshot {
-            Snapshot::At(copied) if copied.held.generation == generation => Some(copied.view()),
+    pub(in crate::terminal) fn view(&self, generation: u64) -> Option<CopyView> {
+        match &self.holding {
+            Holding::At(copied) if copied.held.generation == generation => Some(copied.view()),
             _ => None,
         }
     }
 
     /// The terminal's number for the ask, while the held copy is asked for.
     pub(in crate::terminal) fn asked(&self) -> Option<u64> {
-        match self.snapshot {
-            Snapshot::Asked { ask, .. } => Some(ask),
+        match self.holding {
+            Holding::Asked { ask, .. } => Some(ask),
             _ => None,
         }
     }
 
     /// How long the held copy has been asked for, while it is.
     pub(in crate::terminal) fn waited(&self) -> Option<std::time::Duration> {
-        match &self.snapshot {
-            Snapshot::Asked { since, .. } => Some(since.elapsed()),
+        match &self.holding {
+            Holding::Asked { since, .. } => Some(since.elapsed()),
             _ => None,
         }
     }
@@ -145,10 +145,10 @@ impl Terminal {
     /// started there is no history, and the rows the surface shows are held at
     /// once.
     pub(in crate::terminal) fn read_held(&mut self) -> Option<Result<u64, String>> {
-        if let Snapshot::Live = self.snapshot {
-            self.snapshot = match self.session.ask_history() {
-                Some(Ok(ask)) => Snapshot::Asked { ask, since: Instant::now() },
-                Some(Err(why)) => Snapshot::Failed(why.to_owned()),
+        if let Holding::Live = self.holding {
+            self.holding = match self.session.ask_history() {
+                Some(Ok(ask)) => Holding::Asked { ask, since: Instant::now() },
+                Some(Err(why)) => Holding::Failed(why.to_owned()),
                 None => {
                     let rows = self.page().and_then(|mut page| {
                         HeldRows::new(&page.colors.take()?, std::iter::once(Ok(page))).ok()
@@ -157,10 +157,10 @@ impl Terminal {
                 }
             };
         }
-        match &self.snapshot {
-            Snapshot::At(copied) => Some(Ok(copied.held.generation)),
-            Snapshot::Failed(why) => Some(Err(why.clone())),
-            Snapshot::Live | Snapshot::Asked { .. } => None,
+        match &self.holding {
+            Holding::At(copied) => Some(Ok(copied.held.generation)),
+            Holding::Failed(why) => Some(Err(why.clone())),
+            Holding::Live | Holding::Asked { .. } => None,
         }
     }
 
@@ -168,17 +168,17 @@ impl Terminal {
     /// is read when next it is. One no longer asked for is dropped unread.
     pub(in crate::terminal) fn held_came(&mut self, ask: u64, rows: Result<HeldRows, String>) {
         if self.asked() == Some(ask) {
-            self.snapshot = self.held_from(rows);
+            self.holding = self.held_from(rows);
             self.context().request_repaint();
         }
     }
 
     /// What is held once there are `rows`, the last of them in view. They are
     /// laid out at the surface's size, which may not be the daemon's yet.
-    fn held_from(&mut self, rows: Result<HeldRows, String>) -> Snapshot {
+    fn held_from(&mut self, rows: Result<HeldRows, String>) -> Holding {
         let rows = match rows {
             Ok(rows) => rows,
-            Err(why) => return Snapshot::Failed(why),
+            Err(why) => return Holding::Failed(why),
         };
         self.copies += 1;
         let (columns, height) = self.grid_size();
@@ -191,13 +191,13 @@ impl Terminal {
             page: None,
         };
         copied.top = copied.last_top();
-        Snapshot::At(copied)
+        Holding::At(copied)
     }
 
     /// Let go of the held copy, of asking for it, or of why it could not be
     /// had: one that comes then is dropped.
     pub(in crate::terminal) fn release_held(&mut self) {
-        if let Snapshot::At(_) = std::mem::take(&mut self.snapshot)
+        if let Holding::At(_) = std::mem::take(&mut self.holding)
             && let Some(painter) = &self.copy_painter
         {
             painter.leave();
@@ -241,12 +241,12 @@ impl Terminal {
 
     /// Lay the held copy out again at the terminal's new size, carrying
     /// `cells` along to where their text went. Its marks are gone.
-    pub(in crate::terminal) fn reflow_held(&mut self, cells: &mut [SnapshotCell]) {
+    pub(in crate::terminal) fn reflow_held(&mut self, cells: &mut [CellPosition]) {
         let (columns, height) = self.grid_size();
         let Some(copied) = self.copied() else { return };
         let (before, height) = (copied.held.rows.clone(), u32::from(height));
         let rows = before.resized(columns.into(), copied.height as usize, height as usize);
-        let first = rows.carried(&before, SnapshotCell { x: 0, y: copied.top }).expect("a row of the copy");
+        let first = rows.carried(&before, CellPosition { x: 0, y: copied.top }).expect("a row of the copy");
         for cell in cells {
             *cell = rows.carried(&before, *cell).expect("a cell of the copy");
         }
@@ -259,7 +259,7 @@ impl Terminal {
     /// The window is woken once it has been.
     pub(in crate::terminal) fn draw_held(&mut self) {
         let (size, scale) = (self.size, self.scale);
-        let Snapshot::At(copied) = &mut self.snapshot else { return };
+        let Holding::At(copied) = &mut self.holding else { return };
         let page = (copied.page)
             .get_or_insert_with(|| Arc::new(copied.held.rows.page(copied.top, copied.height, &copied.marks)));
         let painter = self.copy_painter
@@ -275,7 +275,7 @@ impl Terminal {
     /// Let go of what drew a held copy that is gone. Not before the frame it
     /// was last in is on the screen, so this is called as another begins.
     pub(in crate::terminal) fn drop_painter(&mut self) {
-        if !matches!(self.snapshot, Snapshot::At(_)) {
+        if !matches!(self.holding, Holding::At(_)) {
             self.copy_painter = None;
         }
     }
@@ -283,7 +283,7 @@ impl Terminal {
     /// What draws the held copy, once a picture of it is there to show in
     /// place of the terminal's.
     pub(super) fn held_painter(&self) -> Option<&Painter> {
-        let painter = self.copy_painter.as_deref().filter(|_| matches!(self.snapshot, Snapshot::At(_)))?;
+        let painter = self.copy_painter.as_deref().filter(|_| matches!(self.holding, Holding::At(_)))?;
         painter.take_rows(&self.wake.context).then_some(painter)
     }
 }

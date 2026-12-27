@@ -1,5 +1,5 @@
 //! Ghostty config/request adapter for NFM's streaming command source.
-use crate::ghostty_ffi::SnapshotCellRange;
+use nfm_egui::copy_mode::CellRange;
 use crate::picker::config::{CommandColumns, CommandOptions, TextFileOptions, parameter_name};
 pub(crate) use nfm_picker_sources::records::StreamValues;
 use nfm_search_core::{
@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex, atomic::AtomicBool},
     thread::JoinHandle,
 };
-type Items = StreamingItemSnapshotWithPayload<SnapshotCellRange>;
+type Items = StreamingItemSnapshotWithPayload<CellRange>;
 
 fn resolve(
     options: &CommandOptions,
@@ -79,7 +79,7 @@ pub(crate) fn start(
     }
     let sink = StreamSink {
         store,
-        payload: SnapshotCellRange::default(),
+        payload: CellRange::default(),
         values: command_values,
         error,
     };
@@ -155,7 +155,7 @@ pub(crate) fn start_file(
     source.unique = options.unique;
     let sink = StreamSink {
         store,
-        payload: SnapshotCellRange::default(),
+        payload: CellRange::default(),
         values: command_values,
         error,
     };

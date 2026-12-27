@@ -155,11 +155,6 @@ pub(crate) struct GpuFrame {
     pub(crate) height: u32,
 }
 
-pub(crate) use nfm_egui::copy_mode::{
-    CellPosition as SnapshotCell, CellRange as SnapshotCellRange, View as SnapshotView,
-};
-
-
 #[repr(C)]
 #[derive(Default)]
 struct SelectionText {

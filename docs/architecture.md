@@ -102,7 +102,7 @@ of where each row starts. A pane whose shell has yet to start holds the rows its
 surface shows.
 
 The window has the top of the view, and what is marked on the rows
-(`src/terminal/snapshot.rs`): the selection, the matches, the copy cursor, the
+(`src/terminal/held.rs`): the selection, the matches, the copy cursor, the
 yank pulse and quick select's labels are layers and labels over the cells in view.
 At the end of a pass that changed any of it, the rows in view are made into a page
 with the marks in it (`src/terminal/rows/drawn.rs`), and a grid of the pane's own

@@ -15,13 +15,13 @@ unsafe extern "C" {
     fn ghostty_rows_twin_rows(twin: *mut Raw, first: u64, count: u16) -> *const native::Rows;
     fn ghostty_rows_twin_text(
         twin: *mut Raw,
-        start: SnapshotCell,
-        end: SnapshotCell,
+        start: CellPosition,
+        end: CellPosition,
         trim: bool,
         rectangle: bool,
         len: *mut usize,
     ) -> *const u8;
-    fn ghostty_rows_twin_resize(twin: *mut Raw, columns: u16, rows: u16, cells: *mut SnapshotCell, count: usize) -> bool;
+    fn ghostty_rows_twin_resize(twin: *mut Raw, columns: u16, rows: u16, cells: *mut CellPosition, count: usize) -> bool;
     fn ghostty_rows_free(rows: *const native::Rows);
 }
 
@@ -100,19 +100,19 @@ impl Twin {
 
     /// Whether `ours` is its position `theirs`. It may leave one of a wide
     /// character at the end of the row that the character did not fit in.
-    fn agrees(&self, ours: SnapshotCell, theirs: SnapshotCell) -> bool {
+    fn agrees(&self, ours: CellPosition, theirs: CellPosition) -> bool {
         let row = self.row(theirs.y);
         ours == theirs || row.free(theirs.x) && ours == at(0, theirs.y + 1)
     }
 
-    fn text(&self, range: SnapshotCellRange, trim: bool, rectangle: bool) -> String {
+    fn text(&self, range: CellRange, trim: bool, rectangle: bool) -> String {
         let mut len = 0;
         let text = unsafe { ghostty_rows_twin_text(self.0, range.start, range.end, trim, rectangle, &mut len) };
         assert!(!text.is_null(), "{range:?}");
         String::from_utf8(unsafe { std::slice::from_raw_parts(text, len) }.to_vec()).unwrap()
     }
 
-    fn resize(&self, columns: u16, rows: u16, cells: &mut [SnapshotCell]) {
+    fn resize(&self, columns: u16, rows: u16, cells: &mut [CellPosition]) {
         assert!(unsafe { ghostty_rows_twin_resize(self.0, columns, rows, cells.as_mut_ptr(), cells.len()) });
     }
 }
@@ -123,8 +123,8 @@ impl Drop for Twin {
     }
 }
 
-fn at(x: u32, y: u64) -> SnapshotCell {
-    SnapshotCell { x, y }
+fn at(x: u32, y: u64) -> CellPosition {
+    CellPosition { x, y }
 }
 
 /// Numbers that are the same each time a test runs.
@@ -166,7 +166,7 @@ impl Numbers {
         output
     }
 
-    fn cell(&mut self, columns: u32, rows: u64) -> SnapshotCell {
+    fn cell(&mut self, columns: u32, rows: u64) -> CellPosition {
         at(self.below(columns.into()) as u32, self.below(rows))
     }
 }
@@ -218,7 +218,7 @@ fn same(twin: &Twin, rows: &HeldRows, rewrapped: bool, numbers: &mut Numbers, ca
     let patterns = Patterns::compile(&[r"^word ".into()]).unwrap();
     let (mut searched, mut commands) = (Vec::new(), Vec::new());
     let mut texts = Vec::new();
-    let visit = &mut |text: &[u8], cells: &[SnapshotCell], _| {
+    let visit = &mut |text: &[u8], cells: &[CellPosition], _| {
         searched.extend(text.iter().copied().zip(cells.iter().copied()));
         texts.push(String::from_utf8(text.to_vec()).unwrap());
         Ok(())
@@ -269,9 +269,9 @@ fn same(twin: &Twin, rows: &HeldRows, rewrapped: bool, numbers: &mut Numbers, ca
         let (left, right) = (start.x.min(end.x), start.x.max(end.x));
         for (trim, rectangle) in [(false, false), (true, false), (false, true), (true, true)] {
             let range = if rectangle {
-                SnapshotCellRange { start: at(left, start.y), end: at(right, end.y) }
+                CellRange { start: at(left, start.y), end: at(right, end.y) }
             } else {
-                SnapshotCellRange { start, end }
+                CellRange { start, end }
             };
             let (ours, theirs) = (rows.text(range, trim, rectangle).unwrap(), twin.text(range, trim, rectangle));
             let same = ours.bytes().zip(theirs.bytes()).take_while(|(ours, theirs)| ours == theirs).count();
@@ -327,7 +327,7 @@ fn a_cell_is_marked_by_the_first_layer_that_covers_it() {
         let color = |level| egui::Color32::from_rgb(level, 0, 0);
         let rgb = |level| Color::Rgb([level, 0, 0]);
         let layer = |foreground: Option<u8>, background, inverts, ranges: &[(u32, u32)]| Layer {
-            ranges: ranges.iter().map(|(start, end)| SnapshotCellRange { start: at(*start, 0), end: at(*end, 0) }).collect(),
+            ranges: ranges.iter().map(|(start, end)| CellRange { start: at(*start, 0), end: at(*end, 0) }).collect(),
             paint: Paint { foreground: foreground.map(color), background: color(background), inverts },
         };
         let look = |layers, labels| {

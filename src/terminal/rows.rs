@@ -6,8 +6,7 @@
 //! line at every width, which is how positions are carried from one to
 //! another.
 use crate::config::prompts::{LinePrompt, Patterns};
-use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
-use nfm_egui::copy_mode::TextRow;
+use nfm_egui::copy_mode::{CellPosition, CellRange, TextRow};
 use nfm_egui::styled_document::{ColumnStyleRun, Style};
 use nterm_session::lines::{self, Color, Colors, Page, Prompt, Text, Underline};
 use std::collections::HashMap;
@@ -374,32 +373,32 @@ impl HeldRows {
         Some(Row { line, from: start.cell, to: next.map_or(line.cells, |next| next.cell), wraps: next.is_some() })
     }
 
-    fn place(&self, cell: SnapshotCell) -> Option<Place> {
+    fn place(&self, cell: CellPosition) -> Option<Place> {
         let start = self.starts.get(usize::try_from(cell.y).ok()?)?;
         (cell.x < self.columns).then_some(Place { cell: start.cell + cell.x, ..*start })
     }
 
     /// Where `cell` is of `before`, these rows at another width. Past the end
     /// of its line it can only be as far as there are columns.
-    pub(crate) fn carried(&self, before: &Self, cell: SnapshotCell) -> Option<SnapshotCell> {
+    pub(crate) fn carried(&self, before: &Self, cell: CellPosition) -> Option<CellPosition> {
         Some(self.cell(before.place(cell)?))
     }
 
     /// Where the terminal's cursor is.
-    pub(crate) fn cursor(&self) -> SnapshotCell {
+    pub(crate) fn cursor(&self) -> CellPosition {
         self.cell(self.lines.cursor)
     }
 
-    fn cell(&self, place: Place) -> SnapshotCell {
+    fn cell(&self, place: Place) -> CellPosition {
         let y = self.starts.partition_point(|start| *start <= place) - 1;
         let start = self.starts[y];
         let x = if start.line == place.line { place.cell - start.cell } else { 0 };
-        SnapshotCell { x: x.min(self.columns - 1), y: y as u64 }
+        CellPosition { x: x.min(self.columns - 1), y: y as u64 }
     }
 
     /// `cell`, moved off the second half of a wide character: to its first
     /// half, or past it if `snap_right`.
-    pub(crate) fn resolve(&self, cell: SnapshotCell, snap_right: bool) -> Option<SnapshotCell> {
+    pub(crate) fn resolve(&self, cell: CellPosition, snap_right: bool) -> Option<CellPosition> {
         let (place, row) = (self.place(cell)?, self.shown(cell.y)?);
         let x = if place.cell >= row.to || !row.line.second_half(place.cell) {
             cell.x
@@ -408,7 +407,7 @@ impl HeldRows {
         } else {
             cell.x.saturating_sub(1)
         };
-        Some(SnapshotCell { x, ..cell })
+        Some(CellPosition { x, ..cell })
     }
 
     /// The text of row `y`, without the blank cells at its end.
@@ -463,14 +462,14 @@ impl HeldRows {
     ///
     /// It is what Ghostty gives for a selection. That has a newline for
     /// every blank row, also for one in the middle of a line.
-    pub(crate) fn text(&self, range: SnapshotCellRange, trim: bool, rectangle: bool) -> Option<String> {
-        let SnapshotCellRange { start, mut end } = range;
+    pub(crate) fn text(&self, range: CellRange, trim: bool, rectangle: bool) -> Option<String> {
+        let CellRange { start, mut end } = range;
         self.place(start)?;
         self.place(end)?;
         // The cell left free before a wide character goes for that.
         let filler = |x: u32, row: &Row| row.wraps && x >= row.to - row.from;
         if !rectangle && filler(end.x, &self.shown(end.y)?) {
-            end = SnapshotCell { x: 0, y: end.y + 1 };
+            end = CellPosition { x: 0, y: end.y + 1 };
         }
         let (mut text, mut newlines, mut spaces) = (String::new(), 0, 0);
         for y in start.y..=end.y {
@@ -532,7 +531,7 @@ impl HeldRows {
         let line = self.line(start.line);
         let input = line.input.map(|cell| {
             let y = self.starts.partition_point(|at| *at <= Place { cell, ..*start }) - 1;
-            SnapshotCell { x: cell - self.starts[y].cell, y: y as u64 }
+            CellPosition { x: cell - self.starts[y].cell, y: y as u64 }
         });
         LinePrompt { marked: line.marked, input }
     }
@@ -541,7 +540,7 @@ impl HeldRows {
 impl nfm_egui::search_service::SearchDocument for HeldRows {
     fn visit_text(
         &self,
-        visitor: &mut dyn FnMut(&[u8], &[SnapshotCell], bool) -> Result<(), String>,
+        visitor: &mut dyn FnMut(&[u8], &[CellPosition], bool) -> Result<(), String>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         let mut cells = Vec::new();
@@ -551,7 +550,7 @@ impl nfm_egui::search_service::SearchDocument for HeldRows {
                 cells.clear();
             }
             for piece in row.line.pieces(row.from, row.to) {
-                cells.extend(piece.cells().map(|cell| SnapshotCell { x: cell - row.from, y }));
+                cells.extend(piece.cells().map(|cell| CellPosition { x: cell - row.from, y }));
             }
             if !row.wraps {
                 if cancelled() {

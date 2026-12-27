@@ -1,4 +1,4 @@
-use crate::ghostty_ffi::SnapshotCell;
+use nfm_egui::copy_mode::CellPosition;
 /// The prompt patterns of a pane's machine: its daemon sends them.
 pub(crate) use nterm_session::prompts::Patterns;
 
@@ -8,7 +8,7 @@ pub(crate) struct LinePrompt {
     /// It has cells of a prompt, or of one that goes on in it.
     pub(crate) marked: bool,
     /// The first cell of the command typed at the prompt (after OSC 133;B).
-    pub(crate) input: Option<SnapshotCell>,
+    pub(crate) input: Option<CellPosition>,
 }
 
 /// The byte offset in a logical line's text, of which `cells` has the cell of
@@ -18,7 +18,7 @@ pub(crate) struct LinePrompt {
 pub(crate) fn command_start(
     patterns: &Patterns,
     text: &str,
-    cells: &[SnapshotCell],
+    cells: &[CellPosition],
     prompt: LinePrompt,
 ) -> Option<usize> {
     if !prompt.marked {
@@ -37,8 +37,8 @@ mod tests {
         let patterns = Patterns::compile(&[r"^PS [^>]*>\s*".into(), r"^\d+:\d+>\s*".into()]).unwrap();
         // Every byte has a column of its own, so "ls" is at 9.
         let start = |text: &str, marked, input: Option<u32>| {
-            let cells: Vec<_> = (0..text.len() as u32).map(|x| SnapshotCell { x, y: 7 }).collect();
-            let input = input.map(|x| SnapshotCell { x, y: 7 });
+            let cells: Vec<_> = (0..text.len() as u32).map(|x| CellPosition { x, y: 7 }).collect();
+            let input = input.map(|x| CellPosition { x, y: 7 });
             command_start(&patterns, text, &cells, LinePrompt { marked, input })
         };
         assert_eq!(start("~/src λ ls", true, Some(9)).map(|i| &"~/src λ ls"[i..]), Some("ls"));

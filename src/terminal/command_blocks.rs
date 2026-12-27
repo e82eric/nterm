@@ -3,8 +3,7 @@
 
 use crate::config::prompts::Patterns;
 use crate::terminal::rows::HeldRows;
-use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
-use nfm_egui::copy_mode::{CopyMode, CopySelection, WordObject};
+use nfm_egui::copy_mode::{CellPosition, CellRange, CopyMode, CopySelection, WordObject};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -80,7 +79,7 @@ pub(super) fn object_range(
     columns: u32,
     object: WordObject,
     count: u32,
-) -> Option<SnapshotCellRange> {
+) -> Option<CellRange> {
     let index = boundaries
         .partition_point(|&y| y <= cursor_row)
         .checked_sub(1)?;
@@ -97,9 +96,9 @@ pub(super) fn object_range(
     if start > end {
         return None;
     }
-    Some(SnapshotCellRange {
-        start: SnapshotCell { x: 0, y: start },
-        end: SnapshotCell {
+    Some(CellRange {
+        start: CellPosition { x: 0, y: start },
+        end: CellPosition {
             x: columns.checked_sub(1)?,
             y: end,
         },
@@ -113,7 +112,7 @@ pub(super) fn jump_target(
     cursor_row: u64,
     forward: bool,
     count: u32,
-) -> Option<SnapshotCell> {
+) -> Option<CellPosition> {
     let steps = usize::try_from(count.max(1)).ok()?;
     let index = if forward {
         boundaries
@@ -124,7 +123,7 @@ pub(super) fn jump_target(
             .partition_point(|&row| row < cursor_row)
             .checked_sub(steps)?
     };
-    Some(SnapshotCell {
+    Some(CellPosition {
         x: 0,
         y: *boundaries.get(index)?,
     })
@@ -139,16 +138,16 @@ mod tests {
         let range = |object, count| object_range(&[0, 2], 1, 4, 20, object, count);
         assert_eq!(
             range(WordObject::Inner, 1),
-            Some(SnapshotCellRange {
-                start: SnapshotCell { x: 0, y: 1 },
-                end: SnapshotCell { x: 19, y: 1 },
+            Some(CellRange {
+                start: CellPosition { x: 0, y: 1 },
+                end: CellPosition { x: 19, y: 1 },
             })
         );
         assert_eq!(
             range(WordObject::Around, 2),
-            Some(SnapshotCellRange {
-                start: SnapshotCell { x: 0, y: 0 },
-                end: SnapshotCell { x: 19, y: 3 },
+            Some(CellRange {
+                start: CellPosition { x: 0, y: 0 },
+                end: CellPosition { x: 19, y: 3 },
             })
         );
         // A prompt with no output has no inner rows, and there is nothing
@@ -161,12 +160,12 @@ mod tests {
     fn jumps_skip_the_current_prompt_count_and_stop_at_edges() {
         let boundaries = [0, 10, 20, 30];
         let target = |row, forward, count| jump_target(&boundaries, row, forward, count);
-        assert_eq!(target(10, false, 1), Some(SnapshotCell { x: 0, y: 0 }));
-        assert_eq!(target(10, true, 1), Some(SnapshotCell { x: 0, y: 20 }));
-        assert_eq!(target(10, true, 2), Some(SnapshotCell { x: 0, y: 30 }));
+        assert_eq!(target(10, false, 1), Some(CellPosition { x: 0, y: 0 }));
+        assert_eq!(target(10, true, 1), Some(CellPosition { x: 0, y: 20 }));
+        assert_eq!(target(10, true, 2), Some(CellPosition { x: 0, y: 30 }));
         assert_eq!(target(10, false, 2), None);
         assert_eq!(target(10, true, 3), None);
         assert_eq!(jump_target(&[], 10, true, 1), None);
-        assert_eq!(target(15, false, 1), Some(SnapshotCell { x: 0, y: 10 }));
+        assert_eq!(target(15, false, 1), Some(CellPosition { x: 0, y: 10 }));
     }
 }

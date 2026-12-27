@@ -176,11 +176,11 @@ pub(crate) struct SearchUiAction {
     pub(crate) close: bool,
     pub(crate) accept: bool,
 }
-pub(crate) struct SnapshotSearchAdapter {
+pub(crate) struct HeldSearch {
     service: SearchService,
     ticket: Option<SearchTicket>,
 }
-impl SnapshotSearchAdapter {
+impl HeldSearch {
     pub(crate) fn new(ctx: egui::Context) -> Self {
         Self {
             service: SearchService::new(move || crate::app::wake(&ctx)),
@@ -211,16 +211,16 @@ impl SnapshotSearchAdapter {
 #[cfg(test)]
 mod tests {
     use super::SearchUi;
-    use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
+    use nfm_egui::copy_mode::{CellPosition, CellRange};
 
     #[test]
     fn the_bar_picks_the_next_match_from_copy_modes_cursor_and_n_keeps_its_direction() {
         // Newest first, as the search gives them.
         let matches: Vec<_> = [14, 8, 2]
             .into_iter()
-            .map(|x| SnapshotCellRange {
-                start: SnapshotCell { x, y: 10 },
-                end: SnapshotCell { x: x + 1, y: 10 },
+            .map(|x| CellRange {
+                start: CellPosition { x, y: 10 },
+                end: CellPosition { x: x + 1, y: 10 },
             })
             .collect();
         let result = |error: Option<&str>| super::SearchResult {
@@ -231,13 +231,13 @@ mod tests {
         };
         for (backward, picked, next) in [(false, 0, 2), (true, 2, 14)] {
             let mut mode = nfm_egui::copy_mode::CopyMode::default();
-            mode.cursor = SnapshotCell { x: 8, y: 10 };
+            mode.cursor = CellPosition { x: 8, y: 10 };
             let mut search = SearchUi { backward, ..Default::default() };
             search.found(&mut mode, result(None));
             assert_eq!(search.selected, Some(picked));
             // Enter lands on it; n goes on in the bar's direction.
             mode.cursor = matches[picked].start;
-            assert_eq!(mode.navigate_search(false, 1), Some(SnapshotCell { x: next, y: 10 }));
+            assert_eq!(mode.navigate_search(false, 1), Some(CellPosition { x: next, y: 10 }));
         }
         let mut mode = nfm_egui::copy_mode::CopyMode::default();
         let mut search = SearchUi::default();

@@ -2,14 +2,14 @@ use super::copy::Copy;
 use super::quick_select::QuickSelect;
 use super::surface::{Terminal, WAIT_SHOWN};
 
-use crate::ghostty_ffi::SnapshotCell;
+use nfm_egui::copy_mode::CellPosition;
 use nfm_egui::quick_select::Purpose as QuickSelectPurpose;
 use super::pages::{Here, PickerOpen, Pages};
 
 /// A Lua action for the window to run this frame. The window runs it, not
 /// the pane, since the action can ask things of the window. It stays here
 /// until it is done, and the held copy it reads with it: see
-/// `snapshot_read`.
+/// `held_read`.
 #[derive(Clone)]
 pub(super) struct PendingCallback {
     pub(super) action: crate::picker::CustomAction,
@@ -53,10 +53,10 @@ pub(super) enum Ended {
     Action(Box<crate::picker::CustomAction>),
     /// Yank the lines from the first cell to the second, which quick
     /// select chose in copy mode.
-    YankLines(SnapshotCell, SnapshotCell),
+    YankLines(CellPosition, CellPosition),
     /// Land in copy mode at the cell of the held copy, which a picker or
     /// quick select over it chose: copy mode's own search stays.
-    Land(u64, SnapshotCell),
+    Land(u64, CellPosition),
     /// An action of the window's, which a picker row runs.
     App(crate::actions::AppAction),
 }
@@ -177,19 +177,19 @@ impl PaneController {
     pub(super) fn resize(&mut self, rect: egui::Rect, scale: f32) {
         // Resize the live surface, then lay the held copy out again.
         if self.terminal.resize(rect, scale) {
-            self.resize_snapshot();
+            self.resize_held();
         }
     }
 
     pub(super) fn update_modes(&mut self, ctx: &egui::Context) {
         self.terminal.drop_painter();
         // Font/scale changes can alter the native grid without changing pane pixels.
-        self.resize_snapshot();
+        self.resize_held();
         self.copy_frame();
         self.quick_select_frame();
         // The held copy waited for is said to be once it has been for long
         // enough: see `status`.
-        if self.snapshot_read()
+        if self.held_read()
             && let Some(left) = self.terminal.waited().and_then(|waited| WAIT_SHOWN.checked_sub(waited))
         {
             ctx.request_repaint_after(left);
@@ -269,7 +269,7 @@ impl PaneController {
             .or_else(|| match self.terminal.waited() {
                 // Nothing at first: a copy that comes soon shows nothing of
                 // the wait. The search bar shows its own.
-                Some(waited) if self.snapshot_read() => {
+                Some(waited) if self.held_read() => {
                     (waited >= WAIT_SHOWN).then(|| "waiting for history…".to_owned())
                 }
                 _ => copy.and_then(|(_, cursor)| cursor),
@@ -377,7 +377,7 @@ impl PaneController {
     /// terminal if it reads it: a copy nothing reads any more is let go
     /// first. What the pane says of itself to it.
     fn opening_picker(&mut self) -> Here {
-        self.settle_snapshot();
+        self.settle_held();
         self.here()
     }
 
@@ -475,7 +475,7 @@ impl PaneController {
 
     /// Land in copy mode at `target` of the held copy `generation`, which
     /// a picker's action read; it says so if that copy is held no more.
-    pub(super) fn navigate(&mut self, generation: Option<u64>, target: SnapshotCell) {
+    pub(super) fn navigate(&mut self, generation: Option<u64>, target: CellPosition) {
         match generation.filter(|generation| self.terminal.held() == Some(*generation)) {
             Some(generation) => self.land_in_copy(generation, target),
             None => self.terminal.show_error(
@@ -568,7 +568,7 @@ impl PaneController {
     /// Land in copy mode at `target`, which a picker or quick select chose,
     /// over the held copy `generation`: copy mode starts over it if it is
     /// not on, or says why it could not.
-    fn land_in_copy(&mut self, generation: u64, target: SnapshotCell) {
+    fn land_in_copy(&mut self, generation: u64, target: CellPosition) {
         if self.copy.is_none() || self.terminal.held() != Some(generation) {
             match Copy::at(&mut self.terminal, generation, self.scroll_padding) {
                 Ok(copy) => self.copy = Some(copy),
@@ -606,7 +606,7 @@ impl PaneController {
         // now, and a copy nothing reads any more is let go before it waits.
         if self.copy.is_none() || self.terminal.held().is_none() {
             self.pages.forget_wait();
-            self.settle_snapshot();
+            self.settle_held();
         }
         self.quick_select = Some(QuickSelect::Waiting(definition));
         // It opens at once if the terminal has the copy already.
@@ -625,7 +625,7 @@ impl PaneController {
 
     /// Yank the lines from `origin` to `target`, which quick select chose
     /// over copy mode, whose Shift+Y opened it.
-    fn yank_lines(&mut self, origin: SnapshotCell, target: SnapshotCell) {
+    fn yank_lines(&mut self, origin: CellPosition, target: CellPosition) {
         let ended = self.copy.as_mut().and_then(|copy| copy.yank_lines(&mut self.terminal, origin, target));
         self.copy_ended(ended);
     }
@@ -636,14 +636,14 @@ impl PaneController {
     /// any more is let go before it waits; one held already starts it now.
     fn enter_copy_mode(&mut self, then: Option<crate::actions::AppAction>, wheel: bool) {
         self.pages.forget_wait();
-        self.settle_snapshot();
+        self.settle_held();
         self.copy = Some(Copy::waiting(self.scroll_padding, then, wheel));
         self.copy_frame();
     }
 
     /// Whether anything reads the held copy, or waits for it: copy mode, a
     /// quick select, a page, or a Lua action from one of them.
-    fn snapshot_read(&self) -> bool {
+    fn held_read(&self) -> bool {
         self.copy.is_some()
             || self.quick_select.is_some()
             || self.pages.reads_copy()
@@ -651,8 +651,8 @@ impl PaneController {
     }
 
     /// Let go of the held copy, or of asking for it, once nothing reads it.
-    fn settle_snapshot(&mut self) {
-        if !self.snapshot_read() {
+    fn settle_held(&mut self) {
+        if !self.held_read() {
             self.terminal.release_held();
         }
     }
@@ -661,7 +661,7 @@ impl PaneController {
     /// held copy that nothing reads any more is let go, and one that something
     /// does is drawn as it is now.
     pub(super) fn end_pass(&mut self) {
-        self.settle_snapshot();
+        self.settle_held();
         self.terminal.draw_held();
     }
 
@@ -747,7 +747,7 @@ impl PaneController {
 
     /// Lay the held copy out again if the terminal has another size, with
     /// what is shown over it.
-    fn resize_snapshot(&mut self) {
+    fn resize_held(&mut self) {
         let Some(generation) = self.terminal.held() else { return };
         let (columns, rows) = self.terminal.grid_size();
         if (self.terminal.view(generation))

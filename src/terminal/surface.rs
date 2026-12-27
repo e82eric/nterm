@@ -1,15 +1,15 @@
 //! The terminal a pane shows: its surface, the shell's link to the session
 //! daemon, how it is drawn, the held copy of it, and the toasts said over
 //! it. Nothing here knows what is shown over the terminal.
-#[path = "snapshot.rs"]
+#[path = "held.rs"]
 mod held;
 pub(super) use held::WAIT_SHOWN;
-use held::Snapshot;
+use held::Holding;
 pub(super) use held::Scroll;
 
 use crate::app::UserEvent;
-use crate::ghostty_ffi::{self, GpuFrame, Host, SnapshotCell};
-use nfm_egui::copy_mode::TextRow;
+use crate::ghostty_ffi::{self, GpuFrame, Host};
+use nfm_egui::copy_mode::{CellPosition, TextRow};
 use crate::graphics as glow;
 use crate::grid::Painter;
 use crate::painter::TerminalPainter;
@@ -169,8 +169,8 @@ pub(super) struct Terminal {
     size: [u32; 2],
     scale: f32,
     focused: bool,
-    /// The held copy of the terminal: see `Snapshot`.
-    snapshot: Snapshot,
+    /// The held copy of the terminal: see `Holding`.
+    holding: Holding,
     /// How many there have been.
     copies: u64,
     /// What draws it, from the first time on, and until it is gone.
@@ -258,7 +258,7 @@ impl Terminal {
             size: [0, 0],
             scale: 0.0,
             focused: false,
-            snapshot: Snapshot::Live,
+            holding: Holding::Live,
             copies: 0,
             copy_painter: None,
             unscrolled: 0.0,
@@ -276,7 +276,7 @@ impl Terminal {
     /// `cell` of the held copy `generation`, moved off the second half of a
     /// wide character: to its first cell, or to the one after it if
     /// `snap_right`.
-    pub(super) fn resolve(&self, generation: u64, cell: SnapshotCell, snap_right: bool) -> Option<SnapshotCell> {
+    pub(super) fn resolve(&self, generation: u64, cell: CellPosition, snap_right: bool) -> Option<CellPosition> {
         self.rows(generation)?.resolve(cell, snap_right)
     }
 

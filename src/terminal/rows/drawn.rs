@@ -1,7 +1,7 @@
 //! The rows of a held copy that are in view, as a grid draws them, with what
 //! is marked on them.
 use super::{HeldRows, Kind, Row};
-use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
+use nfm_egui::copy_mode::{CellPosition, CellRange};
 use crate::grid::cells::{NO_CURSOR, Styles, push, rgb};
 use egui::Color32;
 use nterm_session::lines::{Color, Colors, Line, Page, Prompt, Style, Text, Underline};
@@ -16,7 +16,7 @@ pub(crate) struct Marks {
 }
 
 pub(crate) struct Layer {
-    pub(crate) ranges: Vec<SnapshotCellRange>,
+    pub(crate) ranges: Vec<CellRange>,
     pub(crate) paint: Paint,
 }
 
@@ -33,7 +33,7 @@ pub(crate) struct Paint {
 
 /// A character in place of the one in a cell, whatever layers cover that.
 pub(crate) struct Label {
-    pub(crate) cell: SnapshotCell,
+    pub(crate) cell: CellPosition,
     pub(crate) letter: char,
     pub(crate) paint: Paint,
 }

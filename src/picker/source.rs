@@ -1,7 +1,6 @@
 use super::{Items, command, config};
-use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
 use crate::terminal::{Held, HeldRows};
-use nfm_egui::copy_mode::TextRow;
+use nfm_egui::copy_mode::{CellPosition, CellRange, TextRow};
 use nfm_picker_sources::structured::{
     StructuredSchema, StructuredStreamingSnapshot, StructuredStreamingStore,
 };
@@ -14,7 +13,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-type DocumentItems = nfm_egui::styled_document::DocumentItems<SnapshotCellRange>;
+type DocumentItems = nfm_egui::styled_document::DocumentItems<CellRange>;
 fn complete_document_source(store: &SnapshotStore<DocumentItems>) {
     if store.snapshot().is_none() {
         let document = nfm_egui::styled_document::DocumentBuilder::default().finish();
@@ -25,7 +24,7 @@ fn complete_document_source(store: &SnapshotStore<DocumentItems>) {
 enum Session {
     Streaming,
     Document {
-        store: Arc<SnapshotStore<nfm_egui::styled_document::DocumentItems<SnapshotCellRange>>>,
+        store: Arc<SnapshotStore<nfm_egui::styled_document::DocumentItems<CellRange>>>,
     },
     Structured {
         snapshot: Arc<StructuredStreamingSnapshot>,
@@ -134,7 +133,7 @@ impl FolderRows {
         let store = Arc::new(SnapshotStore::new());
         let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
         for folder in folders {
-            publisher.add_item(folder.as_bytes(), SnapshotCellRange::default());
+            publisher.add_item(folder.as_bytes(), CellRange::default());
         }
         publisher.complete();
         {
@@ -247,12 +246,12 @@ impl PickerSource {
         let store = Arc::new(SnapshotStore::new());
         let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
         for candidate in candidates {
-            let range = SnapshotCellRange {
-                start: SnapshotCell {
+            let range = CellRange {
+                start: CellPosition {
                     x: candidate.columns.start as u32,
                     y: candidate.row,
                 },
-                end: SnapshotCell {
+                end: CellPosition {
                     x: candidate.columns.end.saturating_sub(1) as u32,
                     y: candidate.row,
                 },
@@ -562,7 +561,7 @@ impl PickerSource {
             if let crate::picker::config::Source::Items(items) = &options.source {
                 let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
                 for item in &items.values {
-                    publisher.add_item(item.text.as_bytes(), SnapshotCellRange::default());
+                    publisher.add_item(item.text.as_bytes(), CellRange::default());
                 }
                 publisher.complete();
                 ctx.request_repaint();
@@ -913,7 +912,7 @@ fn trim_trailing_spaces(row: &mut TextRow) {
 pub(super) fn logical_items(
     rows: &[(u64, TextRow)],
     regex: &regex::Regex,
-) -> Vec<(String, SnapshotCellRange)> {
+) -> Vec<(String, CellRange)> {
     let mut text = String::new();
     let mut points = Vec::new();
     for (y, row) in rows {
@@ -921,7 +920,7 @@ pub(super) fn logical_items(
             return Vec::new();
         }
         text.push_str(&row.text);
-        points.extend(row.columns.iter().map(|&x| SnapshotCell { x, y: *y }));
+        points.extend(row.columns.iter().map(|&x| CellPosition { x, y: *y }));
     }
     regex
         .find_iter(&text)
@@ -929,7 +928,7 @@ pub(super) fn logical_items(
         .map(|matched| {
             (
                 matched.as_str().to_owned(),
-                SnapshotCellRange {
+                CellRange {
                     start: points[matched.start()],
                     end: points[matched.end() - 1],
                 },
@@ -942,7 +941,7 @@ pub(super) fn newest_logical_items(
     rows: &[(u64, TextRow)],
     regex: &regex::Regex,
     seen: &mut Option<std::collections::HashSet<String>>,
-) -> Vec<(String, SnapshotCellRange)> {
+) -> Vec<(String, CellRange)> {
     logical_items(rows, regex)
         .into_iter()
         .rev()
@@ -957,7 +956,7 @@ pub(super) fn prompt_item(
     rows: &[(u64, TextRow)],
     prompt: crate::config::prompts::LinePrompt,
     patterns: &crate::config::prompts::Patterns,
-) -> Option<(String, SnapshotCellRange)> {
+) -> Option<(String, CellRange)> {
     let mut text = String::new();
     let mut points = Vec::new();
     for (y, row) in rows {
@@ -965,7 +964,7 @@ pub(super) fn prompt_item(
             return None;
         }
         text.push_str(&row.text);
-        points.extend(row.columns.iter().map(|&x| SnapshotCell { x, y: *y }));
+        points.extend(row.columns.iter().map(|&x| CellPosition { x, y: *y }));
     }
     let start = crate::config::prompts::command_start(patterns, &text, &points, prompt)?;
     let typed = &text[start..];
@@ -976,7 +975,7 @@ pub(super) fn prompt_item(
     let begin = start + (typed.len() - typed.trim_start().len());
     Some((
         command.to_owned(),
-        SnapshotCellRange {
+        CellRange {
             start: points[begin],
             end: points[begin + command.len() - 1],
         },
@@ -984,7 +983,7 @@ pub(super) fn prompt_item(
 }
 
 #[cfg(test)]
-pub(super) fn logical_item(rows: &[(u64, TextRow)]) -> Option<(String, SnapshotCellRange)> {
+pub(super) fn logical_item(rows: &[(u64, TextRow)]) -> Option<(String, CellRange)> {
     let crate::picker::config::Source::Scrollback { regex, .. } =
         crate::picker::config::Options::default().source
     else {
@@ -996,7 +995,7 @@ pub(super) fn logical_item(rows: &[(u64, TextRow)]) -> Option<(String, SnapshotC
 /// Owned snapshots retain original indices and scrollback cell ranges.
 pub(super) enum Snapshot {
     Streaming(Arc<Items>),
-    Document(Arc<nfm_egui::styled_document::DocumentItems<SnapshotCellRange>>),
+    Document(Arc<nfm_egui::styled_document::DocumentItems<CellRange>>),
     Structured(Arc<StructuredStreamingSnapshot>),
     FileSystem(
         Arc<nfm_file_system::walker::PublishedSnapshot>,
@@ -1011,7 +1010,7 @@ pub(super) enum Snapshot {
 #[derive(Clone, Debug)]
 pub(super) struct Candidate {
     pub node_index: usize,
-    pub range: Option<SnapshotCellRange>,
+    pub range: Option<CellRange>,
 }
 macro_rules! delegate_snapshot {
     ($self:ident, $method:ident $(, $arg:expr)*) => {
@@ -1190,7 +1189,7 @@ mod file_layout_tests {
 }
 pub(super) enum Provider {
     Streaming(Arc<SnapshotStore<Items>>),
-    Document(Arc<SnapshotStore<nfm_egui::styled_document::DocumentItems<SnapshotCellRange>>>),
+    Document(Arc<SnapshotStore<nfm_egui::styled_document::DocumentItems<CellRange>>>),
     Structured(Arc<StructuredStreamingSnapshot>),
     StructuredStream(Arc<SnapshotStore<StructuredStreamingSnapshot>>),
     FileSystem(
@@ -1219,12 +1218,12 @@ mod document_source_tests {
         // prompt with nothing typed.
         let item = |prompt, rows: &[(u64, TextRow)]| prompt_item(rows, prompt, &patterns);
         let plain = LinePrompt::default();
-        let typed = marked(Some(SnapshotCell { x: 3, y: 0 }));
+        let typed = marked(Some(CellPosition { x: 3, y: 0 }));
         let (text, range) = item(typed, &[(0, row("λ git log", true)), (1, row(" -3", false))]).unwrap();
         assert_eq!(text, "git log -3");
         assert_eq!(
             (range.start, range.end),
-            (SnapshotCell { x: 3, y: 0 }, SnapshotCell { x: 2, y: 1 },)
+            (CellPosition { x: 3, y: 0 }, CellPosition { x: 2, y: 1 },)
         );
         assert_eq!(item(plain, &[(2, row("0:000> k", false))]).unwrap().0, "k");
         assert!(item(marked(None), &[(3, row("PS C:\\> ", false))]).is_none());
@@ -1287,8 +1286,8 @@ mod document_source_tests {
         assert_eq!(snapshot.get_string_lossy(0, &mut Vec::new()), "bcde");
         let candidate = snapshot.item(0).unwrap();
         assert_eq!(candidate.range, Some(*range));
-        assert_eq!(range.start, SnapshotCell { x: 1, y: 0 });
-        assert_eq!(range.end, SnapshotCell { x: 1, y: 1 });
+        assert_eq!(range.start, CellPosition { x: 1, y: 0 });
+        assert_eq!(range.end, CellPosition { x: 1, y: 1 });
         assert!(provider.is_append_only());
         assert!(provider.is_done());
     }

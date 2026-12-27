@@ -22,7 +22,7 @@ impl SnapshotPreview {
     }
     fn resolve(
         &self,
-        range: crate::ghostty_ffi::SnapshotCellRange,
+        range: nfm_egui::copy_mode::CellRange,
     ) -> Result<(Arc<StyledDocument>, DocumentRange), String> {
         if !self.open.load(Ordering::Acquire) {
             return Err("Scrollback preview closed".into());
@@ -59,12 +59,12 @@ mod document_tests {
     use super::*;
     #[test]
     fn scrollback_ranges_resolve_to_document_offsets_without_a_native_host() {
-        use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange};
+        use nfm_egui::copy_mode::{CellPosition, CellRange};
         let shared = Arc::new(OnceLock::new());
         let reader = SnapshotPreview::new(shared.clone());
-        let range = SnapshotCellRange {
-            start: SnapshotCell { x: 1, y: 30 },
-            end: SnapshotCell { x: 1, y: 31 },
+        let range = CellRange {
+            start: CellPosition { x: 1, y: 30 },
+            end: CellPosition { x: 1, y: 31 },
         };
         assert!(reader.resolve(range).is_err());
         let mut builder =

@@ -131,9 +131,9 @@ fn scrollback_resize_retains_loaded_document_query_and_selection() {
     let listed = Arc::new(HeldRows::of(10, &[&"x".repeat(1000)]));
     let resized = Held { generation: 1, rows: Arc::new(listed.rewrapped(25).ending(0, 40)) };
     let store = Arc::new(SnapshotStore::new());
-    let range = SnapshotCellRange {
-        start: SnapshotCell { x: 2, y: 50 },
-        end: SnapshotCell { x: 7, y: 51 },
+    let range = CellRange {
+        start: CellPosition { x: 2, y: 50 },
+        end: CellPosition { x: 7, y: 51 },
     };
     let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
     publisher.add_item(b"chosen", range);
@@ -159,7 +159,7 @@ fn scrollback_resize_retains_loaded_document_query_and_selection() {
     assert_eq!(picker.shared.query(), "chosen");
     let chosen = picker.shared.selection().unwrap().item;
     assert_eq!(chosen.range, Some(range));
-    let now = SnapshotCellRange { start: SnapshotCell { x: 2, y: 20 }, end: SnapshotCell { x: 17, y: 20 } };
+    let now = CellRange { start: CellPosition { x: 2, y: 20 }, end: CellPosition { x: 17, y: 20 } };
     assert_eq!(picker.selected_range(&chosen), Some(now));
     assert!(Arc::ptr_eq(
         picker.source.document().get().unwrap(),
@@ -1611,8 +1611,8 @@ fn line_split_search_copy_accept_and_return_keep_document_coordinates() {
     let selected = wait_selection(&ctx, &mut picker);
     assert_eq!(selected.text, "file name.txt");
     let range = selected.item.range.unwrap();
-    assert_eq!(range.start, SnapshotCell { x: 8, y: 31 });
-    assert_eq!(range.end, SnapshotCell { x: 20, y: 31 });
+    assert_eq!(range.start, CellPosition { x: 8, y: 31 });
+    assert_eq!(range.end, CellPosition { x: 20, y: 31 });
     let (_, copied) = frame(
         &ctx,
         &mut picker,
@@ -1839,9 +1839,9 @@ fn file_source_reads_newest_first_and_accepts_joined_continuations() {
 fn scrollback_selection_retains_owned_cell_range_across_publication() {
     let ctx = egui::Context::default();
     let store = Arc::new(SnapshotStore::new());
-    let range = SnapshotCellRange {
-        start: SnapshotCell { x: 2, y: 50 },
-        end: SnapshotCell { x: 7, y: 51 },
+    let range = CellRange {
+        start: CellPosition { x: 2, y: 50 },
+        end: CellPosition { x: 7, y: 51 },
     };
     let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
     publisher.add_item(b"chosen", range);
@@ -1857,7 +1857,7 @@ fn scrollback_selection_retains_owned_cell_range_across_publication() {
     picker.enter_action = config::EnterAction::Navigate;
     let selection = wait_selection(&ctx, &mut picker);
     assert_eq!(selection.item.range, Some(range));
-    publisher.add_item(b"later", SnapshotCellRange::default());
+    publisher.add_item(b"later", CellRange::default());
     publisher.complete();
     assert_eq!(selection.item.range, Some(range));
     // Native navigation now requires a retained logical document and a valid
