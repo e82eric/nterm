@@ -43,7 +43,7 @@ fn a_picture_larger_than_a_terminal_takes_is_not_unpacked() {
     assert_eq!(Picture::unpack(1, &file).err().as_deref(), Some("a picture of 65535x65535"));
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(super) fn base64(bytes: &[u8]) -> String {
     const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let group = |bytes: &[u8]| {
         let bits = (0..3).fold(0, |bits, i| bits << 8 | u32::from(bytes.get(i).copied().unwrap_or(0)));

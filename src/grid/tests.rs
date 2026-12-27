@@ -15,6 +15,7 @@ mod page_timing;
 mod pictures;
 pub(crate) mod pages;
 mod rows;
+mod screens;
 mod timing;
 
 #[repr(C)]
