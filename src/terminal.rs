@@ -67,9 +67,11 @@ pub(crate) struct TerminalView {
     /// What Lua functions that ran for no pane asked for that answers
     /// later: a pane keeps its own.
     later: later::Laters,
-    /// What was typed after a shortcut in the same pass, or while a Lua function
-    /// waits: the next pass has it, or the first once none waits.
+    /// What came after a shortcut in the same pass: the next pass has it.
     later_events: Vec<egui::Event>,
+    /// What was typed at a pane while a Lua function of it waits: the first pass
+    /// has it once none does, or that pane if another has the focus then.
+    meanwhile: Option<(Option<workspace::PaneAt>, Vec<egui::Event>)>,
     /// The Lua functions that wait for a daemon to say what is selected, in the
     /// order they were called for.
     awaiting: std::collections::VecDeque<apply::Call>,
@@ -208,6 +210,7 @@ impl TerminalView {
             pages: Default::default(),
             later: Default::default(),
             later_events: Vec::new(),
+            meanwhile: None,
             awaiting: Default::default(),
             picker_bindings,
             floating_padding,

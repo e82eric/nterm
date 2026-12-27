@@ -439,6 +439,14 @@ impl PaneController {
         }
     }
 
+    /// Take what was typed here while a Lua function waited, if it is for the
+    /// shell.
+    pub(super) fn typed_meanwhile(&mut self, events: &[egui::Event], ui: &egui::Ui) {
+        if self.top() == Top::Shell {
+            self.terminal.typed_before(events, ui);
+        }
+    }
+
     /// The Lua functions of this pane whose answers have come, or have
     /// waited too long, each called: what it asked for is the window's to
     /// do. Each frame.

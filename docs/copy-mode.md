@@ -17,13 +17,13 @@ A pane whose shell runs in the session daemon has its copy from the daemon.
 Copy mode, quick select and search open at once and wait for it over the live
 screen: the status line shows the mode (COPY, QUICK SELECT), and after a moment
 "waiting for history…"; the search bar, which opens copy mode beneath it, shows
-its own wait. Meanwhile keys, clicks and the wheel do not reach the shell. Keys
-typed before the copy comes are done once it does. Escape as the first of them
-leaves the mode, or closes the search bar first. A motion that entered
-copy mode, such as previous command, moves once the copy comes; more pressed
-meanwhile do nothing. When the copy comes it opens in the pane that asked for
-it, whether or not that pane is still the one in use; one that comes after the
-mode was left is dropped, so leaving and entering again fetches the copy again.
+its own wait. Meanwhile keys, clicks and the wheel do not reach the shell. In copy
+mode, keys typed before the copy comes are done once it does. Escape as the first
+of them leaves the mode, or closes the search bar first. A motion that entered copy
+mode, such as previous command, moves once the copy comes; more pressed meanwhile
+do nothing. When the copy comes it opens in the pane that asked for it, whether or
+not that pane is still the one in use; one that comes after the mode was left is
+dropped, so leaving and entering again fetches the copy again.
 
 Quick select and a scrollback picker opened over the live terminal read the
 copy with no copy mode beneath them: the terminal shows frozen, without a copy

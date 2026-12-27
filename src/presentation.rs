@@ -1,5 +1,9 @@
 use std::time::{Duration, Instant};
 
+/// How long a frame that is being drawn elsewhere is waited for at the most: a
+/// workspace that is gone back to is asked of its daemon, which may be far.
+const AWAITED: Duration = Duration::from_millis(50);
+
 /// Input updates run immediately. Only presentation is paced.
 pub(crate) struct Presentation {
     pub(crate) frame_pending: bool,
@@ -43,10 +47,9 @@ impl Presentation {
         )
     }
 
-    /// Hold presentation while a frame is `awaited`, for as long as one is
-    /// shown at the most.
+    /// Hold presentation while a frame is `awaited`, up to `AWAITED`.
     pub(crate) fn hold(&mut self, awaited: bool, now: Instant) {
-        self.held = awaited.then(|| self.held.unwrap_or(now + self.interval));
+        self.held = awaited.then(|| self.held.unwrap_or(now + AWAITED));
     }
 
     pub(crate) fn ready(&self, now: Instant) -> bool {
@@ -156,14 +159,14 @@ mod tests {
     }
 
     #[test]
-    fn an_awaited_frame_holds_presentation_for_one_interval() {
+    fn an_awaited_frame_holds_presentation_for_a_while() {
         let now = Instant::now();
         let mut state = Presentation { ui_dirty: true, force: false, ..Default::default() };
-        let half = state.interval / 2;
+        let half = AWAITED / 2;
         state.hold(true, now);
         // Another that is awaited later holds it no longer.
         state.hold(true, now + half);
-        assert_eq!(state.present_deadline(now + half), Some(now + state.interval));
+        assert_eq!(state.present_deadline(now + half), Some(now + AWAITED));
         // It is there.
         state.hold(false, now + half);
         assert!(state.ready(now + half));

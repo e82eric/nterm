@@ -229,13 +229,13 @@ impl std::fmt::Display for WorkspaceAction {
         f.write_str(&self.name())
     }
 }
-/// Why a number is not given or gone to: it is none a workspace has.
 /// Whether it comes from the keyboard, as egui says it.
 fn is_typed(event: &egui::Event) -> bool {
     use egui::Event::{Copy, Cut, Ime, Key, Paste, Text};
     matches!(event, Key { .. } | Text(_) | Paste(_) | Ime(_) | Copy | Cut)
 }
 
+/// Why a number is not given or gone to: it is none a workspace has.
 fn no_such_number() -> String {
     "workspaces are numbered 1 to 9, and 0".into()
 }
@@ -1247,14 +1247,28 @@ impl TerminalView {
         if self.close_requested {
             return;
         }
+        let at = self.workspaces.active_pane();
         self.call_awaiting(gl, &ctx);
-        if !self.awaiting.is_empty() {
-            // A Lua function may open something, or go elsewhere: what is typed
-            // after it was called for is for what is there then.
-            let typed = ui.input_mut(|input| input.events.extract_if(.., |event| is_typed(event)).collect::<Vec<_>>());
-            self.later_events.extend(typed);
-        } else if !self.later_events.is_empty() {
-            ui.input_mut(|input| drop(input.events.splice(0..0, std::mem::take(&mut self.later_events))));
+        ui.input_mut(|input| drop(input.events.splice(0..0, std::mem::take(&mut self.later_events))));
+        // A Lua function may open something, or go elsewhere: what is typed
+        // after it was called for is for what is there then.
+        let awaits = |pane| self.awaiting.iter().any(|call| call.pane() == pane);
+        let awaited = awaits(at);
+        if let Some((typed_at, mut events)) = self.meanwhile.take_if(|(typed_at, _)| !awaits(*typed_at)) {
+            if typed_at == at {
+                ui.input_mut(|input| drop(input.events.splice(0..0, events)));
+            } else if let Some(pane) = typed_at.and_then(|at| self.workspaces.terminal_mut(at)) {
+                // The user has gone to another pane since. The window's own
+                // shortcuts are not for this one.
+                while self.picker_bindings.consume_when(&mut events, |_, _| true).0.is_some() {}
+                pane.typed_meanwhile(&events, ui);
+            }
+        }
+        if awaited {
+            let (typed_at, events) = self.meanwhile.get_or_insert((at, Vec::new()));
+            if *typed_at == at {
+                ui.input_mut(|input| events.extend(input.events.extract_if(.., |event| is_typed(event))));
+            }
         }
         // A window with no workspace says why, or asks what to show.
         if self.workspaces.is_empty() {
