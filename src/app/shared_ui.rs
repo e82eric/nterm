@@ -255,6 +255,8 @@ pub(super) struct WindowUi {
     pub egui_ctx: egui::Context,
     pub viewport_id: egui::ViewportId,
     state: egui_winit::State,
+    /// The modifiers held as of the events given so far.
+    held: egui::Modifiers,
     info: egui::ViewportInfo,
     changes: UiChanges,
 }
@@ -279,6 +281,7 @@ impl WindowUi {
                 event_loop.system_theme(),
                 Some(shared.max_texture_side()),
             ),
+            held: egui::Modifiers::NONE,
             info: egui::ViewportInfo::default(),
             changes: UiChanges::default(),
         }
@@ -299,6 +302,7 @@ impl WindowUi {
     ) -> (egui::FullOutput, bool) {
         egui_winit::update_viewport_info(&mut self.info, &self.egui_ctx, window, false);
         let mut input = self.state.take_egui_input(window);
+        crate::input::say_what_copies(&mut self.held, &mut input.events);
         let info = input.viewports.entry(self.viewport_id).or_default();
         info.parent = Some(egui::ViewportId::ROOT);
         // Keep State's transient focus/events, adding the native geometry.

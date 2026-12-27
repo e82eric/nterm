@@ -361,6 +361,10 @@ fn a_cell_is_marked_by_the_first_layer_that_covers_it() {
         // Unless a label is on that too.
         let (texts, _) = look(vec![], vec![label(1, 'y'), label(2, 'z')]);
         assert_eq!(texts, ["a", "y", "z", "b", "c", "d", "", ""]);
+        // One is wider than the page here, and marked all the same.
+        let mut narrow = rows_of(2, "界").rewrapped(1).page(0, 2);
+        Marks { layers: vec![layer(None, 3, false, &[(0, 0)])], labels: vec![] }.put_on(&mut narrow, 0);
+        Marks { layers: vec![], labels: vec![label(0, 'x')] }.put_on(&mut narrow, 0);
     });
 }
 

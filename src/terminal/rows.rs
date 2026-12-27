@@ -203,16 +203,10 @@ impl Line {
 }
 
 impl Row<'_> {
-    /// The style of a cell of its line, or of the one after its last: that
-    /// has one if it was left free before a wide character.
-    fn style(&self, cell: u32) -> usize {
-        let runs = &self.line.runs;
-        let run = if cell < self.to {
-            runs[..runs.partition_point(|run| run.cell <= cell)].last()
-        } else {
-            runs.iter().rev().find(|run| run.cell == cell && run.kind == Kind::Filler)
-        };
-        run.map_or(0, |run| run.style)
+    /// The style of the cell after its last: it has one if it was left free
+    /// before a wide character.
+    fn style_after(&self) -> usize {
+        self.line.runs.iter().rev().find(|run| run.cell == self.to && run.kind == Kind::Filler).map_or(0, |run| run.style)
     }
 }
 
@@ -454,7 +448,7 @@ impl HeldRows {
         let end = row.to - row.from;
         let starts = (row.line.pieces(row.from, row.to))
             .map(|piece| (piece.cell - row.from, piece.style))
-            .chain([(end, row.style(row.to)), (self.columns.min(end + 1), 0)]);
+            .chain([(end, row.style_after()), (self.columns.min(end + 1), 0)]);
         let mut runs: Vec<ColumnStyleRun> = Vec::new();
         for (start, style) in starts {
             let style = resolved(&self.lines.styles[style], &self.lines.colors);
