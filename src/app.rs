@@ -57,7 +57,7 @@ impl ShellApp {
         app: Rc<GhosttyApp>,
         egui_ctx: &egui::Context,
         proxy: winit::event_loop::EventLoopProxy<UserEvent>,
-        window: crate::graphics::PaneWindow,
+        window: winit::window::WindowId,
         command_label: String,
         pickers: crate::picker::config::Bindings,
         floating_padding: Option<crate::config::FloatingPadding>,
@@ -214,7 +214,7 @@ impl NativeWindow {
         let gl = shared_ui.borrow().gl.clone();
         let egui = WindowUi::new(event_loop, surface.window(), &shared_ui.borrow());
         // Resize edges and Alt+Space handling, whichever terminals it holds.
-        unsafe { crate::ghostty_ffi::nterm_window_attach(surface.pane_window().native) };
+        unsafe { crate::ghostty_ffi::nterm_window_attach(native_window(surface.window())) };
         Ok(Self {
             surface,
             shared_ui,
@@ -288,7 +288,7 @@ impl Drop for NativeWindow {
         if let Some(shell) = &mut self.shell {
             shell.destroy();
         }
-        unsafe { crate::ghostty_ffi::nterm_window_detach(self.surface.pane_window().native) };
+        unsafe { crate::ghostty_ffi::nterm_window_detach(native_window(self.surface.window())) };
     }
 }
 
@@ -324,7 +324,7 @@ impl NativeApp {
             self.shared_ui.as_ref().expect("shared renderer").clone(),
         )?;
         let parent_shell = parent.shell.as_ref().expect("parent terminal");
-        let terminal = parent_shell.terminal.new_window(window.surface.pane_window());
+        let terminal = parent_shell.terminal.new_window(window.surface.window().id());
         window.shell = Some(ShellApp {
             terminal,
         });
@@ -435,7 +435,7 @@ impl winit::application::ApplicationHandler<UserEvent> for NativeApp {
                 ghostty,
                 &window.egui.egui_ctx,
                 self.proxy.clone(),
-                window.surface.pane_window(),
+                window.surface.window().id(),
                 command_label,
                 pickers,
                 padding,
@@ -670,14 +670,6 @@ impl WindowSurface {
 
     fn window(&self) -> &winit::window::Window {
         &self.window
-    }
-
-    /// This window, for creating its first terminal.
-    fn pane_window(&self) -> crate::graphics::PaneWindow {
-        crate::graphics::PaneWindow {
-            id: self.window.id(),
-            native: native_window(&self.window),
-        }
     }
 
     pub(super) fn size(&self) -> [u32; 2] {

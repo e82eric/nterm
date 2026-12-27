@@ -33,7 +33,7 @@ pub(super) enum Call {
 }
 
 impl Call {
-    fn pane(&self) -> Option<PaneAt> {
+    pub(super) fn pane(&self) -> Option<PaneAt> {
         match self {
             Self::Action { origin, .. } => *origin,
             Self::Picker(at) => Some(*at),
@@ -257,7 +257,7 @@ impl TerminalView {
                 // Drawn as its rows are found, in a window that draws
                 // nothing else meanwhile.
                 if let Some(picker) = self.pages.top_mut().and_then(crate::picker::Page::picker_mut) {
-                    picker.bind_search_wake(self.proxy.clone(), self.window.id);
+                    picker.bind_search_wake(self.proxy.clone(), self.window);
                 }
                 ctx.request_repaint();
                 true

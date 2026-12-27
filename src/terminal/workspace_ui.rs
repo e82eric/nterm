@@ -390,7 +390,7 @@ impl TerminalView {
         );
         // Drawn once its rows or folders are found. What is found before
         // this is drawn by the frame asked for below.
-        picker.bind_search_wake(self.proxy.clone(), self.window.id);
+        picker.bind_search_wake(self.proxy.clone(), self.window);
         let place = listing.page.clone().unwrap_or_default();
         listing.folders = picker.list_folders(place).map(|folders| {
             // It has none until a search of them answers, and with no

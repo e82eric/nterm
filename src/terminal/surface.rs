@@ -150,12 +150,12 @@ impl Terminal {
         app: &Rc<GhosttyApp>,
         ctx: &egui::Context,
         gl: &glow::Context,
-        window: crate::graphics::PaneWindow,
+        window: egui_winit::winit::window::WindowId,
         shell: &crate::session::Adopt,
         place: &crate::session::Place,
     ) -> Result<Self, crate::native_error::FatalError> {
         use crate::native_error::FatalError;
-        let wake = Wake::new(ctx, window.id);
+        let wake = Wake::new(ctx, window);
         let session = crate::session::Link::prepare(wake.clone(), shell, place)
             .map_err(|e| FatalError::new("show a running shell", e))?;
         let ready = wake.clone();

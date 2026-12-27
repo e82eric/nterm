@@ -79,10 +79,9 @@ impl GhosttyApp {
     /// point and with `padding` points of frame around it: for a daemon to
     /// go by. Every terminal fits them alike, one there is and one that is
     /// yet to be made: each has the configured font, at the size
-    /// configured, and the library changes the size of no one terminal's
-    /// font for a host, whatever key asks it to. A window's own zoom is of
-    /// everything in it, and is its scale. The library is asked once for a
-    /// scale, and again when the settings have changed.
+    /// configured. A window's own zoom is of everything in it, and is its
+    /// scale. The library is asked once for a scale, and again when the
+    /// settings have changed.
     pub(crate) fn cells(&self, scale: f32, padding: f32) -> Option<nterm_session::arrange::Cells> {
         let known = self.fits.borrow().iter().find(|(of, _)| *of == scale).map(|(_, fits)| *fits);
         let [cell_width, cell_height, edge_x, edge_y] = match known {

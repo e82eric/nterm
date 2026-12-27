@@ -90,7 +90,6 @@ unsafe impl Sync for Core {}
 pub(crate) struct Texture {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    format: wgpu::TextureFormat,
     source_format: usize,
 }
 
@@ -121,7 +120,6 @@ struct Step {
 /// Steps recorded for the current render pass, encoded together when the
 /// pass ends.
 struct Pass {
-    target: usize,
     view: wgpu::TextureView,
     clear: Option<wgpu::Color>,
     steps: Vec<Step>,
@@ -390,7 +388,6 @@ fn make_texture(
     Texture {
         texture,
         view,
-        format,
         source_format,
     }
 }
@@ -603,7 +600,6 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
                         if let Some(clear) = color(a[2]) {
                             let view = frame.output.render.clone();
                             frame.pass = Some(Pass {
-                                target: a[1],
                                 view,
                                 clear: Some(clear),
                                 steps: Vec::new(),
@@ -799,18 +795,13 @@ unsafe fn draw(core: &Core, frame: &mut Frame, a: &[usize; 12]) {
         .or_insert_with(|| terminal_pipeline(core, kind, format))
         .clone();
 
-    // Steps for another target, or that clear, begin a new pass.
+    // A step that clears begins a new pass.
     let clear = color(a[10]);
-    if frame
-        .pass
-        .as_ref()
-        .is_some_and(|pass| pass.target != target || clear.is_some())
-    {
+    if clear.is_some() {
         end_pass(frame);
     }
     if frame.pass.is_none() {
         frame.pass = Some(Pass {
-            target,
             view: frame.output.render.clone(),
             clear,
             steps: Vec::new(),

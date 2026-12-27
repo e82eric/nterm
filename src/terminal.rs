@@ -51,7 +51,7 @@ pub(crate) struct TerminalView {
     /// Whether a `UserEvent::WindowRequests` is on its way to the app.
     requests_posted: bool,
     proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
-    window: crate::graphics::PaneWindow,
+    window: egui_winit::winit::window::WindowId,
     /// The ghostty application, which every window shares.
     app: std::rc::Rc<GhosttyApp>,
     /// Set by the status bar's close button; the app then closes this window.
@@ -143,7 +143,7 @@ impl TerminalView {
         app: std::rc::Rc<GhosttyApp>,
         egui_ctx: &egui::Context,
         proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
-        window: crate::graphics::PaneWindow,
+        window: egui_winit::winit::window::WindowId,
         command_label: String,
         picker_bindings: crate::picker::config::Bindings,
         floating_padding: Option<crate::config::FloatingPadding>,
@@ -171,7 +171,7 @@ impl TerminalView {
     /// A view for another window, sharing this window's settings. As a
     /// window just started, it has no terminal and asks what to show: see
     /// `empty`.
-    pub(crate) fn new_window(&self, window: crate::graphics::PaneWindow) -> Self {
+    pub(crate) fn new_window(&self, window: egui_winit::winit::window::WindowId) -> Self {
         Self::without_panes(
             self.app.clone(),
             &self.context,
@@ -190,7 +190,7 @@ impl TerminalView {
         app: std::rc::Rc<GhosttyApp>,
         context: &egui::Context,
         proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
-        window: crate::graphics::PaneWindow,
+        window: egui_winit::winit::window::WindowId,
         issues: Vec<String>,
         command_label: String,
         reload_source: crate::config::ReloadSource,
@@ -247,7 +247,7 @@ impl TerminalView {
         }
         self.requests_posted = self
             .proxy
-            .send_event(UserEvent::WindowRequests(self.window.id))
+            .send_event(UserEvent::WindowRequests(self.window))
             .is_ok();
     }
 
@@ -761,7 +761,7 @@ impl TerminalView {
             None,
         );
         picker.cursor_row = cursor_row;
-        picker.bind_search_wake(self.proxy.clone(), self.window.id);
+        picker.bind_search_wake(self.proxy.clone(), self.window);
         self.pages.place_with(true, picker, Kept::Builtin);
         ctx.request_repaint();
     }
