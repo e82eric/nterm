@@ -2125,17 +2125,17 @@ fn what_is_selected_at_a_pane_shows_and_is_given_to_the_one_that_shows_it() {
     let done = |ui: &mut Ui, input: Input| Frame::Done { pane, bytes: input.encode() }.write(&mut ui.writer).unwrap();
     let button = Button::Left;
     // Nobody else does anything there.
-    for ui in [&mut other, &mut ui] {
+    for (ui, expected) in [(&mut other, ""), (&mut ui, "sel")] {
         let (press, release) = (MouseAct::Press { button, link: None }, MouseAct::Release { button, followed: false });
         for (x, act) in [(1.0, press), (23.0, MouseAct::Move), (23.0, release)] {
             done(ui, mouse(x, y, act));
         }
-        ui.send(Control::SelectedAsk { ask: 7, pane });
-        let Control::Selected { text, .. } = ui.control(|control| matches!(control, Control::Selected { ask: 7, .. })) else { unreachable!() };
-        assert!(["", "sel"].contains(&text.as_str()), "{text:?}");
-        if text == "sel" {
+        if !expected.is_empty() {
             shown.until(ui, "what is selected", |shown| shown.copy.page.lines.get(y).is_some_and(|line| line.selected == Some([0, 2])));
         }
+        ui.send(Control::SelectedAsk { ask: 7, pane });
+        let Control::Selected { text, .. } = ui.control(|control| matches!(control, Control::Selected { ask: 7, .. })) else { unreachable!() };
+        assert_eq!(text, expected);
     }
     assert!(shown.copy.modes.selected);
     done(&mut ui, mouse(0.0, 0, MouseAct::Press { button: Button::Right, link: None }));

@@ -235,7 +235,7 @@ it can already type anything at the shell.
   why `clipboard` takes a function as well and is not a plain
   `nterm.clipboard()`.
 - **A frame of bytes, not JSON.** Files are megabytes. The protocol already
-  carries bytes unencoded in their own frame kinds (`Frame::Pixels`,
+  carries bytes unencoded in their own frame kinds (`Frame::Picture`,
   `Frame::Previewed`).
 - **One frame per file, with a size limit.** `MAX_FRAME` is 1 GiB, far over
   what is needed; the limit is 32 MiB. The window's writer thread sends frames
