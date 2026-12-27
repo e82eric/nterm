@@ -858,7 +858,7 @@ mod tests {
         round_trip(Control::Picker { picker: 4, said: PickerSaid::Close { refused: None, row: None } }.into());
         round_trip(Control::AtCursorAsk { ask: 7, pane: 2 }.into());
         let recent = vec!["$ ls".into(), "a  b".into(), "$ git st".into()];
-        let at = AtCursor { line: "$ git st".into(), before: "$ git".into(), column: 5, recent };
+        let at = AtCursor { line: "$ git st".into(), before: "$ git".into(), column: 5, recent, copy_line: "one two".into(), copy_line_before: "one".into() };
         round_trip(Control::AtCursor { ask: 7, at }.into());
         round_trip(Control::AtCursorRefused { ask: 7, message: "no pane 2".into() }.into());
         round_trip(Control::Prompts { patterns: vec![r"^PS [^>]*>\s*".into()] }.into());
