@@ -87,9 +87,10 @@ void nterm_window_detach(void *window) {
 
 extern void nterm_config_issue(void *userdata, const char *message);
 typedef struct {
-    uint32_t background, foreground, selection_background, selection_foreground;
-    uint32_t selection_flags;
-    uint32_t ansi[16];
+    uint32_t background, foreground, selection_background, selection_foreground, cursor;
+    // Of the last three, those there are.
+    uint32_t flags;
+    uint32_t palette[256];
 } NtermThemeColors;
 extern void nterm_theme_colors(void *userdata, const NtermThemeColors *colors, const char *name, size_t name_len);
 
@@ -106,14 +107,18 @@ static void report_theme_colors(ghostty_config_t config, void *userdata) {
     if (!ghostty_config_get(config, &color, "foreground", strlen("foreground"))) return;
     colors.foreground = pack_color(color);
     if (!ghostty_config_get(config, &palette, "palette", strlen("palette"))) return;
-    for (size_t i = 0; i < 16; ++i) colors.ansi[i] = pack_color(palette.colors[i]);
+    for (size_t i = 0; i < 256; ++i) colors.palette[i] = pack_color(palette.colors[i]);
     if (ghostty_config_get(config, &color, "selection-background", strlen("selection-background"))) {
         colors.selection_background = pack_color(color);
-        colors.selection_flags |= 1;
+        colors.flags |= 1;
     }
     if (ghostty_config_get(config, &color, "selection-foreground", strlen("selection-foreground"))) {
         colors.selection_foreground = pack_color(color);
-        colors.selection_flags |= 2;
+        colors.flags |= 2;
+    }
+    if (ghostty_config_get(config, &color, "cursor-color", strlen("cursor-color"))) {
+        colors.cursor = pack_color(color);
+        colors.flags |= 4;
     }
     ghostty_config_theme_name_s name = {0};
     ghostty_config_get(config, &name, "theme", strlen("theme"));
@@ -179,7 +184,8 @@ static void startup_error(char *buffer, size_t capacity, const char *stage, cons
         cause ? cause : "The native API returned failure without additional details.");
 }
 
-// Starts the library, loads the configuration and makes the application.
+// Starts the library, configures it by the arguments, which are all it goes by,
+// and makes the application.
 // `userdata` is given the theme's colours and each configuration issue,
 // here and whenever the settings change.
 NtermApp *nterm_app_create(
@@ -201,9 +207,7 @@ NtermApp *nterm_app_create(
         startup_error(error_buffer, error_capacity, "allocate the terminal configuration", NULL);
         return NULL;
     }
-    ghostty_config_load_default_files(config);
     ghostty_config_load_cli_args(config);
-    ghostty_config_load_recursive_files(config);
     // Retain inputs before theme finalization adds theme values to replay.
     ghostty_config_t base_config = ghostty_config_clone(config);
     if (!base_config) {

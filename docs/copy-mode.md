@@ -224,8 +224,7 @@ through selection and search cancellation.
 Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>/</kbd> on Windows and Linux to
 open the search field over copy mode, entering copy mode at the terminal cursor
 from the live terminal; it searches toward older output, as `?` does in copy
-mode. Rust consumes this shortcut before forwarding input
-to Ghostty; Ghostty search keybindings do not control nterm's search UI.
+mode. The program is not told of this shortcut.
 When the floating pane is visible, the shortcut searches that pane's scrollback
 and draws the search bar inside it. Hiding, closing, or resizing the pane closes
 its search safely.
@@ -256,7 +255,7 @@ While the search field is focused, <kbd>Ctrl</kbd>+<kbd>N</kbd> selects the
 next older match and <kbd>Ctrl</kbd>+<kbd>P</kbd> selects the previous newer
 match.
 
-Clipboard paste is forwarded to Ghostty when the terminal has keyboard focus.
+Clipboard paste goes to the program when the terminal has keyboard focus.
 When the search field is focused, paste remains within the search query.
 
 ## Quick select
@@ -368,11 +367,10 @@ labels mark rows.
 
 Releasing a mouse selection leaves it highlighted. Right-click copies the
 selection to the system clipboard and clears the highlight; Escape clears it
-without copying. This is fixed: Ghostty's `right-click-action`,
-`copy-on-select` and `selection-clear-on-typing` change nothing.
+without copying.
 
-Of the keys that Ghostty binds in its own configuration, a pane does those that
-copy, select all, adjust the selection, and write text (`text`, `csi`, `esc`).
-A key bound to any other action does nothing, and of several actions the first
-is done. Key sequences are not bound at all: the program has the keys.
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> copies the selection,
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> selects everything, and
+<kbd>Shift</kbd> with an arrow key moves the selection's end. Where nothing is
+selected, copying and moving the end do nothing, and the program has the key.
 

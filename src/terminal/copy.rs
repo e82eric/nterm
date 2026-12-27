@@ -1119,8 +1119,9 @@ mod tests {
                 foreground,
                 selection_background,
                 selection_foreground: 0,
-                selection_flags: 1,
-                ansi: [0; 16],
+                cursor: 0,
+                flags: 1,
+                palette: [0; 256],
             })
         };
         // Dark, light, and light with a white selection.

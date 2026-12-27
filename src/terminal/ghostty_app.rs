@@ -5,7 +5,7 @@
 
 use crate::ghostty_ffi;
 use crate::native_error::FatalError;
-use nterm_session::input::{Act, Bound, Key, Mods};
+use nterm_session::protocol::TerminalSettings;
 use std::ffi::{CString, c_char, c_void};
 use std::sync::Mutex;
 
@@ -13,7 +13,7 @@ pub(crate) struct GhosttyApp {
     raw: *mut ghostty_ffi::App,
     /// What the native callbacks are given. Boxed so that it does not move.
     state: Box<State>,
-    /// The process arguments, which ghostty reads its configuration from
+    /// The arguments, which ghostty reads its configuration from
     /// and keeps pointers into.
     _args: Vec<CString>,
     _argv: Vec<*mut c_char>,
@@ -34,6 +34,8 @@ struct State {
     /// The UI every window draws with: a theme's colours are set on it.
     context: egui::Context,
     config_issues: Mutex<Vec<String>>,
+    /// What a terminal is told of the theme.
+    colors: Mutex<TerminalSettings>,
 }
 
 impl GhosttyApp {
@@ -43,6 +45,7 @@ impl GhosttyApp {
         let state = Box::new(State {
             context: ctx.clone(),
             config_issues: Mutex::default(),
+            colors: Mutex::default(),
         });
         let mut argv: Vec<*mut c_char> = args.iter().map(|arg| arg.as_ptr().cast_mut()).collect();
         let mut error = [0 as c_char; 2048];
@@ -110,39 +113,9 @@ impl GhosttyApp {
         self.settings.get()
     }
 
-    /// What the pixels of a precise scroll are multiplied by, and how many rows
-    /// one notch of a wheel scrolls, as configured.
-    pub(super) fn scroll_multiplier(&self) -> [f64; 2] {
-        let [mut precise, mut notch] = [0.0; 2];
-        unsafe { ghostty_ffi::ghostty_app_host_scroll_multiplier(self.library(), &mut precise, &mut notch) };
-        [precise, notch]
-    }
-
-    /// What a key that is pressed is bound to, if it is to anything.
-    pub(super) fn bound(&self, key: &Key) -> Option<Bound> {
-        let mut binding = ghostty_ffi::HostBinding { action: 0, adjust: 0, performable: false, consumed: false, len: 0, bytes: [0; 256] };
-        let text = key.text.as_deref().unwrap_or_default();
-        let Mods { shift, ctrl, alt } = key.mods;
-        let mods = i32::from(shift) | i32::from(ctrl) << 1 | i32::from(alt) << 2;
-        let bound = unsafe {
-            ghostty_ffi::ghostty_app_host_binding(self.library(), key.key, mods, key.unshifted, text.as_ptr(), text.len(), &mut binding)
-        };
-        let act = match binding.action {
-            1 => Act::Copy,
-            2 => Act::SelectAll,
-            3 => Act::Adjust(binding.adjust),
-            4 => Act::Write(binding.bytes[..binding.len.into()].to_vec()),
-            _ => Act::Nothing,
-        };
-        bound.then_some(Bound { act, performable: binding.performable, consumed: binding.consumed })
-    }
-
-    /// How a terminal of the app's is configured. None without memory for it.
-    pub(super) fn terminal_settings(&self) -> Option<Box<ghostty_ffi::HostSettings>> {
-        let mut settings = Box::<ghostty_ffi::HostSettings>::new_uninit();
-        unsafe {
-            ghostty_ffi::ghostty_app_host_settings(self.library(), settings.as_mut_ptr()).then(|| settings.assume_init())
-        }
+    /// How a terminal of the app's is configured.
+    pub(super) fn terminal_settings(&self) -> TerminalSettings {
+        self.state.colors.lock().unwrap().clone()
     }
 
     /// The configured font, or its bold one, for text drawn to match it. None
@@ -247,7 +220,7 @@ extern "C" fn nterm_config_issue(userdata: *mut c_void, message: *const c_char) 
             return;
         }
         let message = text(message);
-        state(userdata).config_issues.lock().unwrap().push(format!("Ghostty configuration issue. Invalid settings were ignored.\nFix the configuration and restart the app.\n\n{message}"));
+        state(userdata).config_issues.lock().unwrap().push(format!("Configuration issue. Invalid settings were ignored.\nFix the configuration and restart the app.\n\n{message}"));
     });
 }
 
@@ -267,6 +240,8 @@ extern "C" fn nterm_theme_colors(
         } else {
             std::str::from_utf8(unsafe { std::slice::from_raw_parts(name, name_len) }).ok()
         };
-        crate::colors::COLORS.apply_theme(&state(userdata).context, unsafe { &*colors }, name);
+        let (state, colors) = (state(userdata), unsafe { &*colors });
+        *state.colors.lock().unwrap() = colors.settings();
+        crate::colors::COLORS.apply_theme(&state.context, colors, name);
     });
 }

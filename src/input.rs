@@ -1,4 +1,4 @@
-use nterm_session::input::{Action, Bound, Button, Input, Key, Mods, MouseAct};
+use nterm_session::input::{Act, Action, Button, Input, Key, Mods, MouseAct};
 
 /// What is done at a pane.
 pub(crate) enum Event {
@@ -11,25 +11,23 @@ pub(crate) enum Event {
 }
 
 /// A pane that something may be done at.
-pub(crate) struct At<'a> {
+pub(crate) struct At {
     pub(crate) rect: egui::Rect,
     pub(crate) scale: f32,
     /// In pixels.
     pub(crate) size: [u32; 2],
     pub(crate) keyboard_blocked: bool,
-    /// What the terminal's configuration has bound to a key.
-    pub(crate) bound: &'a dyn Fn(&Key) -> Option<Bound>,
 }
 
 /// What was done at a pane by `events`, in order.
-pub(crate) fn events(events: &[egui::Event], ui: &egui::Ui, pane: &At<'_>) -> Vec<Event> {
+pub(crate) fn events(events: &[egui::Event], ui: &egui::Ui, pane: &At) -> Vec<Event> {
     let pointer_owned = ui.ctx().egui_wants_pointer_input();
     let keyboard_owned = pane.keyboard_blocked || ui.ctx().egui_wants_keyboard_input();
     let mouse_owned = pointer_owned || pane.keyboard_blocked;
     let (modifiers, hovered) = ui.input(|input| (input.modifiers, input.pointer.hover_pos()));
     let mut done = Vec::new();
     let key = |mut key: Key| {
-        key.bound = (key.action != Action::Release).then(|| (pane.bound)(&key)).flatten();
+        key.bound = bound(&key).filter(|_| key.action != Action::Release);
         Event::Input(Input::Key(key))
     };
     let text = |text: &str| Some(text.to_owned()).filter(|text| !text.contains('\0'));
@@ -119,6 +117,29 @@ fn held(value: egui::Modifiers) -> Mods {
     Mods { shift: value.shift, ctrl: value.ctrl, alt: value.alt }
 }
 
+/// What a key does at the pane, as in Ghostty where nothing is configured. Not
+/// what Ghostty does with keys that nterm has no use for: the program is told of
+/// those.
+fn bound(key: &Key) -> Option<Act> {
+    let letter = char::from_u32(key.unshifted)?;
+    match (key.mods, key.key, letter) {
+        (CTRL_SHIFT, _, 'c') => Some(Act::Copy),
+        (CTRL_SHIFT, _, 'a') => Some(Act::SelectAll),
+        (SHIFT, KEY_LEFT, _) => Some(Act::Adjust(0)),
+        (SHIFT, KEY_RIGHT, _) => Some(Act::Adjust(1)),
+        (SHIFT, KEY_UP, _) => Some(Act::Adjust(2)),
+        (SHIFT, KEY_DOWN, _) => Some(Act::Adjust(3)),
+        _ => None,
+    }
+}
+
+const SHIFT: Mods = Mods { shift: true, ctrl: false, alt: false };
+const CTRL_SHIFT: Mods = Mods { ctrl: true, ..SHIFT };
+const KEY_DOWN: i32 = 75;
+const KEY_LEFT: i32 = 76;
+const KEY_RIGHT: i32 = 77;
+const KEY_UP: i32 = 78;
+
 /// The library's number for a key (`GHOSTTY_KEY_*`), and what the key types
 /// without Shift.
 fn library_key(key: egui::Key) -> Option<(i32, u32)> {
@@ -149,10 +170,10 @@ fn library_key(key: egui::Key) -> Option<(i32, u32)> {
         0x4c => 68,
         0x4d => 69,
         0x4e => 73,
-        0x4f => 77,
-        0x50 => 76,
-        0x51 => 75,
-        0x52 => 78,
+        0x4f => KEY_RIGHT,
+        0x50 => KEY_LEFT,
+        0x51 => KEY_DOWN,
+        0x52 => KEY_UP,
         _ => return None,
     };
     Some((number, unshifted))
@@ -335,12 +356,31 @@ mod tests {
         assert_eq!(library_key(egui::Key::A), Some((20, 'a' as u32)));
     }
 
+    #[test]
+    fn the_keys_that_do_something_at_the_pane_do_it_with_no_other_held() {
+        use super::*;
+        let keys = [egui::Key::A, egui::Key::C, egui::Key::J, egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Home, egui::Key::Enter];
+        let mut found = Vec::new();
+        for of in keys {
+            let (key, unshifted) = library_key(of).unwrap();
+            for held in 0..8 {
+                let mods = Mods { shift: held & 1 != 0, ctrl: held & 2 != 0, alt: held & 4 != 0 };
+                if let Some(act) = bound(&Key { key, unshifted, mods, ..Key::default() }) {
+                    found.push((of, held, act));
+                }
+            }
+        }
+        let adjusts = [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown];
+        let mut expected = vec![(egui::Key::A, 3, Act::SelectAll), (egui::Key::C, 3, Act::Copy)];
+        expected.extend(adjusts.into_iter().zip(0..).map(|(key, way)| (key, 1, Act::Adjust(way))));
+        assert_eq!(found, expected);
+    }
+
     /// Keys, text and the mouse, one after another; and only what is over the
     /// pane.
     #[test]
     fn what_is_done_at_a_pane_is_given_in_order() {
         use super::*;
-        use nterm_session::input::Act;
         let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE };
         let click = |pos: [f32; 2], pressed| egui::Event::PointerButton {
             pos: pos.into(),
@@ -372,13 +412,12 @@ mod tests {
             let mut said = Vec::new();
             let input = egui::RawInput { events: done.clone(), ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
-                let bound = |key: &Key| (key.key == 20).then(|| Bound { act: Act::Copy, performable: true, consumed: true });
                 let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0));
-                let pane = At { rect, scale: 2.0, size: [200, 200], keyboard_blocked, bound: &bound };
+                let pane = At { rect, scale: 2.0, size: [200, 200], keyboard_blocked };
                 said = events(&ui.input(|input| input.events.clone()), ui, &pane)
                     .into_iter()
                     .map(|event| match event {
-                        Event::Input(Input::Key(key)) => format!("{:?} {:?} {}", key.action, key.text, key.bound.is_some()),
+                        Event::Input(Input::Key(key)) => format!("{:?} {:?}", key.action, key.text),
                         Event::Input(Input::Paste(text)) => format!("paste {text:?}"),
                         Event::Input(input) => format!("{input:?}"),
                         Event::Composed(text) => format!("composes {text:?}"),
@@ -396,13 +435,13 @@ mod tests {
             given(false),
             [
                 "Move false [20.0, 40.0]",
-                "Press Some(\"a\") true",
+                "Press Some(\"a\")",
                 "Press true [20.0, 40.0]",
                 "paste \"two\\nlines\"",
-                "Release None false",
+                "Release None",
                 "composes \"ni\"",
                 "composes \"\"",
-                "Press Some(\"\u{4f60}\") false",
+                "Press Some(\"\u{4f60}\")",
             ]
         );
         assert_eq!(given(true), Vec::<String>::new());

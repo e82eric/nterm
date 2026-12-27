@@ -8,7 +8,7 @@ Lua settings are loaded at startup from the first available location:
 2. `nterm.lua` in the home directory (`%USERPROFILE%` on Windows, `$HOME` on Linux).
 3. `nterm.lua` beside the executable, regardless of the current working directory.
 
-Only one file is loaded. Missing default files preserve the existing configuration.
+Only one file is loaded. Without one, everything is as it comes.
 An explicit missing file, unreadable file, or invalid configuration reports the
 filename in Messages and starts with defaults for Lua settings, without falling
 back to another file. A persistent configuration indicator remains until restart.
@@ -33,7 +33,7 @@ terminal to `claude`. Run it with `--lua-config`:
 ## Settings
 
 The file returns a table with optional `font.family`, `font.size` (points),
-`terminal.scrollback_limit` (bytes), `terminal.command`, `colors.theme`, and
+`terminal.scrollback_limit` (bytes; without it, 50,000,000), `terminal.command`, `colors.theme`, and
 `floating.padding` settings. For example,
 `floating = { padding = { top = 15, bottom = 15, left = 10, right = 10 } }`
 sets each inset as a percentage of the terminal area. Omitted sides use zero;
@@ -43,10 +43,9 @@ the pane keeps its original centered 80% × 70% size and 1000 × 700 point caps.
 points, from 6 to 48; without it, 13. The bar, its chips and its icons grow
 with it. `font.size` is the terminal's text, and does not change the bar.
 Unknown fields
-are rejected. Rust evaluates Lua once, validates the settings, and translates them
-into Ghostty configuration arguments. Ghostty's normal configuration files remain
-the base; Lua overrides them, and explicit command-line options override Lua.
-The picker still imports Ghostty's resolved font and tracks its cell dimensions.
+are rejected. `nterm.lua` is where settings are: Ghostty's configuration file is
+not read. The font and the theme may also be given on the command line, with
+`--font-family`, `--font-size` and `--theme`, which override Lua.
 Use the command palette's Reload configuration action to apply supported Lua settings.
 
 ## Remotes
@@ -246,9 +245,8 @@ Use **Choose theme** in the command palette to search installed user and bundled
 Ghostty themes in the shared fuzzy picker. Arrow keys select an entry; Enter or clicking a theme applies it. Escape
 closes the picker without changing the theme. The choice updates the main and
 floating terminal panes and the shared UI palette for this session only. Explicit
-Lua UI overrides continue to take precedence; picker choices replace explicit
-native terminal colors for the session. To save a choice, set `colors.theme` in
-Lua and remove conflicting explicit native color settings, then restart. You can also bind the
+Lua UI overrides continue to take precedence. To save a choice, set `colors.theme` in
+Lua. You can also bind the
 `OpenThemePicker` action, or `builtin_picker = "themes"`, in `keys`.
 
 Both open the built-in `themes` picker, which defaults to Cursor placement with

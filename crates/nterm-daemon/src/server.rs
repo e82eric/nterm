@@ -1361,7 +1361,7 @@ impl Session {
                                 let _ = pane.input.send(replies);
                             }
                             if let Some(text) = state.terminal.take_clipboard() {
-                                state.send(Frame::Control(Control::Copied { pane: pane.id, text, program: true }).encode());
+                                state.send(Frame::Control(Control::Copied { pane: pane.id, text }).encode());
                             }
                         });
                     }
@@ -1748,7 +1748,7 @@ fn converse(
                     match Input::decode(&bytes) {
                         Ok(input) => {
                             if let Some(text) = session.do_at(pane, &input) {
-                                send(Control::Copied { pane, text, program: false });
+                                send(Control::Copied { pane, text });
                             }
                         }
                         Err(error) => log(format_args!("pane {pane}: what client {id} did there cannot be read: {error}")),

@@ -15,9 +15,19 @@ use nterm_session::lines::{
     pictures::Pictures,
     screen::{Modes, Screen},
 };
-use nterm_session::protocol::{AtCursor, CursorStyle, Identity, Size, TerminalSettings};
+use nterm_session::protocol::{AtCursor, Size, TerminalSettings};
 use std::ffi::c_void;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How a terminal names itself to a program that asks: as Ghostty, of the
+/// version that the library is of.
+const XTVERSION: &str = "ghostty 1.4.1-dev";
+
+/// How much a terminal keeps of its history unless that is configured.
+const SCROLLBACK_BYTES: u64 = 50_000_000;
+
+/// How much it keeps of the pictures that programs give it.
+const IMAGE_BYTES: u64 = 320_000_000;
 
 #[repr(C)]
 struct Opaque(c_void);
@@ -63,7 +73,6 @@ struct DeviceAttributes {
 
 const OPT_USERDATA: i32 = 1;
 const OPT_WRITE_PTY: i32 = 2;
-const OPT_ENQUIRY: i32 = 4;
 const OPT_TITLE_CHANGED: i32 = 6;
 const OPT_XTVERSION: i32 = 5;
 const OPT_SIZE: i32 = 7;
@@ -74,12 +83,9 @@ const OPT_COLOR_BACKGROUND: i32 = 13;
 const OPT_COLOR_CURSOR: i32 = 14;
 const OPT_COLOR_PALETTE: i32 = 15;
 const OPT_KITTY_IMAGE_STORAGE_LIMIT: i32 = 16;
-const OPT_DEFAULT_CURSOR_STYLE: i32 = 23;
-const OPT_DEFAULT_CURSOR_BLINK: i32 = 24;
 const OPT_PWD_CHANGED: i32 = 26;
 const OPT_CLIPBOARD_WRITE: i32 = 27;
 const OPT_SCROLLBACK_MAX_BYTES: i32 = 28;
-const OPT_SCROLLBACK_MAX_LINES: i32 = 29;
 const OPT_MODE_DEFAULT: i32 = 34;
 const OPT_MODE: i32 = 35;
 const OPT_RESIZE_PULL_SCROLLBACK: i32 = 41;
@@ -370,9 +376,6 @@ struct Hooks {
     /// Bytes the terminal wants written to the shell.
     replies: Vec<u8>,
     size: SizeReport,
-    dark: Option<bool>,
-    /// Unset, the library answers as itself.
-    identity: Option<Identity>,
     /// The program holds its screen: since when, and what it left on it.
     held: Option<(Instant, Option<Shown>)>,
     /// How often it began to.
@@ -442,36 +445,17 @@ extern "C" fn write_clipboard(_: Raw, userdata: *mut c_void, write: *const Clipb
     (write.reply)(write, &ClipboardWriteReply { size: size_of::<ClipboardWriteReply>(), result, remember: false });
 }
 
-extern "C" fn report_xtversion(_: Raw, userdata: *mut c_void) -> Text {
-    let hooks = unsafe { &*userdata.cast::<Hooks>() };
-    // An empty answer makes the library use its own name.
-    borrow(hooks.identity.as_ref().map_or("", |identity| &identity.xtversion))
+extern "C" fn report_xtversion(_: Raw, _: *mut c_void) -> Text {
+    Text { ptr: XTVERSION.as_ptr(), len: XTVERSION.len() }
 }
 
-extern "C" fn report_enquiry(_: Raw, userdata: *mut c_void) -> Text {
-    let hooks = unsafe { &*userdata.cast::<Hooks>() };
-    borrow(hooks.identity.as_ref().map_or("", |identity| &identity.enquiry))
-}
-
-fn borrow(text: &str) -> Text {
-    Text { ptr: text.as_ptr(), len: text.len() }
-}
-
-extern "C" fn report_device_attributes(
-    _: Raw,
-    userdata: *mut c_void,
-    out: *mut DeviceAttributes,
-) -> bool {
-    let hooks = unsafe { &*userdata.cast::<Hooks>() };
-    let Some(identity) = &hooks.identity else {
-        return false;
-    };
+/// A VT220 with color that takes what is copied.
+extern "C" fn report_device_attributes(_: Raw, _: *mut c_void, out: *mut DeviceAttributes) -> bool {
     let out = unsafe { &mut *out };
-    out.conformance = identity.conformance;
-    let count = identity.features.len().min(out.features.len());
-    out.features[..count].copy_from_slice(&identity.features[..count]);
-    out.features_len = count;
-    out.secondary = identity.secondary;
+    out.conformance = 62;
+    out.features[..2].copy_from_slice(&[22, 52]);
+    out.features_len = 2;
+    out.secondary = [1, 10, 0];
     out.unit_id = 0;
     true
 }
@@ -487,15 +471,11 @@ extern "C" fn report_size(_: Raw, userdata: *mut c_void, out: *mut SizeReport) -
     true
 }
 
-extern "C" fn report_color_scheme(_: Raw, userdata: *mut c_void, out: *mut i32) -> bool {
-    let hooks = unsafe { &*userdata.cast::<Hooks>() };
-    match hooks.dark {
-        Some(dark) => {
-            unsafe { *out = dark as i32 };
-            true
-        }
-        None => false,
-    }
+/// A light one, whatever the theme is: Ghostty takes it for that until it is told
+/// otherwise, and nterm tells nobody.
+extern "C" fn report_color_scheme(_: Raw, _: *mut c_void, out: *mut i32) -> bool {
+    unsafe { *out = 0 };
+    true
 }
 
 extern "C" fn collect(userdata: *mut c_void, data: *const u8, len: usize) -> bool {
@@ -553,6 +533,8 @@ impl Terminal {
         if cfg!(windows) {
             terminal.set(OPT_RESIZE_PULL_SCROLLBACK, &false);
         }
+        terminal.set(OPT_MODE_DEFAULT, &ModeConfig { mode: MODE_GRAPHEME_CLUSTER, value: true });
+        terminal.set(OPT_KITTY_IMAGE_STORAGE_LIMIT, &IMAGE_BYTES);
         terminal.hooks.size = report(size);
         // Cell size is not part of creation.
         if size.cell_width != 0 || size.cell_height != 0 {
@@ -583,7 +565,6 @@ impl Terminal {
             ghostty_terminal_set(raw, OPT_SIZE, report_size as *const c_void);
             ghostty_terminal_set(raw, OPT_COLOR_SCHEME, report_color_scheme as *const c_void);
             ghostty_terminal_set(raw, OPT_XTVERSION, report_xtversion as *const c_void);
-            ghostty_terminal_set(raw, OPT_ENQUIRY, report_enquiry as *const c_void);
             ghostty_terminal_set(
                 raw,
                 OPT_DEVICE_ATTRIBUTES,
@@ -616,7 +597,7 @@ impl Terminal {
     }
 
     /// Apply the UI's settings. Returns the names of any the library refused.
-    /// A setting the UI left out is not touched.
+    /// A color the UI left out is not touched.
     pub fn apply(&mut self, settings: &TerminalSettings) -> Vec<&'static str> {
         let mut refused = Vec::new();
         let mut check = |ok: bool, name: &'static str| {
@@ -624,14 +605,8 @@ impl Terminal {
                 refused.push(name);
             }
         };
-        if let Some(bytes) = settings.scrollback_bytes {
-            let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
-            check(self.set(OPT_SCROLLBACK_MAX_BYTES, &bytes), "scrollback_bytes");
-        }
-        if let Some(lines) = settings.scrollback_lines {
-            let lines = usize::try_from(lines).unwrap_or(usize::MAX);
-            check(self.set(OPT_SCROLLBACK_MAX_LINES, &lines), "scrollback_lines");
-        }
+        let bytes = usize::try_from(settings.scrollback_bytes.unwrap_or(SCROLLBACK_BYTES)).unwrap_or(usize::MAX);
+        check(self.set(OPT_SCROLLBACK_MAX_BYTES, &bytes), "scrollback_bytes");
         if let Some(color) = settings.foreground {
             check(self.set(OPT_COLOR_FOREGROUND, &color), "foreground");
         }
@@ -646,34 +621,6 @@ impl Terminal {
                 Ok(palette) => check(self.set(OPT_COLOR_PALETTE, palette), "palette"),
                 Err(_) => check(false, "palette"),
             }
-        }
-        if let Some(style) = settings.cursor_style {
-            let style: i32 = match style {
-                CursorStyle::Bar => 0,
-                CursorStyle::Block => 1,
-                CursorStyle::Underline => 2,
-                CursorStyle::BlockHollow => 3,
-            };
-            check(self.set(OPT_DEFAULT_CURSOR_STYLE, &style), "cursor_style");
-        }
-        if let Some(blink) = settings.cursor_blink {
-            check(self.set(OPT_DEFAULT_CURSOR_BLINK, &blink), "cursor_blink");
-        }
-        if let Some(value) = settings.grapheme_cluster {
-            let mode = ModeConfig { mode: MODE_GRAPHEME_CLUSTER, value };
-            check(self.set(OPT_MODE_DEFAULT, &mode), "grapheme_cluster");
-        }
-        if let Some(limit) = settings.image_storage_limit {
-            check(self.set(OPT_KITTY_IMAGE_STORAGE_LIMIT, &limit), "image_storage_limit");
-        }
-        if settings.dark.is_some() {
-            self.hooks.dark = settings.dark;
-        }
-        if settings.identity.is_some() {
-            self.hooks.identity.clone_from(&settings.identity);
-        }
-        if let Some(mouse) = &settings.mouse {
-            self.pointer.settings.clone_from(mouse);
         }
         self.turn += 1;
         refused
@@ -980,11 +927,9 @@ impl Terminal {
             if self.consumed == Some(this) {
                 return done;
             }
-        } else if let Some(bound) = &key.bound {
-            self.consumed = None;
-            let performed = self.act(&bound.act, &mut done);
-            if bound.consumed && (performed || !bound.performable) {
-                self.consumed = Some(this);
+        } else if let Some(act) = &key.bound {
+            self.consumed = self.act(act, &mut done).then_some(this);
+            if self.consumed.is_some() {
                 return done;
             }
         }
@@ -1137,11 +1082,11 @@ fn report(size: Size) -> SizeReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nterm_session::input::{Act, Bound, Button, Mouse, MouseAct, Picture};
+    use nterm_session::input::{Act, Button, Mouse, MouseAct, Picture};
     use nterm_session::lines::{Page, screen::Change};
-    use nterm_session::protocol::MouseSettings;
 
     const GHOSTTY_KEY_A: i32 = 20;
+    const OPT_DEFAULT_CURSOR_BLINK: i32 = 24;
 
     pub(super) fn size(cols: u16, rows: u16) -> Size {
         Size { cols, rows, cell_width: 9, cell_height: 18 }
@@ -1317,7 +1262,7 @@ mod tests {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (seed >> 16) % below
         };
-        let mut terminal = Terminal::new(size(80, 24), &TerminalSettings { image_storage_limit: Some(1 << 20), ..Default::default() }).unwrap();
+        let mut terminal = Terminal::new(size(80, 24), &TerminalSettings::default()).unwrap();
         let mut copies = [(Screen::blank(), None::<Screen>), (Screen::blank(), None)];
         let (mut sent, mut pictures) = (0, 0);
         for step in 0..4000 {
@@ -1398,12 +1343,12 @@ mod tests {
         for (cols, rows) in [(160, 45), (420, 100)] {
             let mut terminal = Terminal::new(size(cols, rows), &TerminalSettings::default()).unwrap();
             let mut last = None;
-            let mut times = [std::time::Duration::ZERO; 4];
+            let mut times = [Duration::ZERO; 4];
             for round in 0..200 {
                 let line = |y| format!("\x1b[3{}m{round}\x1b[m {}\r\n", y % 8, "some words ".repeat(usize::from(cols) / 14));
                 let _ = terminal.feed((0..rows).map(line).collect::<String>().as_bytes());
                 let mut at = Instant::now();
-                let mut lap = |time: &mut std::time::Duration| *time += std::mem::replace(&mut at, Instant::now()).elapsed();
+                let mut lap = |time: &mut Duration| *time += std::mem::replace(&mut at, Instant::now()).elapsed();
                 let shown = terminal.read().unwrap();
                 lap(&mut times[0]);
                 let screen = shown.screen();
@@ -1490,30 +1435,17 @@ mod tests {
         assert!(attributes.starts_with(b"\x1b[?"), "{attributes:?}");
     }
 
-    fn identity() -> Identity {
-        Identity {
-            xtversion: "ghostty 1.2.3".into(),
-            enquiry: "here".into(),
-            conformance: 62,
-            features: vec![22, 52],
-            secondary: [1, 10, 0],
-        }
-    }
-
     #[test]
-    fn the_terminal_names_itself_as_the_ui_does() {
+    fn the_terminal_names_itself_as_ghostty() {
         let mut terminal = terminal();
-        // Left alone, the library answers as itself.
-        assert_eq!(terminal.feed(b"\x1b[c"), b"\x1b[?62;22c");
-        assert_eq!(terminal.feed(b"\x1b[>q"), b"\x1bP>|libghostty\x1b\\");
-        assert_eq!(terminal.feed(b"\x05"), b"");
-
-        let settings = TerminalSettings { identity: Some(identity()), ..Default::default() };
-        assert!(terminal.apply(&settings).is_empty());
         assert_eq!(terminal.feed(b"\x1b[c"), b"\x1b[?62;22;52c");
         assert_eq!(terminal.feed(b"\x1b[>c"), b"\x1b[>1;10;0c");
-        assert_eq!(terminal.feed(b"\x1b[>q"), b"\x1bP>|ghostty 1.2.3\x1b\\");
-        assert_eq!(terminal.feed(b"\x05"), b"here");
+        assert_eq!(terminal.feed(b"\x1b[>q"), format!("\x1bP>|{XTVERSION}\x1b\\").as_bytes());
+        let of = include_str!("../../../ghostty/build.zig.zon").lines().find_map(|line| line.trim().strip_prefix(".version = "));
+        assert_eq!(of.map(|of| format!("ghostty {}", of.trim_matches(['"', ',']))).as_deref(), Some(XTVERSION));
+        assert_eq!(terminal.feed(b"\x05"), b"");
+        assert_eq!(terminal.feed(b"\x1b[?996n"), b"\x1b[?997;2n");
+        assert_eq!(terminal.feed(b"\x1b[?2027$p"), b"\x1b[?2027;1$y");
     }
 
     #[test]
@@ -1536,15 +1468,6 @@ mod tests {
     }
 
     #[test]
-    fn the_color_scheme_is_answered_once_known() {
-        let mut terminal = terminal();
-        assert_eq!(terminal.feed(b"\x1b[?996n"), b"");
-        let settings = TerminalSettings { dark: Some(true), ..Default::default() };
-        assert!(terminal.apply(&settings).is_empty());
-        assert_eq!(terminal.feed(b"\x1b[?996n"), b"\x1b[?997;1n");
-    }
-
-    #[test]
     fn colors_from_settings_answer_color_queries() {
         let settings = TerminalSettings {
             foreground: Some([0x11, 0x22, 0x33]),
@@ -1561,18 +1484,10 @@ mod tests {
     fn every_setting_is_accepted_at_creation_and_afterwards() {
         let settings = TerminalSettings {
             scrollback_bytes: Some(1 << 24),
-            scrollback_lines: Some(50_000),
             foreground: Some([1, 2, 3]),
             background: Some([4, 5, 6]),
             cursor: Some([7, 8, 9]),
             palette: vec![[10, 20, 30]; 256],
-            cursor_style: Some(CursorStyle::Bar),
-            cursor_blink: Some(true),
-            grapheme_cluster: Some(true),
-            image_storage_limit: Some(1 << 20),
-            dark: Some(false),
-            identity: Some(identity()),
-            mouse: Some(MouseSettings::default()),
         };
         let mut terminal = Terminal::new(size(80, 24), &settings).unwrap();
         let _ = terminal.feed(b"some output\r\n");
@@ -1625,16 +1540,15 @@ mod tests {
     #[test]
     fn rows_are_those_a_terminal_gives() {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/grid/cases");
-        // As Ghostty has them. One whose cursor may blink or not, as here, is
-        // said to a daemon to be neither, and its terminal then starts without.
-        let settings = TerminalSettings { cursor_blink: Some(true), grapheme_cluster: Some(true), ..Default::default() };
         let mut cases = 0;
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_none_or(|extension| extension != "vt") {
                 continue;
             }
-            let mut terminal = Terminal::new(size(80, 24), &settings).unwrap();
+            let mut terminal = terminal();
+            // Theirs starts with a cursor that blinks.
+            terminal.set(OPT_DEFAULT_CURSOR_BLINK, &true);
             let _ = terminal.feed(&std::fs::read(&path).unwrap());
             let mut page = terminal.read().unwrap().screen().page;
             // They are saved without colors.
@@ -1758,11 +1672,6 @@ mod tests {
         let _ = terminal.feed(b"\x1b[>1s");
         assert_eq!(terminal.at_mouse([0, 0], press(Button::Left), SHIFT), "\x1b[<39;1;1M\x1b[<4;1;1M");
         terminal.at_mouse([0, 0], release(Button::Left), SHIFT);
-        // Nothing is told where the user has turned that off.
-        let mouse = MouseSettings { reporting: false, ..MouseSettings::default() };
-        terminal.apply(&TerminalSettings { mouse: Some(mouse), ..TerminalSettings::default() });
-        assert_eq!(terminal.drag([5, 0], [7, 0], PLAIN), "");
-        assert_eq!(terminal.selected_text(), "wor");
     }
 
     #[test]
@@ -1819,20 +1728,21 @@ mod tests {
         let mut terminal = terminal();
         // One that hears of keys that are let go.
         let _ = terminal.feed(b"some words\x1b[>11u");
-        let key = |action, act: Act, performable| {
-            let bound = Some(Bound { act, performable, consumed: true }).filter(|_| action != Action::Release);
+        let key = |action, act: Act| {
+            let bound = Some(act).filter(|_| action != Action::Release);
             Input::Key(Key { action, key: GHOSTTY_KEY_A, unshifted: 'a'.into(), text: Some("a".into()), bound, ..Key::default() })
         };
-        // Bound only where something is selected.
-        assert_eq!(terminal.done(&key(Action::Press, Act::Copy, true)).bytes, b"\x1b[97u");
-        assert_eq!(terminal.done(&key(Action::Release, Act::Copy, true)).bytes, b"\x1b[97;1:3u");
-        assert_eq!(terminal.done(&key(Action::Press, Act::SelectAll, false)), Done::default());
-        assert_eq!(terminal.done(&key(Action::Release, Act::SelectAll, false)), Done::default());
+        // It does nothing where nothing is selected.
+        for act in [Act::Copy, Act::Adjust(0)] {
+            assert_eq!(terminal.done(&key(Action::Press, act.clone())).bytes, b"\x1b[97u");
+            assert_eq!(terminal.done(&key(Action::Release, act)).bytes, b"\x1b[97;1:3u");
+        }
+        assert_eq!(terminal.done(&key(Action::Press, Act::SelectAll)), Done::default());
+        assert_eq!(terminal.done(&key(Action::Release, Act::SelectAll)), Done::default());
         assert_eq!(terminal.selected_text(), "some words");
-        assert_eq!(terminal.done(&key(Action::Press, Act::Copy, true)), Done { bytes: Vec::new(), copied: Some("some words".into()) });
-        assert_eq!(terminal.done(&key(Action::Press, Act::Adjust(0), true)), Done::default());
+        assert_eq!(terminal.done(&key(Action::Press, Act::Copy)), Done { bytes: Vec::new(), copied: Some("some words".into()) });
+        assert_eq!(terminal.done(&key(Action::Press, Act::Adjust(0))), Done::default());
         assert_eq!(terminal.selected_text(), "some word");
-        assert_eq!(terminal.done(&key(Action::Press, Act::Write(b"text".into()), false)).bytes, b"text");
         // Escape unselects.
         let escape = Key { key: KEY_ESCAPE, ..Key::default() };
         assert_eq!(terminal.done(&Input::Key(escape)).bytes, b"\x1b[27u");

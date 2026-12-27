@@ -503,7 +503,7 @@ keys = {
 
 `app:create_floating_pane(options)` returns nothing; the float appears when its
 daemon has started its shell. All options are optional; omitted command and working
-directory use the normal terminal defaults. `command` is a Ghostty command
+directory use the normal terminal defaults. `command` is one
 string.
 A float's ID is the number the session daemon that keeps its workspace knows
 the float by. The float keeps it through a detach and in whichever window shows

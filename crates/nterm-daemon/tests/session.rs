@@ -2070,7 +2070,6 @@ fn the_pictures_of_a_pane_are_sent_once_and_beside_what_it_prints() {
     let mut ui = Ui::connect(&session);
     let mut other = Ui::connect(&session);
     let pane = ui.spawn(SHELL, size(80, 24)).pane;
-    ui.send(Control::Settings { settings: TerminalSettings { image_storage_limit: Some(1 << 26), ..Default::default() } });
     ui.send(Control::Ready { pane });
     let mut shown = Watched::new(&mut ui, pane, 1);
     shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
@@ -2188,8 +2187,8 @@ fn what_is_selected_at_a_pane_shows_and_is_given_to_the_one_that_shows_it() {
     }
     assert!(shown.copy.modes.selected);
     done(&mut ui, mouse(0.0, 0, MouseAct::Press { button: Button::Right, link: None }));
-    let Control::Copied { text, program, .. } = ui.control(|control| matches!(control, Control::Copied { .. })) else { unreachable!() };
-    assert_eq!((text.as_str(), program), ("sel", false));
+    let Control::Copied { text, .. } = ui.control(|control| matches!(control, Control::Copied { .. })) else { unreachable!() };
+    assert_eq!(text, "sel");
     ui.shutdown();
 }
 

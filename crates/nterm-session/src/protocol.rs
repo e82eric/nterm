@@ -11,105 +11,26 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 60;
+pub const PROTOCOL_VERSION: u32 = 61;
 
 /// The rows of a very long history are the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
 
 pub type PaneId = u32;
 
-/// Settings of the UI that change how a terminal parses or answers. A field
-/// left out keeps the library's default.
+/// What the user has configured that a terminal goes by. All else is the same
+/// for every one, and the daemon's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
+    /// None for as many as nterm keeps.
     pub scrollback_bytes: Option<u64>,
-    pub scrollback_lines: Option<u64>,
+    /// The library's own where it is left out, as the others are.
     pub foreground: Option<[u8; 3]>,
     pub background: Option<[u8; 3]>,
     pub cursor: Option<[u8; 3]>,
     /// All 256 entries, or empty for the built-in palette.
     pub palette: Vec<[u8; 3]>,
-    pub cursor_style: Option<CursorStyle>,
-    pub cursor_blink: Option<bool>,
-    /// Width of multi-codepoint characters: mode 2027 on by default.
-    pub grapheme_cluster: Option<bool>,
-    pub image_storage_limit: Option<u64>,
-    /// Answer to the light or dark query. Unanswered when unknown.
-    pub dark: Option<bool>,
-    /// How the terminal names itself to a program that asks. Left out, the
-    /// library answers as itself.
-    pub identity: Option<Identity>,
-    pub mouse: Option<MouseSettings>,
-}
-
-/// What becomes of the mouse at a pane, and of what is selected with it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MouseSettings {
-    /// Whether a program that asks to be told of the mouse is.
-    pub reporting: bool,
-    pub shift: ShiftCapture,
-    /// Clicks no further apart than this are one of several.
-    pub click_interval_ns: u64,
-    /// The codepoints a word ends at.
-    pub word_boundaries: Vec<u32>,
-    /// What the pixels of a precise turn of the wheel are multiplied by, and
-    /// how many rows a notch is.
-    pub scroll: [f64; 2],
-    /// Whether a click at a prompt moves the shell's cursor there.
-    pub moves_cursor: bool,
-    /// Whether the spaces at the ends of copied lines are left off.
-    pub trims: bool,
-}
-
-impl Default for MouseSettings {
-    fn default() -> Self {
-        Self {
-            reporting: true,
-            shift: ShiftCapture::No,
-            click_interval_ns: 500_000_000,
-            word_boundaries: Vec::new(),
-            scroll: [1.0, 3.0],
-            moves_cursor: true,
-            trims: true,
-        }
-    }
-}
-
-/// Whether a program that is told of the mouse is told of it with Shift held,
-/// which otherwise selects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShiftCapture {
-    /// Neither unless the program says.
-    No,
-    Yes,
-    Never,
-    Always,
-}
-
-/// What a terminal answers to "who are you".
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Identity {
-    /// The XTVERSION text.
-    pub xtversion: String,
-    /// The answer to ENQ; empty for none.
-    pub enquiry: String,
-    /// Primary device attributes: conformance level, then feature codes.
-    pub conformance: u16,
-    pub features: Vec<u16>,
-    /// Secondary device attributes: type, firmware version, cartridge.
-    pub secondary: [u16; 3],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CursorStyle {
-    Bar,
-    Block,
-    Underline,
-    BlockHollow,
 }
 
 /// Grid size and the pixel size of one cell.
@@ -495,10 +416,9 @@ pub enum Control {
         pwd: Option<String>,
     },
     Selected { ask: u32, pane: PaneId, text: String },
-    /// To the UI that shows the pane: text for its clipboard. Of a `program`
-    /// that writes there (OSC 52), which the UI may not let, or else copied at
-    /// the pane by its user.
-    Copied { pane: PaneId, text: String, program: bool },
+    /// To the UI that shows the pane: text for its clipboard, copied at the pane
+    /// by its user, or by a program that writes there (OSC 52).
+    Copied { pane: PaneId, text: String },
     Panes { request: u32, panes: Vec<PaneInfo> },
     /// Every session, to every UI: once after `Welcome`, and again whenever
     /// one changes.

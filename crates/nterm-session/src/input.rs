@@ -30,32 +30,23 @@ pub struct Key {
     pub unshifted: u32,
     /// What it typed.
     pub text: Option<String>,
-    /// What the window's configuration has bound to it.
-    pub bound: Option<Bound>,
+    /// What it does at the pane. Where that does nothing, the program is told of
+    /// it as of any other.
+    pub bound: Option<Act>,
 }
 
 /// What a key does instead of reaching the program.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Bound {
-    pub act: Act,
-    /// Where `act` does nothing it is as if the key were not bound.
-    pub performable: bool,
-    /// The program is not told of the key. Otherwise it is told all the same.
-    pub consumed: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Act {
-    /// Nothing that is done at a pane.
-    Nothing,
     /// Copy what is selected.
     Copy,
     SelectAll,
     /// Move the end of what is selected: `GHOSTTY_SELECTION_ADJUST_*`.
     Adjust(u8),
-    /// Write this to the program.
-    Write(Vec<u8>),
 }
+
+/// How many rows a notch of the wheel is.
+pub const ROWS_A_NOTCH: f64 = 3.0;
 
 /// Something done with the mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

@@ -134,8 +134,7 @@ until closed; subsequently opened pickers use the new definitions. Removing a UI
 color override restores the active theme's color. Explicit command-line theme
 settings retain precedence, as do command-line font family and size settings.
 Omitted font settings retain their current values. Shell command and scrollback-limit changes
-require restarting the application. This action does not reload Ghostty's native
-configuration files or watch for file changes.
+require restarting the application. This action does not watch for file changes.
 
 The action is always listed, even without a shortcut. To bind it in Lua:
 

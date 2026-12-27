@@ -5,7 +5,6 @@ use super::{Terminal, Watched};
 use crate::grid::live::{Pointed, To};
 use crate::input::{At, Event};
 use nterm_session::input::{Button, Input, Mods, Mouse, MouseAct, Picture};
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// How long the daemon has to say what is selected.
@@ -112,8 +111,7 @@ impl Terminal {
     /// this pass; not the keys if `keyboard_blocked`. The wheel scrolls the held
     /// copy instead if there is one. Whether it was turned over one.
     pub(in crate::terminal) fn forward(&mut self, ui: &egui::Ui, rect: egui::Rect, keyboard_blocked: bool) -> bool {
-        let app = self.app.clone();
-        let pane = At { rect, scale: self.scale, size: self.size, keyboard_blocked, bound: &|key| app.bound(key) };
+        let pane = At { rect, scale: self.scale, size: self.size, keyboard_blocked };
         let events = crate::input::events(&ui.input(|input| input.events.clone()), ui, &pane);
         self.point(ui, rect, keyboard_blocked);
         let turned = self.done(events);
@@ -124,9 +122,7 @@ impl Terminal {
     /// Give the shell what was typed in `events`, which came before a shortcut
     /// of the window's.
     pub(in crate::terminal) fn typed_before(&mut self, events: &[egui::Event], ui: &egui::Ui) {
-        let app = self.app.clone();
-        let rect = egui::Rect::NOTHING;
-        let pane = At { rect, scale: self.scale, size: self.size, keyboard_blocked: false, bound: &|key| app.bound(key) };
+        let pane = At { rect: egui::Rect::NOTHING, scale: self.scale, size: self.size, keyboard_blocked: false };
         let events = crate::input::events(events, ui, &pane);
         self.done(events);
     }
@@ -263,12 +259,10 @@ impl super::Wake {
         self.draw();
     }
 
-    /// `text` was copied at the pane by its user, or by a `program`.
-    pub(crate) fn copied(&self, text: String, program: bool) {
-        if !program || self.programs_copy.load(Ordering::Relaxed) {
-            *self.clipboard_text.lock().unwrap() = Some(text);
-            self.draw();
-        }
+    /// `text` was copied at the pane, by its user or a program.
+    pub(crate) fn copied(&self, text: String) {
+        *self.clipboard_text.lock().unwrap() = Some(text);
+        self.draw();
     }
 }
 

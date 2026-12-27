@@ -264,7 +264,7 @@ mod tests {
 
     /// One that keeps pictures.
     fn terminal(cols: u16, rows: u16) -> Terminal {
-        let settings = TerminalSettings { image_storage_limit: Some(1 << 24), scrollback_bytes: Some(1 << 26), ..Default::default() };
+        let settings = TerminalSettings { scrollback_bytes: Some(1 << 26), ..Default::default() };
         Terminal::new(size(cols, rows), &settings).unwrap()
     }
 
@@ -310,7 +310,7 @@ mod tests {
     #[ignore = "it measures"]
     fn time_of_all_the_pictures_of_a_history() {
         for (lines, pictures) in [(100_000, 0), (100_000, 1), (100_000, 100), (100_000, 2000)] {
-            let settings = TerminalSettings { image_storage_limit: Some(1 << 28), scrollback_bytes: Some(1 << 30), ..Default::default() };
+            let settings = TerminalSettings { scrollback_bytes: Some(1 << 30), ..Default::default() };
             let mut terminal = Terminal::new(size(160, 45), &settings).unwrap();
             for line in 0..lines {
                 if pictures > 0 && line % (lines / pictures) == 0 {

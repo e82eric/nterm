@@ -12,10 +12,8 @@ candidate from retained startup inputs, validates it, calls
 The choice is session-only. The native update API returns void; internal update
 errors are logged by Ghostty rather than returned to the picker.
 
-Precedence: default palette -> resolved Ghostty colors -> `colors.ui` overrides.
-Ghostty's resolved colors already include explicit native/CLI color overrides.
-Selecting a theme in the picker replaces native/CLI terminal color overrides
-for the running session. Other terminal settings and Lua UI overrides remain.
+Precedence: default palette -> the theme's colors -> `colors.ui` overrides.
+Selecting a theme in the picker changes the terminal colors for the running session.
 
 ```lua
 return {

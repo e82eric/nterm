@@ -4,6 +4,7 @@ use super::Terminal;
 use nfm_egui::copy_mode::{CellPosition, View as CopyView};
 use crate::grid::{Album, Painter, Rows, image_of};
 use crate::terminal::rows::{Held, HeldRows, Marks};
+use nterm_session::input::ROWS_A_NOTCH;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -252,13 +253,12 @@ impl Terminal {
     /// `Surface.scrollCallback`.
     pub(super) fn wheel_held(&mut self, y: f64, pixels: bool) {
         let cell = f64::from(self.cells().1);
-        let [precise, notch] = self.app.scroll_multiplier();
         self.unscrolled += if pixels {
-            y * precise
+            y
         } else if cfg!(target_os = "macos") && y != 0.0 {
-            y.signum() * y.abs().max(1.0) * cell * notch
+            y.signum() * y.abs().max(1.0) * cell * ROWS_A_NOTCH
         } else {
-            y * cell * notch
+            y * cell * ROWS_A_NOTCH
         };
         let rows = (self.unscrolled / cell).trunc();
         self.unscrolled -= rows * cell;

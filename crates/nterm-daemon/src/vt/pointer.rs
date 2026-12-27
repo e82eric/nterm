@@ -2,8 +2,7 @@
 //! asked to be told of the mouse is; otherwise it selects, as in a terminal of
 //! Ghostty's: this does what its `Surface` does, step for step.
 use super::*;
-use nterm_session::input::{Act, Button, Mouse, MouseAct, Picture};
-use nterm_session::protocol::{MouseSettings, ShiftCapture};
+use nterm_session::input::{Act, Button, Mouse, MouseAct, Picture, ROWS_A_NOTCH};
 
 const OPT_SELECTION: i32 = 22;
 const DATA_SELECTION: i32 = 31;
@@ -24,7 +23,6 @@ const GESTURE_OPT_POSITION: i32 = 2;
 const GESTURE_OPT_REPEAT_DISTANCE: i32 = 3;
 const GESTURE_OPT_TIME_NS: i32 = 4;
 const GESTURE_OPT_REPEAT_INTERVAL_NS: i32 = 5;
-const GESTURE_OPT_WORD_BOUNDARIES: i32 = 6;
 const GESTURE_OPT_BEHAVIORS: i32 = 7;
 const GESTURE_OPT_RECTANGLE: i32 = 8;
 const GESTURE_OPT_GEOMETRY: i32 = 9;
@@ -45,12 +43,8 @@ const WHEEL_DOWN: i32 = 5;
 const WHEEL_RIGHT: i32 = 6;
 const WHEEL_LEFT: i32 = 7;
 
-/// GhosttyCodepoints.
-#[repr(C)]
-struct Codepoints {
-    ptr: *const u32,
-    len: usize,
-}
+/// Clicks no further apart than this are one of several.
+const CLICK_INTERVAL: Duration = Duration::from_millis(500);
 
 /// GhosttySelectionGestureGeometry.
 #[repr(C)]
@@ -116,7 +110,6 @@ struct Position {
 
 /// What a terminal knows of the mouse.
 pub(super) struct Pointer {
-    pub(super) settings: MouseSettings,
     /// The library's own of the clicks and of what they select.
     gesture: *mut c_void,
     encoder: *mut c_void,
@@ -141,8 +134,7 @@ impl Pointer {
             let track = true;
             ghostty_mouse_encoder_set(encoder, ENCODER_OPT_TRACK_LAST_CELL, (&raw const track).cast());
         }
-        let settings = MouseSettings::default();
-        Self { settings, gesture, encoder, at: [-1.0; 2], down: [false; 3], turned: [0.0; 2], clicked: None, made: Instant::now() }
+        Self { gesture, encoder, at: [-1.0; 2], down: [false; 3], turned: [0.0; 2], clicked: None, made: Instant::now() }
     }
 
     /// Before the terminal goes, which it is of.
@@ -166,13 +158,6 @@ impl Gesture {
 
     fn set<T>(&self, option: i32, value: &T) {
         unsafe { ghostty_selection_gesture_event_set(self.0, option, std::ptr::from_ref(value).cast()) };
-    }
-
-    /// Where words end, if that is configured.
-    fn bound(&self, boundaries: &[u32]) {
-        if !boundaries.is_empty() {
-            self.set(GESTURE_OPT_WORD_BOUNDARIES, &Codepoints { ptr: boundaries.as_ptr(), len: boundaries.len() });
-        }
     }
 }
 
@@ -201,25 +186,17 @@ impl Terminal {
 
     /// Whether the program is told of the mouse.
     pub(super) fn reports_mouse(&self) -> bool {
-        self.pointer.settings.reporting && self.tracks_mouse()
-    }
-
-    fn tracks_mouse(&self) -> bool {
         let mut tracks = false;
         unsafe { ghostty_terminal_get(self.raw, DATA_MOUSE_TRACKING, (&raw mut tracks).cast()) };
         tracks
     }
 
-    /// Whether the program is told of it with Shift held too.
+    /// Whether the program is told of it with Shift held too, which otherwise
+    /// selects: if it asked to be.
     fn takes_shift(&self) -> bool {
         let mut asked = false;
-        let says = unsafe { ghostty_terminal_get(self.raw, DATA_MOUSE_SHIFT_CAPTURE, (&raw mut asked).cast()) } == 0;
-        match self.pointer.settings.shift {
-            ShiftCapture::Never => false,
-            ShiftCapture::Always => true,
-            _ if says => asked,
-            shift => shift == ShiftCapture::Yes,
-        }
+        unsafe { ghostty_terminal_get(self.raw, DATA_MOUSE_SHIFT_CAPTURE, (&raw mut asked).cast()) };
+        asked
     }
 
     fn moved(&mut self, mouse: &Mouse) -> Vec<u8> {
@@ -242,7 +219,6 @@ impl Terminal {
             event.set(GESTURE_OPT_REF, &self.cell_at(self.cell(mouse)));
             event.set(GESTURE_OPT_POSITION, &mouse.at.map(f64::from));
             event.set(GESTURE_OPT_RECTANGLE, &(mouse.mods.ctrl && mouse.mods.alt));
-            event.bound(&self.pointer.settings.word_boundaries);
             let geometry = Geometry {
                 columns: self.hooks.size.columns.into(),
                 cell_width: self.hooks.size.cell_width,
@@ -260,9 +236,8 @@ impl Terminal {
         let mut done = Done::from(self.moved(mouse));
         self.pointer.down[button as usize] = true;
         let takes_shift = self.takes_shift();
-        let interval = self.pointer.settings.click_interval_ns;
         if button == Button::Left && mouse.mods.shift && !takes_shift && self.clicks() > 0 && self.selected().is_some()
-            && self.pointer.clicked.is_some_and(|at| at.elapsed().as_nanos() > interval.into())
+            && self.pointer.clicked.is_some_and(|at| at.elapsed() > CLICK_INTERVAL)
         {
             // What is selected goes on to here.
             done.bytes.extend(self.moved_to(mouse));
@@ -306,7 +281,6 @@ impl Terminal {
     }
 
     fn turned_at(&mut self, mouse: &Mouse, turned: [f64; 2], pixels: bool) -> Vec<u8> {
-        let [precision, notch] = self.pointer.settings.scroll;
         let cell = [self.hooks.size.cell_width, self.hooks.size.cell_height].map(|size| f64::from(size.max(1)));
         let mut whole = |axis: usize, by: f64| {
             let all = self.pointer.turned[axis] + by;
@@ -316,7 +290,7 @@ impl Terminal {
         };
         let rows = match turned[1] {
             0.0 => 0,
-            by => whole(1, if pixels { by * precision } else { by * cell[1] * notch }),
+            by => whole(1, if pixels { by } else { by * cell[1] * ROWS_A_NOTCH }),
         };
         let columns = match turned[0] {
             0.0 => 0,
@@ -329,7 +303,7 @@ impl Terminal {
         }
         let mut alternate = 0i32;
         unsafe { ghostty_terminal_get(self.raw, DATA_ACTIVE_SCREEN, (&raw mut alternate).cast()) };
-        if alternate != 0 && !self.tracks_mouse() && self.mode(MODE_ALTERNATE_SCROLL) {
+        if alternate != 0 && !reports && self.mode(MODE_ALTERNATE_SCROLL) {
             if rows != 0 {
                 self.select(None);
             }
@@ -356,9 +330,8 @@ impl Terminal {
         event.set(GESTURE_OPT_REF, &self.cell_at(self.cell(mouse)));
         event.set(GESTURE_OPT_POSITION, &mouse.at.map(f64::from));
         event.set(GESTURE_OPT_REPEAT_DISTANCE, &f64::from(self.hooks.size.cell_width));
-        event.set(GESTURE_OPT_REPEAT_INTERVAL_NS, &self.pointer.settings.click_interval_ns);
+        event.set(GESTURE_OPT_REPEAT_INTERVAL_NS, &(CLICK_INTERVAL.as_nanos() as u64));
         event.set(GESTURE_OPT_BEHAVIORS, if mouse.mods.ctrl { &SELECTS_OUTPUT } else { &SELECTS_LINES });
-        event.bound(&self.pointer.settings.word_boundaries);
         let mut selected = self.gesture(&event);
         let clicks = self.clicks();
         if let Some([start, end]) = link.filter(|_| clicks == 2) {
@@ -374,7 +347,7 @@ impl Terminal {
     fn prompt_click(&mut self, mouse: &Mouse) -> Option<Vec<u8>> {
         let mut dragged = false;
         self.gesture_data(GESTURE_DRAGGED, &mut dragged);
-        if !self.pointer.settings.moves_cursor || self.clicks() == 0 || dragged || self.selected().is_some() {
+        if self.clicks() == 0 || dragged || self.selected().is_some() {
             return None;
         }
         let [x, y] = self.cell(mouse);
@@ -509,13 +482,12 @@ impl Terminal {
     }
 
     fn copy(&mut self) -> Option<String> {
-        self.text_of_selection(self.pointer.settings.trims)
+        self.text_of_selection(true)
     }
 
     /// Do `act`. Whether it did anything.
     pub(super) fn act(&mut self, act: &Act, done: &mut Done) -> bool {
         match act {
-            Act::Nothing => false,
             Act::Copy => {
                 done.copied = self.copy();
                 done.copied.is_some()
@@ -532,10 +504,6 @@ impl Terminal {
                 if unsafe { ghostty_terminal_selection_adjust(self.raw, &mut selection, i32::from(*to)) } == 0 {
                     self.select(Some(selection));
                 }
-                true
-            }
-            Act::Write(bytes) => {
-                done.bytes.extend(bytes);
                 true
             }
         }

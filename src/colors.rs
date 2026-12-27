@@ -1,6 +1,7 @@
 //! Shared semantic colors for app chrome and UI-owned terminal decorations.
 //! ANSI-colored terminal/preview content keeps its own colors.
 use egui::Color32;
+use nterm_session::protocol::TerminalSettings;
 use serde::Deserialize;
 use std::sync::RwLock;
 
@@ -125,8 +126,24 @@ pub(crate) struct ThemeColors {
     pub foreground: u32,
     pub selection_background: u32,
     pub selection_foreground: u32,
-    pub selection_flags: u32,
-    pub ansi: [u32; 16],
+    pub cursor: u32,
+    /// Of the last three, those there are.
+    pub flags: u32,
+    pub palette: [u32; 256],
+}
+
+impl ThemeColors {
+    /// What a terminal is told of them.
+    pub(crate) fn settings(&self) -> TerminalSettings {
+        let color = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+        TerminalSettings {
+            foreground: Some(color(self.foreground)),
+            background: Some(color(self.background)),
+            cursor: (self.flags & 4 != 0).then(|| color(self.cursor)),
+            palette: self.palette.map(color).to_vec(),
+            scrollback_bytes: None,
+        }
+    }
 }
 
 fn unpack(rgb: u32) -> Color32 {
@@ -179,13 +196,13 @@ impl UiPalette {
         let background = unpack(theme.background);
         let text = unpack(theme.foreground);
         let panel_background = blend(background, text, 0.06);
-        let search_match_background = blend(background, unpack(theme.ansi[3]), 0.30);
-        let selection_background = if theme.selection_flags & 1 != 0 {
+        let search_match_background = blend(background, unpack(theme.palette[3]), 0.30);
+        let selection_background = if theme.flags & 1 != 0 {
             unpack(theme.selection_background)
         } else {
             blend(background, text, 0.25)
         };
-        let selection_text = if theme.selection_flags & 2 != 0 {
+        let selection_text = if theme.flags & 2 != 0 {
             unpack(theme.selection_foreground)
         } else {
             readable(text, selection_background)
@@ -199,11 +216,11 @@ impl UiPalette {
             selection_text,
             muted_text: readable(blend(background, text, 0.60), panel_background),
             border: blend(background, text, 0.20),
-            accent: readable(unpack(theme.ansi[6]), panel_background),
-            success: readable(unpack(theme.ansi[2]), panel_background),
-            warning: readable(unpack(theme.ansi[3]), panel_background),
-            error: readable(unpack(theme.ansi[1]), panel_background),
-            match_highlight: readable(unpack(theme.ansi[3]), panel_background),
+            accent: readable(unpack(theme.palette[6]), panel_background),
+            success: readable(unpack(theme.palette[2]), panel_background),
+            warning: readable(unpack(theme.palette[3]), panel_background),
+            error: readable(unpack(theme.palette[1]), panel_background),
+            match_highlight: readable(unpack(theme.palette[3]), panel_background),
             picker_match_highlight: None,
             copy_cursor_background: None,
             search_match_background,
@@ -431,7 +448,7 @@ mod tests {
     #[test]
     fn secondary_search_colors_are_independent_of_picker_selection() {
         let mut theme = theme(0x282828, 0xebdbb2);
-        theme.ansi[3] = 0xfabd2f;
+        theme.palette[3] = 0xfabd2f;
         let base = UiPalette::from_theme(&theme);
         assert!(contrast(base.search_match_text, base.search_match_background) >= 4.5);
         let overrides = ColorOverrides {
@@ -557,8 +574,9 @@ mod tests {
             foreground,
             selection_background: 0x345678,
             selection_foreground: 0xfedcba,
-            selection_flags: 3,
-            ansi: [background; 16],
+            cursor: 0,
+            flags: 3,
+            palette: [background; 256],
         }
     }
 
@@ -623,7 +641,7 @@ mod tests {
     fn derived_colors_are_readable_for_light_and_dark_themes() {
         for (background, foreground) in [(0x000000, 0xffffff), (0xffffff, 0x000000)] {
             let mut t = theme(background, foreground);
-            t.selection_flags = 0;
+            t.flags = 0;
             let p = UiPalette::from_theme(&t);
             for color in [
                 p.accent,

@@ -13,7 +13,6 @@
 //! not: the shells stay in the daemon, and the next nterm opens a pane on
 //! each of them.
 
-use crate::ghostty_ffi::HostSettings;
 use crate::grid::live::Feeder;
 use crate::grid::{Album, Image};
 use crate::terminal::{HeldRows, Wake};
@@ -25,9 +24,7 @@ use nterm_session::{
     input::Input,
     pipe::{self, Connection},
     protocol::{
-        Control, CursorStyle, Frame, Identity, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid,
-        SessionInfo,
-        MouseSettings, ShiftCapture, TerminalSettings,
+        Control, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid, SessionInfo, TerminalSettings,
     },
 };
 use std::{
@@ -1789,9 +1786,9 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     link.wake.selected(ask, text);
                 }
             }
-            Frame::Control(Control::Copied { pane, text, program }) => {
+            Frame::Control(Control::Copied { pane, text }) => {
                 if let Some(link) = daemon.pane(pane) {
-                    link.wake.copied(text, program);
+                    link.wake.copied(text);
                 }
             }
             Frame::History { request, bytes } => {
@@ -2189,6 +2186,14 @@ pub(crate) fn set_usual_command(usual: Option<String>) {
     *USUAL_COMMAND.lock().unwrap() = usual;
 }
 
+/// How many bytes a terminal keeps of its history: the Lua
+/// `terminal.scrollback_limit`, or none for as many as is usual.
+static SCROLLBACK_LIMIT: Mutex<Option<u64>> = Mutex::new(None);
+
+pub(crate) fn set_scrollback_limit(limit: Option<u64>) {
+    *SCROLLBACK_LIMIT.lock().unwrap() = limit;
+}
+
 /// What a shell of this machine is started with when nothing else says.
 pub(crate) fn usual_command() -> Option<String> {
     USUAL_COMMAND.lock().unwrap().clone()
@@ -2328,11 +2333,11 @@ impl Link {
         }
     }
 
-    /// Have the daemon's terminals configured as the window's `from` are, if
-    /// they are not.
-    pub(crate) fn configure(&self, from: &HostSettings) {
+    /// Have the daemon's terminals in the colors of `settings`, and keep as much
+    /// as is configured, if they do not.
+    pub(crate) fn configure(&self, mut settings: TerminalSettings) {
+        settings.scrollback_bytes = *SCROLLBACK_LIMIT.lock().unwrap();
         let mut last = self.daemon.settings.lock().unwrap();
-        let settings = settings_of(from);
         if *last != settings {
             *last = settings.clone();
             self.daemon.control(Control::Settings { settings });
@@ -2481,53 +2486,6 @@ impl Link {
         if panes.get(&self.pane).is_some_and(|link| std::ptr::eq(Arc::as_ptr(link), self)) {
             panes.remove(&self.pane);
         }
-    }
-}
-
-/// What a daemon is told of `from`.
-fn settings_of(from: &HostSettings) -> TerminalSettings {
-    let text = |bytes: &[u8]| {
-        let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
-        String::from_utf8_lossy(&bytes[..end]).into_owned()
-    };
-    TerminalSettings {
-        foreground: Some(from.foreground),
-        background: Some(from.background),
-        cursor: from.has_cursor.then_some(from.cursor),
-        palette: from.palette.to_vec(),
-        cursor_style: Some(match from.cursor_style {
-            0 => CursorStyle::Bar,
-            2 => CursorStyle::Underline,
-            3 => CursorStyle::BlockHollow,
-            _ => CursorStyle::Block,
-        }),
-        cursor_blink: (from.cursor_blink >= 0).then_some(from.cursor_blink > 0),
-        image_storage_limit: Some(from.image_storage_limit),
-        dark: Some(from.dark),
-        identity: Some(Identity {
-            xtversion: text(&from.xtversion),
-            enquiry: text(&from.enquiry),
-            conformance: from.da_conformance,
-            features: from.da_features[..(from.da_features_len as usize).min(4)].to_vec(),
-            secondary: from.da_secondary,
-        }),
-        mouse: Some(MouseSettings {
-            reporting: from.mouse_reporting,
-            shift: match from.mouse_shift_capture {
-                1 => ShiftCapture::Yes,
-                2 => ShiftCapture::Never,
-                3 => ShiftCapture::Always,
-                _ => ShiftCapture::No,
-            },
-            click_interval_ns: from.click_interval_ns,
-            word_boundaries: from.word_boundaries[..usize::from(from.word_boundary_count).min(64)].to_vec(),
-            scroll: [from.scroll_precision, from.scroll_discrete],
-            moves_cursor: from.cursor_click_to_move,
-            trims: from.clipboard_trim,
-        }),
-        scrollback_bytes: Some(from.scrollback_bytes),
-        scrollback_lines: Some(from.scrollback_lines),
-        grapheme_cluster: Some(from.grapheme_cluster),
     }
 }
 

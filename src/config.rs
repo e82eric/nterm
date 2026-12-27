@@ -803,9 +803,6 @@ impl AppConfig {
         let mut args = Vec::new();
         if let Some(family) = &self.font.family {
             validate_text("font.family", family)?;
-            // Ghostty font-family is repeatable: clear existing configured
-            // families so this setting replaces them instead of appending.
-            args.push("--font-family=".into());
             args.push(format!("--font-family={family}"));
         }
         if let Some(size) = self.font.size {
@@ -813,9 +810,6 @@ impl AppConfig {
                 return Err("font.size must be a finite positive number (points)".into());
             }
             args.push(format!("--font-size={size}"));
-        }
-        if let Some(limit) = self.terminal.scrollback_limit {
-            args.push(format!("--scrollback-limit-bytes={limit}"));
         }
         if let Some(command) = &self.terminal.command {
             // nterm's own: see `session::SpawnSpec`. The library runs nothing.
@@ -982,10 +976,10 @@ pub(crate) fn prepare_with_reload(
     let mut incoming = args.into_iter();
     let program = incoming.next().unwrap_or_else(|| "nterm".into());
     let mut remaining = Vec::new();
+    let mut usual = None;
     let mut explicit = None;
     while let Some(arg) = incoming.next() {
-        // nterm is not started with a command. Said, not passed on: the
-        // terminal library would take `-e` as a command of its own to run.
+        // nterm is not started with a command.
         if arg == "-e" || arg == "--" {
             return Err(format!(
                 "{arg} is not taken: nterm is not started with a command. --command, or terminal.command in the configuration, says what every shell of this machine runs."
@@ -999,31 +993,34 @@ pub(crate) fn prepare_with_reload(
                     .into(),
             );
         }
-        // nterm's own, like `--lua-config`: the terminal library is not shown it.
-        let session = if arg == "--session" {
-            Some(incoming.next().ok_or("--session requires a name")?)
-        } else {
-            arg.strip_prefix("--session=").map(str::to_owned)
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_owned())),
+            None => (arg.as_str(), None),
         };
-        if let Some(session) = session {
-            if !nterm_session::is_session_name(&session) {
-                return Err(format!("--session: {}", nterm_session::SESSION_NAME_RULE));
+        let mut value = |of: &str| value.clone().or_else(|| incoming.next()).ok_or(format!("{name} requires {of}"));
+        match name {
+            "--session" => {
+                let session = value("a name")?;
+                if !nterm_session::is_session_name(&session) {
+                    return Err(format!("--session: {}", nterm_session::SESSION_NAME_RULE));
+                }
+                crate::session::choose(session);
             }
-            crate::session::choose(session);
-            continue;
-        }
-        let path = if arg == "--lua-config" {
-            Some(incoming.next().ok_or("--lua-config requires a path")?)
-        } else {
-            arg.strip_prefix("--lua-config=").map(str::to_owned)
-        };
-        if let Some(path) = path {
-            if path.is_empty() {
-                return Err("--lua-config requires a path".into());
+            "--lua-config" => {
+                let path = value("a path")?;
+                if path.is_empty() {
+                    return Err("--lua-config requires a path".into());
+                }
+                explicit = Some(PathBuf::from(path));
             }
-            explicit = Some(PathBuf::from(path));
-        } else {
-            remaining.push(arg);
+            "--command" => usual = Some(value("a command")?),
+            // What the terminal library is told, in its form.
+            "--font-family" | "--font-size" | "--theme" => remaining.push(format!("{name}={}", value("a value")?)),
+            _ => {
+                return Err(format!(
+                    "{name} is not taken: nterm is told --lua-config, --session, --command, --font-family, --font-size and --theme. All else is set in nterm.lua."
+                ));
+            }
         }
     }
     let mut prepared = vec![program];
@@ -1050,6 +1047,7 @@ pub(crate) fn prepare_with_reload(
                     }
                     crate::session::set_remotes(remotes);
                     crate::session::set_clipboard_read(config.terminal.clipboard_read != Some(Access::Deny));
+                    crate::session::set_scrollback_limit(config.terminal.scrollback_limit);
                     lua_command = config.terminal.command.clone();
                     Ok((
                         config.ghostty_args()?,
@@ -1097,26 +1095,14 @@ pub(crate) fn prepare_with_reload(
         Err(error) => issues.push(format!("Lua configuration was not loaded. Using defaults for Lua settings.\nFix the configuration and restart the app.\n\n{error}")),
     }
 
-    // Ghostty loads its normal files first, then these arguments. Explicit
-    // command-line values come last and override the Lua configuration.
-    if prepared.iter().any(|arg| arg.starts_with("--font-family="))
-        && remaining
-            .iter()
-            .any(|arg| arg == "--font-family" || arg.starts_with("--font-family="))
-    {
+    // Explicit command-line values come last and override the Lua configuration.
+    let told = |name: &str| remaining.iter().any(|arg| arg.starts_with(name));
+    let (cli_theme, cli_font_family, cli_font_size) = (told("--theme="), told("--font-family="), told("--font-size="));
+    if cli_font_family {
+        // The library adds a family to those it has.
         prepared.push("--font-family=".into());
     }
-    let cli_theme = remaining
-        .iter()
-        .any(|arg| arg == "--theme" || arg.starts_with("--theme="));
-    let cli_font_family = remaining
-        .iter()
-        .any(|arg| arg == "--font-family" || arg.starts_with("--font-family="));
-    let cli_font_size = remaining
-        .iter()
-        .any(|arg| arg == "--font-size" || arg.starts_with("--font-size="));
-    let (passed, usual) = commands(remaining);
-    prepared.extend(passed);
+    prepared.extend(remaining);
     let usual = usual.or(lua_command).filter(|command| !command.trim().is_empty());
     crate::session::set_usual_command(usual);
     Ok((
@@ -1131,40 +1117,6 @@ pub(crate) fn prepare_with_reload(
             cli_font_size,
         },
     ))
-}
-
-/// nterm's own arguments `args` without `--command`, which the terminal
-/// library is not shown; and what every shell is started with, the last
-/// `--command`, which is before the Lua `terminal.command`. See
-/// `session::SpawnSpec`.
-fn commands(args: Vec<String>) -> (Vec<String>, Option<String>) {
-    let mut passed = Vec::new();
-    let mut usual = None;
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if arg == "--command" {
-            usual = args.next();
-        } else if let Some(value) = arg.strip_prefix("--command=") {
-            usual = Some(value.to_owned());
-        } else {
-            passed.push(arg);
-        }
-    }
-    (passed, usual)
-}
-
-#[cfg(test)]
-mod command_tests {
-    use super::commands;
-
-    #[test]
-    fn the_commands_nterm_is_started_with_are_read_from_its_arguments() {
-        let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        assert_eq!(commands(Vec::new()), (Vec::new(), None));
-        // The last `--command`; the rest is passed on.
-        let both = args(&["--command=pwsh.exe", "--font-size=12", "--command", "cmd.exe /k"]);
-        assert_eq!(commands(both), (args(&["--font-size=12"]), Some("cmd.exe /k".into())));
-    }
 }
 
 #[cfg(test)]
@@ -3931,10 +3883,8 @@ mod tests {
         assert_eq!(
             config.ghostty_args().unwrap(),
             [
-                "--font-family=",
                 "--font-family=JetBrains Mono",
                 "--font-size=12",
-                "--scrollback-limit-bytes=0",
                 "--theme=Gruvbox Dark"
             ]
         );
@@ -4080,11 +4030,12 @@ mod tests {
         }
         let named = passed_on(&["app", "--lua-config", "--remote"]);
         assert!(!named.is_err_and(|said| said.contains("is not taken")));
-        // After an option nterm passes on it is refused too: nterm reads
-        // no value for one. As the value of one of its own it is that.
-        assert!(passed_on(&["app", "--command", "-e"]).unwrap_err().contains("not started with a command"));
-        let named = passed_on(&["app", "--lua-config", "-e"]);
-        assert!(!named.is_err_and(|said| said.contains("not started with a command")));
+        // Nor is it told anything else that Ghostty would be.
+        for bad in ["--cursor-style=bar", "--keybind", "--config-file=C:/ghostty", "-h", "+list-themes", "folder"] {
+            let name = bad.split('=').next().unwrap();
+            assert!(passed_on(&["app", bad]).unwrap_err().starts_with(&format!("{name} is not taken")), "{bad}");
+        }
+        assert_eq!(passed_on(&["app", "--font-size"]), Err("--font-size requires a value".into()));
     }
 
     #[test]
@@ -4096,14 +4047,15 @@ mod tests {
             "--lua-config".into(),
             path.to_string_lossy().into_owned(),
             "--font-family=CLI Font".into(),
-            "--font-size=18".into(),
+            "--font-size".into(),
+            "18".into(),
+            "--command=pwsh.exe".into(),
         ]);
         std::fs::remove_file(path).unwrap();
         assert_eq!(
             result.unwrap(),
             [
                 "app",
-                "--font-family=",
                 "--font-family=Lua Font",
                 "--font-size=12",
                 "--font-family=",

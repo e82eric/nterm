@@ -38,8 +38,6 @@ pub(crate) struct Wake {
     /// The shell's working directory from OSC 7, if it reported one.
     pwd: std::sync::Mutex<Option<String>>,
     clipboard_text: std::sync::Mutex<Option<String>>,
-    /// Whether programs may write there.
-    programs_copy: AtomicBool,
     /// What the daemon said is selected, and the number it was asked with.
     selected: std::sync::Mutex<Option<(u32, String)>>,
 }
@@ -54,7 +52,6 @@ impl Wake {
             // Not known until the shell reports it.
             pwd: std::sync::Mutex::new(None),
             clipboard_text: std::sync::Mutex::new(None),
-            programs_copy: AtomicBool::new(false),
             selected: std::sync::Mutex::new(None),
         })
     }
@@ -163,7 +160,7 @@ impl Terminal {
             .live(ctx, move || ready.frame_ready())
             .map_err(|e| FatalError::new("draw a pane", e))?;
         let watched = Watched { live, watch: RefCell::new(None), seen: Cell::new(false), told: Cell::new(None) };
-        watched.configure(app, &session, &wake);
+        watched.configure(app, &session);
         session.attach();
         let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(gl)));
         let paint_callback = crate::painter::callback(Arc::clone(&painter));
@@ -195,7 +192,7 @@ impl Terminal {
         if !self.watched.seen.take() {
             self.watched.watch.take();
         }
-        self.watched.configure(&self.app, &self.session, &self.wake);
+        self.watched.configure(&self.app, &self.session);
     }
 
     /// The pane is painted, by its own picture: what its shell shows is sent
@@ -450,12 +447,9 @@ impl Terminal {
 impl Watched {
     /// Tell the shell's daemon how the app's terminals are configured, if that
     /// is otherwise than when it was last told.
-    fn configure(&self, app: &GhosttyApp, session: &crate::session::Link, wake: &Wake) {
-        if self.told.replace(Some(app.settings())) != Some(app.settings())
-            && let Some(settings) = app.terminal_settings()
-        {
-            wake.programs_copy.store(settings.clipboard_write, Ordering::Relaxed);
-            session.configure(&settings);
+    fn configure(&self, app: &GhosttyApp, session: &crate::session::Link) {
+        if self.told.replace(Some(app.settings())) != Some(app.settings()) {
+            session.configure(app.terminal_settings());
         }
     }
 }
