@@ -137,7 +137,7 @@ impl Fed {
             );
             shared.set_preview_provider(&ctx, Arc::new(provider));
         }
-        shown.feed(feed);
+        shown.feed(move |found, _| feed.found(found));
         Self {
             context: ctx,
             shared: View::Rows(shared),
@@ -303,7 +303,8 @@ fn plan(previewed: crate::session::Previewed) -> nfm_preview_file::resolved::Pre
                 max_scrollback_lines: MOST_PRINTED_LINES,
             };
         }
-        None => {}
+        // Of a copy of a pane's rows, which this is not.
+        Some((PreviewKind::Rows, _)) | None => {}
     }
     let mut text = previewed.text;
     if previewed.truncated {
@@ -378,6 +379,7 @@ mod asked_tests {
                 skipped: 0,
                 done: true,
             },
+            Vec::new(),
         );
     }
     fn frame(ctx: &egui::Context, fed: &mut Fed, events: Vec<egui::Event>) -> Option<Action> {
@@ -491,6 +493,7 @@ mod tests {
                 skipped: 0,
                 done: true,
             },
+            Vec::new(),
         );
     }
     fn frame(ctx: &egui::Context, fed: &mut Fed, events: Vec<egui::Event>) -> Option<Action> {
@@ -737,6 +740,7 @@ mod preview_tests {
                 skipped: 0,
                 done: true,
             },
+            Vec::new(),
         );
         source
     }

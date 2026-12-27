@@ -24,8 +24,9 @@ pub enum Copying {
     /// By one row, or as many as were typed before.
     ScrollLine { down: bool },
     Search(Search),
-    /// Put copy mode's cursor there.
-    Land(CellPosition),
+    /// Put copy mode's cursor there: a cell of the copy as it is, or was, laid
+    /// out in so many columns.
+    Land { cell: CellPosition, columns: u16 },
     /// Find what a quick select hints: see `Said::Hints`.
     Hints { patterns: Vec<String> },
     PageHints { down: bool },

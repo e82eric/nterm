@@ -1,7 +1,8 @@
 //! The rows of a held copy that are in view, as a grid draws them.
-use super::{HeldRows, Kind, Row};
+use super::{HeldRows, Kind, Place, Row};
 use crate::lines::pictures::{Pictures, Placed};
-use crate::lines::{Colors, Cursor, Line, Page, Prompt, Span, Styles, Text, push};
+use crate::lines::{Colors, Cursor, Line, Page, Prompt, Span, Styles, Text, form, push};
+use bincode::Options;
 use serde::{Deserialize, Serialize};
 
 /// Some rows of a held copy, to be sent.
@@ -9,14 +10,26 @@ use serde::{Deserialize, Serialize};
 pub struct Part {
     /// Which row of the copy its first is.
     pub first: u64,
+    /// How many lines are before that, and how many there are in all.
+    pub lines: [u32; 2],
     page: Page,
     /// Those of the page, which does not say them when it is sent.
     colors: Colors,
 }
 
 impl Part {
+    /// The part as it is sent.
+    pub fn encode(&self) -> Vec<u8> {
+        form().serialize(self).expect("a part serializes")
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        form().deserialize(bytes).map_err(|error| error.to_string())
+    }
+
     /// Its rows as those of a copy that has no others.
     pub fn rows(self) -> Result<HeldRows, String> {
+        self.page.check()?;
         HeldRows::new(&self.colors, Pictures::default(), std::iter::once(Ok(self.page)))
     }
 }
@@ -24,11 +37,18 @@ impl Part {
 impl HeldRows {
     /// The `count` rows from `first` on, without the pictures in them.
     pub fn part(&self, first: u64, count: u32) -> Part {
-        Part { first, page: self.page(first, count), colors: self.lines.colors.clone() }
+        let line = |start: Option<&Place>| start.map_or(0, |start| start.line);
+        let lines = [line(self.starts.get(first as usize)), line(self.starts.last()) + 1];
+        Part { first, lines, page: self.page(first, count), colors: self.lines.colors.clone() }
+    }
+
+    /// The `count` rows on both sides of row `y`, as far as there are so many.
+    pub fn around(&self, y: u64, count: u64) -> Part {
+        let first = y.saturating_sub(count);
+        self.part(first, ((y + count + 1).min(self.len()) - first) as u32)
     }
 
     /// The `height` rows from `top` on.
-
     pub fn page(&self, top: u64, height: u32) -> Page {
         let mut styles = Styles::default();
         let lines = (top..top + u64::from(height))

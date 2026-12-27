@@ -15,9 +15,10 @@
 
 use crate::grid::live::Feeder;
 use crate::grid::{Album, Image};
-use crate::terminal::{HeldRows, Wake};
+use crate::terminal::Wake;
 use crossbeam_channel::{Receiver, Sender};
-use nfm_egui::fed::{Asked, Feed, Found, Page, Row, Rows};
+use nfm_egui::copy_mode::CellRange;
+use nfm_egui::fed::{Asked, Found, Page, Row, Rows};
 use nterm_session::lines::pictures::Piece;
 use nterm_session::{
     copying::Said,
@@ -25,7 +26,7 @@ use nterm_session::{
     input::Input,
     pipe::{self, Connection},
     protocol::{
-        Control, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid, SessionInfo, TerminalSettings,
+        Control, CopyLists, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid, SessionInfo, TerminalSettings,
     },
 };
 use std::{
@@ -1092,9 +1093,6 @@ struct Daemon {
     /// The programs in shells that are talking to panes here, by the
     /// daemon's number for each conversation.
     programs: Mutex<HashMap<u32, Program>>,
-    /// The histories asked for and not yet sent: the number of the pane's
-    /// ask each answers, by request. The pane is among `asks`.
-    histories: Mutex<HashMap<u32, u64>>,
     /// The pickers the daemon runs that are shown here, by its number for
     /// each.
     pickers: Mutex<HashMap<u32, Arc<Shown>>>,
@@ -1290,7 +1288,6 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
         refused: Mutex::default(),
 
         programs: Mutex::default(),
-        histories: Mutex::default(),
         pickers: Mutex::default(),
         asks: Mutex::default(),
         folders: Mutex::default(),
@@ -1446,15 +1443,12 @@ pub(crate) enum Event {
     Shown(Arc<Shown>),
     /// The session daemon will not run the picker the pane asked it for
     /// with the number `ask`, or say what is at the cursor of a pane it
-    /// does not have, or send its terminal; or the connection to it was
+    /// does not have; or the connection to it was
     /// lost.
     Refused { ask: u64, message: String },
     /// What the session daemon says is at the pane's cursor, asked for with
     /// the number `ask`.
     AtCursor { ask: u64, at: nterm_session::protocol::AtCursor },
-    /// Every row of the pane's terminal, those of its history first, asked for
-    /// with the number `ask`: see `Link::ask_history`.
-    History { ask: u64, rows: HeldRows },
     /// Something of the copy that the pane has of its rows, by its number.
     Copying { copy: u32, said: Said },
     /// The session daemon has a note to show over the pane: what a
@@ -1502,7 +1496,7 @@ pub(crate) struct Shown {
 }
 
 /// What the daemon says shows for a row.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct Previewed {
     pub(crate) text: String,
     /// The name of the file the text is of, or none for text shown plain.
@@ -1523,12 +1517,15 @@ pub(crate) struct Previewed {
 /// How long a preview is waited for.
 const PREVIEW_WAIT: Duration = Duration::from_secs(15);
 
+/// Tells a page what was found, and the cells of each result if it is of a copy.
+type Fed = Arc<dyn Fn(Found<Rows>, Vec<CellRange>) + Send + Sync>;
+
 #[derive(Default)]
 struct Showing {
     /// Where the page is told what was found, once there is a page.
-    feed: Option<Feed<Rows>>,
+    feed: Option<Fed>,
     /// Found before there was.
-    early: Option<Found<Rows>>,
+    early: Option<(Found<Rows>, Vec<CellRange>)>,
     /// The last answers, each with the daemon's number for it.
     answers: VecDeque<(Arc<Rows>, u64)>,
     /// Ended, from either side.
@@ -1538,7 +1535,7 @@ struct Showing {
     /// How many previews were asked for: the number of the last.
     previews: u64,
     /// Who waits for the last preview asked for.
-    previewing: Option<(u64, mpsc::Sender<Result<Previewed, String>>)>,
+    previewing: HashMap<u64, mpsc::Sender<Result<Previewed, String>>>,
 
     /// A row was chosen, and the daemon has yet to say what it is.
     awaiting: bool,
@@ -1591,7 +1588,7 @@ impl Shown {
         row: usize,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Previewed, String> {
-        let (request, answer) = {
+        let (request, serial, answer) = {
             let mut state = self.state.lock().unwrap();
             if state.over {
                 return Err("The picker has ended".into());
@@ -1602,19 +1599,19 @@ impl Shown {
             };
             state.previews += 1;
             let (said, answer) = mpsc::channel();
-            state.previewing = Some((state.previews, said));
-            (Control::Picker { picker: self.picker, said: PickerSaid::Preview { request: state.previews, serial, row: row as u64 } }, answer)
+            let request = state.previews;
+            state.previewing.insert(request, said);
+            (request, serial, answer)
         };
-        (self.tell)(request);
-        waited_for(&answer, cancelled, "The session daemon did not send the preview")
+        (self.tell)(Control::Picker { picker: self.picker, said: PickerSaid::Preview { request, serial, row: row as u64 } });
+        let previewed = waited_for(&answer, cancelled, "The session daemon did not send the preview");
+        self.state.lock().unwrap().previewing.remove(&request);
+        previewed
     }
 
     /// The daemon's answer to the preview asked for with `request`.
     pub(crate) fn previewed(&self, request: u64, previewed: Result<Previewed, String>) {
-        let mut state = self.state.lock().unwrap();
-        if state.previewing.as_ref().is_some_and(|(asked, _)| *asked == request)
-            && let Some((_, waiting)) = state.previewing.take()
-        {
+        if let Some(waiting) = self.state.lock().unwrap().previewing.get(&request) {
             let _ = waiting.send(previewed);
         }
     }
@@ -1634,16 +1631,16 @@ impl Shown {
         });
     }
 
-    /// Where the page is told what was found.
-    pub(crate) fn feed(&self, feed: Feed<Rows>) {
+    /// `feed` tells the page what was found.
+    pub(crate) fn feed(&self, feed: impl Fn(Found<Rows>, Vec<CellRange>) + Send + Sync + 'static) {
         let mut state = self.state.lock().unwrap();
-        if let Some(found) = state.early.take() {
-            feed.found(found);
+        if let Some((found, ranges)) = state.early.take() {
+            feed(found, ranges);
         }
-        state.feed = Some(feed);
+        state.feed = Some(Arc::new(feed));
     }
 
-    pub(crate) fn found(&self, serial: u64, found: Found<Rows>) {
+    pub(crate) fn found(&self, serial: u64, found: Found<Rows>, ranges: Vec<CellRange>) {
         let mut state = self.state.lock().unwrap();
         if state.over {
             return;
@@ -1652,11 +1649,14 @@ impl Shown {
         while state.answers.len() > KEPT_ANSWERS {
             state.answers.pop_front();
         }
-        match &state.feed {
-            Some(feed) => feed.found(found),
-            None => state.early = Some(found),
+        match state.feed.clone() {
+            // It may be about to ask something: nothing is held meanwhile.
+            Some(feed) => {
+                drop(state);
+                feed(found, ranges);
+            }
+            None => state.early = Some((found, ranges)),
         }
-        drop(state);
         (self.wake)();
     }
 
@@ -1749,7 +1749,7 @@ impl Shown {
         }
         state.closed = Some(message);
         // Whoever waits for a preview stops waiting.
-        state.previewing = None;
+        state.previewing.clear();
         drop(state);
         (self.wake)();
     }
@@ -1799,23 +1799,6 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             Frame::Control(Control::Copied { pane, text }) => {
                 if let Some(link) = daemon.pane(pane) {
                     link.wake.copied(text);
-                }
-            }
-            Frame::History { request, bytes } => {
-                let ask = daemon.histories.lock().unwrap().remove(&request);
-                // A long history takes a while to unpack, which neither what
-                // else the daemon sends nor the window waits for.
-                if let Some(ask) = ask {
-                    let (daemon, failed) = (daemon.clone(), daemon.clone());
-                    let unpack = move || {
-                        let event = match HeldRows::unpack(&bytes) {
-                            Ok(rows) => Event::History { ask, rows },
-                            Err(message) => Event::Refused { ask, message },
-                        };
-                        answer(&daemon, ask, event);
-                    };
-                    let failure = move |message| answer(&failed, ask, Event::Refused { ask, message });
-                    crate::worker::spawn("unpacking a history", unpack, failure);
                 }
             }
             Frame::Control(Control::Sessions { sessions }) => {
@@ -1942,6 +1925,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     // Said as it is taken, so that the daemon sends the next
                     // no faster than they arrive.
                     daemon.control(Control::Picker { picker, said: PickerSaid::Seen { serial } });
+                    let ranges = rows.iter().filter_map(|row| row.range).collect();
                     let rows = rows
                         .into_iter()
                         .map(|row| Row { index: row.index as usize, text: row.text, fields: None })
@@ -1962,6 +1946,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                             skipped: skipped as usize,
                             done,
                         },
+                        ranges,
                     );
                 }
             }
@@ -2061,12 +2046,6 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             }
             Frame::Control(Control::Error { request, message, session, window, .. }) => {
                 if let Some(id) = request {
-                    // A history's refusal is the pane's to say.
-                    let ask = daemon.histories.lock().unwrap().remove(&id);
-                    if let Some(ask) = ask {
-                        answer(&daemon, ask, Event::Refused { ask, message });
-                        continue;
-                    }
                     let kept = daemon.kept.lock().unwrap().remove(&id);
                     if let Some(kept) = kept {
                         kept(Err(message));
@@ -2131,7 +2110,6 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
         Some(said) => format!("{error}\n\nssh said:\n{said}"),
         None => error,
     };
-    daemon.histories.lock().unwrap().clear();
     daemon.watching.lock().unwrap().clear();
     let programs: Vec<u32> = daemon.programs.lock().unwrap().keys().copied().collect();
     for channel in programs {
@@ -2374,18 +2352,6 @@ impl Link {
         self.attached.load(Ordering::Acquire).then_some(self.pane)
     }
 
-    /// Ask the session daemon for every row of the pane's terminal, those of
-    /// its history first. Returns the number the answer comes with:
-    /// `Event::History`, or `Event::Refused`. See `ask` for when nothing is
-    /// asked.
-    pub(crate) fn ask_history(self: &Arc<Self>) -> Result<u64, &'static str> {
-        let request = self.daemon.next_request.fetch_add(1, Ordering::Relaxed);
-        self.ask(|ask, pane| {
-            self.daemon.histories.lock().unwrap().insert(request, ask);
-            Control::History { request, pane }
-        })
-    }
-
     /// Have the pane's window draw: a program in the shell has asked
     /// something, or has gone.
     fn wake_pane(&self) {
@@ -2409,6 +2375,12 @@ impl Link {
         params: std::collections::BTreeMap<String, String>,
     ) -> Result<u64, &'static str> {
         self.ask(|ask, pane| Control::PickerAsk { ask, pane, picker, params })
+    }
+
+    /// Ask the session daemon to run a picker of what the pane's copy `copy` has.
+    /// Answered as `ask_picker` is.
+    pub(crate) fn ask_copy_picker(self: &Arc<Self>, copy: u32, lists: CopyLists) -> Result<u64, &'static str> {
+        self.ask(|ask, pane| Control::CopyPickerAsk { ask, pane, copy, lists })
     }
 
     /// Ask the session daemon to show again the picker it last showed over
@@ -2903,15 +2875,19 @@ mod tests {
         // Another link of the pane's takes nothing from who watches it.
         let after = ready();
         assert!(held(&after) && !held(&shown));
-        // The pane's rows come to the link that asked for it, as
-        // the answer to its ask, and nothing waits for it meanwhile.
-        let Ok(ask) = after.ask_history() else { panic!("the history is asked for") };
-        let (answered, rows) = until("the history", || match after.request() {
-            Some(Event::History { ask, rows }) => Some((ask, rows)),
+        // A picker of the pane's copy comes to the link that asked for it, as
+        // the answer to its ask, and nothing waits for it after.
+        let every_row = || CopyLists { regex: ".+".into(), prompts: false, unique: false, source_order: false };
+        after.done(&Input::Copying(nterm_session::copying::Copying::Open { number: 1, size: [80, 24] }));
+        let Ok(ask) = after.ask_copy_picker(1, every_row()) else { panic!("the picker is asked for") };
+        let picker = until("the picker", || match after.request() {
+            Some(Event::Shown(shown)) => Some(shown),
             _ => None,
         });
-        assert!(answered == ask && rows.len() > 0);
-        assert!(daemon_now.histories.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
+        assert_eq!(picker.asked, Some(ask));
+        picker.close(None);
+        after.done(&Input::Copying(nterm_session::copying::Copying::Close));
+        assert!(daemon_now.asks.lock().unwrap().is_empty());
         // A link another has taken the place of takes nothing from that
         // one as it goes.
         shown.detach();
@@ -2925,18 +2901,18 @@ mod tests {
         let mut unlisted = told.clone();
         unlisted.info.pane = other;
         let early = Link::prepare(Wake::nobody(), &unlisted, here).unwrap();
-        // Before its shell has started a pane has no history to ask for.
-        assert!(early.ask_history().is_err());
-        // The daemon refuses the rows of a pane it has not, and the
+        // Before its shell has started a pane has no rows to ask for.
+        assert!(early.ask_copy_picker(1, every_row()).is_err());
+        // The daemon refuses a picker of a pane it has not, and the
         // pane that asked hears it as the answer to its ask.
         early.attached.store(true, Ordering::Release);
-        let Ok(ask) = early.ask_history() else { panic!("the history is asked for") };
+        let Ok(ask) = early.ask_copy_picker(1, every_row()) else { panic!("the picker is asked for") };
         let refused = until("the refusal", || match early.request() {
             Some(Event::Refused { ask, .. }) => Some(ask),
             _ => None,
         });
         assert_eq!(refused, ask);
-        assert!(daemon_now.histories.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
+        assert!(daemon_now.asks.lock().unwrap().is_empty());
         change_layout(here, maker, "made".into(), nterm_session::layout::Change::SetName { name: Some("after the links".into()) });
         let listed_after = until("the list after", || {
             sessions().filter(|held| {
@@ -2976,17 +2952,17 @@ mod tests {
         daemon_now.control(Control::Shutdown);
         // What is asked after that is asked of nobody.
         let unanswered = change_layout(here, maker, "two".into(), nterm_session::layout::Change::SetName { name: None });
-        let Ok(unsent) = early.ask_history() else { panic!("the history is asked for") };
+        let Ok(unsent) = early.ask_copy_picker(1, every_row()) else { panic!("the picker is asked for") };
         until("the loss", || (status(here) == Status::Lost).then_some(()));
         assert!(unanswered.is_some_and(|asked| !asked.awaited()));
-        // A pane's history asked for then is refused with the loss, and
-        // nothing waits for it.
-        let refused = until("the history's refusal", || match early.request() {
+        // A picker asked for then is refused with the loss, and nothing waits
+        // for it.
+        let refused = until("the picker's refusal", || match early.request() {
             Some(Event::Refused { ask, .. }) => Some(ask),
             _ => None,
         });
         assert_eq!(refused, unsent);
-        assert!(daemon_now.histories.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
+        assert!(daemon_now.asks.lock().unwrap().is_empty());
         // The link was that connection's, and is lost with it.
         until("the link to hear", || link.lost().then_some(()));
         assert!(daemon().is_none());

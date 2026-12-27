@@ -452,6 +452,20 @@ impl HeldRows {
         Some(TextRow { text, columns, wraps_to_next: row.wraps })
     }
 
+    /// Row `y` as a picker has it: without the spaces that end it if its line
+    /// does. Programs such as cargo on Windows clear a line by writing spaces up
+    /// to the terminal's width, which would take a second row in a preview that is
+    /// narrower.
+    pub fn trimmed_row(&self, y: u64) -> Option<TextRow> {
+        let mut row = self.row(y)?;
+        if !row.wraps_to_next {
+            let len = row.text.trim_end_matches(' ').len();
+            row.text.truncate(len);
+            row.columns.truncate(len);
+        }
+        Some(row)
+    }
+
     /// The styles of all cells of row `y`: that of each, up to the cell that the
     /// next begins at.
     pub fn styles(&self, y: u64) -> Vec<(Range<u32>, lines::Style)> {

@@ -2,6 +2,7 @@
 //! or what a program prints. The pane keeps them in a stack and treats them alike for where they
 //! were opened and what they report; what only a picker does is asked of the
 //! picker.
+use crate::terminal::CopyAt;
 use super::{Action, Fed, Output, Picker, Prompt, font};
 
 #[allow(clippy::large_enum_variant)]
@@ -58,17 +59,9 @@ impl Page {
             Self::Prompt(_) | Self::Output(_) | Self::Fed(_) => None,
         }
     }
-    /// The terminal snapshot the page reads, if it reads one.
-    pub(crate) fn generation(&self) -> Option<u64> {
-        self.picker().and_then(Picker::generation)
-    }
-    /// Whether the page reads the terminal snapshot, or waits for it.
-    pub(crate) fn reads_copy(&self) -> bool {
-        self.picker().is_some_and(|picker| picker.held.is_some() || picker.terminal.is_some())
-    }
-    /// Whether it has yet to be given the snapshot.
-    pub(crate) fn waits_for_copy(&self) -> bool {
-        self.picker().is_some_and(|picker| picker.terminal.is_some())
+    /// The pane's copy that the page lists, if it lists that.
+    pub(crate) fn copy(&self) -> Option<CopyAt> {
+        self.picker().and_then(Picker::copy)
     }
     pub(crate) fn label(&self) -> &str {
         match self {

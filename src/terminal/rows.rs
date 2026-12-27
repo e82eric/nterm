@@ -1,15 +1,7 @@
-//! A held copy of a terminal as the window reads it.
+//! The rows of a pane's copy as the window reads them.
 use nfm_egui::styled_document::{ColumnStyleRun, Style};
 pub(crate) use nterm_session::held::HeldRows;
 use nterm_session::lines::{self, Color, Colors, Underline};
-use std::sync::Arc;
-
-/// A held copy, to read.
-#[derive(Clone)]
-pub(crate) struct Held {
-    pub(crate) generation: u64,
-    pub(crate) rows: Arc<HeldRows>,
-}
 
 /// The styles of all cells of row `y`, as a preview has them.
 pub(crate) fn styles(rows: &HeldRows, y: u64) -> Vec<ColumnStyleRun> {

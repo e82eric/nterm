@@ -1895,6 +1895,17 @@ fn converse(
             session.pickers.resumed(id, outbox, *ask, *pane, shows);
             continue;
         }
+        if let Control::CopyPickerAsk { ask, pane, copy, lists } = control {
+            let copied = session.shell(pane).and_then(|of| {
+                let state = &mut *of.state.lock().unwrap();
+                let copy = state.copies.iter_mut().find(|has| has.of(id) && has.is(copy))?;
+                let (to, copied) = std::sync::mpsc::channel();
+                copy.tell(Told::List(to));
+                Some(copied)
+            });
+            session.pickers.of_copy(id, outbox, ask, pane, lists, copied);
+            continue;
+        }
         if let Control::PickerAsk { ask, pane, picker, params } = &control {
             let shows = session.shell(*pane).is_some_and(|pane| {
                 pane.state.lock().unwrap().taken.as_ref().is_some_and(|(shown, _)| *shown == id)

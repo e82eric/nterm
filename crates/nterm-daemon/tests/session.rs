@@ -3,11 +3,12 @@
 //! What is typed in a pane, and the programs a picker runs, are written for
 //! `cmd.exe` on Windows and for `sh` elsewhere: see `os!`.
 
-use nfm_copy_mode::copy_mode::CellPosition;
+use nfm_copy_mode::copy_mode::{CellPosition, CellRange};
 use nfm_copy_mode::keys::{self, Key, Modifiers};
 use nterm_session::{
     GHOSTTY_REVISION,
     copying::{Copying, Found, Mark, Said, Search, Selects, Shown, Start},
+    held::Part,
     input::{Button, Input, Mods, Mouse, MouseAct, Picture},
     lines::{
         self, Text,
@@ -17,7 +18,7 @@ use nterm_session::{
     pipe::{self, Connection, Writer},
     relay,
     protocol::{
-        Control, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid, SessionInfo, Size,
+        Control, CopyLists, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid, PreviewKind, SessionInfo, Size,
         TerminalSettings,
     },
 };
@@ -2397,7 +2398,7 @@ fn a_copy_is_hinted_scrolled_and_split() {
     // Copy mode lands on one, and yanks from there to a line that is hinted.
     let target = found.hints[2].range.start;
     one.does(Copying::Start(Start { wheel: true, padding: 0, words: vec![r"\S+".into()] }));
-    one.does(Copying::Land(target));
+    one.does(Copying::Land { cell: target, columns: 80 });
     one.types("Yab");
     let found = hints(one.said());
     assert_eq!((found.typed, found.origin), (Some(1), Some(target)));
@@ -2413,6 +2414,49 @@ fn a_copy_is_hinted_scrolled_and_split() {
     one.seen("one down", |now| now.top == shown.top + 1);
     one.does(Copying::Scroll { rows: 99, down: true });
     assert_eq!(one.said(), Said::Ended);
+    one.ui.shutdown();
+}
+
+#[test]
+fn a_picker_lists_what_a_copy_has_and_its_rows_are_found_in_it_at_another_width() {
+    let session = session("copy-picker");
+    let mut one = Copied::new(&session);
+    let lists = CopyLists { regex: r"^line \d+".into(), prompts: false, unique: true, source_order: false };
+    let pane = one.pane;
+    let ask = |ask, copy| Control::CopyPickerAsk { ask, pane, copy, lists: lists.clone() };
+    // Of no copy there is none.
+    one.ui.send(ask(1, 1));
+    one.ui.control(|control| matches!(control, Control::PickerRefused { ask: 1, .. }));
+    one.does(Copying::Open { number: 1, size: [80, 24] });
+    one.ui.send(ask(2, 1));
+    let opened = one.ui.control(|control| matches!(control, Control::PickerOpen { ask: Some(2), .. }));
+    let Control::PickerOpen { picker, .. } = opened else { unreachable!() };
+    // What is printed after the copy was made is not in it.
+    one.ui.input(pane, "echo line 991\r");
+    let found = one.ui.query(picker, 0, "");
+    assert_eq!((found.matched, found.rows[0].1.as_str(), found.rows[99].1.as_str()), (100, "line 100", "line 1"));
+    let found = one.ui.query(picker, 1, "line 99");
+    assert_eq!((found.matched, found.rows[0].1.as_str()), (1, "line 99"));
+
+    // The rows around it show for it.
+    let said = PickerSaid::Preview { request: 7, serial: found.serial, row: found.rows[0].0 };
+    one.ui.send(Control::Picker { picker, said });
+    let previewed = one.ui.frame(|frame| matches!(frame, Frame::Previewed { request: 7, .. }));
+    let Frame::Previewed { kind: PreviewKind::Rows, bytes, .. } = previewed else { panic!("{previewed:?}") };
+    let part = Part::decode(&bytes).unwrap();
+    let first = part.first;
+    let rows = part.rows().unwrap();
+    let cell = found.ranges[0].start;
+    assert_eq!(rows.row(cell.y - first).unwrap().text, "line 99");
+    assert_eq!(rows.row(cell.y - first + 1).unwrap().text, "line 100");
+
+    // The copy is laid out anew meanwhile: "line" and " 99" are two rows of it.
+    one.does(Copying::Resize([4, 24]));
+    one.does(Copying::Start(Start { wheel: false, padding: 0, words: Vec::new() }));
+    one.does(Copying::Land { cell: CellPosition { x: 5, ..cell }, columns: 80 });
+    one.types("yiw");
+    assert_eq!(one.copied(), "99");
+    assert!(cursor(&one.seen("the cell", |shown| shown.mode.is_some())).y > cell.y);
     one.ui.shutdown();
 }
 
@@ -2899,6 +2943,8 @@ struct Rows {
     query: String,
     matched_against: String,
     rows: Vec<(u64, String)>,
+    /// The cells of those of a copy.
+    ranges: Vec<CellRange>,
     matched: u64,
 }
 impl Rows {
@@ -2999,8 +3045,9 @@ impl Ui {
             };
             self.send(Control::Picker { picker, said: PickerSaid::Seen { serial } });
             if of == revision && done {
+                let ranges = rows.iter().filter_map(|row| row.range).collect();
                 let rows = rows.into_iter().map(|row| (row.index, row.text)).collect();
-                return Rows { serial, query, matched_against, rows, matched, header };
+                return Rows { serial, query, matched_against, rows, ranges, matched, header };
             }
         }
     }

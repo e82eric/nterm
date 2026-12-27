@@ -1,12 +1,10 @@
 //! The terminal a pane shows: the shell's link to the session daemon, whose
 //! terminal it is, how it is drawn, the daemon's copy of it, and the toasts said
 //! over it. Nothing here knows what is shown over the terminal.
-#[path = "held.rs"]
-mod held;
-use held::Holding;
 #[path = "kept.rs"]
 mod kept;
 use kept::Kept;
+pub(crate) use kept::CopyAt;
 pub(super) use kept::WAIT_SHOWN;
 #[path = "done.rs"]
 mod done;
@@ -122,7 +120,6 @@ pub(super) struct Terminal {
     size: [u32; 2],
     scale: f32,
     focused: bool,
-    holding: Holding,
     /// The copy that the daemon keeps of its rows, while something is on that.
     kept: Option<Kept>,
     /// How many there have been.
@@ -166,7 +163,6 @@ impl Terminal {
             size: [0, 0],
             scale: 0.0,
             focused: false,
-            holding: Holding::Live,
             kept: None,
             copies: 0,
             doing: Doing::default(),

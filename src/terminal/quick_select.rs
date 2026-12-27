@@ -121,7 +121,7 @@ impl Hinted {
         let Some(hint) = self.hints.hints.iter().find(|hint| hint.range.start == cell) else { return Ended::Nothing };
         match accept {
             Accept::Navigate => match self.letters.purpose() {
-                Purpose::Navigate => Ended::Land(terminal.keep().into(), cell),
+                Purpose::Navigate => Ended::Land(terminal.keep(), cell),
                 Purpose::YankLines { .. } => Ended::YankLines(cell),
             },
             Accept::Copy => {

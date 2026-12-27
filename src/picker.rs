@@ -1,5 +1,6 @@
 pub(crate) mod command;
 pub(crate) mod config;
+mod copied;
 mod fed;
 pub(crate) mod files;
 pub(crate) mod font;
@@ -16,7 +17,7 @@ pub(crate) mod wire;
 
 use nfm_egui::copy_mode::{CellPosition, CellRange};
 use crate::grid::{Painter, PainterFactory};
-use crate::terminal::Held;
+use crate::terminal::CopyAt;
 pub(crate) use fed::{Accept, Fed};
 pub(crate) use output::Output;
 pub(crate) use page::Page;
@@ -48,16 +49,14 @@ pub(crate) struct Picker {
     position: config::Position,
     pub(crate) scope: config::Scope,
     anchor_bounds: Option<egui::Rect>,
-    /// The pane's held copy, as it is laid out now, which a scrollback picker
-    /// reads; none over the window.
-    held: Option<Held>,
+    /// The pane's copy, which a scrollback picker lists.
+    copy: Option<CopyAt>,
     pub(crate) typography: font::Typography,
     /// What draws the text of its previews, once it has been shown: see
     /// `draw_with`.
     painter: Option<Rc<Painter>>,
     command_preview: Option<preview::CommandPreview>,
     resolved_preview: Option<preview::ResolvedPreview>,
-    snapshot_preview: Option<Arc<preview::SnapshotPreview>>,
     /// The selected row's action and where its preview was last drawn, for
     /// rows that run actions.
     previewed: Option<(crate::actions::AppAction, egui::Rect)>,
@@ -85,12 +84,16 @@ pub(crate) struct Picker {
     line_split: bool,
     /// Overrides the source's label; see `config::Options::label`.
     label: Option<&'static str>,
-    /// Where a scrollback picker is given the pane's terminal, until it is:
-    /// see `give`. None for any other picker.
-    terminal: Option<std::sync::mpsc::Sender<Result<Held, String>>>,
     #[cfg(test)]
     session_id: u64,
     error: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+/// A picker of the pane's copy that the pane has asked its session daemon for: the
+/// number the daemon says as it opens it, or why it could not be asked.
+pub(crate) struct Asked {
+    pub(crate) copy: CopyAt,
+    pub(crate) ask: Result<u64, String>,
 }
 
 /// What a page reports the user did, for the pane to act on.
@@ -116,7 +119,7 @@ pub(crate) struct CustomAction {
     pub(crate) text: String,
     /// The item is a path from a file source.
     pub(crate) filesystem: bool,
-    /// Where the item is in the terminal snapshot, if it came from there.
+    /// Where the item is in the pane's copy, if it came from there.
     pub(crate) range: Option<CellRange>,
     /// The item's value, which is not always what is shown.
     pub(crate) value: String,
@@ -127,22 +130,33 @@ pub(crate) struct CustomAction {
     pub(crate) accepted: bool,
 }
 impl Picker {
-    /// Give a scrollback picker the pane's terminal, `copy`, or why it did
-    /// not come: it lists nothing until then, and then lists its rows, or
-    /// says why. Once only.
-    pub(crate) fn give(&mut self, copy: Result<Held, String>) {
-        let Some(terminal) = self.terminal.take() else {
-            return;
-        };
-        if let Ok(held) = &copy {
-            self.held = Some(held.clone());
-            self.source.lists(held.rows.clone());
-        }
-        let _ = terminal.send(copy);
+    /// Whether it lists the pane's copy and waits for the session daemon's answer
+    /// to `ask`.
+    pub(crate) fn awaits(&self, ask: u64) -> bool {
+        self.lists(ask).is_some()
     }
-    /// The held copy it was opened over or given, by its generation.
-    pub(crate) fn generation(&self) -> Option<u64> {
-        self.held.as_ref().map(|held| held.generation)
+    /// The daemon runs what lists the pane's copy: `shown`.
+    pub(crate) fn opened(&self, shown: Arc<crate::session::Shown>) {
+        if let Some(copied) = shown.asked.and_then(|ask| self.lists(ask)) {
+            copied.open(shown);
+        }
+    }
+    /// The daemon will not, and why.
+    pub(crate) fn refused(&self, ask: u64, why: &str) {
+        if let Some(copied) = self.lists(ask) {
+            copied.give_none();
+            *self.error.lock().unwrap() = Some(why.into());
+        }
+    }
+    /// What it lists of the copy, or does again once a line of that is not split
+    /// any more, if that waits for the answer to `ask`.
+    fn lists(&self, ask: u64) -> Option<&Arc<copied::Copied>> {
+        let parent = self.split_parent.as_ref().map(|(source, _)| source);
+        [Some(&self.source), parent].into_iter().flatten().filter_map(PickerSource::copied).find(|copied| copied.awaits(ask))
+    }
+    /// The pane's copy, if it lists that.
+    pub(crate) fn copy(&self) -> Option<CopyAt> {
+        self.copy
     }
     /// Have the text of its previews drawn as a terminal's is, from now on.
     pub(crate) fn draw_with(&mut self, painter_factory: &PainterFactory) {
@@ -231,28 +245,18 @@ impl Picker {
             self.label.unwrap_or_else(|| self.source.label())
         }
     }
-    /// Starts a picker with no prompt patterns, so a `prompts` source lists
-    /// only OSC 133 marked commands: a line split's, and a test's. A pane
-    /// and the window use `start_replacing`.
     pub(crate) fn start(
-        held: Option<Held>,
+        asked: Option<Asked>,
         ctx: egui::Context,
         options: config::Options,
     ) -> Self {
-        Self::start_replacing(
-            held,
-            ctx,
-            options,
-            &nterm_session::prompts::Patterns::none(),
-            None,
-        )
+        Self::start_replacing(asked, ctx, options, None)
     }
 
     pub(crate) fn start_replacing(
-        held: Option<Held>,
+        asked: Option<Asked>,
         ctx: egui::Context,
         mut options: config::Options,
-        prompt_patterns: &nterm_session::prompts::Patterns,
         previous: Option<Self>,
     ) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -262,20 +266,8 @@ impl Picker {
             .get("query")
             .map(|query| query.chars().take(4096).collect())
             .unwrap_or_default();
-        // A scrollback picker reads the pane's terminal, which it is given:
-        // see `give`.
-        let (terminal, copy) = if options.source.reads_terminal() {
-            let (terminal, copy) = std::sync::mpsc::channel();
-            (Some(terminal), Some(copy))
-        } else {
-            (None, None)
-        };
-        let (source, error) = PickerSource::start(
-            copy,
-            ctx.clone(),
-            &mut options,
-            prompt_patterns,
-        );
+        let (copy, asked) = asked.map(|asked| (asked.copy, asked.ask)).unzip();
+        let (source, error) = PickerSource::start(asked, ctx.clone(), &mut options);
         let preview_rows = options
             .layout
             .as_ref()
@@ -307,13 +299,7 @@ impl Picker {
             sort: options.sort.mode(),
             ..Default::default()
         };
-        // A picker of more than one source, as of workspaces and the
-        // folders after them, is made of them all.
-        let id = ("nterm-picker", session_id);
-        let mut shared = match source.members() {
-            Some(members) => nfm_egui::Picker::new_union(id, &ctx, members, config),
-            None => nfm_egui::Picker::new(id, &ctx, source.provider(), config),
-        };
+        let mut shared = source.picker(("nterm-picker", session_id), &ctx, config);
         let mut painter = None;
         if let Some(mut previous) = previous {
             // NFM's source replacement retains presented rows and rejects stale
@@ -322,10 +308,7 @@ impl Picker {
                 std::mem::swap(&mut shared, &mut previous.shared);
                 // Which it draws its previews with.
                 painter = previous.painter.take();
-                match source.members() {
-                    Some(members) => shared.replace_sources(&ctx, members, initial_query),
-                    None => shared.replace_source(&ctx, source.provider(), initial_query),
-                }
+                source.give(&mut shared, &ctx, initial_query);
                 shared.set_presentation(result_rows, preview_rows, options.preview_visible);
                 shared.set_preview_line_numbers(line_numbers);
                 shared.set_external_preview(false);
@@ -337,15 +320,10 @@ impl Picker {
                 );
             }
         }
-        let snapshot_preview =
-            if matches!(options.preview, Some(config::Preview::Scrollback { .. })) {
-                let reader = Arc::new(preview::SnapshotPreview::new(source.document()));
-                let provider = preview::scrollback_provider(reader.clone());
-                shared.set_preview_provider(&ctx, Arc::new(provider));
-                Some(reader)
-            } else {
-                None
-            };
+        let scrollback_preview = matches!(options.preview, Some(config::Preview::Scrollback { .. }));
+        if scrollback_preview {
+            shared.set_preview_provider(&ctx, Arc::new(source.scrollback_preview()));
+        }
         let complete_preview = match &options.preview {
             Some(config::Preview::Text {
                 text, wrap: true, ..
@@ -353,7 +331,7 @@ impl Picker {
             Some(config::Preview::Ansi { text, .. }) => Some((text.clone(), false)),
             _ => None,
         };
-        let nfm_preview = snapshot_preview.is_some() || complete_preview.is_some();
+        let nfm_preview = scrollback_preview || complete_preview.is_some();
         if let Some((text, plain)) = complete_preview {
             let value = source.preview_value_resolver();
             shared.set_preview_provider(
@@ -427,10 +405,9 @@ impl Picker {
             layout: options.layout,
             scope: options.scope,
             anchor_bounds: None,
-            held,
+            copy,
             typography: font::Typography::default(),
             painter,
-            snapshot_preview,
             previewed: None,
             command_preview,
             resolved_preview,
@@ -449,18 +426,13 @@ impl Picker {
             height: options.height,
             line_split: false,
             label: options.label,
-            terminal,
             #[cfg(test)]
             session_id,
             error,
         }
     }
-    /// The held copy was laid out again, as `held`. What was listed of it
-    /// stays, and is found in it: see `selected_range`.
-    pub(crate) fn reflowed(&mut self, held: &Held) {
-        if self.held.is_some() {
-            self.held = Some(held.clone());
-        }
+    /// The pane has another size.
+    pub(crate) fn resized(&mut self) {
         if self.source.is_scrollback() {
             self.shared.reset_preview_layout(&self.context);
         }
@@ -522,13 +494,10 @@ impl Picker {
     pub(crate) fn show_background_in_bounds(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
         self.show_in_bounds_mode(ctx, bounds, false);
     }
-    /// Where the candidate is in the held copy as it is laid out now, which
-    /// may not be how it was when the candidate was listed.
+    /// The cells of the candidate in the pane's copy, as that was when it was
+    /// listed.
     fn selected_range(&self, candidate: &source::Candidate) -> Option<CellRange> {
-        let listed = self.source.listed()?;
-        let rows = &self.held.as_ref()?.rows;
-        let range = candidate.range?;
-        Some(CellRange { start: rows.carried(listed, range.start)?, end: rows.carried(listed, range.end)? })
+        candidate.range.filter(|_| self.source.is_scrollback())
     }
     fn show_in_bounds_mode(
         &mut self,
@@ -594,7 +563,7 @@ impl Picker {
                 })
             {
                 let (source, query) = self.split_parent.take().expect("line split parent");
-                self.shared.replace_source(ctx, source.provider(), query);
+                source.give(&mut self.shared, ctx, query);
                 self.source = source;
                 self.line_split = false;
                 if let Some((position, results, previews, visible, line_numbers)) =
@@ -610,16 +579,9 @@ impl Picker {
             } else if !self.line_split
                 && ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::B))
             {
-                if let Some(selection) = self.shared.selection() {
-                    if let (Some(held), Some(range)) = (&self.held, self.selected_range(&selection.item)) {
-                        match PickerSource::split_line(&held.rows, 0, range.start.y) {
-                            Ok(mut source) => {
-                                source.lists(held.rows.clone());
-                                self.enter_line_split(ctx, source);
-                            }
-                            Err(error) => *self.error.lock().unwrap() = Some(error),
-                        }
-                    }
+                let selection = self.shared.selection();
+                if let Some(source) = selection.and_then(|chosen| self.source.split_selected(chosen, ctx.clone(), self.error.clone())) {
+                    self.enter_line_split(ctx, source);
                 }
             }
         }
@@ -834,16 +796,7 @@ impl Picker {
             .set_preview_line_numbers(settings.preview_line_numbers.unwrap_or_default().style());
     }
     fn refresh_scrollback_preview(&mut self, ctx: &egui::Context) {
-        if let Some(previous) = self.snapshot_preview.take() {
-            previous.close();
-        }
-        // A splitter created after resize uses current native coordinates;
-        // its retained parent's document may describe an older layout.
-        let document = self.source.document();
-        let reader = Arc::new(preview::SnapshotPreview::new(document));
-        let provider = preview::scrollback_provider(reader.clone());
-        self.snapshot_preview = Some(reader);
-        self.shared.set_preview_provider(ctx, Arc::new(provider));
+        self.shared.set_preview_provider(ctx, Arc::new(self.source.scrollback_preview()));
         self.shared.set_external_preview(false);
     }
 
@@ -877,6 +830,7 @@ impl Picker {
         picker.line_split = true;
         picker.builtin_pickers = builtin_pickers;
         picker.apply_line_break_presentation();
+        picker.refresh_scrollback_preview(&ctx);
         Ok(picker)
     }
 }
@@ -962,23 +916,13 @@ fn placement(
     placement
 }
 
-impl Drop for Picker {
-    fn drop(&mut self) {
-        if let Some(reader) = &self.snapshot_preview {
-            reader.close();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nfm_egui::copy_mode::TextRow;
     use nfm_search_core::{
         fuzzy_search_session::FuzzySearchSession, snapshot_store::SnapshotStore,
         store::PublishingStreamingItemStoreWithPayload,
     };
-    use source::{logical_item, logical_items, newest_logical_items};
     #[test]
     fn nfm_streaming_search_preserves_candidate_cell_payload() {
         let store = Arc::new(SnapshotStore::<Items>::new());
@@ -1015,94 +959,5 @@ mod tests {
         assert_eq!(update.total, 2);
         assert_eq!(update.matched, 2);
         assert!(update.source_done);
-    }
-    #[test]
-    fn unique_scrollback_keeps_newest_unicode_match_and_its_cell_range() {
-        let regex = regex::Regex::new(r"\S+").unwrap();
-        let newest = [
-            (
-                9,
-                TextRow {
-                    text: "猫 x ".into(),
-                    columns: vec![0, 0, 0, 2, 3, 4],
-                    wraps_to_next: true,
-                },
-            ),
-            (
-                10,
-                TextRow {
-                    text: "猫".into(),
-                    columns: vec![0, 0, 0],
-                    wraps_to_next: false,
-                },
-            ),
-        ];
-        let older = [(
-            8,
-            TextRow {
-                text: "猫 X".into(),
-                columns: vec![0, 0, 0, 2, 3],
-                wraps_to_next: false,
-            },
-        )];
-        let mut seen = Some(std::collections::HashSet::new());
-        let items = newest_logical_items(&newest, &regex, &mut seen);
-        assert_eq!(
-            items.iter().map(|item| item.0.as_str()).collect::<Vec<_>>(),
-            ["猫", "x"]
-        );
-        assert_eq!(items[0].1.start, CellPosition { x: 0, y: 10 });
-        assert_eq!(items[0].1.end, CellPosition { x: 0, y: 10 });
-        let older_items = newest_logical_items(&older, &regex, &mut seen);
-        assert_eq!(older_items.len(), 1);
-        assert_eq!(older_items[0].0, "X");
-
-        let mut seen = None;
-        assert_eq!(newest_logical_items(&newest, &regex, &mut seen).len(), 3);
-        assert_eq!(newest_logical_items(&older, &regex, &mut seen).len(), 2);
-    }
-
-    #[test]
-    fn logical_lines_preserve_unicode_cells_and_soft_wraps() {
-        let rows = vec![
-            (
-                3,
-                TextRow {
-                    text: "  界".into(),
-                    columns: vec![0, 1, 2, 2, 2],
-                    wraps_to_next: true,
-                },
-            ),
-            (
-                4,
-                TextRow {
-                    text: "foo  ".into(),
-                    columns: vec![0, 1, 2, 3, 4],
-                    wraps_to_next: false,
-                },
-            ),
-        ];
-        let (text, range) = logical_item(&rows).unwrap();
-        assert_eq!(text, "界foo");
-        assert_eq!(range.start, CellPosition { x: 2, y: 3 });
-        assert_eq!(range.end, CellPosition { x: 2, y: 4 });
-        let matches = logical_items(&rows, &regex::Regex::new("界f|oo").unwrap());
-        assert_eq!(matches.len(), 2);
-        assert_eq!(matches[0].0, "界f");
-        assert_eq!(matches[0].1.start, CellPosition { x: 2, y: 3 });
-        assert_eq!(matches[0].1.end, CellPosition { x: 0, y: 4 });
-        assert_eq!(matches[1].0, "oo");
-        assert_eq!(matches[1].1.start, CellPosition { x: 1, y: 4 });
-        assert!(
-            logical_item(&[(
-                0,
-                TextRow {
-                    text: " ".into(),
-                    columns: vec![0],
-                    wraps_to_next: false
-                }
-            )])
-            .is_none()
-        );
     }
 }

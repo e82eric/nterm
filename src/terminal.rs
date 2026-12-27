@@ -27,7 +27,8 @@ pub(crate) mod workspace_picker;
 pub(crate) mod workspace_ui;
 use pane::PaneController;
 use surface::Terminal;
-pub(crate) use rows::{Held, HeldRows};
+pub(crate) use rows::HeldRows;
+pub(crate) use surface::CopyAt;
 
 pub(crate) struct TerminalView {
     /// The window's workspaces, and what it has asked of the daemons
@@ -285,7 +286,7 @@ impl TerminalView {
             return;
         };
         // It stays in the pane while it runs, and the copy it reads with it.
-        let Some(pane::PendingCallback { action, generation }) = pane.pending_callback.clone() else {
+        let Some(pane::PendingCallback { action, copy }) = pane.pending_callback.clone() else {
             return;
         };
         let result =
@@ -296,13 +297,13 @@ impl TerminalView {
                         &action.text,
                         &action.value,
                         action.filesystem,
-                        generation,
+                        copy.map(|copy| copy.number.into()),
                         action.range,
                         &action.params,
                         selection,
                     )
                 });
-        let from = apply::Origin::Page { accepted: action.accepted, generation };
+        let from = apply::Origin::Page { accepted: action.accepted, copy };
         self.apply_lua(apply::Host::Pane(origin), Some(origin), from, result, ctx);
     }
     fn floating_request(
@@ -526,7 +527,7 @@ impl TerminalView {
             // pages, on top of the one showing, which stays.
             AppAction::WindowPage(name) => {
                 let push = crate::lua_callbacks::Command::PushPicker { name, params: Default::default() };
-                let from = apply::Origin::Page { accepted: false, generation: None };
+                let from = apply::Origin::Page { accepted: false, copy: None };
                 self.apply_lua(apply::Host::Window, self.workspaces.active_pane(), from, Ok(vec![push]), ctx);
             }
             AppAction::ApplyTheme(name) => match self.apply_theme(&name) {
@@ -758,7 +759,6 @@ impl TerminalView {
             None,
             ctx.clone(),
             options,
-            &nterm_session::prompts::Patterns::none(),
             None,
         );
         picker.cursor_row = cursor_row;

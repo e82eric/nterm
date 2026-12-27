@@ -1,6 +1,10 @@
 use super::{Items, command, config};
-use crate::terminal::{Held, HeldRows};
+use super::copied::{self, Copied};
+use crate::terminal::HeldRows;
+use nfm_egui::Selection;
 use nfm_egui::copy_mode::{CellPosition, CellRange, TextRow};
+use nfm_egui::fed::Rows;
+use nfm_egui::styled_document::{DocumentBuilder, DocumentPreviewProvider, DocumentRange, StyledDocument};
 use nfm_picker_sources::structured::{
     StructuredSchema, StructuredStreamingSnapshot, StructuredStreamingStore,
 };
@@ -8,24 +12,16 @@ use nfm_search_core::fuzzy_search_session::SearchSnapshotProvider;
 use nfm_search_core::snapshot_store::SnapshotStore;
 use nfm_search_core::store::ItemsSource;
 use nfm_search_core::store::PublishingStreamingItemStoreWithPayload;
+use std::collections::HashMap;
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 
-type DocumentItems = nfm_egui::styled_document::DocumentItems<CellRange>;
-fn complete_document_source(store: &SnapshotStore<DocumentItems>) {
-    if store.snapshot().is_none() {
-        let document = nfm_egui::styled_document::DocumentBuilder::default().finish();
-        store.publish(nfm_egui::styled_document::DocumentItemStore::new(document).snapshot());
-    }
-    store.complete();
-}
 enum Session {
     Streaming,
-    Document {
-        store: Arc<SnapshotStore<nfm_egui::styled_document::DocumentItems<CellRange>>>,
-    },
+    /// Rows of the pane's copy, which the session daemon finds.
+    Copied(Arc<Copied>),
     Structured {
         snapshot: Arc<StructuredStreamingSnapshot>,
     },
@@ -52,8 +48,10 @@ enum Session {
 }
 impl Session {
     fn stop(&self) {
-        if let Self::FileSystem { scan, .. } = self {
-            scan.cancel();
+        match self {
+            Self::FileSystem { scan, .. } => scan.cancel(),
+            Self::Copied(copied) => copied.close(),
+            _ => {}
         }
     }
 }
@@ -180,10 +178,14 @@ pub(super) struct Runtime {
     session: Session,
     store: Arc<SnapshotStore<Items>>,
     cancelled: Arc<AtomicBool>,
-    document: Arc<std::sync::OnceLock<Arc<nfm_egui::styled_document::StyledDocument>>>,
-    /// The rows that a scrollback picker lists, of which its candidates have
-    /// the cells.
-    listed: Option<Arc<HeldRows>>,
+    /// The rows around a line that is split, once they are there.
+    document: Arc<OnceLock<Arc<StyledDocument>>>,
+}
+
+impl Runtime {
+    fn new(session: Session, store: Arc<SnapshotStore<Items>>) -> Self {
+        Self { session, store, cancelled: Arc::default(), document: Arc::default() }
+    }
 }
 
 pub(super) enum PickerSource {
@@ -207,70 +209,110 @@ pub(super) enum PickerSource {
 }
 
 impl PickerSource {
-    pub(super) fn document(
+    /// A picker of what it lists, as `config` says.
+    pub(super) fn picker(&self, id: impl egui::AsId, ctx: &egui::Context, config: nfm_egui::PickerConfig) -> nfm_egui::Picker<Snapshot> {
+        if let Session::Copied(copied) = &self.runtime().session {
+            return copied.feed(|ask| nfm_egui::Picker::new_fed(id, ctx, config, ask));
+        }
+        // One of more than one source, as of workspaces and the folders after
+        // them, is made of them all.
+        match self.members() {
+            Some(members) => nfm_egui::Picker::new_union(id, ctx, members, config),
+            None => nfm_egui::Picker::new(id, ctx, self.provider(), config),
+        }
+    }
+    /// Have `picker` list what this does, with `query` typed in it.
+    pub(super) fn give(&self, picker: &mut nfm_egui::Picker<Snapshot>, ctx: &egui::Context, query: String) {
+        if let Session::Copied(copied) = &self.runtime().session {
+            return copied.feed(|ask| ((), picker.replace_fed(ctx, query, ask)));
+        }
+        match self.members() {
+            Some(members) => picker.replace_sources(ctx, members, query),
+            None => picker.replace_source(ctx, self.provider(), query),
+        }
+    }
+    /// What it lists of the pane's copy, if that.
+    pub(super) fn copied(&self) -> Option<&Arc<Copied>> {
+        match &self.runtime().session {
+            Session::Copied(copied) => Some(copied),
+            _ => None,
+        }
+    }
+    /// Shows a row of the terminal with those around it.
+    pub(super) fn scrollback_preview(&self) -> DocumentPreviewProvider<Candidate> {
+        DocumentPreviewProvider::new(self.rows_around(), crate::colors::palette().selection_background)
+    }
+    /// The rows around what is selected, and what of them that is.
+    pub(super) fn rows_around(
         &self,
-    ) -> Arc<std::sync::OnceLock<Arc<nfm_egui::styled_document::StyledDocument>>> {
-        self.runtime().document.clone()
-    }
-    pub(super) fn listed(&self) -> Option<&HeldRows> {
-        self.runtime().listed.as_deref()
-    }
-    /// It is about to list `rows`.
-    pub(super) fn lists(&mut self, rows: Arc<HeldRows>) {
-        if let Self::Scrollback(runtime) = self {
-            runtime.listed = Some(rows);
+    ) -> impl Fn(&Selection<Candidate>, &nfm_egui::Cancellation) -> Result<(Arc<StyledDocument>, Option<DocumentRange>), String> + use<> {
+        let (copied, document) = (self.copied().cloned(), self.runtime().document.clone());
+        move |selection: &Selection<Candidate>, cancel: &nfm_egui::Cancellation| {
+            let range = selection.item.range.ok_or("No scrollback match selected")?;
+            let (document, last) = match &copied {
+                Some(copied) => {
+                    let searched = selection.source_snapshot::<Snapshot>().ok_or("The rows have changed")?;
+                    copied.around(&searched, selection.item.node_index, range, cancel)?
+                }
+                None => (document.get().ok_or("Scrollback document is loading")?.clone(), u64::MAX),
+            };
+            let at = |y: u64, x| document.source_position(y as usize, x).ok_or("Scrollback match unavailable");
+            // A match can go on after the rows there are.
+            let end = if range.end.y > last { at(last, u32::MAX)? } else { at(range.end.y, range.end.x)? };
+            let range = DocumentRange { start: at(range.start.y, range.start.x)?, end };
+            Ok((document, Some(range)))
         }
     }
     /// The parts of row `row` of a copy, of which `rows` are those from `first` on.
     pub(super) fn split_line(rows: &HeldRows, first: u64, row: u64) -> Result<Self, String> {
-        let start = row.saturating_sub(10).max(first);
-        let end = row.saturating_add(11).min(first + rows.len());
-        let mut lines = Vec::new();
-        let mut document = nfm_egui::styled_document::DocumentBuilder::default()
-            .with_source_origin(start as usize);
-        for y in start..end {
-            let text = read_row(rows, y - first);
-            document.push_row(&text.text, &text.columns, text.wraps_to_next, &crate::terminal::rows::styles(rows, y - first))?;
-            lines.push(split_line_cells(y, &text, rows.columns() as usize));
-        }
-        let target = usize::try_from(row - start).map_err(|_| "Invalid line-split row")?;
-        let source = Self::split_candidates(nfm_picker_sources::line_split::split(&lines, target, &[]));
-        let _ = source.runtime().document.set(document.finish());
+        let source = Self::splitting();
+        let runtime = source.runtime();
+        give_parts(&runtime.store, &runtime.document, rows, first, row)?;
         Ok(source)
     }
-
-    pub(super) fn split_candidates(
-        candidates: Vec<nfm_picker_sources::line_split::Candidate>,
-    ) -> Self {
-        let store = Arc::new(SnapshotStore::new());
-        let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
-        for candidate in candidates {
-            let range = CellRange {
-                start: CellPosition {
-                    x: candidate.columns.start as u32,
-                    y: candidate.row,
-                },
-                end: CellPosition {
-                    x: candidate.columns.end.saturating_sub(1) as u32,
-                    y: candidate.row,
-                },
+    /// The parts of the row that `selection` is in, a row of this picker of the
+    /// pane's copy, once the session daemon has sent what is around it. `error` is
+    /// why not.
+    pub(super) fn split_selected(
+        &self,
+        selection: Selection<Candidate>,
+        ctx: egui::Context,
+        error: Arc<std::sync::Mutex<Option<String>>>,
+    ) -> Option<Self> {
+        let (copied, y) = (self.copied()?.clone(), selection.item.range?.start.y);
+        let source = Self::splitting();
+        let Runtime { store, document, cancelled, .. } = source.runtime();
+        let (store, document, cancelled) = (store.clone(), document.clone(), cancelled.clone());
+        let (failed, woken) = (error.clone(), ctx.clone());
+        let split = move || {
+            let split = || {
+                let searched = selection.source_snapshot::<Snapshot>().ok_or("The rows have changed")?;
+                let part = copied.part(&searched, selection.item.node_index, &|| cancelled.load(Ordering::Acquire))?;
+                let first = part.first;
+                give_parts(&store, &document, &part.rows()?, first, y)
             };
-            publisher.add_item(candidate.text.as_bytes(), range);
-        }
-        publisher.complete();
-        Self::Scrollback(Runtime {
-            session: Session::Streaming,
-            store,
-            cancelled: Arc::new(AtomicBool::new(false)),
-            document: Default::default(),
-            listed: None,
-        })
+            if let Err(why) = split()
+                && !cancelled.load(Ordering::Acquire)
+            {
+                *error.lock().unwrap() = Some(why);
+                store.complete();
+            }
+            crate::app::wake(&ctx);
+        };
+        crate::worker::spawn("splitting a line", split, move |message| {
+            *failed.lock().unwrap_or_else(|error| error.into_inner()) = Some(message);
+            crate::app::wake(&woken);
+        });
+        Some(source)
+    }
+    /// The parts of a line, which are yet to be given.
+    fn splitting() -> Self {
+        Self::Scrollback(Runtime::new(Session::Streaming, Arc::new(SnapshotStore::new())))
     }
     pub(super) fn start(
-        terminal: Option<std::sync::mpsc::Receiver<Result<Held, String>>>,
+        asked: Option<Result<u64, String>>,
         ctx: egui::Context,
         options: &mut config::Options,
-        prompt_patterns: &nterm_session::prompts::Patterns,
     ) -> (Self, Arc<std::sync::Mutex<Option<String>>>) {
         let store = Arc::new(
             if matches!(
@@ -357,9 +399,10 @@ impl PickerSource {
                 }
                 rows => rows,
             },
-            crate::picker::config::Source::Scrollback { .. } => Session::Document {
-                store: Arc::new(SnapshotStore::new_append_only()),
-            },
+            crate::picker::config::Source::Scrollback { .. } => {
+                let ask = asked.and_then(|asked| asked.map_err(|why| *error.lock().unwrap() = Some(why)).ok());
+                Session::Copied(Arc::new(Copied::new(ask)))
+            }
             crate::picker::config::Source::Command(config) if config.columns.is_some() => {
                 Session::StructuredCommand {
                     store: Arc::new(SnapshotStore::new()),
@@ -373,7 +416,6 @@ impl PickerSource {
             | crate::picker::config::Source::TextFile(_) => Session::Streaming,
         };
         let cancelled = Arc::new(AtomicBool::new(false));
-        let document = Arc::new(std::sync::OnceLock::new());
         // What reads the rows ends by itself, or once it is cancelled.
         let _ = if let (
             crate::picker::config::Source::Command(config),
@@ -415,147 +457,6 @@ impl PickerSource {
                 ctx.clone(),
                 command_values.clone(),
             )
-        } else if let crate::picker::config::Source::Scrollback {
-            regex,
-            unique,
-            prompts,
-        } = &options.source
-            && let Some(terminal) = terminal
-        {
-            let Session::Document {
-                store: document_items,
-            } = &session
-            else {
-                unreachable!()
-            };
-            let document_items = document_items.clone();
-            let regex = regex.clone();
-            let prompts = prompts.then(|| prompt_patterns.clone());
-            let mut seen = unique.then(std::collections::HashSet::new);
-            let (cancelled, error) = (cancelled.clone(), error.clone());
-            let failure_error = error.clone();
-            let failure_ctx = ctx.clone();
-            let failure_store = document_items.clone();
-            let loaded_document = document.clone();
-            crate::worker::spawn(
-                "picker scrollback worker",
-                move || {
-                    // The pane's terminal, which may come after the picker
-                    // opens. The picker holds where it is given until it
-                    // closes.
-                    let Ok(copy) = terminal.recv() else {
-                        complete_document_source(&document_items);
-                        return;
-                    };
-                    let rows = match copy {
-                        Ok(held) => held.rows,
-                        Err(message) => {
-                            *error.lock().unwrap() = Some(message);
-                            complete_document_source(&document_items);
-                            crate::app::wake(&ctx);
-                            return;
-                        }
-                    };
-                    let mut builder = nfm_egui::styled_document::DocumentBuilder::default();
-                    for row in 0..rows.len() {
-                        if cancelled.load(Ordering::Acquire) {
-                            complete_document_source(&document_items);
-                            return;
-                        }
-                        let text = read_row(&rows, row);
-                        let pushed =
-                            builder.push_row(&text.text, &text.columns, text.wraps_to_next, &crate::terminal::rows::styles(&rows, row));
-                        if let Err(message) = pushed {
-                            *error.lock().unwrap() = Some(message);
-                            complete_document_source(&document_items);
-                            crate::app::wake(&ctx);
-                            return;
-                        }
-                    }
-                    let document = builder.finish();
-                    let _ = loaded_document.set(document.clone());
-                    let mut publisher =
-                        nfm_egui::styled_document::DocumentItemStore::new(document.clone());
-                    let read = |row| {
-                        if cancelled.load(Ordering::Acquire) {
-                            return None;
-                        }
-                        let result = document.source_row(row as usize);
-                        if result.is_none() && error.lock().unwrap().is_none() {
-                            crate::error_log::error(
-                                "picker",
-                                "Unable to read scrollback snapshot",
-                                "The terminal snapshot could not be read",
-                            );
-                            *error.lock().unwrap() =
-                                Some("Unable to read scrollback snapshot".into());
-                        }
-                        result
-                    };
-                    let mut bottom = rows.len();
-                    let mut batch = 0;
-                    while bottom > 0 && !cancelled.load(Ordering::Acquire) {
-                        let end = bottom - 1;
-                        let mut start = end;
-                        let Some(last) = read(end) else {
-                            break;
-                        };
-                        let mut lines = vec![(end, last)];
-                        while start > 0 {
-                            let Some(previous) = read(start - 1) else {
-                                break;
-                            };
-                            if !previous.wraps_to_next {
-                                break;
-                            }
-                            start -= 1;
-                            lines.push((start, previous));
-                        }
-                        if cancelled.load(Ordering::Acquire) {
-                            break;
-                        }
-                        lines.reverse();
-                        let items = match &prompts {
-                            Some(patterns) => prompt_item(&lines, rows.prompt(start), patterns)
-                                .filter(|(text, _)| {
-                                    seen.as_mut().is_none_or(|seen| seen.insert(text.clone()))
-                                })
-                                .into_iter()
-                                .collect(),
-                            None => newest_logical_items(&lines, &regex, &mut seen),
-                        };
-                        for (text, range) in items {
-                            if cancelled.load(Ordering::Acquire) {
-                                break;
-                            }
-                            let offset = document
-                                .source_byte_offset(range.start.y as usize, range.start.x)
-                                .expect("captured candidate position");
-                            publisher
-                                .add(offset, text.len(), range)
-                                .expect("captured candidate range");
-                            batch += 1;
-                            if batch >= 128 {
-                                document_items.publish(publisher.snapshot());
-                                batch = 0;
-                                crate::app::wake(&ctx);
-                            }
-                        }
-                        bottom = start;
-                    }
-                    document_items.publish(publisher.snapshot());
-                    document_items.complete();
-                    crate::app::wake(&ctx);
-                },
-                move |message| {
-                    crate::error_log::error("picker", "Scrollback worker failed", &message);
-                    *failure_error
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner()) = Some(message);
-                    complete_document_source(&failure_store);
-                    crate::app::wake(&failure_ctx);
-                },
-            )
         } else {
             if let crate::picker::config::Source::Items(items) = &options.source {
                 let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
@@ -572,8 +473,7 @@ impl PickerSource {
             session,
             store,
             cancelled,
-            document,
-            listed: None,
+            document: Arc::default(),
         };
         let source = match &options.source {
             config::Source::Themes | crate::picker::config::Source::ErrorLog => {
@@ -682,7 +582,7 @@ impl PickerSource {
     pub(super) fn provider(&self) -> Arc<Provider> {
         Arc::new(match &self.runtime().session {
             Session::Streaming => Provider::Streaming(self.runtime().store.clone()),
-            Session::Document { store } => Provider::Document(store.clone()),
+            Session::Copied(_) => unreachable!("the daemon searches it"),
             Session::Structured { snapshot } => Provider::Structured(snapshot.clone()),
             Session::StructuredCommand { store } => Provider::StructuredStream(store.clone()),
             // Its rows; the folders after them are another member.
@@ -823,25 +723,11 @@ impl PickerSource {
             _ => &[],
         }
     }
-    #[cfg(test)]
-    fn test_runtime(store: Arc<SnapshotStore<Items>>) -> Runtime {
-        Runtime {
-            store,
-            session: Session::Streaming,
-            cancelled: Arc::new(AtomicBool::new(false)),
-            document: Default::default(),
-            listed: None,
-        }
-    }
-    #[cfg(test)]
-    pub(super) fn test_scrollback(store: Arc<SnapshotStore<Items>>) -> Self {
-        Self::Scrollback(Self::test_runtime(store))
-    }
     /// An items picker whose rows a test publishes to `store` as it goes,
     /// as they come from a program that is still writing them.
     #[cfg(test)]
     pub(super) fn test_items(store: Arc<SnapshotStore<Items>>) -> Self {
-        Self::Items { runtime: Self::test_runtime(store), values: Vec::new() }
+        Self::Items { runtime: Runtime::new(Session::Streaming, store), values: Vec::new() }
     }
 }
 
@@ -888,113 +774,36 @@ pub(super) fn split_line_cells(
     }
 }
 
-fn read_row(rows: &HeldRows, y: u64) -> TextRow {
-    let mut text = rows.row(y).expect("one of its rows");
-    trim_trailing_spaces(&mut text);
-    text
-}
-
-/// Drops the spaces that end a row which does not wrap into the next one.
-/// Programs such as cargo on Windows clear a line by writing spaces up to the
-/// terminal width; kept, they wrap a preview narrower than the terminal into
-/// a blank second row. `push_row` restores trailing cells that have a
-/// background, so only unstyled blanks are lost.
-fn trim_trailing_spaces(row: &mut TextRow) {
-    if row.wraps_to_next {
-        return;
+/// Give a picker the parts of row `row` of a copy, of which `rows` are those from
+/// `first` on.
+fn give_parts(
+    store: &Arc<SnapshotStore<Items>>,
+    document: &OnceLock<Arc<StyledDocument>>,
+    rows: &HeldRows,
+    first: u64,
+    row: u64,
+) -> Result<(), String> {
+    let start = row.saturating_sub(10).max(first);
+    let end = row.saturating_add(11).min(first + rows.len());
+    let read = |y: u64| rows.trimmed_row(y - first).expect("one of its rows");
+    let lines: Vec<_> = (start..end).map(|y| split_line_cells(y, &read(y), rows.columns() as usize)).collect();
+    let _ = document.set(copied::document(DocumentBuilder::default().with_source_origin(start as usize), rows, start - first..end - first)?);
+    let target = usize::try_from(row - start).map_err(|_| "Invalid line-split row")?;
+    let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
+    for candidate in nfm_picker_sources::line_split::split(&lines, target, &[]) {
+        let cell = |x: usize| CellPosition { x: x as u32, y: candidate.row };
+        let range = CellRange { start: cell(candidate.columns.start), end: cell(candidate.columns.end.saturating_sub(1)) };
+        publisher.add_item(candidate.text.as_bytes(), range);
     }
-    let len = row.text.trim_end_matches(' ').len();
-    row.text.truncate(len);
-    row.columns.truncate(len);
-}
-
-pub(super) fn logical_items(
-    rows: &[(u64, TextRow)],
-    regex: &regex::Regex,
-) -> Vec<(String, CellRange)> {
-    let mut text = String::new();
-    let mut points = Vec::new();
-    for (y, row) in rows {
-        if row.text.len() != row.columns.len() {
-            return Vec::new();
-        }
-        text.push_str(&row.text);
-        points.extend(row.columns.iter().map(|&x| CellPosition { x, y: *y }));
-    }
-    regex
-        .find_iter(&text)
-        .filter(|matched| !matched.as_str().trim().is_empty())
-        .map(|matched| {
-            (
-                matched.as_str().to_owned(),
-                CellRange {
-                    start: points[matched.start()],
-                    end: points[matched.end() - 1],
-                },
-            )
-        })
-        .collect()
-}
-
-pub(super) fn newest_logical_items(
-    rows: &[(u64, TextRow)],
-    regex: &regex::Regex,
-    seen: &mut Option<std::collections::HashSet<String>>,
-) -> Vec<(String, CellRange)> {
-    logical_items(rows, regex)
-        .into_iter()
-        .rev()
-        .filter(|(text, _)| seen.as_mut().is_none_or(|seen| seen.insert(text.clone())))
-        .collect()
-}
-
-/// The command typed at a prompt in a logical line, with its cells. A line is
-/// a prompt when OSC 133 marks it, as `prompt` says, or a prompt pattern
-/// matches.
-pub(super) fn prompt_item(
-    rows: &[(u64, TextRow)],
-    prompt: nterm_session::prompts::LinePrompt,
-    patterns: &nterm_session::prompts::Patterns,
-) -> Option<(String, CellRange)> {
-    let mut text = String::new();
-    let mut points = Vec::new();
-    for (y, row) in rows {
-        if row.text.len() != row.columns.len() {
-            return None;
-        }
-        text.push_str(&row.text);
-        points.extend(row.columns.iter().map(|&x| CellPosition { x, y: *y }));
-    }
-    let start = nterm_session::prompts::command_start(patterns, &text, &points, prompt)?;
-    let typed = &text[start..];
-    let command = typed.trim();
-    if command.is_empty() {
-        return None;
-    }
-    let begin = start + (typed.len() - typed.trim_start().len());
-    Some((
-        command.to_owned(),
-        CellRange {
-            start: points[begin],
-            end: points[begin + command.len() - 1],
-        },
-    ))
-}
-
-#[cfg(test)]
-pub(super) fn logical_item(rows: &[(u64, TextRow)]) -> Option<(String, CellRange)> {
-    let crate::picker::config::Source::Scrollback { regex, .. } =
-        crate::picker::config::Options::default().source
-    else {
-        unreachable!()
-    };
-    logical_items(rows, &regex).into_iter().next()
+    publisher.complete();
+    Ok(())
 }
 
 /// Owned snapshots retain original indices and scrollback cell ranges.
 pub(super) enum Snapshot {
     Streaming(Arc<Items>),
-    Document(Arc<nfm_egui::styled_document::DocumentItems<CellRange>>),
+    /// Rows of a copy as the session daemon found them, and the cells of each.
+    Copied(Arc<Rows>, HashMap<usize, CellRange>),
     Structured(Arc<StructuredStreamingSnapshot>),
     FileSystem(
         Arc<nfm_file_system::walker::PublishedSnapshot>,
@@ -1015,7 +824,7 @@ macro_rules! delegate_snapshot {
     ($self:ident, $method:ident $(, $arg:expr)*) => {
         match $self {
             Snapshot::Streaming(s) => ItemsSource::$method(s.as_ref(), $($arg),*),
-            Snapshot::Document(s) => ItemsSource::$method(s.as_ref(), $($arg),*),
+            Snapshot::Copied(s, _) => ItemsSource::$method(s.as_ref(), $($arg),*),
             Snapshot::Structured(s) => ItemsSource::$method(s.as_ref(), $($arg),*),
             Snapshot::FileSystem(s, _) => ItemsSource::$method(s.as_ref(), $($arg),*),
             Snapshot::Folders(s, ..) =>ItemsSource::$method(s.as_ref(), $($arg),*),
@@ -1061,6 +870,10 @@ impl ItemsSource for Snapshot {
         delegate_snapshot!(self, get_string_lossy, index, out)
     }
     fn item(&self, index: usize) -> Option<Candidate> {
+        // These have the daemon's numbers.
+        if let Self::Copied(rows, ranges) = self {
+            return rows.row(index).map(|row| Candidate { node_index: row.index, range: ranges.get(&index).copied() });
+        }
         if index >= self.len() {
             return None;
         }
@@ -1071,7 +884,6 @@ impl ItemsSource for Snapshot {
             },
             range: match self {
                 Self::Streaming(s) => Some(*s.payload(index)),
-                Self::Document(s) => Some(*s.payload(index)),
                 _ => None,
             },
         })
@@ -1188,7 +1000,6 @@ mod file_layout_tests {
 }
 pub(super) enum Provider {
     Streaming(Arc<SnapshotStore<Items>>),
-    Document(Arc<SnapshotStore<nfm_egui::styled_document::DocumentItems<CellRange>>>),
     Structured(Arc<StructuredStreamingSnapshot>),
     StructuredStream(Arc<SnapshotStore<StructuredStreamingSnapshot>>),
     FileSystem(
@@ -1199,103 +1010,10 @@ pub(super) enum Provider {
     Folders(Arc<FolderRows>),
 }
 
-#[cfg(test)]
-mod document_source_tests {
-    use super::*;
-    use nterm_session::prompts::LinePrompt;
-    #[test]
-    fn prompt_items_use_osc_input_marks_then_patterns() {
-        let patterns = nterm_session::prompts::Patterns::compile(&[r"^\d+:\d+>\s*".into()]).unwrap();
-        let row = |text: &str, wraps_to_next| TextRow {
-            text: text.into(),
-            columns: (0..text.len() as u32).collect(),
-            wraps_to_next,
-        };
-        let marked = |input| LinePrompt { marked: true, input };
-        // Rows 0-1: a wrapped command at a custom prompt only OSC 133 finds.
-        // Row 2: a debugger prompt found by its pattern. Row 3: a marked
-        // prompt with nothing typed.
-        let item = |prompt, rows: &[(u64, TextRow)]| prompt_item(rows, prompt, &patterns);
-        let plain = LinePrompt::default();
-        let typed = marked(Some(CellPosition { x: 3, y: 0 }));
-        let (text, range) = item(typed, &[(0, row("λ git log", true)), (1, row(" -3", false))]).unwrap();
-        assert_eq!(text, "git log -3");
-        assert_eq!(
-            (range.start, range.end),
-            (CellPosition { x: 3, y: 0 }, CellPosition { x: 2, y: 1 },)
-        );
-        assert_eq!(item(plain, &[(2, row("0:000> k", false))]).unwrap().0, "k");
-        assert!(item(marked(None), &[(3, row("PS C:\\> ", false))]).is_none());
-        assert!(item(plain, &[(2, row("plain output", false))]).is_none());
-    }
-    #[test]
-    fn failed_document_load_publishes_an_empty_completed_source() {
-        let store = SnapshotStore::<DocumentItems>::new_append_only();
-        complete_document_source(&store);
-        assert!(store.is_done());
-        assert!(store.snapshot().unwrap().is_empty());
-    }
-    #[test]
-    fn rows_ending_a_line_drop_trailing_spaces_but_wrapped_rows_keep_them() {
-        let row = |text: &str, wraps_to_next| TextRow {
-            text: text.into(),
-            columns: (0..text.len() as u32).collect(),
-            wraps_to_next,
-        };
-        let mut padded = row("Compiling x   ", false);
-        trim_trailing_spaces(&mut padded);
-        assert_eq!(padded.text, "Compiling x");
-        assert_eq!(padded.columns, (0..11).collect::<Vec<_>>());
-        // A space before a soft wrap separates words of one logical line.
-        let mut wrapped = row("word ", true);
-        trim_trailing_spaces(&mut wrapped);
-        assert_eq!(wrapped.text, "word ");
-        let mut blank = row("   ", false);
-        trim_trailing_spaces(&mut blank);
-        assert!(blank.text.is_empty() && blank.columns.is_empty());
-    }
-
-    #[test]
-    fn document_source_reuses_text_and_returns_original_terminal_ranges() {
-        let mut builder = nfm_egui::styled_document::DocumentBuilder::default();
-        builder.push_row("abc", &[0, 1, 2], true, &[]).unwrap();
-        builder.push_row("def", &[0, 1, 2], false, &[]).unwrap();
-        let document = builder.finish();
-        let rows = (0..2)
-            .map(|y| (y, document.source_row(y as usize).unwrap()))
-            .collect::<Vec<_>>();
-        let matches = logical_items(&rows, &regex::Regex::new("bcde").unwrap());
-        let mut items = nfm_egui::styled_document::DocumentItemStore::new(document.clone());
-        let (text, range) = &matches[0];
-        items
-            .add(
-                document
-                    .source_byte_offset(range.start.y as usize, range.start.x)
-                    .unwrap(),
-                text.len(),
-                *range,
-            )
-            .unwrap();
-        let store = Arc::new(SnapshotStore::new_append_only());
-        store.publish(items.snapshot());
-        store.complete();
-        let provider = Provider::Document(store);
-        let snapshot = provider.snapshot().unwrap();
-        assert_eq!(snapshot.len(), 1);
-        assert_eq!(snapshot.get_string_lossy(0, &mut Vec::new()), "bcde");
-        let candidate = snapshot.item(0).unwrap();
-        assert_eq!(candidate.range, Some(*range));
-        assert_eq!(range.start, CellPosition { x: 1, y: 0 });
-        assert_eq!(range.end, CellPosition { x: 1, y: 1 });
-        assert!(provider.is_append_only());
-        assert!(provider.is_done());
-    }
-}
 impl SearchSnapshotProvider<Snapshot> for Provider {
     fn snapshot(&self) -> Option<Arc<Snapshot>> {
         match self {
             Self::Streaming(s) => s.snapshot().map(|s| Arc::new(Snapshot::Streaming(s))),
-            Self::Document(s) => s.snapshot().map(|s| Arc::new(Snapshot::Document(s))),
             Self::Structured(s) => Some(Arc::new(Snapshot::Structured(s.clone()))),
             Self::StructuredStream(s) => s.snapshot().map(|s| Arc::new(Snapshot::Structured(s))),
             Self::FileSystem(s, layout) => s
@@ -1307,7 +1025,6 @@ impl SearchSnapshotProvider<Snapshot> for Provider {
     fn snapshot_version(&self) -> u64 {
         match self {
             Self::Streaming(s) => s.snapshot_version(),
-            Self::Document(s) => s.snapshot_version(),
             Self::Structured(s) => s.version(),
             Self::StructuredStream(s) => s.snapshot_version(),
             Self::FileSystem(s, _) => s.snapshot_version(),
@@ -1317,7 +1034,6 @@ impl SearchSnapshotProvider<Snapshot> for Provider {
     fn is_done(&self) -> bool {
         match self {
             Self::Streaming(s) => s.is_done(),
-            Self::Document(s) => s.is_done(),
             Self::Structured(..) => true,
             Self::StructuredStream(s) => s.is_done(),
             Self::FileSystem(s, _) => s.is_done(),
@@ -1332,7 +1048,6 @@ impl SearchSnapshotProvider<Snapshot> for Provider {
     fn subscribe_updates(&self, wake: crossbeam_channel::Sender<()>) -> bool {
         match self {
             Self::Streaming(s) => s.subscribe_updates(wake),
-            Self::Document(s) => s.subscribe_updates(wake),
             Self::Structured(..) => true,
             Self::StructuredStream(s) => s.subscribe_updates(wake),
             Self::FileSystem(s, _) => s.subscribe_updates(wake),
@@ -1355,10 +1070,9 @@ mod grouped_rows_tests {
         }];
         let mut options =
             config::Options { source: config::Source::Workspaces(rows), ..Default::default() };
-        let patterns = nterm_session::prompts::Patterns::none();
         let ctx = egui::Context::default();
         let (mut source, _) =
-            PickerSource::start(None, ctx, &mut options, &patterns);
+            PickerSource::start(None, ctx, &mut options);
         // Its rows and its folders are two members from the start.
         let members = source.members().expect("a picker of workspaces has members");
         assert_eq!(members.len(), 2);
@@ -1384,7 +1098,7 @@ mod grouped_rows_tests {
             config::Options { source: config::Source::CommandPalette(vec![]), ..Default::default() };
         let ctx = egui::Context::default();
         let (mut palette, _) =
-            PickerSource::start(None, ctx, &mut options, &patterns);
+            PickerSource::start(None, ctx, &mut options);
         assert!(palette.members().is_none() && palette.list_folders(place).is_none());
     }
     #[test]

@@ -17,6 +17,14 @@ pub(in crate::terminal) const WAIT_SHOWN: Duration = Duration::from_millis(200);
 /// may open: more than are ever on their way.
 const TYPED: usize = 256;
 
+/// The copy as it is laid out in so many columns: what the cells chosen in it
+/// are of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CopyAt {
+    pub(crate) number: u32,
+    pub(crate) columns: u16,
+}
+
 pub(super) struct Kept {
     number: u32,
     /// The columns and rows it was last laid out in.
@@ -30,22 +38,22 @@ pub(super) struct Kept {
 }
 
 impl Terminal {
-    /// Have the daemon keep a copy of the rows, if it does not. Its number.
-    pub(in crate::terminal) fn keep(&mut self) -> u32 {
-        if let Some(kept) = &self.kept {
-            return kept.number;
+    /// Have the daemon keep a copy of the rows, if it does not.
+    pub(in crate::terminal) fn keep(&mut self) -> CopyAt {
+        if let Some(copy) = self.kept() {
+            return copy;
         }
         self.copies += 1;
         let (columns, rows) = self.grid_size();
         let (number, size) = (self.copies, [columns, rows]);
         self.kept = Some(Kept { number, size, since: Instant::now(), count: 0, typed: VecDeque::new(), unscrolled: 0.0 });
         self.copying(Copying::Open { number, size });
-        number
+        CopyAt { number, columns }
     }
 
-    /// The number of the copy, while there is one.
-    pub(in crate::terminal) fn kept(&self) -> Option<u32> {
-        self.kept.as_ref().map(|kept| kept.number)
+    /// The copy, while there is one.
+    pub(in crate::terminal) fn kept(&self) -> Option<CopyAt> {
+        self.kept.as_ref().map(|kept| CopyAt { number: kept.number, columns: kept.size[0] })
     }
 
     /// Nothing reads the copy any more.
@@ -74,7 +82,7 @@ impl Terminal {
     /// Have these drawn on the copy's screen that has these hints.
     pub(in crate::terminal) fn label(&self, hints: u32, marks: Marks) {
         if let Some(copy) = self.kept() {
-            self.watched.live.label(Labels { copy, hints, marks });
+            self.watched.live.label(Labels { copy: copy.number, hints, marks });
         }
     }
 
@@ -83,14 +91,16 @@ impl Terminal {
         self.kept.as_ref().filter(|_| self.shown().is_none()).map(|kept| kept.since.elapsed())
     }
 
-    /// Have the copy laid out for the pane as large as it is now.
-    pub(in crate::terminal) fn fit_copy(&mut self) {
+    /// Have the copy laid out for the pane as large as it is now. Whether it was
+    /// not.
+    pub(in crate::terminal) fn fit_copy(&mut self) -> bool {
         let (columns, rows) = self.grid_size();
-        if let Some(kept) = &mut self.kept
-            && std::mem::replace(&mut kept.size, [columns, rows]) != [columns, rows]
-        {
-            self.copying(Copying::Resize([columns, rows]));
+        let Some(kept) = &mut self.kept else { return false };
+        if std::mem::replace(&mut kept.size, [columns, rows]) == [columns, rows] {
+            return false;
         }
+        self.copying(Copying::Resize([columns, rows]));
+        true
     }
 
     /// `input` was typed, made of the events `from`.

@@ -8,6 +8,7 @@
 //! held back or lost.
 use crate::pictures;
 use crate::server::{Outbox, Shell, State};
+use listing::Copied;
 use nfm_copy_mode::copy_controller::{CopyController, CopyEffect, CopyNavigationDocument, CopyUpdate, Purpose};
 use nfm_copy_mode::copy_mode::{
     CellPosition, CellRange, CopyAction, CopyMode, CopySelection, Motion, TextRow, View, VisualMode, WordObject,
@@ -27,6 +28,8 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
+
+pub(crate) mod listing;
 
 /// How many rows before a line that is split, and after it, go with it: for its
 /// preview, and for a line that wraps.
@@ -52,6 +55,8 @@ pub(crate) enum Told {
     Selected(u32),
     /// Say what is at the cursor.
     AtCursor(u64),
+    /// Have a picker list the rows as they are laid out now.
+    List(Sender<Copied>),
     /// A search is done.
     Searched,
     Gone,
@@ -100,6 +105,10 @@ impl Copy {
     /// What is seen of it, once there is something.
     pub(crate) fn shown(&self) -> Option<((Option<u32>, u64), Arc<Screen>)> {
         self.shown.as_ref().map(|(turn, screen)| ((Some(self.number), *turn), screen.clone()))
+    }
+
+    pub(crate) fn is(&self, number: u32) -> bool {
+        self.number == number
     }
 
     pub(crate) fn tell(&mut self, told: Told) {
@@ -308,6 +317,11 @@ impl Kept {
                     self.say_at_cursor(ask);
                     Ok(())
                 }
+                Told::List(to) => {
+                    // The picker may have been closed meanwhile.
+                    let _ = to.send(Copied { rows: self.rows.clone(), patterns: self.patterns.clone() });
+                    Ok(())
+                }
                 Told::Gone => return,
             };
             if let Err(Over) = taken {
@@ -449,7 +463,7 @@ impl Kept {
                 return self.ask(|mut controller| controller.execute(CopyAction::Scroll { down, count })).map(drop);
             }
             Copying::Search(search) => return self.search(search),
-            Copying::Land(cell) => return self.land(cell),
+            Copying::Land { cell, columns } => return self.land(cell, columns.into()),
             Copying::Hints { patterns } => self.hint(&patterns, Purpose::Navigate, None),
             Copying::PageHints { down } => {
                 self.top = self.view().paged(down).viewport_top;
@@ -573,8 +587,7 @@ impl Kept {
                 CopyEffect::OpenLineSplit { cursor } => {
                     self.away = true;
                     let row = cursor.y;
-                    let (first, end) = (row.saturating_sub(SPLIT_AROUND), (row + SPLIT_AROUND + 1).min(self.rows.len()));
-                    let rows = self.rows.part(first, (end - first) as u32);
+                    let rows = self.rows.around(row, SPLIT_AROUND);
                     self.link.say(Said::Split { typed: self.typed, row, rows });
                     return Ok(false);
                 }
@@ -617,9 +630,10 @@ impl Kept {
         }
     }
 
-    /// Land at `target`, which a picker or a quick select chose. A search still
+    /// Land at `target`, which a picker or a quick select chose while the copy
+    /// was, or as it still is, laid out in so many columns. A search still
     /// pending does not move the cursor after; copy mode's own stays for n and N.
-    fn land(&mut self, target: CellPosition) -> Result<(), Over> {
+    fn land(&mut self, target: CellPosition, columns: u32) -> Result<(), Over> {
         self.hints = None;
         if self.mode.is_none() {
             return Ok(());
@@ -628,7 +642,9 @@ impl Kept {
         let mode = self.on();
         mode.cancel_pending_search();
         mode.clear_pending_for_navigation();
-        self.move_to(Motion::CharacterJump, target)
+        let target = if columns == self.rows.columns() { Some(target) } else { self.rows.carried(&self.rows.rewrapped(columns), target) };
+        // One that is not there is past all rows.
+        self.move_to(Motion::CharacterJump, target.unwrap_or(CellPosition { x: 0, y: u64::MAX }))
     }
 
     /// Search the rows for `query`: the number its result comes with.

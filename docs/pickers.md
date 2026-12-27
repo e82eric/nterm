@@ -1040,7 +1040,8 @@ and filesystem items). An action callback receives `(app, item, params)`, where
 `app:push_picker` or `app:replace_picker` gave, and `cwd` (see
 [Shell working directory](#shell-working-directory)).
 Scrollback items have `item.range.start` and `.end`, each with zero-based `x` and
-`y` cells, and `item.snapshot_generation`.
+`y` cells of the terminal as it was when the picker opened, and
+`item.snapshot_generation`.
 
 `app:paste(text)` pastes without Enter. `app:send_text(text)` sends typed input,
 with line breaks translated to Enter keys. They and `app:replace_prompt` send

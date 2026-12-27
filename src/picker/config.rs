@@ -1416,8 +1416,8 @@ impl Source {
     pub(crate) fn opens_on_window(&self) -> bool {
         matches!(self, Self::CommandPalette(_) | Self::Themes | Self::ErrorLog)
     }
-    /// Whether a picker of it in a pane reads its rows from the pane's
-    /// terminal, frozen, history included: a scrollback picker.
+    /// Whether a picker of it lists a copy of a pane's rows, history included: a
+    /// scrollback picker.
     pub(crate) fn reads_terminal(&self) -> bool {
         matches!(self, Self::Scrollback { .. })
     }
@@ -1479,6 +1479,17 @@ pub(crate) struct FileOptions {
 }
 
 impl Options {
+    /// What it lists of the copy of a pane's rows, for the session daemon: of a
+    /// scrollback picker.
+    pub(crate) fn lists_copy(&self) -> Option<nterm_session::protocol::CopyLists> {
+        let Source::Scrollback { regex, unique, prompts } = &self.source else { return None };
+        Some(nterm_session::protocol::CopyLists {
+            regex: regex.as_str().into(),
+            prompts: *prompts,
+            unique: *unique,
+            source_order: matches!(self.sort, Sort::SourceOrder),
+        })
+    }
     /// Commands and previews run relative to the shell's directory (`pwd`)
     /// unless the request or the command definition chooses one.
     pub(crate) fn default_cwd(&mut self, pwd: Option<String>) {

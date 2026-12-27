@@ -1335,7 +1335,7 @@ dependencies = [
 [[package]]
 name = "nfm-copy-mode"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=ac49a4da50ac6e78e72be356506400a4f3043685#ac49a4da50ac6e78e72be356506400a4f3043685"
+source = "git+https://github.com/e82eric/npicker?rev=d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a#d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a"
 dependencies = [
  "regex",
  "serde",
@@ -1346,7 +1346,7 @@ dependencies = [
 [[package]]
 name = "nfm-egui"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=ac49a4da50ac6e78e72be356506400a4f3043685#ac49a4da50ac6e78e72be356506400a4f3043685"
+source = "git+https://github.com/e82eric/npicker?rev=d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a#d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a"
 dependencies = [
  "crossbeam-channel",
  "egui",
@@ -1363,7 +1363,7 @@ dependencies = [
 [[package]]
 name = "nfm-markdown"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=ac49a4da50ac6e78e72be356506400a4f3043685#ac49a4da50ac6e78e72be356506400a4f3043685"
+source = "git+https://github.com/e82eric/npicker?rev=d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a#d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a"
 dependencies = [
  "nfm-egui",
  "pulldown-cmark",
@@ -1375,7 +1375,7 @@ dependencies = [
 [[package]]
 name = "nfm-output"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=ac49a4da50ac6e78e72be356506400a4f3043685#ac49a4da50ac6e78e72be356506400a4f3043685"
+source = "git+https://github.com/e82eric/npicker?rev=d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a#d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a"
 dependencies = [
  "nfm-egui",
  "nfm-markdown",
@@ -1385,7 +1385,7 @@ dependencies = [
 [[package]]
 name = "nfm-picker-sources"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=ac49a4da50ac6e78e72be356506400a4f3043685#ac49a4da50ac6e78e72be356506400a4f3043685"
+source = "git+https://github.com/e82eric/npicker?rev=d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a#d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a"
 dependencies = [
  "chrono",
  "csv",
@@ -1399,12 +1399,12 @@ dependencies = [
 [[package]]
 name = "nfm-preview-command"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=ac49a4da50ac6e78e72be356506400a4f3043685#ac49a4da50ac6e78e72be356506400a4f3043685"
+source = "git+https://github.com/e82eric/npicker?rev=d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a#d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a"
 
 [[package]]
 name = "nfm-preview-file"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=ac49a4da50ac6e78e72be356506400a4f3043685#ac49a4da50ac6e78e72be356506400a4f3043685"
+source = "git+https://github.com/e82eric/npicker?rev=d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a#d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a"
 dependencies = [
  "image",
  "nfm-egui",
@@ -1415,7 +1415,7 @@ dependencies = [
 [[package]]
 name = "nfm-preview-text"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=ac49a4da50ac6e78e72be356506400a4f3043685#ac49a4da50ac6e78e72be356506400a4f3043685"
+source = "git+https://github.com/e82eric/npicker?rev=d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a#d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a"
 dependencies = [
  "nfm-egui",
  "two-face",
@@ -1426,7 +1426,7 @@ dependencies = [
 [[package]]
 name = "nfm_file_system"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=ac49a4da50ac6e78e72be356506400a4f3043685#ac49a4da50ac6e78e72be356506400a4f3043685"
+source = "git+https://github.com/e82eric/npicker?rev=d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a#d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a"
 dependencies = [
  "crossbeam-channel",
  "hashbrown 0.17.1",
@@ -1437,7 +1437,7 @@ dependencies = [
 [[package]]
 name = "nfm_search_core"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=ac49a4da50ac6e78e72be356506400a4f3043685#ac49a4da50ac6e78e72be356506400a4f3043685"
+source = "git+https://github.com/e82eric/npicker?rev=d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a#d3e64d5cc2404f24ac6f2db497976ed13e2b4f6a"
 dependencies = [
  "crossbeam-channel",
  "memchr",

@@ -1,6 +1,6 @@
 use super::copy::Copy;
 use super::quick_select::QuickSelect;
-use super::surface::{Terminal, WAIT_SHOWN};
+use super::surface::{CopyAt, Terminal, WAIT_SHOWN};
 use nterm_session::copying::{Copying, Said, Start};
 
 use crate::config::quick_selects::Definitions;
@@ -14,8 +14,8 @@ use super::pages::{Here, PickerOpen, Pages};
 #[derive(Clone)]
 pub(super) struct PendingCallback {
     pub(super) action: crate::picker::CustomAction,
-    /// The number of the copy that the page it came from read, if any.
-    pub(super) generation: Option<u64>,
+    /// The copy that the page it came from lists, if any.
+    pub(super) copy: Option<CopyAt>,
 }
 
 /// How a mode over the terminal ended, for the pane to finish: see `finish`.
@@ -27,9 +27,9 @@ pub(super) enum Ended {
     Action(Box<crate::picker::CustomAction>),
     /// Yank the lines to this cell, which quick select chose in copy mode.
     YankLines(CellPosition),
-    /// Land in copy mode at the cell of the copy with this number, which a
-    /// picker or quick select over it chose: copy mode's own search stays.
-    Land(u64, CellPosition),
+    /// Land in copy mode at the cell of this copy, which a picker or quick select
+    /// over it chose: copy mode's own search stays.
+    Land(CopyAt, CellPosition),
     /// An action of the window's, which a picker row runs.
     App(crate::actions::AppAction),
 }
@@ -49,7 +49,7 @@ pub(super) struct PaneController {
     pages: Pages,
     /// A picker or quick select action for the window to run, which the pane
     /// cannot: the action may ask for things only the window has. With it go
-    /// the snapshot generation, which is held until it is done, and
+    /// the copy it is of, which is kept until it is done, and
     /// whether running it ends the picker: an accepted result does, unless
     /// the action shows a page or another picker, and a key's action or an
     /// argument's text does not.
@@ -429,11 +429,11 @@ impl PaneController {
         }
     }
 
-    /// Land in copy mode at `target` of the copy with the number `generation`,
-    /// which a picker's action read; it says so if there is another now.
-    pub(super) fn navigate(&mut self, generation: Option<u64>, target: CellPosition) {
-        match generation.filter(|generation| self.is_kept(*generation)) {
-            Some(generation) => self.land_in_copy(generation, target),
+    /// Land in copy mode at `target` of `copy`, which a picker's action has it
+    /// from; it says so if there is another now.
+    pub(super) fn navigate(&mut self, copy: Option<CopyAt>, target: CellPosition) {
+        match copy.filter(|copy| self.is_kept(*copy)) {
+            Some(copy) => self.land_in_copy(copy, target),
             None => self.terminal.show_error(
                 "Picker navigation failed",
                 "The saved terminal view has expired. Open the picker again.".into(),
@@ -495,16 +495,10 @@ impl PaneController {
         while let Some(event) = self.terminal.session().request() {
             match event {
                 Event::Note(note) => self.terminal.daemon_note(note),
-                Event::Copying { copy, said } if self.terminal.kept() == Some(copy) => {
+                Event::Copying { copy, said } if self.terminal.kept().is_some_and(|kept| kept.number == copy) => {
                     self.said(ctx, said, bindings, interactive);
                 }
                 Event::Copying { .. } => {}
-                // The pane's rows for its pickers, or the daemon's refusal to
-                // send them.
-                Event::History { ask, rows } => self.terminal.held_came(ask, Ok(rows)),
-                Event::Refused { ask, message } if self.terminal.asked() == Some(ask) => {
-                    self.terminal.held_came(ask, Err(message));
-                }
                 // A picker the daemon runs, or what one waits for: it may open
                 // over the copy, as one the user opens does.
                 event => {
@@ -563,21 +557,20 @@ impl PaneController {
         }
     }
 
-    fn is_kept(&self, number: u64) -> bool {
-        self.terminal.kept().is_some_and(|kept| u64::from(kept) == number)
+    fn is_kept(&self, copy: CopyAt) -> bool {
+        self.terminal.kept().is_some_and(|kept| kept.number == copy.number)
     }
 
-    /// Land in copy mode at `target`, which a picker or quick select chose, of
-    /// the copy with the number `generation`: copy mode starts on that if it is
-    /// not on.
-    fn land_in_copy(&mut self, generation: u64, target: CellPosition) {
-        if !self.is_kept(generation) {
+    /// Land in copy mode at `target` of `copy`, which a picker or quick select
+    /// chose: copy mode starts on that if it is not on.
+    fn land_in_copy(&mut self, copy: CopyAt, target: CellPosition) {
+        if !self.is_kept(copy) {
             return;
         }
         if self.copy.is_none() {
             self.start_copy(None, false);
         }
-        self.terminal.copying(Copying::Land(target));
+        self.terminal.copying(Copying::Land { cell: target, columns: copy.columns });
     }
 
     /// The same shortcut opens a quick select and closes it again. The window
@@ -640,13 +633,12 @@ impl PaneController {
         self.copy.is_some()
             || self.quick_select.is_some()
             || self.pages.reads_copy()
-            || self.pending_callback.as_ref().is_some_and(|callback| callback.generation.is_some())
+            || self.pending_callback.as_ref().is_some_and(|callback| callback.copy.is_some())
     }
 
     /// Let go of the copy once nothing reads it.
     fn settle_copy(&mut self) {
         if !self.copy_read() {
-            self.terminal.release_held();
             self.terminal.let_go();
         }
     }
@@ -664,7 +656,6 @@ impl PaneController {
         if self.copy.take().is_some() {
             self.terminal.context().request_repaint();
         }
-        self.terminal.release_held();
         self.terminal.let_go();
     }
 
@@ -680,11 +671,10 @@ impl PaneController {
                 self.terminal.paste(&text);
             }
             Ended::Action(action) => {
-                let generation = self.terminal.kept().map(u64::from);
-                self.pending_callback = Some(PendingCallback { action: *action, generation });
+                self.pending_callback = Some(PendingCallback { action: *action, copy: self.terminal.kept() });
             }
             Ended::YankLines(target) => self.terminal.copying(Copying::YankTo(target)),
-            Ended::Land(generation, target) => self.land_in_copy(generation, target),
+            Ended::Land(copy, target) => self.land_in_copy(copy, target),
         }
         None
     }
@@ -703,11 +693,8 @@ impl PaneController {
 
     /// Have the copy laid out for the pane as large as it is now.
     fn fit_copy(&mut self) {
-        self.terminal.fit_copy();
-        if self.terminal.fit_held()
-            && let Some(held) = self.terminal.held_copy()
-        {
-            self.pages.reflowed(held);
+        if self.terminal.fit_copy() {
+            self.pages.resized();
         }
     }
 }

@@ -386,7 +386,6 @@ impl TerminalView {
             None,
             ctx.clone(),
             entry_picker(rows),
-            &nterm_session::prompts::Patterns::none(),
             None,
         );
         // Drawn once its rows or folders are found. What is found before

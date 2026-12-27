@@ -7,11 +7,12 @@
 //! does not know. What a pane shows and what is done there travel in frame
 //! kinds of their own.
 
+use nfm_copy_mode::copy_mode::CellRange;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 62;
+pub const PROTOCOL_VERSION: u32 = 63;
 
 /// The rows of a very long history are the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -151,6 +152,24 @@ pub struct PickerRow {
     pub index: u64,
     /// What the row shows, and what its matches are found in.
     pub text: String,
+    /// The cells it has in the copy that it is of: see
+    /// `Control::CopyPickerAsk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<CellRange>,
+}
+
+/// What a picker lists of a copy of a pane's rows, the newest first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CopyLists {
+    /// What matches this is a row, but with `prompts` each command typed at a
+    /// prompt is one.
+    pub regex: String,
+    pub prompts: bool,
+    /// Only the newest of those with the same text.
+    pub unique: bool,
+    /// What matches the query is listed as it is in the source, and not the best
+    /// match first.
+    pub source_order: bool,
 }
 
 /// What a UI says of a picker it shows.
@@ -351,6 +370,11 @@ pub enum Control {
         #[serde(default)]
         params: std::collections::BTreeMap<String, String>,
     },
+    /// From a UI: run a picker of what the copy `copy` has, which the UI has of
+    /// the rows of `pane` (see `copying`), as the copy is laid out now. It is
+    /// answered as `PickerAsk` is, and what shows for a row is the rows around
+    /// it: `PreviewKind::Rows`. What is done with a row is the UI's to know.
+    CopyPickerAsk { ask: u64, pane: PaneId, copy: u32, lists: CopyLists },
     /// From a UI: show again the picker last shown over `pane`, which the
     /// UI shows, with the rows it had and what was typed. The daemon keeps
     /// the last picker of rows that ended over a pane with all its rows
@@ -700,16 +724,19 @@ pub enum PreviewKind {
     Ansi,
     /// A picture, as the file of one: a PNG, a JPEG.
     Image,
+    /// Rows of a copy: `held::Part::encode` gave them.
+    Rows,
 }
 impl PreviewKind {
     fn byte(self) -> u8 {
         match self {
             Self::Ansi => 1,
             Self::Image => 2,
+            Self::Rows => 3,
         }
     }
     fn of(byte: u8) -> Option<Self> {
-        [Self::Ansi, Self::Image].into_iter().find(|kind| kind.byte() == byte)
+        [Self::Ansi, Self::Image, Self::Rows].into_iter().find(|kind| kind.byte() == byte)
     }
 }
 

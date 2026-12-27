@@ -244,7 +244,7 @@ impl Text {
 
 /// Numbers take a byte as long as they are small, and nothing is named, so the
 /// two ends must be of one protocol version.
-fn form() -> impl bincode::Options {
+pub(crate) fn form() -> impl bincode::Options {
     bincode::DefaultOptions::new()
 }
 
@@ -263,7 +263,7 @@ impl Page {
         Ok(page)
     }
 
-    fn check(&self) -> Result<(), &'static str> {
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
         let rows = usize::from(self.rows);
         if self.columns == 0 || rows == 0 || self.lines.len() > rows {
             return Err("a page of no such size");
