@@ -1,10 +1,9 @@
 //! A page of npicker's cells as the rows a grid draws. Its colors are already
 //! resolved, and what is marked in it, the cursor and the selection among
 //! it, is in the cells' own colors.
-use super::lines::{Color, Colors, Cursor, CursorShape, Line, Page, Span, Style, Text, Underline};
+use super::lines::{Color, Colors, Cursor, Line, Page, Span, Style, Styles, Text, Underline};
 use egui::Color32;
 use nfm_egui::{GridPage, PreviewCell};
-use std::collections::HashMap;
 
 /// The rows of `page`, whose own cursor is none.
 pub(crate) fn rows(page: &GridPage) -> Page {
@@ -25,37 +24,10 @@ pub(crate) fn rows(page: &GridPage) -> Page {
         links: Vec::new(),
         // No cell has a color of the palette.
         colors: Some(Colors { foreground: rgb(page.foreground), background: rgb(page.background), palette: [[0; 3]; 256] }),
-        cursor: NO_CURSOR,
+        cursor: Cursor::default(),
     }
 }
 
-pub(crate) const NO_CURSOR: Cursor =
-    Cursor { at: None, shape: CursorShape::Block, visible: false, blinking: false, password_input: false, color: None };
-
-/// The styles of a page, each of them once.
-#[derive(Default)]
-pub(crate) struct Styles {
-    pub(crate) list: Vec<Style>,
-    places: HashMap<Style, u16>,
-}
-
-impl Styles {
-    /// What a span has for `style`: one more than its place in the list.
-    pub(crate) fn place(&mut self, style: Style) -> u16 {
-        if style == Style::default() {
-            return 0;
-        }
-        // One past the most there can be is drawn as none.
-        let next = u16::try_from(self.list.len() + 1).unwrap_or(0);
-        if next == 0 {
-            return self.places.get(&style).copied().unwrap_or(0);
-        }
-        *self.places.entry(style).or_insert_with(|| {
-            self.list.push(style);
-            next
-        })
-    }
-}
 
 fn line(cells: &[PreviewCell], background: Color32, styles: &mut Styles) -> Line {
     // Cells at the end that nothing shows in are left out.

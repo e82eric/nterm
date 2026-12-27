@@ -2,6 +2,7 @@
 //! each, and serves UIs that attach, detach and come back.
 
 pub mod vt;
+mod watch;
 
 /// A shell under a pseudoconsole on Windows, under a pseudoterminal
 /// elsewhere: the two have the same face.

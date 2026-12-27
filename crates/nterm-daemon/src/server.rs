@@ -18,6 +18,7 @@ use crate::{
     log::{log, trace},
     picker::{Opening, Pickers, Showing},
     vt::Terminal,
+    watch::{self, Watcher},
 };
 use nterm_session::{
     GHOSTTY_REVISION,
@@ -31,7 +32,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     io::{self, BufReader, Write},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
@@ -48,7 +49,7 @@ pub struct Options {
 }
 
 /// Encoded frames on their way to one UI, or to one program in a shell.
-type Outbox = Sender<Vec<u8>>;
+pub(crate) type Outbox = Sender<Vec<u8>>;
 
 /// Queued in place of a frame: write what was queued before it, then close
 /// the connection. No frame is empty.
@@ -251,17 +252,19 @@ impl Pane {
 }
 
 /// The shell of a pane, as it runs.
-struct Shell {
-    id: PaneId,
+pub(crate) struct Shell {
+    pub(crate) id: PaneId,
     process: conpty::Process,
     /// Bytes for the shell: the UI's input and the terminal's replies, in the
     /// order they were queued.
     input: Sender<Vec<u8>>,
-    state: Mutex<State>,
+    pub(crate) state: Mutex<State>,
+    /// What is to be sent of the state may be another: see `watch`.
+    pub(crate) changed: Condvar,
 }
 
-struct State {
-    terminal: Terminal,
+pub(crate) struct State {
+    pub(crate) terminal: Terminal,
     /// Gone once the shell has ended.
     console: Option<conpty::Console>,
     size: Size,
@@ -270,7 +273,10 @@ struct State {
     /// terminal for the pane. What a program in the pane asks of a UI
     /// goes to it. Whose the pane is, is its workspace's to say: see
     /// `shown_by`.
-    fed: Option<(u64, Outbox)>,
+    pub(crate) fed: Option<(u64, Outbox)>,
+    /// Whether it is sent the output: not one that watches the pane.
+    outputs: bool,
+    pub(crate) watchers: Vec<Watcher>,
     exited: Option<u32>,
     /// The shell's output has ended. That it has before the shell did is
     /// what is left when the pseudoconsole goes on its own.
@@ -278,6 +284,21 @@ struct State {
 }
 
 impl Shell {
+    /// Change its state, and have what follows from that sent.
+    fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        let result = change(&mut self.state.lock().unwrap());
+        self.changed.notify_all();
+        result
+    }
+
+    /// The watchers that `which` picks watch it no more.
+    fn unwatch(&self, which: impl Fn(&Watcher) -> bool) {
+        let mut state = self.state.lock().unwrap();
+        state.watchers.retain(|watcher| !which(watcher));
+        let watched = !state.watchers.is_empty();
+        state.terminal.watch(watched);
+    }
+
     /// Its pane as it is now, which runs `command`: see `Pane::info`.
     fn info(&self, command: &str) -> PaneInfo {
         let state = &mut self.state.lock().unwrap();
@@ -299,8 +320,17 @@ impl Shell {
 impl State {
     /// Send a frame to the UI that shows the pane. One that cannot be sent
     /// to has gone, and no longer shows it.
-    fn send(&mut self, frame: Vec<u8>) {
+    pub(crate) fn send(&mut self, frame: Vec<u8>) {
         self.fed.take_if(|(_, outbox)| outbox.send(frame).is_err());
+    }
+
+    /// Whether a UI shows it that is not sent its output, which has them.
+    pub(crate) fn wants_names(&self) -> bool {
+        self.fed.is_some() && !self.outputs
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        self.exited.is_some()
     }
 
     /// Reflow the terminal, then tell the pseudoconsole, as the UI's own
@@ -544,7 +574,10 @@ impl Session {
             let now = (state.size.cols, state.size.rows);
             if now != was {
                 log(format_args!("pane {number}: resized to {}x{}, was {}x{}", now.0, now.1, was.0, was.1));
-                state.send(Frame::Resized { pane: number, cols: now.0, rows: now.1 }.encode());
+                if state.outputs {
+                    state.send(Frame::Resized { pane: number, cols: now.0, rows: now.1 }.encode());
+                }
+                pane.changed.notify_all();
             }
         }
     }
@@ -1255,9 +1288,12 @@ impl Session {
                 console: Some(console),
                 size,
                 fed: None,
+                outputs: false,
+                watchers: Vec::new(),
                 exited: None,
                 silent: false,
             }),
+            changed: Condvar::new(),
         });
         log(format_args!(
             "pane {id}: pid {} {}x{} {:?}",
@@ -1335,20 +1371,25 @@ impl Session {
                         };
                         let bytes = &buffer[..count];
                         trace(pane.id, ">", bytes);
-                        let mut state = pane.state.lock().unwrap();
-                        // This terminal answers the program's queries whether
-                        // or not a UI is attached.
-                        let replies = state.terminal.feed(bytes);
-                        if !replies.is_empty() {
-                            let _ = pane.input.send(replies);
-                        }
-                        if state.fed.is_some() {
-                            state.send(Frame::encode_output(pane.id, bytes));
-                        }
+                        pane.change(|state| {
+                            // This terminal answers the program's queries
+                            // whether or not a UI is attached.
+                            let replies = state.terminal.feed(bytes);
+                            if !replies.is_empty() {
+                                let _ = pane.input.send(replies);
+                            }
+                            if state.outputs && state.fed.is_some() {
+                                state.send(Frame::encode_output(pane.id, bytes));
+                            }
+                        });
                     }
                 })
                 .map_err(|error| error.to_string())?
         };
+        {
+            let pane = pane.clone();
+            thread("screen").spawn(move || watch::run(&pane)).map_err(|error| error.to_string())?;
+        }
 
         let session = self.clone();
         let waiting = pane.clone();
@@ -1370,7 +1411,7 @@ impl Session {
                 };
                 drop(console);
                 let _ = reader.join();
-                pane.state.lock().unwrap().exited = Some(code);
+                pane.change(|state| state.exited = Some(code));
                 session.float_ended(pane.id, code);
                 log(format_args!(
                     "pane {}: exited with {code}{}",
@@ -1629,6 +1670,7 @@ fn serve(session: &Arc<Session>, connection: Connection) {
     session.defaults.lock().unwrap().remove(&id);
     for pane in session.shells() {
         pane.state.lock().unwrap().fed.take_if(|(client, _)| *client == id);
+        pane.unwatch(|watcher| watcher.of(id));
     }
     // After it has left every pane, so no program finds it there.
     session.end_channels(|_, channel| channel.ui == id, false);
@@ -1785,6 +1827,7 @@ fn converse(
             Frame::Output { .. }
             | Frame::Screen { .. }
             | Frame::Looked { .. }
+            | Frame::Changed { .. }
             | Frame::Resized { .. }
             | Frame::Previewed { .. }
             | Frame::History { .. } => continue,
@@ -1835,13 +1878,13 @@ fn converse(
             Control::Settings { settings } => {
                 *session.settings.lock().unwrap() = settings.clone();
                 for pane in session.shells() {
-                    let refused = pane.state.lock().unwrap().terminal.apply(&settings);
+                    let refused = pane.change(|state| state.terminal.apply(&settings));
                     if !refused.is_empty() {
                         log(format_args!("pane {}: settings refused: {refused:?}", pane.id));
                     }
                 }
             }
-            Control::Ready { pane: pane_id } => {
+            Control::Ready { pane: pane_id, output } => {
                 // Nothing is answered but the screen. One that is not
                 // sent it has been told its workspace is not its, or that
                 // the pane has gone, or is about to be: said here, where
@@ -1869,7 +1912,36 @@ fn converse(
                     "pane {pane_id}: client {id} is ready for it, at {}x{} of {}x{}",
                     state.size.cols, state.size.rows, state.size.cell_width, state.size.cell_height
                 ));
-                state.fed = state.send_screen(pane_id, outbox).then(|| (id, outbox.clone()));
+                let sent = !output || state.send_screen(pane_id, outbox);
+                state.fed = sent.then(|| (id, outbox.clone()));
+                state.outputs = output;
+                if !output {
+                    state.terminal.rename();
+                    pane.changed.notify_all();
+                }
+            }
+            // Asked by one that shows the pane, or that only looks. A pane that
+            // has gone is not an error to either.
+            Control::Watch { pane, watch } => {
+                if let Some(pane) = session.shell(pane) {
+                    pane.change(|state| {
+                        state.watchers.push(Watcher::new(id, watch, outbox.clone()));
+                        state.terminal.watch(true);
+                    });
+                }
+            }
+            Control::Took { pane, watch } => {
+                if let Some(pane) = session.shell(pane) {
+                    pane.change(|state| {
+                        let watcher = state.watchers.iter_mut().find(|watcher| watcher.is(id, watch));
+                        watcher.into_iter().for_each(Watcher::took);
+                    });
+                }
+            }
+            Control::Unwatch { pane, watch } => {
+                if let Some(pane) = session.shell(pane) {
+                    pane.unwatch(|watcher| watcher.is(id, watch));
+                }
             }
             Control::Peek { pane: pane_id, look } => {
                 // A pane that has gone is not an error to one only looking.

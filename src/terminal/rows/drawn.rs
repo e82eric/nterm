@@ -2,7 +2,7 @@
 //! is marked on them.
 use super::{HeldRows, Kind, Row};
 use nfm_egui::copy_mode::{CellPosition, CellRange};
-use crate::grid::cells::{NO_CURSOR, Styles, push, rgb};
+use crate::grid::cells::{Styles, push, rgb};
 use egui::Color32;
 use nterm_session::lines::{Color, Colors, Line, Page, Prompt, Style, Text, Underline};
 
@@ -114,7 +114,7 @@ impl HeldRows {
             styles: styles.list,
             links: Vec::new(),
             colors: Some(self.lines.colors.clone()),
-            cursor: NO_CURSOR,
+            cursor: Cursor::default(),
         }
     }
 

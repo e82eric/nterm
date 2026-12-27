@@ -4,9 +4,14 @@
 //! writes, holds the history, and is the terminal the program talks to: every
 //! reply to a query comes from here, whether or not a UI is attached.
 
-use nterm_session::lines::{self, Page, native::Taken};
+use nterm_session::lines::{
+    self, Page,
+    native::Taken,
+    screen::{Modes, Screen},
+};
 use nterm_session::protocol::{AtCursor, CursorStyle, Identity, Size, TerminalSettings};
 use std::ffi::c_void;
+use std::time::Instant;
 
 #[repr(C)]
 struct Opaque(c_void);
@@ -53,6 +58,7 @@ struct DeviceAttributes {
 const OPT_USERDATA: i32 = 1;
 const OPT_WRITE_PTY: i32 = 2;
 const OPT_ENQUIRY: i32 = 4;
+const OPT_TITLE_CHANGED: i32 = 6;
 const OPT_XTVERSION: i32 = 5;
 const OPT_SIZE: i32 = 7;
 const OPT_COLOR_SCHEME: i32 = 8;
@@ -64,17 +70,22 @@ const OPT_COLOR_PALETTE: i32 = 15;
 const OPT_KITTY_IMAGE_STORAGE_LIMIT: i32 = 16;
 const OPT_DEFAULT_CURSOR_STYLE: i32 = 23;
 const OPT_DEFAULT_CURSOR_BLINK: i32 = 24;
+const OPT_PWD_CHANGED: i32 = 26;
 const OPT_SCROLLBACK_MAX_BYTES: i32 = 28;
 const OPT_SCROLLBACK_MAX_LINES: i32 = 29;
 const OPT_CONTINUATION_MAX_BYTES: i32 = 32;
 const OPT_MODE_DEFAULT: i32 = 34;
+const OPT_MODE: i32 = 35;
 const OPT_RESIZE_PULL_SCROLLBACK: i32 = 41;
+const OPT_RENDER_HOLD: i32 = 42;
 
 const DATA_COLS: i32 = 1;
 const DATA_ROWS: i32 = 2;
 const DATA_CURSOR_X: i32 = 3;
 const DATA_CURSOR_Y: i32 = 4;
 const DATA_CURSOR_PENDING_WRAP: i32 = 5;
+const DATA_ACTIVE_SCREEN: i32 = 6;
+const DATA_MOUSE_TRACKING: i32 = 11;
 const DATA_TITLE: i32 = 12;
 const DATA_PWD: i32 = 13;
 const DATA_TOTAL_ROWS: i32 = 14;
@@ -143,6 +154,7 @@ const DECODER_OPT_RETAIN_CONTINUATION: i32 = 2;
 /// DEC private mode 2027; DEC modes carry no flag bit.
 const MODE_GRAPHEME_CLUSTER: u16 = 2027;
 const MODE_BRACKETED_PASTE: u16 = 2004;
+const MODE_SYNCHRONIZED_OUTPUT: u16 = 2026;
 const DATA_MODE: i32 = 37;
 
 /// Unfinished escape sequences up to this size travel in a snapshot.
@@ -354,6 +366,48 @@ struct Hooks {
     dark: Option<bool>,
     /// Unset, the library answers as itself.
     identity: Option<Identity>,
+    /// The program holds its screen: since when, and what it left on it.
+    held: Option<(Instant, Option<Shown>)>,
+    /// How often it began to.
+    holds: u64,
+    /// Whether what it leaves is to be read.
+    watched: bool,
+    /// The shell has given another title or folder.
+    renamed: bool,
+}
+
+/// What a terminal shows, read and not yet made into a screen.
+pub struct Shown {
+    rows: Taken,
+    modes: Modes,
+}
+
+impl Shown {
+    fn read(raw: Raw) -> Option<Self> {
+        let rows = unsafe { Taken::new(ghostty_terminal_rows(raw), ghostty_rows_free) }?;
+        let (mut screen, mut mouse) = (0i32, false);
+        unsafe {
+            ghostty_terminal_get(raw, DATA_ACTIVE_SCREEN, (&raw mut screen).cast());
+            ghostty_terminal_get(raw, DATA_MOUSE_TRACKING, (&raw mut mouse).cast());
+        }
+        Some(Self { rows, modes: Modes { alternate: screen != 0, mouse } })
+    }
+
+    pub fn screen(self) -> Screen {
+        Screen { page: self.rows.page(), modes: self.modes }
+    }
+}
+
+/// The screen is as the program wants it seen as this is called, and what
+/// follows in the same output is not on it yet.
+extern "C" fn render_hold(raw: Raw, userdata: *mut c_void, held: bool) {
+    let hooks = unsafe { &mut *userdata.cast::<Hooks>() };
+    hooks.held = held.then(|| (Instant::now(), hooks.watched.then(|| Shown::read(raw)).flatten()));
+    hooks.holds += u64::from(held);
+}
+
+extern "C" fn renamed(_: Raw, userdata: *mut c_void) {
+    unsafe { &mut *userdata.cast::<Hooks>() }.renamed = true;
 }
 
 extern "C" fn report_xtversion(_: Raw, userdata: *mut c_void) -> Text {
@@ -456,6 +510,8 @@ extern "C" fn collect_screen(userdata: *mut c_void, data: *const u8, len: usize)
 pub struct Terminal {
     raw: Raw,
     hooks: Box<Hooks>,
+    /// See `turn`.
+    turn: u64,
 }
 
 // The library keeps no thread affinity; the owner serializes access.
@@ -514,8 +570,11 @@ impl Terminal {
                 OPT_DEVICE_ATTRIBUTES,
                 report_device_attributes as *const c_void,
             );
+            ghostty_terminal_set(raw, OPT_RENDER_HOLD, render_hold as *const c_void);
+            ghostty_terminal_set(raw, OPT_TITLE_CHANGED, renamed as *const c_void);
+            ghostty_terminal_set(raw, OPT_PWD_CHANGED, renamed as *const c_void);
         }
-        let mut terminal = Self { raw, hooks };
+        let mut terminal = Self { raw, hooks, turn: 0 };
         let (cols, rows) = terminal.grid();
         terminal.hooks.size.columns = cols;
         terminal.hooks.size.rows = rows;
@@ -583,14 +642,73 @@ impl Terminal {
         if settings.identity.is_some() {
             self.hooks.identity.clone_from(&settings.identity);
         }
+        self.turn += 1;
         refused
     }
 
     /// Parse output from the shell. Returns what the terminal answers.
     #[must_use]
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let holds = self.hooks.holds;
         unsafe { ghostty_terminal_vt_write(self.raw, bytes.as_ptr(), bytes.len()) };
+        if self.hooks.held.is_none() || self.hooks.holds != holds {
+            self.turn += 1;
+        }
         std::mem::take(&mut self.hooks.replies)
+    }
+
+    /// Another number whenever what is to be seen of it may be another screen:
+    /// that is what it shows, or what the program left there while it holds it.
+    pub fn turn(&self) -> u64 {
+        self.turn
+    }
+
+    /// Whether `read` has that screen: not while a program holds it that was not
+    /// watched as it began to, nor twice while it does.
+    pub fn can_be_read(&self) -> bool {
+        self.hooks.held.as_ref().is_none_or(|(_, left)| left.is_some())
+    }
+
+    /// What is to be seen of it. None, too, if the library has no memory for it.
+    pub fn read(&mut self) -> Option<Shown> {
+        match &mut self.hooks.held {
+            Some((_, left)) => left.take(),
+            None => Shown::read(self.raw),
+        }
+    }
+
+    /// Whether anyone reads it: what a program leaves as it holds its screen is
+    /// kept then.
+    pub fn watch(&mut self, watched: bool) {
+        self.hooks.watched = watched;
+    }
+
+    pub fn held_since(&self) -> Option<Instant> {
+        self.hooks.held.as_ref().map(|(since, _)| *since)
+    }
+
+    /// Hold the screen no longer, whatever the program asked.
+    pub fn end_hold(&mut self) {
+        self.set(OPT_MODE, &ModeConfig { mode: MODE_SYNCHRONIZED_OUTPUT, value: false });
+        self.hooks.held = None;
+        self.turn += 1;
+    }
+
+    /// Whether the shell has given another title or folder since they were
+    /// `name`d.
+    pub fn is_renamed(&self) -> bool {
+        self.hooks.renamed
+    }
+
+    /// The title and the folder the shell last gave.
+    pub fn name(&mut self) -> (Option<String>, Option<String>) {
+        self.hooks.renamed = false;
+        (self.title(), self.pwd())
+    }
+
+    /// Have them looked at whether or not there are others.
+    pub fn rename(&mut self) {
+        self.hooks.renamed = true;
     }
 
     /// Reflow to a new size. Returns any report the terminal sends for it.
@@ -606,6 +724,7 @@ impl Terminal {
                 size.cell_height,
             );
         }
+        self.turn += 1;
         std::mem::take(&mut self.hooks.replies)
     }
 
@@ -951,6 +1070,7 @@ fn report(size: Size) -> SizeReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nterm_session::lines::screen::Change;
 
     fn size(cols: u16, rows: u16) -> Size {
         Size { cols, rows, cell_width: 9, cell_height: 18 }
@@ -1077,6 +1197,152 @@ mod tests {
         assert_eq!(terminal.at_cursor().recent, ["$ typed"]);
         let _ = terminal.feed(b"\r\n");
         assert_eq!(terminal.at_cursor().recent, Vec::<String>::new());
+    }
+
+    /// Something a program might write, of anything that changes a screen.
+    fn random_output(random: &mut impl FnMut(u32) -> u32) -> Vec<u8> {
+        let mut out = String::new();
+        for _ in 0..1 + random(12) {
+            let (a, b, c) = (random(24) + 1, random(80) + 1, random(256));
+            out += &match random(40) {
+                0..12 => format!("word {a}{} ", ["", "\r\n", "\n", "\t"][random(4) as usize]),
+                12..15 => "\r\n".repeat(random(4) as usize + 1),
+                15 => ["宽字", "e\u{301}\u{302}", "👩‍👩‍👧", "🇩🇪", "한", "\u{200d}"][random(6) as usize].repeat(b as usize),
+                16 => format!("\x1b[{a};{b}H"),
+                17 => format!("\x1b[{};{c};{a}m", ["38;5", "48;5", "1;3;4:3;58;5"][random(3) as usize]),
+                18 => format!("\x1b[38;2;{a};{b};{c}m"),
+                19 | 20 => "\x1b[m".into(),
+                21 => format!("\x1b[{a};{}r", a + random(12)),
+                22 => "\x1b[r".into(),
+                23 => format!("\x1b[{}{}", random(5), ["L", "M", "S", "T", "P", "@", "X"][random(7) as usize]),
+                24 => format!("\x1b[{}{}", random(3), ["J", "K"][random(2) as usize]),
+                25 => format!("\x1b[?1049{}", ["h", "l"][random(2) as usize]),
+                26 => format!("\x1b[?5{}\x1b[?1000{0}", ["h", "l"][random(2) as usize]),
+                27 => format!("\x1b]4;{};rgb:10/{a:02x}/20\x07", random(256)),
+                28 => format!("\x1b]{};rgb:{a:02x}/{b:02x}/30\x07", 10 + random(3)),
+                29 => ["\x1b]104\x07", "\x1b]110\x07\x1b]111\x07\x1b]112\x07"][random(2) as usize].into(),
+                30 => format!("\x1b]8;;https://example.org/{a}\x07link {b}\x1b]8;;\x07"),
+                31 => format!("\x1b[{} q\x1b[?25{}", random(7), ["h", "l"][random(2) as usize]),
+                32 => ["\x1b]133;A\x07$ \x1b]133;B\x07typed", "\x1b]133;C\x07"][random(2) as usize].into(),
+                33 => format!("\x1bM\x1b[{a}A"),
+                34 if random(20) == 0 => "\x1bc".into(),
+                // Long enough to wrap.
+                35 => "x".repeat(b as usize * 2),
+                _ => format!("{c} "),
+            };
+        }
+        out.into_bytes()
+    }
+
+    /// Two that watch, one of which takes one screen in a few, have what the
+    /// terminal shows each time they take what changed.
+    #[test]
+    fn a_copy_that_takes_every_change_shows_what_the_terminal_does() {
+        let mut seed = 20261226u32;
+        let mut random = |below: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % below
+        };
+        let mut terminal = terminal();
+        let mut copies = [(Screen::blank(), None::<Screen>), (Screen::blank(), None)];
+        let mut sent = 0;
+        for step in 0..4000 {
+            if random(50) == 0 {
+                let _ = terminal.resize(size(2 + random(120) as u16, 1 + random(40) as u16));
+            } else {
+                let _ = terminal.feed(&random_output(&mut random));
+            }
+            for (slow, (copy, last)) in copies.iter_mut().enumerate() {
+                if slow > 0 && random(5) > 0 {
+                    continue;
+                }
+                let screen = terminal.read().unwrap().screen();
+                if let Some(change) = screen.since(last.as_ref()) {
+                    let change = Change::decode(&change.encode()).unwrap();
+                    sent += change.sent();
+                    copy.take(change).unwrap();
+                }
+                assert!(copy.shows_as(&screen), "step {step}: {copy:?}\nis not\n{screen:?}");
+                *last = Some(screen);
+            }
+        }
+        assert!(sent > 4000);
+    }
+
+    #[test]
+    fn a_line_that_scrolls_the_screen_is_all_that_is_sent() {
+        let mut terminal = terminal();
+        let _ = terminal.feed((0..100).map(|line| format!("line {line}\r\n")).collect::<String>().as_bytes());
+        let mut last = terminal.read().unwrap().screen();
+        for line in 100..200 {
+            let _ = terminal.feed(format!("line {line}\r\n").as_bytes());
+            let screen = terminal.read().unwrap().screen();
+            let change = screen.since(Some(&last)).unwrap();
+            // It, and the blank one after it.
+            assert!(change.sent() <= 2 && change.encode().len() < 80, "{change:?}");
+            last = screen;
+        }
+    }
+
+    #[test]
+    fn what_is_seen_while_a_program_holds_the_screen_is_what_it_left_there() {
+        let mut terminal = terminal();
+        terminal.watch(true);
+        let first = |terminal: &mut Terminal| {
+            let page = terminal.read().unwrap().screen().page;
+            format!("{:?}", page.lines[0].spans.first().map(|span| &span.text))
+        };
+        let _ = terminal.feed(b"one\x1b[?2026h\x1b[2J\x1b[Htwo");
+        let turn = terminal.turn();
+        assert!(terminal.held_since().is_some() && terminal.can_be_read());
+        assert!(first(&mut terminal).contains("one"));
+        // Nothing else is to be seen until it lets go, or is made to.
+        let _ = terminal.feed(b" more");
+        assert!(terminal.turn() == turn && !terminal.can_be_read());
+        let _ = terminal.feed(b"\x1b[?2026l");
+        assert!(terminal.turn() != turn && terminal.held_since().is_none());
+        assert!(first(&mut terminal).contains("two more"));
+        // Held, let go and held again in one output.
+        let _ = terminal.feed(b"\x1b[?2026h\x1b[Ha\x1b[?2026l\x1b[?2026h\x1b[Hb");
+        assert!(first(&mut terminal).contains("awo more"));
+        terminal.end_hold();
+        assert!(first(&mut terminal).contains("bwo more"));
+        let _ = terminal.feed(b"\x1b[?2026h\x1b[Hc");
+        assert!(terminal.held_since().is_some());
+        // One that nobody watched as it began to hold has nothing to show.
+        terminal.end_hold();
+        terminal.watch(false);
+        let _ = terminal.feed(b"\x1b[?2026h\x1b[Hd");
+        assert!(!terminal.can_be_read());
+    }
+
+    /// Not run with the rest: how long a screen takes, by the size of a window.
+    #[test]
+    #[ignore = "it measures"]
+    fn time_of_a_screen() {
+        for (cols, rows) in [(160, 45), (420, 100)] {
+            let mut terminal = Terminal::new(size(cols, rows), &TerminalSettings::default()).unwrap();
+            let mut last = None;
+            let mut times = [std::time::Duration::ZERO; 4];
+            for round in 0..200 {
+                let line = |y| format!("\x1b[3{}m{round}\x1b[m {}\r\n", y % 8, "some words ".repeat(usize::from(cols) / 14));
+                let _ = terminal.feed((0..rows).map(line).collect::<String>().as_bytes());
+                let mut at = Instant::now();
+                let mut lap = |time: &mut std::time::Duration| *time += std::mem::replace(&mut at, Instant::now()).elapsed();
+                let shown = terminal.read().unwrap();
+                lap(&mut times[0]);
+                let screen = shown.screen();
+                lap(&mut times[1]);
+                let change = screen.since(last.as_ref()).unwrap();
+                lap(&mut times[2]);
+                let bytes = change.encode();
+                lap(&mut times[3]);
+                if round == 199 {
+                    println!("{cols}x{rows}: {} bytes; read, page, change, bytes {:?}", bytes.len(), times.map(|time| time / 200));
+                }
+                last = Some(screen);
+            }
+        }
     }
 
     /// A PNG of noise, which nothing packs small, and its pixel count.

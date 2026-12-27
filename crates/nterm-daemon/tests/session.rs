@@ -6,7 +6,10 @@
 use nterm_daemon::vt::Terminal;
 use nterm_session::{
     GHOSTTY_REVISION,
-    lines::{self, Page, Text},
+    lines::{
+        self, Page, Text,
+        screen::{Change, Screen},
+    },
     pipe::{self, Connection, Writer},
     relay,
     protocol::{
@@ -727,7 +730,7 @@ fn lifecycle(session: &str) {
     assert_eq!(pane.exited, None);
 
     // Ready for its screen, then type.
-    ui.send(Control::Ready { pane: pane.pane });
+    ui.send(Control::Ready { pane: pane.pane, output: true });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     ui.prompt();
     ui.input(pane.pane, "echo first-marker\r");
@@ -783,7 +786,7 @@ fn lifecycle(session: &str) {
     // Shown at another size, which its pane is then: screen first, then
     // live output.
     assert!(ui.take_at(pane.pane, size(90, 20)));
-    ui.send(Control::Ready { pane: pane.pane });
+    ui.send(Control::Ready { pane: pane.pane, output: true });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     assert_eq!(ui.mirror.as_mut().unwrap().grid(), (90, 20));
     ui.until_text("the end of the loop", |text| text.contains("while-away-300"));
@@ -811,7 +814,7 @@ fn a_ui_through_a_relay() {
     assert_ne!(pid, ui.connection.peer_pid(), "the peer is the relay");
 
     let pane = ui.spawn(SHELL, size(80, 24));
-    ui.send(Control::Ready { pane: pane.pane });
+    ui.send(Control::Ready { pane: pane.pane, output: true });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     ui.prompt();
     ui.input(pane.pane, "echo through-the-relay\r");
@@ -942,7 +945,7 @@ fn a_pane_goes_from_one_ui_to_another() {
     assert_eq!(daemon_pid(&first), daemon_pid(&second));
 
     let pane = first.spawn(SHELL, size(80, 24));
-    first.send(Control::Ready { pane: pane.pane });
+    first.send(Control::Ready { pane: pane.pane, output: true });
     first.frame(|frame| matches!(frame, Frame::Screen { .. }));
     first.prompt();
     first.input(pane.pane, "echo seen-by-first\r");
@@ -952,7 +955,7 @@ fn a_pane_goes_from_one_ui_to_another() {
     // takes the pane starts from its screen and gets what follows.
     first.leave(pane.pane);
     assert!(second.take(pane.pane));
-    second.send(Control::Ready { pane: pane.pane });
+    second.send(Control::Ready { pane: pane.pane, output: true });
     second.frame(|frame| matches!(frame, Frame::Screen { .. }));
     second.until_text("the screen it starts from", |text| text.contains("\nseen-by-first"));
     second.prompt();
@@ -1216,7 +1219,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     assert_eq!((info.size.cols, info.size.rows, info.size.cell_width, info.size.cell_height), (100, 30, 10, 20));
     assert_eq!(ui.ran(info.clone()).expect("its shell").size, info.size);
     // It is the UI's to take then, as any shell that runs is.
-    ui.send(Control::Ready { pane: first });
+    ui.send(Control::Ready { pane: first, output: true });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
 
     // A second shares the space with it, and is the size it has there.
@@ -1295,7 +1298,7 @@ fn a_session_is_listed_with_its_panes_as_they_are_laid_out_and_a_hidden_floats_p
 
     // The float does not show, and its pane is the workspace's: a ready
     // for it is answered with its screen, and what is typed reaches it.
-    ui.send(Control::Ready { pane: f });
+    ui.send(Control::Ready { pane: f, output: true });
     ui.frame(|frame| matches!(frame, Frame::Screen { pane, .. } if *pane == f));
     ui.input(f, "echo hidden-float\r");
     ui.until_shown(f, "what was typed into the float", |text| text.contains("hidden-float"));
@@ -1667,19 +1670,19 @@ fn a_ready_is_answered_with_the_screen_for_the_ui_that_shows_the_pane() {
     };
 
     // No such pane: nothing is said.
-    first.send(Control::Ready { pane: pane.pane + 100 });
+    first.send(Control::Ready { pane: pane.pane + 100, output: true });
     assert!(!screened(&mut first));
 
     // The UI that shows the pane's workspace is sent the screen, and
     // again when it says it is ready again.
-    first.send(Control::Ready { pane: pane.pane });
+    first.send(Control::Ready { pane: pane.pane, output: true });
     assert!(screened(&mut first));
-    first.send(Control::Ready { pane: pane.pane });
+    first.send(Control::Ready { pane: pane.pane, output: true });
     assert!(screened(&mut first));
 
     // A second UI is sent nothing, and nothing is taken from the first:
     // what the shell writes still comes to it.
-    second.send(Control::Ready { pane: pane.pane });
+    second.send(Control::Ready { pane: pane.pane, output: true });
     assert!(!screened(&mut second));
     first.prompt();
     first.input(pane.pane, "echo still-the-firsts\r");
@@ -1701,9 +1704,9 @@ fn a_ready_is_answered_with_the_screen_for_the_ui_that_shows_the_pane() {
     assert!(second.take(pane.pane));
     assert!(!second.take(pane.pane));
     assert!(!first.take(pane.pane));
-    first.send(Control::Ready { pane: pane.pane });
+    first.send(Control::Ready { pane: pane.pane, output: true });
     assert!(!screened(&mut first));
-    second.send(Control::Ready { pane: pane.pane });
+    second.send(Control::Ready { pane: pane.pane, output: true });
     assert!(screened(&mut second));
     assert_eq!(second.panes()[0].size, size(80, 24));
     second.shutdown();
@@ -1777,7 +1780,7 @@ fn a_workspace_is_changed_by_the_ui_that_shows_it_and_no_other() {
 
     // What the daemon changes unasked is told to the UI that shows the
     // workspace: a shell that ends goes from it.
-    first.send(Control::Ready { pane: b });
+    first.send(Control::Ready { pane: b, output: true });
     first.frame(|frame| matches!(frame, Frame::Screen { .. }));
     first.input(b, "exit\r");
     let gone = first.control(|c| matches!(c, Control::LayoutChanged { request: None, .. }));
@@ -1858,7 +1861,7 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
     let Control::LayoutChanged { panes, .. } = ask(&mut ui, 7, add(tiled)) else { panic!("no pane was added") };
     let info = one(&panes).expect("the pane that was added");
     let b = ui.ran(info).expect("its shell").pane;
-    ui.send(Control::Ready { pane: b });
+    ui.send(Control::Ready { pane: b, output: true });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     ui.input(b, "exit\r");
     let gone = ui.control(|c| matches!(c, Control::LayoutChanged { request: None, layout, .. } if !layout.contains(b)));
@@ -1933,7 +1936,7 @@ fn a_look_is_sent_the_rows_and_takes_nothing() {
     // So another UI can have it, and what the pane prints then goes to
     // that one alone: none of it has come to the one that looked by the
     // time it is sent the list it asks for after.
-    first.send(Control::Ready { pane: pane.pane });
+    first.send(Control::Ready { pane: pane.pane, output: true });
     first.frame(|frame| matches!(frame, Frame::Screen { .. }));
     first.prompt();
     first.input(pane.pane, "echo after-the-look\r");
@@ -1946,6 +1949,95 @@ fn a_look_is_sent_the_rows_and_takes_nothing() {
     second.send(Control::Peek { pane: pane.pane + 100, look: 7 });
     second.panes();
     second.shutdown();
+}
+
+/// What watches a pane, as a window does: its copy of the screen.
+struct Watched {
+    pane: PaneId,
+    watch: u32,
+    copy: Screen,
+    /// How many changes came, and how many bytes.
+    changes: usize,
+    bytes: usize,
+}
+
+impl Watched {
+    fn new(ui: &mut Ui, pane: PaneId, watch: u32) -> Self {
+        ui.send(Control::Watch { pane, watch });
+        Self { pane, watch, copy: Screen::blank(), changes: 0, bytes: 0 }
+    }
+
+    /// Take the next change, and say so unless `quiet`.
+    fn next(&mut self, ui: &mut Ui, quiet: bool) {
+        let watch = self.watch;
+        let Frame::Changed { bytes, .. } = ui.frame(|frame| matches!(frame, Frame::Changed { watch: of, .. } if *of == watch)) else {
+            unreachable!()
+        };
+        self.copy.take(Change::decode(&bytes).unwrap()).unwrap();
+        self.changes += 1;
+        self.bytes += bytes.len();
+        if !quiet {
+            self.took(ui);
+        }
+    }
+
+    fn took(&self, ui: &mut Ui) {
+        ui.send(Control::Took { pane: self.pane, watch: self.watch });
+    }
+
+    fn text(&self) -> String {
+        self.copy.page.lines.iter().map(|line| row_text(line) + "\n").collect()
+    }
+
+    fn until(&mut self, ui: &mut Ui, what: &str, done: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !done(self) {
+            assert!(Instant::now() < deadline, "never saw {what}:\n{}", self.text());
+            self.next(ui, false);
+        }
+    }
+}
+
+#[test]
+fn those_that_watch_a_pane_are_sent_what_changes_as_fast_as_they_take_it() {
+    let session = session("watch");
+    let mut ui = Ui::connect(&session);
+    let mut other = Ui::connect(&session);
+    let pane = ui.spawn(SHELL, size(80, 24)).pane;
+    ui.send(Control::Ready { pane, output: false });
+    let mut shown = Watched::new(&mut ui, pane, 1);
+    // One that does not show it, and that takes nothing yet.
+    let mut slow = Watched::new(&mut other, pane, 1);
+    slow.next(&mut other, true);
+    shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
+    ui.input(pane, "echo wat^ched\r");
+    ui.input(pane, os!("for /l %i in (1,1,3000) do @echo line %i\r", "i=1; while [ $i -le 3000 ]; do echo line $i; i=$((i+1)); done\r"));
+    shown.until(&mut ui, "the last line", |shown| shown.text().contains("\nline 3000\n"));
+    // It was not sent every line, and no screen whole again.
+    assert!(shown.changes < 3000 && shown.bytes < 3000 * 60, "{} changes, {} bytes", shown.changes, shown.bytes);
+
+    // The other is sent the last screen and nothing of those in between.
+    slow.took(&mut other);
+    slow.next(&mut other, false);
+    assert!(slow.text().contains("\nline 3000\n"), "{}", slow.text());
+    // The same screen is not sent twice.
+    other.send(Control::List { request: 5 });
+    let next = other.frame(|frame| matches!(frame, Frame::Changed { .. } | Frame::Control(Control::Panes { .. })));
+    assert!(matches!(next, Frame::Control(_)));
+
+    // Another size is a change as any other, and is the shown one's to say.
+    ui.resize(pane, size(60, 10));
+    shown.until(&mut ui, "another size", |shown| (shown.copy.page.columns, shown.copy.page.rows) == (60, 10));
+    slow.until(&mut other, "another size", |slow| (slow.copy.page.columns, slow.copy.page.rows) == (60, 10));
+
+    // One that has stopped is sent nothing, and the whole when it starts again.
+    other.send(Control::Unwatch { pane, watch: 1 });
+    ui.input(pane, "echo after^wards\r");
+    shown.until(&mut ui, "what was typed last", |shown| shown.text().contains("\nafterwards\n"));
+    let mut again = Watched::new(&mut other, pane, 2);
+    again.next(&mut other, false);
+    assert!(again.text().contains("\nafterwards\n"));
+    ui.shutdown();
 }
 
 /// Set in a pane's shell to make this test program stand in for one that
@@ -1995,7 +2087,7 @@ impl Ui {
     }
 
     fn show(&mut self, pane: PaneId) {
-        self.send(Control::Ready { pane });
+        self.send(Control::Ready { pane, output: true });
         self.frame(|frame| matches!(frame, Frame::Screen { .. }));
     }
 
@@ -2286,7 +2378,7 @@ fn ordered_resizes(name: &str) {
     let session = session(name);
     let mut ui = Ui::connect(&session);
     let pane = ui.spawn(SHELL, size(80, 24));
-    ui.send(Control::Ready { pane: pane.pane });
+    ui.send(Control::Ready { pane: pane.pane, output: true });
     ui.frame(|frame| matches!(frame, Frame::Screen { .. }));
     ui.prompt();
     // More than a screen of lines, some of them longer than the screen is

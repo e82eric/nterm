@@ -7,9 +7,11 @@
 //! that a terminal has is sent with `encode_history`.
 
 pub mod native;
+pub mod screen;
 
 use bincode::Options as _;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Page {
@@ -49,7 +51,7 @@ pub struct Span {
     pub text: Text,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Text {
     /// One codepoint to a cell.
     Narrow(String),
@@ -66,7 +68,7 @@ pub enum Text {
 /// The mark OSC 133 left on the row. It is Ghostty's own, which decides
 /// whether the row's background is drawn on into the padding, and it can be
 /// on a row that has no cell of a prompt.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Prompt {
     #[default]
     None,
@@ -116,14 +118,61 @@ pub enum Color {
 
 /// What the unresolved colors stand for, as Ghostty lays them out too.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(into = "Vec<[u8; 3]>", try_from = "Vec<[u8; 3]>")]
 pub struct Colors {
     pub foreground: [u8; 3],
     pub background: [u8; 3],
     pub palette: [[u8; 3]; 256],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl From<Colors> for Vec<[u8; 3]> {
+    fn from(colors: Colors) -> Self {
+        [&[colors.foreground, colors.background], colors.palette.as_slice()].concat()
+    }
+}
+
+impl TryFrom<Vec<[u8; 3]>> for Colors {
+    type Error = &'static str;
+
+    fn try_from(colors: Vec<[u8; 3]>) -> Result<Self, Self::Error> {
+        let [foreground, background, palette @ ..] = colors.as_slice() else { return Err("no colors") };
+        let palette = palette.try_into().map_err(|_| "a palette of another size")?;
+        Ok(Self { foreground: *foreground, background: *background, palette })
+    }
+}
+
+/// The styles of a page, each of them once.
+#[derive(Default)]
+pub struct Styles {
+    pub list: Vec<Style>,
+    places: HashMap<Style, u16>,
+}
+
+impl Styles {
+    fn of(list: Vec<Style>) -> Self {
+        let places = list.iter().copied().zip(1..).collect();
+        Self { list, places }
+    }
+
+    /// What a span has for `style`: one more than its place in the list.
+    pub fn place(&mut self, style: Style) -> u16 {
+        if style == Style::default() {
+            return 0;
+        }
+        // One past the most there can be is drawn as none.
+        let next = u16::try_from(self.list.len() + 1).unwrap_or(0);
+        if next == 0 {
+            return self.places.get(&style).copied().unwrap_or(0);
+        }
+        *self.places.entry(style).or_insert_with(|| {
+            self.list.push(style);
+            next
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {
     /// Its column and row, or none when it is out of view. It is given for a
     /// hidden cursor too: text is shaped apart around it.
@@ -198,27 +247,29 @@ impl Page {
     }
 
     fn check(&self) -> Result<(), &'static str> {
-        let (columns, rows) = (usize::from(self.columns), usize::from(self.rows));
-        if columns == 0 || rows == 0 || self.lines.len() > rows {
+        let rows = usize::from(self.rows);
+        if self.columns == 0 || rows == 0 || self.lines.len() > rows {
             return Err("a page of no such size");
         }
         if self.cursor.at.is_some_and(|[x, y]| x >= self.columns || y >= self.rows) {
             return Err("a cursor outside the page");
         }
-        for line in &self.lines {
-            if line.spans.iter().map(|span| span.text.cells()).sum::<usize>() > columns
-                || line.input_column.is_some_and(|column| column >= self.columns)
-            {
-                return Err("a row wider than the page");
-            }
-            let known = |span: &Span| {
-                usize::from(span.style) <= self.styles.len() && usize::from(span.link) <= self.links.len()
-            };
-            if !line.spans.iter().all(known) {
-                return Err("a style or a link that is not there");
-            }
+        self.lines.iter().try_for_each(|line| line.check(self.columns, self))
+    }
+}
+
+impl Line {
+    /// Whether it is one of `page`'s, `columns` wide.
+    fn check(&self, columns: u16, page: &Page) -> Result<(), &'static str> {
+        if self.spans.iter().map(|span| span.text.cells()).sum::<usize>() > usize::from(columns)
+            || self.input_column.is_some_and(|column| column >= columns)
+        {
+            return Err("a row wider than the page");
         }
-        Ok(())
+        let known = |span: &Span| {
+            usize::from(span.style) <= page.styles.len() && usize::from(span.link) <= page.links.len()
+        };
+        if self.spans.iter().all(known) { Ok(()) } else { Err("a style or a link that is not there") }
     }
 }
 

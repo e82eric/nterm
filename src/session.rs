@@ -2302,7 +2302,7 @@ impl Link {
         // that is not visible still wakes its renderer).
         // Registered before the daemon is told, so its screen finds us.
         self.daemon.panes.lock().unwrap().insert(self.pane, self.clone());
-        self.daemon.control(Control::Ready { pane: self.pane });
+        self.daemon.control(Control::Ready { pane: self.pane, output: true });
         // Checked after the link is where the reader looks when the
         // daemon goes, so one of the two sees it: there is no answer to
         // wait for that would not come.

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 56;
+pub const PROTOCOL_VERSION: u32 = 57;
 
 /// The rows of a very long history are the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -253,7 +253,24 @@ pub enum Control {
     /// this says nothing of. Nothing is answered, and nothing done, when
     /// there is no such pane or the asker does not show its session: a
     /// UI is told of both as news of the session.
-    Ready { pane: PaneId },
+    /// Without `output` it wants neither, as it draws what it watches: see
+    /// `Watch`. It is then told what the pane is called, with `Named`.
+    Ready {
+        pane: PaneId,
+        #[serde(default = "yes")]
+        output: bool,
+    },
+    /// Send what the pane shows, in `Frame::Changed` with this `watch`, the
+    /// asker's own number for it: the whole screen first, and then what is
+    /// different from the one before. Each is sent once the asker has said that
+    /// it took the last, with `Took`, and what the pane showed in between is not
+    /// sent. The pane is not resized, and the asker need not be what shows it.
+    /// Nothing is answered when there is no such pane.
+    Watch { pane: PaneId, watch: u32 },
+    /// `Frame::Changed` was taken, and the next can be sent.
+    Took { pane: PaneId, watch: u32 },
+    /// Send no more of that.
+    Unwatch { pane: PaneId, watch: u32 },
     /// Send the rows the pane shows once, as they are, in `Frame::Looked` with
     /// this `look`: the asker's own number for what looks, which may be
     /// one of several that look at the pane, and is not what shows it.
@@ -441,6 +458,16 @@ pub enum Control {
     },
 
     Exited { pane: PaneId, code: u32 },
+    /// To the UI that is ready for the pane without its output: the title and
+    /// the folder its shell last gave, as it gave them, and again when they are
+    /// others.
+    Named {
+        pane: PaneId,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        pwd: Option<String>,
+    },
     Panes { request: u32, panes: Vec<PaneInfo> },
     /// Every session, to every UI: once after `Welcome`, and again whenever
     /// one changes.
@@ -697,6 +724,9 @@ pub enum Frame {
     /// They have no colors of their own, as a pane has its window's. They
     /// are for what looks, and nothing of the pane's own: no output follows.
     Looked { look: u32, bytes: Vec<u8> },
+    /// What is different in what a pane shows, for `Control::Watch` with this
+    /// `watch`: `lines::screen::Change::encode` gave the bytes.
+    Changed { watch: u32, bytes: Vec<u8> },
     /// To a UI: what shows for the row it asked of with `request`, where
     /// that is not text: see `Control::PickerPreviewed`. It is content,
     /// and nothing for the UI to open or run.
@@ -740,6 +770,11 @@ const KIND_SHELL: u8 = 5;
 const KIND_PREVIEWED: u8 = 7;
 const KIND_FILE: u8 = 8;
 const KIND_LOOKED: u8 = 9;
+const KIND_CHANGED: u8 = 10;
+
+fn yes() -> bool {
+    true
+}
 
 impl Frame {
     /// The frame as it travels, length first.
@@ -765,6 +800,7 @@ impl Frame {
             }
             Self::History { request, bytes } => (KIND_HISTORY, Some(*request), Vec::new(), bytes),
             Self::Looked { look, bytes } => (KIND_LOOKED, Some(*look), Vec::new(), bytes),
+            Self::Changed { watch, bytes } => (KIND_CHANGED, Some(*watch), Vec::new(), bytes),
             Self::File { request, extension, bytes } => {
                 // The extension's length, the extension, the bytes. One
                 // longer than a byte can say is cut: the daemon refuses it.
@@ -814,6 +850,7 @@ impl Frame {
             KIND_SCREEN => Ok(Self::Screen { pane: id, bytes: bytes.to_vec() }),
             KIND_HISTORY => Ok(Self::History { request: id, bytes: bytes.to_vec() }),
             KIND_LOOKED => Ok(Self::Looked { look: id, bytes: bytes.to_vec() }),
+            KIND_CHANGED => Ok(Self::Changed { watch: id, bytes: bytes.to_vec() }),
             KIND_RESIZED => match bytes {
                 [c0, c1, r0, r1] => Ok(Self::Resized {
                     pane: id,
@@ -888,6 +925,7 @@ mod tests {
         round_trip(Frame::Input { pane: 7, bytes: vec![] });
         round_trip(Frame::Screen { pane: 1, bytes: vec![0, 1, 2] });
         round_trip(Frame::Looked { look: 7, bytes: vec![0, 1, 2] });
+        round_trip(Frame::Changed { watch: 7, bytes: vec![0, 1, 2] });
         let runs = Some("claude --resume a".to_owned());
         round_trip(Control::Split { pane: 2, float: false, focus: true, command: runs, cwd: Some(r"C:\a".into()) }.into());
         round_trip(Control::SplitAdded { pane: 6 }.into());
@@ -962,7 +1000,7 @@ mod tests {
         let extra = br#"{"type":"ready","pane":4,"reason":"new"}"#;
         let mut body = vec![KIND_CONTROL];
         body.extend_from_slice(extra);
-        assert_eq!(Frame::decode(&body).unwrap(), Control::Ready { pane: 4 }.into());
+        assert_eq!(Frame::decode(&body).unwrap(), Control::Ready { pane: 4, output: true }.into());
         assert_eq!(
             Frame::decode(&[200, 0, 0, 0, 0, 1]).unwrap(),
             Frame::Control(Control::Unknown)
