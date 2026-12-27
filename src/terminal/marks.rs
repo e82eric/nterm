@@ -1,9 +1,9 @@
 //! What is marked on rows that are drawn: the cursor of copy mode, what is
 //! selected or found, and the labels of a quick select.
-use crate::grid::cells::{push, rgb};
+use crate::grid::cells::rgb;
 use egui::Color32;
 use nfm_egui::copy_mode::{CellPosition, CellRange};
-use nterm_session::lines::{Color, Colors, Line, Page, Span, Style, Styles, Text, Underline};
+use nterm_session::lines::{Color, Colors, Line, Page, Span, Style, Styles, Text, Underline, push};
 
 #[derive(Default, PartialEq)]
 pub(crate) struct Marks {

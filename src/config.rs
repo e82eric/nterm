@@ -1,6 +1,5 @@
 pub(crate) mod keybindings;
 pub(crate) mod model;
-pub(crate) mod prompts;
 pub(crate) mod quick_selects;
 
 use mlua::{Lua, LuaSerdeExt};

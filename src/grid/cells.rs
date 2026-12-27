@@ -1,7 +1,7 @@
 //! A page of npicker's cells as the rows a grid draws. Its colors are already
 //! resolved, and what is marked in it, the cursor and the selection among
 //! it, is in the cells' own colors.
-use super::lines::{Color, Colors, Cursor, Line, Page, Span, Style, Styles, Text, Underline};
+use super::lines::{Color, Colors, Cursor, Line, Page, Span, Style, Styles, Text, Underline, push};
 use egui::Color32;
 use nfm_egui::{GridPage, PreviewCell};
 
@@ -67,18 +67,6 @@ fn line(cells: &[PreviewCell], background: Color32, styles: &mut Styles) -> Line
         }
     }
     Line { spans, ..Line::default() }
-}
-
-/// Add the text of `span` to the last one if it is of the same kind and style.
-pub(crate) fn push(spans: &mut Vec<Span>, span: Span) {
-    if let Some(last) = spans.last_mut().filter(|last| (last.style, last.link) == (span.style, span.link)) {
-        match (&mut last.text, &span.text) {
-            (Text::Narrow(last), Text::Narrow(more)) | (Text::Wide(last), Text::Wide(more)) => return last.push_str(more),
-            (Text::Blank(cells), Text::Blank(more)) => return *cells += more,
-            _ => {}
-        }
-    }
-    spans.push(span);
 }
 
 /// Whether a cell looks as one that nothing was printed in.

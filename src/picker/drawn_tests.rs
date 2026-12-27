@@ -298,7 +298,7 @@ fn a_picker_in_the_place_of_another_has_its_grid() {
             preview: Some(config::Preview::Text { text: "{item}".into(), wrap: false, line_numbers: None }),
             ..Default::default()
         };
-        let none = crate::config::prompts::Patterns::none();
+        let none = nterm_session::prompts::Patterns::none();
         let ctx = shown.ctx.clone();
         let mut picker = Picker::start_replacing(None, ctx, options, &none, Some(shown.picker));
         picker.draw_with(&painter_factory);

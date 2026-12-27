@@ -758,7 +758,7 @@ impl TerminalView {
             None,
             ctx.clone(),
             options,
-            &crate::config::prompts::Patterns::none(),
+            &nterm_session::prompts::Patterns::none(),
             None,
         );
         picker.cursor_row = cursor_row;

@@ -1,12 +1,11 @@
 //! The rows of a held copy that are in view, as a grid draws them.
 use super::{HeldRows, Kind, Row};
-use crate::grid::cells::push;
-use nterm_session::lines::pictures::{Pictures, Placed};
-use nterm_session::lines::{Cursor, Line, Page, Prompt, Span, Styles, Text};
+use crate::lines::pictures::{Pictures, Placed};
+use crate::lines::{Cursor, Line, Page, Prompt, Span, Styles, Text, push};
 
 impl HeldRows {
     /// The `height` rows from `top` on.
-    pub(crate) fn page(&self, top: u64, height: u32) -> Page {
+    pub fn page(&self, top: u64, height: u32) -> Page {
         let mut styles = Styles::default();
         let lines = (top..top + u64::from(height))
             .map(|y| self.shown(y).map_or_else(Line::default, |row| self.drawn(&row, &mut styles)))
@@ -23,7 +22,7 @@ impl HeldRows {
     }
 
     /// The pictures in the `height` rows from `top` on.
-    pub(crate) fn pictures_from(&self, top: u64, height: u32) -> Pictures {
+    pub fn pictures_from(&self, top: u64, height: u32) -> Pictures {
         let Pictures { cell, placed } = &self.lines.pictures;
         let placed = (placed.iter().zip(&self.lines.pictured))
             .filter_map(|(placed, (place, [right, down]))| {

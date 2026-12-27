@@ -229,7 +229,7 @@ impl PickerSource {
             .with_source_origin(start as usize);
         for y in start..end {
             let text = read_row(rows, y);
-            document.push_row(&text.text, &text.columns, text.wraps_to_next, &rows.styles(y))?;
+            document.push_row(&text.text, &text.columns, text.wraps_to_next, &crate::terminal::rows::styles(&rows, y))?;
             lines.push(split_line_cells(y, &text, rows.columns() as usize));
         }
         let target = usize::try_from(row - start).map_err(|_| "Invalid line-split row")?;
@@ -271,7 +271,7 @@ impl PickerSource {
         terminal: Option<std::sync::mpsc::Receiver<Result<Held, String>>>,
         ctx: egui::Context,
         options: &mut config::Options,
-        prompt_patterns: &crate::config::prompts::Patterns,
+        prompt_patterns: &nterm_session::prompts::Patterns,
     ) -> (Self, Arc<std::sync::Mutex<Option<String>>>) {
         let store = Arc::new(
             if matches!(
@@ -465,7 +465,7 @@ impl PickerSource {
                         }
                         let text = read_row(&rows, row);
                         let pushed =
-                            builder.push_row(&text.text, &text.columns, text.wraps_to_next, &rows.styles(row));
+                            builder.push_row(&text.text, &text.columns, text.wraps_to_next, &crate::terminal::rows::styles(&rows, row));
                         if let Err(message) = pushed {
                             *error.lock().unwrap() = Some(message);
                             complete_document_source(&document_items);
@@ -954,8 +954,8 @@ pub(super) fn newest_logical_items(
 /// matches.
 pub(super) fn prompt_item(
     rows: &[(u64, TextRow)],
-    prompt: crate::config::prompts::LinePrompt,
-    patterns: &crate::config::prompts::Patterns,
+    prompt: nterm_session::prompts::LinePrompt,
+    patterns: &nterm_session::prompts::Patterns,
 ) -> Option<(String, CellRange)> {
     let mut text = String::new();
     let mut points = Vec::new();
@@ -966,7 +966,7 @@ pub(super) fn prompt_item(
         text.push_str(&row.text);
         points.extend(row.columns.iter().map(|&x| CellPosition { x, y: *y }));
     }
-    let start = crate::config::prompts::command_start(patterns, &text, &points, prompt)?;
+    let start = nterm_session::prompts::command_start(patterns, &text, &points, prompt)?;
     let typed = &text[start..];
     let command = typed.trim();
     if command.is_empty() {
@@ -1203,10 +1203,10 @@ pub(super) enum Provider {
 #[cfg(test)]
 mod document_source_tests {
     use super::*;
-    use crate::config::prompts::LinePrompt;
+    use nterm_session::prompts::LinePrompt;
     #[test]
     fn prompt_items_use_osc_input_marks_then_patterns() {
-        let patterns = crate::config::prompts::Patterns::compile(&[r"^\d+:\d+>\s*".into()]).unwrap();
+        let patterns = nterm_session::prompts::Patterns::compile(&[r"^\d+:\d+>\s*".into()]).unwrap();
         let row = |text: &str, wraps_to_next| TextRow {
             text: text.into(),
             columns: (0..text.len() as u32).collect(),
@@ -1356,7 +1356,7 @@ mod grouped_rows_tests {
         }];
         let mut options =
             config::Options { source: config::Source::Workspaces(rows), ..Default::default() };
-        let patterns = crate::config::prompts::Patterns::none();
+        let patterns = nterm_session::prompts::Patterns::none();
         let ctx = egui::Context::default();
         let (mut source, _) =
             PickerSource::start(None, ctx, &mut options, &patterns);

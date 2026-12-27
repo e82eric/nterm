@@ -1333,12 +1333,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nfm-copy-mode"
+version = "0.1.0"
+source = "git+https://github.com/e82eric/npicker?rev=7da0f5e2d593356517b93894368c8e45e76293fe#7da0f5e2d593356517b93894368c8e45e76293fe"
+dependencies = [
+ "regex",
+ "serde",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
 name = "nfm-egui"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=5fa08919f8250268dc7a51c80b4309f8727c72a8#5fa08919f8250268dc7a51c80b4309f8727c72a8"
+source = "git+https://github.com/e82eric/npicker?rev=7da0f5e2d593356517b93894368c8e45e76293fe#7da0f5e2d593356517b93894368c8e45e76293fe"
 dependencies = [
  "crossbeam-channel",
  "egui",
+ "nfm-copy-mode",
  "nfm-picker-sources",
  "nfm-preview-command",
  "nfm_search_core",
@@ -1351,7 +1363,7 @@ dependencies = [
 [[package]]
 name = "nfm-markdown"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=5fa08919f8250268dc7a51c80b4309f8727c72a8#5fa08919f8250268dc7a51c80b4309f8727c72a8"
+source = "git+https://github.com/e82eric/npicker?rev=7da0f5e2d593356517b93894368c8e45e76293fe#7da0f5e2d593356517b93894368c8e45e76293fe"
 dependencies = [
  "nfm-egui",
  "pulldown-cmark",
@@ -1363,7 +1375,7 @@ dependencies = [
 [[package]]
 name = "nfm-output"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=5fa08919f8250268dc7a51c80b4309f8727c72a8#5fa08919f8250268dc7a51c80b4309f8727c72a8"
+source = "git+https://github.com/e82eric/npicker?rev=7da0f5e2d593356517b93894368c8e45e76293fe#7da0f5e2d593356517b93894368c8e45e76293fe"
 dependencies = [
  "nfm-egui",
  "nfm-markdown",
@@ -1373,7 +1385,7 @@ dependencies = [
 [[package]]
 name = "nfm-picker-sources"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=5fa08919f8250268dc7a51c80b4309f8727c72a8#5fa08919f8250268dc7a51c80b4309f8727c72a8"
+source = "git+https://github.com/e82eric/npicker?rev=7da0f5e2d593356517b93894368c8e45e76293fe#7da0f5e2d593356517b93894368c8e45e76293fe"
 dependencies = [
  "chrono",
  "csv",
@@ -1387,12 +1399,12 @@ dependencies = [
 [[package]]
 name = "nfm-preview-command"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=5fa08919f8250268dc7a51c80b4309f8727c72a8#5fa08919f8250268dc7a51c80b4309f8727c72a8"
+source = "git+https://github.com/e82eric/npicker?rev=7da0f5e2d593356517b93894368c8e45e76293fe#7da0f5e2d593356517b93894368c8e45e76293fe"
 
 [[package]]
 name = "nfm-preview-file"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=5fa08919f8250268dc7a51c80b4309f8727c72a8#5fa08919f8250268dc7a51c80b4309f8727c72a8"
+source = "git+https://github.com/e82eric/npicker?rev=7da0f5e2d593356517b93894368c8e45e76293fe#7da0f5e2d593356517b93894368c8e45e76293fe"
 dependencies = [
  "image",
  "nfm-egui",
@@ -1403,7 +1415,7 @@ dependencies = [
 [[package]]
 name = "nfm-preview-text"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=5fa08919f8250268dc7a51c80b4309f8727c72a8#5fa08919f8250268dc7a51c80b4309f8727c72a8"
+source = "git+https://github.com/e82eric/npicker?rev=7da0f5e2d593356517b93894368c8e45e76293fe#7da0f5e2d593356517b93894368c8e45e76293fe"
 dependencies = [
  "nfm-egui",
  "two-face",
@@ -1414,7 +1426,7 @@ dependencies = [
 [[package]]
 name = "nfm_file_system"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=5fa08919f8250268dc7a51c80b4309f8727c72a8#5fa08919f8250268dc7a51c80b4309f8727c72a8"
+source = "git+https://github.com/e82eric/npicker?rev=7da0f5e2d593356517b93894368c8e45e76293fe#7da0f5e2d593356517b93894368c8e45e76293fe"
 dependencies = [
  "crossbeam-channel",
  "hashbrown 0.17.1",
@@ -1425,7 +1437,7 @@ dependencies = [
 [[package]]
 name = "nfm_search_core"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=5fa08919f8250268dc7a51c80b4309f8727c72a8#5fa08919f8250268dc7a51c80b4309f8727c72a8"
+source = "git+https://github.com/e82eric/npicker?rev=7da0f5e2d593356517b93894368c8e45e76293fe#7da0f5e2d593356517b93894368c8e45e76293fe"
 dependencies = [
  "crossbeam-channel",
  "memchr",
@@ -1498,6 +1510,7 @@ version = "0.1.0"
 dependencies = [
  "bincode",
  "libc",
+ "nfm-copy-mode",
  "regex",
  "serde",
  "serde_json",

@@ -1534,7 +1534,7 @@ fn replace_picker_from_accept_and_local_key_resets_source_and_callbacks() {
             None,
             ctx.clone(),
             target,
-            &crate::config::prompts::Patterns::none(),
+            &nterm_session::prompts::Patterns::none(),
             Some(previous),
         );
         assert!(!replacement.shared.is_closed());
@@ -2127,7 +2127,7 @@ fn preview_line_numbers_apply_when_a_picker_opens_or_is_replaced() {
             None,
             ctx.clone(),
             options(line_numbers),
-            &crate::config::prompts::Patterns::none(),
+            &nterm_session::prompts::Patterns::none(),
             previous,
         )
     };

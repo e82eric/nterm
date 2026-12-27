@@ -1,18 +1,18 @@
 //! Copy-mode command objects (`ic`/`ac`) and prompt jumps over the first rows
 //! of each command, as `HeldRows::commands` finds them.
 
-use crate::config::prompts::Patterns;
-use crate::terminal::rows::HeldRows;
-use nfm_egui::copy_mode::{CellPosition, CellRange, CopyMode, CopySelection, WordObject};
+use super::HeldRows;
+use crate::prompts::Patterns;
+use nfm_copy_mode::copy_mode::{CellPosition, CellRange, CopyMode, CopySelection, WordObject};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 /// The copy-mode text object for commands: `yic`, `yac`, `vic`, `vac`.
-pub(super) const OBJECT_KEY: char = 'c';
+pub const OBJECT_KEY: char = 'c';
 
 /// Copy mode with the command text object registered.
-pub(super) fn copy_mode() -> CopyMode {
+pub fn copy_mode() -> CopyMode {
     let mut mode = CopyMode::default();
     mode.set_host_objects(&[OBJECT_KEY])
         .expect("the command key is not a built-in text object");
@@ -23,10 +23,10 @@ pub(super) fn copy_mode() -> CopyMode {
 /// and list of patterns. The list is held, so one the daemon sends in its
 /// place cannot come to the same address while these are kept.
 #[derive(Default)]
-pub(super) struct Boundaries(RefCell<Option<(u64, Arc<Patterns>, Rc<[u64]>)>>);
+pub struct Boundaries(RefCell<Option<(u64, Arc<Patterns>, Rc<[u64]>)>>);
 
 impl Boundaries {
-    pub(super) fn get(
+    pub fn get(
         &self,
         rows: &HeldRows,
         generation: u64,
@@ -43,20 +43,20 @@ impl Boundaries {
         boundaries
     }
 
-    pub(super) fn clear(&self) {
+    pub fn clear(&self) {
         *self.0.borrow_mut() = None;
     }
 }
 
 /// What a copy-mode document needs to resolve the command text object.
-pub(super) struct Commands<'a> {
-    pub(super) boundaries: &'a Boundaries,
-    pub(super) patterns: &'a Arc<Patterns>,
+pub struct Commands<'a> {
+    pub boundaries: &'a Boundaries,
+    pub patterns: &'a Arc<Patterns>,
 }
 
 impl Commands<'_> {
     /// The linewise selection for `ic`/`ac` at `cursor_row`, if it is in a command.
-    pub(super) fn selection(
+    pub fn selection(
         &self,
         rows: &HeldRows,
         generation: u64,
@@ -72,7 +72,7 @@ impl Commands<'_> {
 
 /// The rows of `count` commands starting with the one containing `cursor_row`:
 /// `Around` includes the prompt row and `Inner` starts after it.
-pub(super) fn object_range(
+pub fn object_range(
     boundaries: &[u64],
     cursor_row: u64,
     rows: u64,
@@ -107,7 +107,7 @@ pub(super) fn object_range(
 
 /// The prompt `count` commands before or after `cursor_row`. Moving back from
 /// inside a command first reaches its own prompt.
-pub(super) fn jump_target(
+pub fn jump_target(
     boundaries: &[u64],
     cursor_row: u64,
     forward: bool,

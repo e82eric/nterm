@@ -1112,7 +1112,7 @@ struct Daemon {
     sessions: Mutex<Arc<Listing>>,
     /// The patterns of the prompts of the daemon's machine, as it last
     /// sent them: see `Control::Prompts`. None until it has.
-    prompts: Mutex<Arc<crate::config::prompts::Patterns>>,
+    prompts: Mutex<Arc<nterm_session::prompts::Patterns>>,
     /// What the daemon said for no pane, until the window takes it: see
     /// `notes`.
     notes: Mutex<Vec<Note>>,
@@ -1298,7 +1298,7 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
         build: Build { nterm, ghostty, pid },
         kept: Mutex::default(),
         sessions: Mutex::new(Arc::new(Listing { sessions, daemon: number, place: client.place.clone() })),
-        prompts: Mutex::new(Arc::new(crate::config::prompts::Patterns::none())),
+        prompts: Mutex::new(Arc::new(nterm_session::prompts::Patterns::none())),
         notes: Mutex::default(),
         next_request: AtomicU32::new(1),
         settings: Mutex::default(),
@@ -1821,9 +1821,9 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             // file changes them. The daemon checked them, so they are
             // patterns; a daemon of another build may not have.
             Frame::Control(Control::Prompts { patterns }) => {
-                let patterns = crate::config::prompts::Patterns::compile(&patterns).unwrap_or_else(|error| {
+                let patterns = nterm_session::prompts::Patterns::compile(&patterns).unwrap_or_else(|error| {
                     report("The session daemon's prompt patterns are not used", &error);
-                    crate::config::prompts::Patterns::none()
+                    nterm_session::prompts::Patterns::none()
                 });
                 *daemon.prompts.lock().unwrap() = Arc::new(patterns);
                 wake_ui();
@@ -2256,7 +2256,7 @@ impl Link {
 
     /// The patterns of the prompts of the machine the shell runs on, as
     /// its daemon last sent them.
-    pub(crate) fn prompts(&self) -> Arc<crate::config::prompts::Patterns> {
+    pub(crate) fn prompts(&self) -> Arc<nterm_session::prompts::Patterns> {
         self.daemon.prompts.lock().unwrap().clone()
     }
 

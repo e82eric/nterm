@@ -42,7 +42,7 @@ pub(super) struct Around<'a> {
     pub(super) over_pane: bool,
     /// The copy held of that terminal now.
     pub(super) held: Option<super::Held>,
-    pub(super) prompts: &'a crate::config::prompts::Patterns,
+    pub(super) prompts: &'a nterm_session::prompts::Patterns,
 }
 
 impl<F> Default for Stack<F> {
@@ -373,7 +373,7 @@ mod tests {
     fn a_page_that_needs_a_pane_says_so_where_there_is_none() {
         use crate::picker::config::{Options, PageOptions, Source};
         let ctx = egui::Context::default();
-        let patterns = crate::config::prompts::Patterns::none();
+        let patterns = nterm_session::prompts::Patterns::none();
         let around = || Around { ctx: &ctx, cwd: None, cursor_row: None, over_pane: false, held: None, prompts: &patterns };
         let mut stack = Stack::<()>::default();
         let daemon = Options { source: Source::Daemon("Files".into()), ..Options::default() };

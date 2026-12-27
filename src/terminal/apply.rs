@@ -250,7 +250,7 @@ impl TerminalView {
         let cwd = pane.and_then(|pane| pane.terminal().pwd());
         let cursor_row = pane.and_then(|pane| pane.picker_cursor_row());
         let ctx = self.context.clone();
-        let prompts = crate::config::prompts::Patterns::none();
+        let prompts = nterm_session::prompts::Patterns::none();
         let around = Around { ctx: &ctx, cwd, cursor_row, over_pane: false, held: None, prompts: &prompts };
         match page.and_then(|page| self.pages.open(page, open, around)) {
             Ok(()) => {

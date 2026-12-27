@@ -243,7 +243,7 @@ impl Picker {
             held,
             ctx,
             options,
-            &crate::config::prompts::Patterns::none(),
+            &nterm_session::prompts::Patterns::none(),
             None,
         )
     }
@@ -252,7 +252,7 @@ impl Picker {
         held: Option<Held>,
         ctx: egui::Context,
         mut options: config::Options,
-        prompt_patterns: &crate::config::prompts::Patterns,
+        prompt_patterns: &nterm_session::prompts::Patterns,
         previous: Option<Self>,
     ) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
