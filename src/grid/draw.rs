@@ -102,8 +102,10 @@ impl Built {
 impl Drawer {
     /// One that draws as a pane is drawn, at `scale` pixels to a point.
     pub(super) fn terminal(library: &dyn Library, context: &Context, scale: f32) -> Result<Self, String> {
-        let edge = library.edges(scale).ok_or("the font has no cells")?;
-        Self::new(library, context, scale, edge)
+        let mut drawer = Self::new(library, context, scale, [0, 0])?;
+        // Asked now, the font is there and is not loaded for it alone.
+        drawer.edge = library.edges(scale).ok_or("the font has no cells")?;
+        Ok(drawer)
     }
 
     /// One for a page in a place of its own, with nothing around its cells. What a
