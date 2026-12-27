@@ -276,7 +276,7 @@ impl Terminal {
 
     /// Let go of what drew a held copy that is gone. Not before the frame it
     /// was last in is on the screen, so this is called as another begins.
-    pub(in crate::terminal) fn drop_painter(&mut self) {
+    pub(super) fn drop_painter(&mut self) {
         if !matches!(self.holding, Holding::At(_)) {
             self.copy_painter = None;
         }

@@ -11,9 +11,13 @@ use crate::app::UserEvent;
 use crate::ghostty_ffi::{self, GpuFrame, Host};
 use nfm_egui::copy_mode::{CellPosition, TextRow};
 use crate::graphics as glow;
-use crate::grid::Painter;
+use crate::grid::live::{Fit, Live};
+use crate::grid::{Painter, PainterFactory};
+use crate::input::Event;
 use crate::painter::TerminalPainter;
 use crate::terminal::ghostty_app::GhosttyApp;
+use nterm_session::input::Input;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 use std::sync::{
@@ -21,9 +25,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-struct WakeState {
+/// The pane's window, and what is told it of the pane from other threads.
+pub(crate) struct Wake {
     context: egui::Context,
-    proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
     /// The window the pane is in, which native threads wake.
     window_id: egui_winit::winit::window::WindowId,
     frame_ready_pending: AtomicBool,
@@ -34,13 +38,76 @@ struct WakeState {
     runtime_issues: std::sync::Mutex<Vec<(String, String)>>,
 }
 
+impl Wake {
+    fn new(context: &egui::Context, window_id: egui_winit::winit::window::WindowId) -> Arc<Self> {
+        Arc::new(Self {
+            context: context.clone(),
+            window_id,
+            frame_ready_pending: AtomicBool::new(false),
+            title: std::sync::Mutex::new(String::new()),
+            // Not known until the shell reports it.
+            pwd: std::sync::Mutex::new(None),
+            runtime_issues: std::sync::Mutex::new(Vec::new()),
+            clipboard_text: std::sync::Mutex::new(None),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn nobody() -> Arc<Self> {
+        Self::new(&Default::default(), egui_winit::winit::window::WindowId::dummy())
+    }
+
+    /// Have the pane's window draw. From the session thread, where asking the
+    /// egui context would not be heard.
+    pub(crate) fn draw(&self) {
+        crate::app::tell(UserEvent::PickerWake { window_id: self.window_id });
+    }
+
+    /// There is a picture of the pane to take.
+    fn frame_ready(&self) {
+        if !self.frame_ready_pending.swap(true, Ordering::AcqRel) && !crate::app::tell(UserEvent::FrameReady(self.window_id)) {
+            self.frame_ready_pending.store(false, Ordering::Release);
+        }
+    }
+
+    /// The shell calls itself `title` and says that it is at the URL `pwd`, or
+    /// has said neither. Without a title its folder is that. A folder on
+    /// another machine than this is not one to go by.
+    pub(crate) fn named(&self, title: Option<String>, pwd: Option<String>) {
+        let mut folder = self.pwd.lock().unwrap();
+        match pwd.as_deref().map(folder_here) {
+            None => *folder = None,
+            Some(Some(path)) => *folder = Some(path),
+            Some(None) => {}
+        }
+        *self.title.lock().unwrap() = title.or_else(|| folder.clone()).unwrap_or_default();
+        drop(folder);
+        self.draw();
+    }
+}
+
+/// The folder of this machine's in the URL a shell gives, if it is one's.
+fn folder_here(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split('/').next()?;
+    let ours = host == "localhost" || host == nterm_session::machine();
+    (matches!(scheme, "file" | "kitty-shell-cwd") && ours).then(|| nterm_session::reported_folder(url)).filter(|path| !path.is_empty())
+}
+
+/// Whether panes are drawn from what their daemon sends of the screen, and
+/// have no terminal here. For as long as there is the other way.
+pub(super) fn live_panes() -> bool {
+    static LIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LIVE.get_or_init(|| std::env::var("NTERM_LIVE").is_ok_and(|value| value == "1"))
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn nterm_title(userdata: *mut c_void, title: *const c_char) {
     crate::native_error::ffi_boundary("handle terminal title", || {
         if userdata.is_null() || title.is_null() {
             return;
         }
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
+        let state = unsafe { &*(userdata.cast::<Wake>()) };
         *state.title.lock().unwrap() = unsafe { std::ffi::CStr::from_ptr(title) }
             .to_string_lossy()
             .into_owned();
@@ -53,7 +120,7 @@ extern "C" fn nterm_pwd(userdata: *mut c_void, pwd: *const c_char) {
         if userdata.is_null() || pwd.is_null() {
             return;
         }
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
+        let state = unsafe { &*(userdata.cast::<Wake>()) };
         // An empty path means the shell no longer knows its directory.
         let pwd = unsafe { std::ffi::CStr::from_ptr(pwd) }.to_string_lossy();
         let pwd = shell_path(&pwd);
@@ -80,22 +147,14 @@ fn shell_path(pwd: &str) -> &str {
 #[unsafe(no_mangle)]
 extern "C" fn nterm_frame_ready(userdata: *mut c_void) {
     crate::native_error::ffi_boundary("handle native callback nterm_frame_ready", || {
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
-        if !state.frame_ready_pending.swap(true, Ordering::AcqRel)
-            && state
-                .proxy
-                .send_event(UserEvent::FrameReady(state.window_id))
-                .is_err()
-        {
-            state.frame_ready_pending.store(false, Ordering::Release);
-        }
+        unsafe { &*(userdata.cast::<Wake>()) }.frame_ready();
     });
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn nterm_close(userdata: *mut c_void) {
     crate::native_error::ffi_boundary("handle native callback nterm_close", || {
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
+        let state = unsafe { &*(userdata.cast::<Wake>()) };
         // Asked by the terminal library, which closes no pane here: a
         // pane goes when its daemon says its workspace is without it.
         crate::app::wake(&state.context);
@@ -108,7 +167,7 @@ extern "C" fn nterm_write_clipboard(userdata: *mut c_void, bytes: *const u8, len
         if bytes.is_null() {
             return;
         }
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
+        let state = unsafe { &*(userdata.cast::<Wake>()) };
         let text =
             String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(bytes, len) }).into_owned();
         *state.clipboard_text.lock().unwrap() = Some(text);
@@ -126,7 +185,7 @@ extern "C" fn nterm_runtime_issue(
         if operation.is_null() || cause.is_null() {
             return;
         }
-        let state = unsafe { &*(userdata.cast::<WakeState>()) };
+        let state = unsafe { &*(userdata.cast::<Wake>()) };
         let operation = unsafe { std::ffi::CStr::from_ptr(operation) }
             .to_string_lossy()
             .into_owned();
@@ -149,19 +208,25 @@ extern "C" fn nterm_runtime_issue(
     });
 }
 
-/// Have a pane's window draw. `wake` is the pane's `WakeState`. From the
-/// session thread, where asking the egui context would not be heard.
-pub(crate) fn wake_from_session(wake: *mut c_void) {
-    let state = unsafe { &*(wake.cast::<WakeState>()) };
-    let _ = state.proxy.send_event(UserEvent::PickerWake { window_id: state.window_id });
+/// The pane as its daemon sends it.
+struct Watched {
+    live: Live,
+    /// While the pane is seen.
+    watch: RefCell<Option<crate::session::Watch>>,
+    /// It has been painted since the last frame began.
+    seen: Cell<bool>,
+    /// The settings its daemon was told.
+    told: Cell<Option<u64>>,
 }
 
 /// A terminal: its surface, the shell in the session daemon it mirrors,
 /// and what is drawn and said over it. A terminal is let go only by
 /// `destroy`, after the frame whose paint may still draw it.
 pub(super) struct Terminal {
+    /// Null for one that has `watched`.
     host: *mut Host,
-    wake: Box<WakeState>,
+    watched: Option<Watched>,
+    wake: Arc<Wake>,
     /// The shell in the session daemon that this surface mirrors.
     session: Arc<crate::session::Link>,
     painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
@@ -200,27 +265,25 @@ impl Terminal {
         app: &Rc<GhosttyApp>,
         ctx: &egui::Context,
         gl: &glow::Context,
-        proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
         window: crate::graphics::PaneWindow,
         shell: &crate::session::Adopt,
         place: &crate::session::Place,
     ) -> Result<Self, crate::native_error::FatalError> {
         use crate::native_error::FatalError;
-        let mut wake = Box::new(WakeState {
-            context: ctx.clone(),
-            proxy,
-            window_id: window.id,
-            frame_ready_pending: AtomicBool::new(false),
-            title: std::sync::Mutex::new(String::new()),
-            // Not known until the shell reports it.
-            pwd: std::sync::Mutex::new(None),
-            runtime_issues: std::sync::Mutex::new(Vec::new()),
-            clipboard_text: std::sync::Mutex::new(None),
-        });
-
-        let userdata: *mut c_void = (&mut *wake as *mut WakeState).cast();
-        let session = crate::session::Link::prepare(userdata, shell, place)
+        let wake = Wake::new(ctx, window.id);
+        let userdata: *mut c_void = Arc::as_ptr(&wake).cast_mut().cast();
+        let session = crate::session::Link::prepare(wake.clone(), shell, place)
             .map_err(|e| FatalError::new("show a running shell", e))?;
+        if live_panes() {
+            let ready = wake.clone();
+            let live = PainterFactory::new(app.clone(), gl)
+                .live(ctx, move || ready.frame_ready())
+                .map_err(|e| FatalError::new("draw a pane", e))?;
+            let watched = Watched { live, watch: RefCell::new(None), seen: Cell::new(false), told: Cell::new(None) };
+            watched.configure(app, &session);
+            session.attach(None);
+            return Ok(Self::with(std::ptr::null_mut(), Some(watched), wake, session, app, gl));
+        }
         let backend = session.backend();
         let asked = ghostty_ffi::HostOptions {
             userdata,
@@ -246,11 +309,23 @@ impl Terminal {
                 unsafe { std::ffi::CStr::from_ptr(error_buffer.as_ptr()) }.to_string_lossy();
             return Err(FatalError::new("create a terminal", detail));
         }
-        session.attach(host);
+        session.attach(Some(host));
+        Ok(Self::with(host, None, wake, session, app, gl))
+    }
+
+    fn with(
+        host: *mut Host,
+        watched: Option<Watched>,
+        wake: Arc<Wake>,
+        session: Arc<crate::session::Link>,
+        app: &Rc<GhosttyApp>,
+        gl: &glow::Context,
+    ) -> Self {
         let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(gl)));
         let paint_callback = crate::painter::callback(Arc::clone(&painter));
-        Ok(Self {
+        Self {
             host,
+            watched,
             wake,
             session,
             painter,
@@ -265,7 +340,28 @@ impl Terminal {
             app: app.clone(),
             gpu: gl.clone(),
             toasts: crate::toast::Toasts::default(),
-        })
+        }
+    }
+
+    /// Before the window draws a frame: let go of what drew a held copy that is
+    /// gone, and stop watching the shell if the frame before did not show it.
+    pub(super) fn before_frame(&mut self) {
+        self.drop_painter();
+        if let Some(watched) = &self.watched {
+            if !watched.seen.take() {
+                watched.watch.take();
+            }
+            watched.configure(&self.app, &self.session);
+        }
+    }
+
+    /// The pane is painted, by its own picture: what its shell shows is sent
+    /// from now on, if it is not.
+    fn see(&self) {
+        if let Some(Watched { live, watch, seen, .. }) = &self.watched {
+            seen.set(true);
+            watch.borrow_mut().get_or_insert_with(|| self.session.watch(live.feeder()));
+        }
     }
 
     /// Row `row` of the held copy `generation`.
@@ -295,7 +391,7 @@ impl Terminal {
     /// surface can make no more of them.
     pub(super) fn destroy(&mut self) {
         self.painter.lock().destroy();
-        self.copy_painter = None;
+        (self.copy_painter, self.watched) = (None, None);
         self.session.detach();
         unsafe { ghostty_ffi::nterm_host_destroy(self.host) };
         self.host = std::ptr::null_mut();
@@ -348,12 +444,11 @@ impl Terminal {
         if self.toasts.is_empty() {
             return;
         }
-        let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
-        let row_height = (size.cell_height_px as f32 / ctx.pixels_per_point()).max(1.0);
+        let row_height = (self.cells().1 as f32 / ctx.pixels_per_point()).max(1.0);
         self.toasts.show(
             ctx,
             bounds,
-            egui::Id::new(("terminal-toasts", self.host as usize)),
+            egui::Id::new(("terminal-toasts", Arc::as_ptr(&self.wake) as usize)),
             cursor_row,
             row_height,
         );
@@ -372,6 +467,11 @@ impl Terminal {
         self.wake
             .frame_ready_pending
             .store(false, Ordering::Release);
+        if let Some(watched) = &self.watched {
+            let Some(frame) = watched.live.take() else { return false };
+            self.painter.lock().show(frame);
+            return true;
+        }
         let mut frame = GpuFrame::default();
         if !unsafe { ghostty_ffi::nterm_host_take_frame(self.host, &mut frame) } {
             return false;
@@ -385,12 +485,25 @@ impl Terminal {
     pub(super) fn miniature(&self, pane: crate::painter::Shrunk) -> crate::painter::PaintCallback {
         match self.held_painter() {
             Some(painter) => painter.also_small(pane),
-            None => crate::painter::miniature(Arc::clone(&self.painter), pane),
+            None => {
+                self.see();
+                // One that has not been laid out is as large as its shell is.
+                if let Some(watched) = self.watched.as_ref().filter(|_| self.size == [0, 0]) {
+                    let scale = self.context().pixels_per_point();
+                    if let Some(cells) = self.app.cells(scale, 0.0) {
+                        watched.live.fit(Fit::Cells(cells), scale);
+                    }
+                }
+                crate::painter::miniature(Arc::clone(&self.painter), pane)
+            }
         }
     }
 
     /// The rows it shows now, which its last frame may be older than.
     pub(super) fn page(&self) -> Option<crate::grid::lines::Page> {
+        if self.watched.is_some() {
+            return None;
+        }
         unsafe { crate::grid::take_rows(ghostty_ffi::nterm_host_rows(self.host)) }
     }
 
@@ -445,7 +558,13 @@ impl Terminal {
     /// What draws the held copy, or else the terminal: it does until there is
     /// a picture of the copy, and is current again as soon as that is gone.
     pub(super) fn paint_callback(&self) -> crate::painter::PaintCallback {
-        self.held_painter().map_or_else(|| self.paint_callback.clone(), Painter::callback)
+        self.held_painter().map_or_else(
+            || {
+                self.see();
+                self.paint_callback.clone()
+            },
+            Painter::callback,
+        )
     }
 
     /// Put what the shell wrote to the clipboard on the window's.
@@ -458,27 +577,35 @@ impl Terminal {
     /// The terminal's font, or its bold one, for text drawn to match it.
     /// None if Ghostty could not give it.
     pub(super) fn font(&self, bold: bool) -> Option<egui::FontData> {
-        let mut data = ghostty_ffi::FontData::default();
-        if !unsafe { ghostty_ffi::nterm_host_read_font(self.host, bold, &mut data) } {
-            return None;
+        if self.watched.is_some() {
+            return self.app.font(self.context().pixels_per_point(), bold);
         }
-        let bytes = unsafe { std::slice::from_raw_parts(data.data, data.len) }.to_vec();
-        let mut font = egui::FontData::from_owned(bytes);
-        font.index = data.face_index;
-        font.tweak.coords = crate::picker::font::variation_coords(&data);
-        unsafe { ghostty_ffi::ghostty_font_data_free(&mut data) };
-        Some(font)
+        let mut data = ghostty_ffi::FontData::default();
+        let read = unsafe { ghostty_ffi::nterm_host_read_font(self.host, bold, &mut data) };
+        read.then(|| unsafe { font_data(data) })
+    }
+
+    /// How its cells fit into it.
+    fn fit(&self) -> Option<nterm_session::arrange::Cells> {
+        let scale = if self.scale > 0.0 { self.scale } else { self.context().pixels_per_point() };
+        self.app.cells(scale, 0.0)
     }
 
     /// The size of one of the terminal's cells in pixels: across, then
     /// down. Nothing before it has a font.
     pub(super) fn cells(&self) -> (u32, u32) {
+        if self.watched.is_some() {
+            return self.fit().map_or((0, 0), |cells| (cells.cell_width, cells.cell_height));
+        }
         let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
         (size.cell_width_px, size.cell_height_px)
     }
 
     /// The terminal's size in cells: columns, then rows.
     pub(super) fn grid_size(&self) -> (u16, u16) {
+        if self.watched.is_some() {
+            return self.fit().map_or((1, 1), |cells| cells.grid(self.size[0], self.size[1]));
+        }
         let size = unsafe { ghostty_ffi::nterm_host_surface_size(self.host) };
         (size.columns, size.rows)
     }
@@ -491,9 +618,12 @@ impl Terminal {
             (rect.height() * scale).round().max(1.0) as u32,
         ];
         let changed = self.size != size || self.scale != scale;
-        if changed {
-            self.size = size;
-            self.scale = scale;
+        self.size = size;
+        self.scale = scale;
+        if let Some(watched) = &self.watched {
+            // Also with another font, or another theme.
+            watched.live.fit(Fit::Size(size), scale);
+        } else if changed {
             unsafe { ghostty_ffi::nterm_host_resize(self.host, size[0], size[1], scale as f64) };
         }
         changed
@@ -502,7 +632,10 @@ impl Terminal {
     pub(super) fn set_focus(&mut self, focused: bool) {
         if self.focused != focused {
             self.focused = focused;
-            unsafe { ghostty_ffi::nterm_host_focus(self.host, focused) };
+            match &self.watched {
+                Some(watched) => watched.live.focus(focused),
+                None => unsafe { ghostty_ffi::nterm_host_focus(self.host, focused) },
+            }
         }
     }
 
@@ -511,6 +644,9 @@ impl Terminal {
     /// instead if there is one. Whether it was turned over one.
     pub(super) fn forward(&mut self, ui: &egui::Ui, rect: egui::Rect, keyboard_blocked: bool) -> bool {
         let held = self.held().is_some();
+        if self.watched.is_some() {
+            return self.take_events(ui, rect, keyboard_blocked, held);
+        }
         let turns = crate::input::forward(self.host, self.size, ui, rect, self.scale, keyboard_blocked, held);
         for turn in &turns {
             self.wheel_held(turn.y, turn.pixels);
@@ -521,17 +657,27 @@ impl Terminal {
     /// Whether a turn of the wheel up wants history the surface does not
     /// keep: a daemon pane's surface keeps only its screen.
     pub(super) fn wheel_wants_history(&self) -> bool {
+        if let Some(watched) = &self.watched {
+            let modes = watched.live.shows().modes;
+            return !modes.alternate && !modes.mouse;
+        }
         unsafe { ghostty_ffi::nterm_host_wheel_wants_history(self.host) }
     }
 
     /// Write `text` to the shell, as a paste.
     pub(super) fn paste(&mut self, text: &str) {
+        if self.watched.is_some() {
+            return self.session.done(&Input::Paste(text.to_owned()));
+        }
         unsafe { ghostty_ffi::nterm_host_text(self.host, text.as_ptr().cast(), text.len()) };
     }
 
     /// Type `text` into the shell: line breaks are Enter keys, never a
     /// bracketed paste.
     pub(super) fn type_text(&mut self, text: &str) {
+        if self.watched.is_some() {
+            return self.session.done(&Input::Type(text.to_owned()));
+        }
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let enter_usb = crate::input::key_to_usb(egui::Key::Enter)
             .expect("Enter must have a USB key code")
@@ -551,6 +697,9 @@ impl Terminal {
     /// Replace the shell prompt's text around its cursor, `before` and
     /// `after` it, with `text`.
     pub(super) fn replace_prompt(&mut self, text: &str, before: u32, after: u32) {
+        if self.watched.is_some() {
+            return self.session.done(&Input::Replace { text: text.to_owned(), before, after });
+        }
         for (key, count) in [(egui::Key::Delete, after), (egui::Key::Backspace, before)] {
             let usb = crate::input::key_to_usb(key)
                 .expect("prompt editing key must have a USB code")
@@ -560,6 +709,27 @@ impl Terminal {
             }
         }
         self.paste(text);
+    }
+
+    /// As `forward`, for a pane that is watched.
+    fn take_events(&mut self, ui: &egui::Ui, rect: egui::Rect, keyboard_blocked: bool, held: bool) -> bool {
+        let mut turned = false;
+        for event in crate::input::events(self.size, ui, rect, self.scale, keyboard_blocked) {
+            match event {
+                Event::Input(input) => {
+                    self.session.done(&input);
+                    if let (Input::Key(_), Some(watched)) = (&input, &self.watched) {
+                        watched.live.typed();
+                    }
+                }
+                Event::Wheel(turn) if held => {
+                    self.wheel_held(turn.y, turn.pixels);
+                    turned = true;
+                }
+                Event::Wheel(_) => {}
+            }
+        }
+        turned
     }
 
     /// Press and let go of the key `usb`.
@@ -572,6 +742,9 @@ impl Terminal {
 
     /// The live cursor's row in the view, if it is in it.
     pub(super) fn cursor_row(&self) -> Option<u32> {
+        if let Some(watched) = &self.watched {
+            return watched.live.shows().cursor_row.map(u32::from);
+        }
         let mut cursor = ghostty_ffi::LiveCursor::default();
         unsafe { ghostty_ffi::nterm_host_live_cursor(self.host, &mut cursor) };
         cursor.in_viewport.then_some(cursor.row)
@@ -579,14 +752,62 @@ impl Terminal {
 
     /// The text selected on the live terminal.
     pub(super) fn selected_text(&self) -> String {
+        if self.watched.is_some() {
+            return String::new();
+        }
         ghostty_ffi::selection_text(self.host)
             .map(|text| String::from_utf8_lossy(&text).into_owned())
             .unwrap_or_default()
     }
 }
 
+impl Watched {
+    /// Tell the shell's daemon how the app's terminals are configured, if that
+    /// is otherwise than when it was last told.
+    fn configure(&self, app: &GhosttyApp, session: &crate::session::Link) {
+        if self.told.replace(Some(app.settings())) != Some(app.settings())
+            && let Some(settings) = app.terminal_settings()
+        {
+            session.configure(&settings);
+        }
+    }
+}
+
+/// The font that Ghostty gave.
+///
+/// # Safety
+/// `data` must have come from Ghostty, which frees it.
+pub(super) unsafe fn font_data(mut data: ghostty_ffi::FontData) -> egui::FontData {
+    let bytes = unsafe { std::slice::from_raw_parts(data.data, data.len) }.to_vec();
+    let mut font = egui::FontData::from_owned(bytes);
+    font.index = data.face_index;
+    font.tweak.coords = crate::picker::font::variation_coords(&data);
+    unsafe { ghostty_ffi::ghostty_font_data_free(&mut data) };
+    font
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_shell_is_called_by_its_title_and_is_in_a_folder_of_this_machine() {
+        use super::Wake;
+        let wake = Wake::nobody();
+        let name = |title: Option<&str>, pwd: Option<&str>| {
+            wake.named(title.map(str::to_owned), pwd.map(str::to_owned));
+            (wake.title.lock().unwrap().clone(), wake.pwd.lock().unwrap().clone())
+        };
+        let ours = |title: &str| (title.to_owned(), Some("/srv/a b".to_owned()));
+        assert_eq!(name(None, None), (String::new(), None));
+        assert_eq!(name(None, Some("file://localhost/srv/a%20b")), ours("/srv/a b"));
+        assert_eq!(name(Some("vi"), Some("file://localhost/srv/a%20b")), ours("vi"));
+        // One of another machine's is not taken, nor what is no URL.
+        for pwd in ["file://elsewhere/home", "http://localhost/home", "/home"] {
+            assert_eq!(name(Some("vi"), Some(pwd)), ours("vi"));
+        }
+        assert_eq!(name(None, Some(&format!("kitty-shell-cwd://{}/srv/a b", nterm_session::machine()))), ours("/srv/a b"));
+        assert_eq!(name(None, None), (String::new(), None));
+    }
+
     #[test]
     fn osc7_drive_paths_drop_leading_slash_on_windows() {
         use super::shell_path;

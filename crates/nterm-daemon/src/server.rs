@@ -21,6 +21,7 @@ use crate::{
     watch::{self, Watcher},
 };
 use nterm_session::{
+    input::Input,
     GHOSTTY_REVISION,
     pipe::{Connection, Listener},
     shell::{DAEMON_VARIABLE, PANE_VARIABLE, PIPE_VARIABLE, PROGRAM_VARIABLE, SHARE_VARIABLE},
@@ -907,7 +908,7 @@ impl Session {
     /// sent to it to show. It is sent a note, too, of a step that could
     /// not be done.
     fn carry_out(self: &Arc<Self>, client: u64, pane: Option<PaneId>, steps: Vec<crate::previewing::PaneStep>) {
-        use crate::{previewing::PaneStep, vt::Key};
+        use crate::previewing::PaneStep;
         let tell = |told: Control| {
             if let Some(outbox) = self.clients.lock().unwrap().get(&client) {
                 let _ = outbox.send(Frame::Control(told).encode());
@@ -939,22 +940,13 @@ impl Session {
                 }
                 // Text for the pane's shell, which is the daemon's own.
                 PaneStep::SendText { text } => {
-                    self.write_as(over, |terminal| terminal.typed(&text));
+                    self.write_as(over, |terminal| terminal.done(&Input::Type(text)));
                 }
                 PaneStep::Paste { text } => {
-                    self.write_as(over, |terminal| terminal.pasted(&text));
+                    self.write_as(over, |terminal| terminal.done(&Input::Paste(text)));
                 }
                 PaneStep::ReplacePrompt { text, before, after } => {
-                    self.write_as(over, |terminal| {
-                        let mut bytes = Vec::new();
-                        for (key, count) in [(Key::Delete, after), (Key::Backspace, before)] {
-                            for _ in 0..count.min(4096) {
-                                bytes.extend(terminal.pressed(key));
-                            }
-                        }
-                        bytes.extend(terminal.pasted(&text));
-                        bytes
-                    });
+                    self.write_as(over, |terminal| terminal.done(&Input::Replace { text, before, after }));
                 }
                 // Another picker, where this one was: it lists from the
                 // folder the pane's shell is in, unless told another.
@@ -1689,22 +1681,6 @@ fn either(name: &str, other: &str) -> String {
     std::env::var(name).or_else(|_| std::env::var(other)).unwrap_or_default()
 }
 
-/// This machine's name: `COMPUTERNAME` on Windows; elsewhere the system's
-/// host name, which a shell does not export.
-fn machine() -> String {
-    #[cfg(unix)]
-    {
-        let mut name = [0u8; 256];
-        if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } == 0 {
-            let end = name.iter().position(|&byte| byte == 0).unwrap_or(name.len());
-            if end > 0 {
-                return String::from_utf8_lossy(&name[..end]).into_owned();
-            }
-        }
-    }
-    either("COMPUTERNAME", "HOSTNAME")
-}
-
 fn converse(
     session: &Arc<Session>,
     connection: &Connection,
@@ -1745,7 +1721,7 @@ fn converse(
         pid: std::process::id(),
         session: session.name.clone(),
         files: true,
-        machine: machine(),
+        machine: nterm_session::machine(),
         user: either("USERNAME", "USER"),
         nterm: nterm_session::REVISION.to_owned(),
     });
@@ -1778,6 +1754,17 @@ fn converse(
             Err(error) => return Err(error),
         };
         let control = match frame {
+            Frame::Done { pane, bytes } => {
+                if session.shown_by(pane) == Some(id) {
+                    match Input::decode(&bytes) {
+                        Ok(input) => {
+                            session.write_as(pane, |terminal| terminal.done(&input));
+                        }
+                        Err(error) => log(format_args!("pane {pane}: what client {id} did there cannot be read: {error}")),
+                    }
+                }
+                continue;
+            }
             Frame::Input { pane: number, bytes } => {
                 // What is typed goes to a shell from the UI that shows its
                 // workspace, and from no other: whether or not that UI

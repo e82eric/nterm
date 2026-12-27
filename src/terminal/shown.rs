@@ -121,7 +121,7 @@ impl ShownWorkspaces {
             terminal.destroy();
         }
         for pane in self.workspaces.terminals_mut() {
-            pane.drop_painter();
+            pane.before_frame();
         }
         self.close_lost()
     }

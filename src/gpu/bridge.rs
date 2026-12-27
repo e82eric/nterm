@@ -259,6 +259,16 @@ impl Context {
         (&self.core.driver as *const Driver).cast_mut().cast()
     }
 
+    /// Whether a texture can be of so many pixels. wgpu only logs one that is
+    /// too large, and then nothing in the window is drawn.
+    pub(crate) fn fits(&self, [width, height]: [u32; 2]) -> Result<(), String> {
+        let limit = self.device().limits().max_texture_dimension_2d;
+        if width.max(height) > limit {
+            return Err(format!("{width} by {height} pixels, of {limit} at the most"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn device(&self) -> &wgpu::Device {
         &self.core.device
     }

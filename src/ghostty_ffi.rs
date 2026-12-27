@@ -12,6 +12,8 @@ unsafe extern "C" {
     pub(crate) fn nterm_app_cells(app: *mut App, scale: f64, result: *mut AppCells) -> bool;
     pub(crate) fn nterm_app_library(app: *mut App) -> crate::grid::App;
     pub(crate) fn ghostty_app_host_scroll_multiplier(app: crate::grid::App, precision: *mut f64, discrete: *mut f64);
+    pub(crate) fn ghostty_app_host_settings(app: crate::grid::App, result: *mut HostSettings) -> bool;
+    pub(crate) fn ghostty_app_host_read_font(app: crate::grid::App, scale: f64, bold: bool, result: *mut FontData) -> bool;
     pub(crate) fn nterm_app_tick(app: *mut App);
     pub(crate) fn nterm_app_apply_settings(
         app: *mut App,

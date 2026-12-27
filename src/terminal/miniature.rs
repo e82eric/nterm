@@ -16,10 +16,11 @@
 
 use super::{TerminalView, shown::ShownWorkspaces, workspace_paint::Painting};
 use crate::actions::AppAction;
-use crate::grid::{Painter, PainterFactory};
+use crate::grid::live::{Fit, Live};
+use crate::grid::{PainterFactory, Picture};
 use crate::painter::{PaintCallback, Shrunk};
 use nterm_session::{layout::Workspace as Saved, protocol::PaneId};
-use std::rc::Rc;
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 /// Session `id` of `listing`, waiting in its daemon: how its daemon last
@@ -35,8 +36,9 @@ fn to_look_at(listing: &crate::session::Listing, id: &str) -> Option<(Saved, Vec
 
 /// The gap around the miniature inside the preview, in points.
 const MARGIN: f32 = 6.0;
-/// How often what a waiting session shows is asked for again.
-const REFRESH: Duration = Duration::from_secs(1);
+/// The shortest time between two pictures of a waiting session's shell. A
+/// shell that writes much is not worth more of them.
+const PICTURES: Duration = Duration::from_millis(50);
 /// How long the selection rests on a row before its session is looked at. A
 /// grid is made for each shell where the window draws, and takes that much of
 /// a frame: a selection that is moving makes none.
@@ -53,29 +55,28 @@ struct Peek {
     layout: Option<Saved>,
     /// Each shell of its tiled panes and of the float that shows.
     panes: Vec<Looking>,
-    asked: Instant,
 }
 
 impl Peek {
     /// Whether every pane has a frame, so that drawing this shows the
     /// session. One with no panes waits for nothing.
     fn ready(&self) -> bool {
-        self.panes.iter().all(|looking| looking.drawn)
+        self.panes.iter().all(|looking| looking.drawn.is_some())
     }
 
     /// Look at each shell a waiting session shows. One that cannot be looked
     /// at comes back with no panes, so that it is not asked about again every
     /// frame.
-    fn open(held: &crate::session::Held, painters: &PainterFactory) -> Self {
+    fn open(ctx: &egui::Context, held: &crate::session::Held, painters: &PainterFactory) -> Self {
         // One that waits no more has nothing to look at.
         let listing = crate::session::sessions(&held.place);
         let looked_at = listing.and_then(|listing| {
             let (layout, shells) = to_look_at(&listing, &held.id)?;
-            let look = |pane| Some(Looking { look: listing.look(pane)?, painter: painters.painter(), drawn: false });
+            let look = |pane| Looking::at(ctx, &listing, pane, painters);
             Some((layout, shells.into_iter().filter_map(look).collect()))
         });
         let (layout, panes) = looked_at.unzip();
-        Self { layout, panes: panes.unwrap_or_default(), asked: Instant::now() }
+        Self { layout, panes: panes.unwrap_or_default() }
     }
 }
 
@@ -124,10 +125,37 @@ impl Rest {
 
 /// One of a waiting session's shells, looked at.
 struct Looking {
-    look: crate::session::Look,
-    painter: Rc<Painter>,
-    /// Whether `painter` has a frame of it.
-    drawn: bool,
+    pane: PaneId,
+    live: Live,
+    picture: RefCell<Picture>,
+    /// When `picture` was last given one.
+    drawn: Option<Instant>,
+    _watch: crate::session::Watch,
+}
+
+impl Looking {
+    fn at(ctx: &egui::Context, listing: &crate::session::Listing, pane: PaneId, painters: &PainterFactory) -> Option<Self> {
+        let woken = ctx.clone();
+        let live = painters.live(ctx, move || crate::app::wake(&woken));
+        let live = live.map_err(|error| crate::error_log::error("pane", "A waiting shell is not drawn", &error)).ok()?;
+        let watch = listing.watch(pane, live.feeder())?;
+        Some(Self { pane, live, picture: RefCell::new(painters.picture()), drawn: None, _watch: watch })
+    }
+
+    /// Show what was drawn since, if the last has been seen for long enough.
+    fn refresh(&mut self, ctx: &egui::Context, painters: &PainterFactory) {
+        let scale = ctx.pixels_per_point();
+        if let Some(cells) = painters.cells(scale) {
+            self.live.fit(Fit::Cells(cells), scale);
+        }
+        let left = self.drawn.map_or(Duration::ZERO, |at| PICTURES.saturating_sub(at.elapsed()));
+        if !left.is_zero() {
+            ctx.request_repaint_after(left);
+        } else if let Some(frame) = self.live.take() {
+            self.picture.get_mut().show(frame);
+            self.drawn = Some(Instant::now());
+        }
+    }
 }
 
 /// The largest rectangle shaped like `content` that fits the middle of
@@ -201,9 +229,11 @@ impl Miniature {
         if !wait.is_zero() {
             ctx.request_repaint_after(wait);
         } else if self.peek.is_none() {
-            self.peek = session.map(|held| Peek::open(held, painters));
+            self.peek = session.map(|held| Peek::open(ctx, held, painters));
         }
-        self.refresh(ctx);
+        for looking in self.peek.iter_mut().flat_map(|peek| &mut peek.panes) {
+            looking.refresh(ctx, painters);
+        }
         // The one left goes when the next can be drawn in its place, or has
         // had long enough to.
         if self.rest.left.is_some() {
@@ -232,32 +262,12 @@ impl Miniature {
                 let Some(peek) = peek.filter(|peek| !peek.panes.is_empty()) else { return };
                 let Some(layout) = &peek.layout else { return };
                 let picture = |pane, shrunk| {
-                    let looking = peek.panes.iter().find(|looking| looking.look.pane == pane)?;
-                    Some(looking.painter.miniature(shrunk))
+                    let looking = peek.panes.iter().find(|looking| looking.pane == pane)?;
+                    Some(looking.picture.borrow_mut().small(shrunk))
                 };
                 draw(ctx, content, frame, layout, style, picture);
             }
             _ => {}
-        }
-    }
-
-    /// Have what the daemon sent since drawn, and ask for it again when due.
-    fn refresh(&mut self, ctx: &egui::Context) {
-        let Some(peek) = &mut self.peek else { return };
-        let again = peek.asked.elapsed() >= REFRESH;
-        for Looking { look, painter, drawn } in &mut peek.panes {
-            if let Some(page) = look.page() {
-                *drawn = painter.small(ctx, page);
-            }
-            if again {
-                look.again();
-            }
-        }
-        if again {
-            peek.asked = Instant::now();
-        }
-        if !peek.panes.is_empty() {
-            ctx.request_repaint_after(REFRESH);
         }
     }
 }

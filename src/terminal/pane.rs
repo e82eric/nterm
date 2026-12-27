@@ -181,9 +181,9 @@ impl PaneController {
         }
     }
 
-    /// As `Terminal::drop_painter`.
-    pub(super) fn drop_painter(&mut self) {
-        self.terminal.drop_painter();
+    /// As `Terminal::before_frame`.
+    pub(super) fn before_frame(&mut self) {
+        self.terminal.before_frame();
     }
 
     pub(super) fn update_modes(&mut self, ctx: &egui::Context) {

@@ -2,12 +2,131 @@ use crate::ghostty_ffi::{
     Host, nterm_host_key, nterm_host_mouse_button, nterm_host_mouse_pos, nterm_host_mouse_scroll,
     nterm_host_preedit, nterm_host_text,
 };
+use nterm_session::input::{Action, Input, Key, Mods};
 use std::ffi::CString;
 
 /// A turn of the wheel, in pixels, or else in notches. Up is positive.
 pub(crate) struct Turn {
     pub(crate) y: f64,
     pub(crate) pixels: bool,
+}
+
+/// What is done at a pane.
+pub(crate) enum Event {
+    /// For its shell.
+    Input(Input),
+    Wheel(Turn),
+}
+
+/// What was done at the pane in `rect`, in order; no keys if `keyboard_blocked`.
+pub(crate) fn events(size: [u32; 2], ui: &egui::Ui, rect: egui::Rect, scale: f32, keyboard_blocked: bool) -> Vec<Event> {
+    let events = ui.input(|input| input.events.clone());
+    let pointer_owned = ui.ctx().egui_wants_pointer_input();
+    let keyboard_owned = keyboard_blocked || ui.ctx().egui_wants_keyboard_input();
+    let mut done = Vec::new();
+    let key = |key: Key| Event::Input(Input::Key(key));
+    let text = |text: &str| Some(text.to_owned()).filter(|text| !text.contains('\0'));
+
+    for (index, event) in events.iter().enumerate() {
+        match event {
+            // egui-winit takes Ctrl+C for the clipboard's before it gives it as
+            // a key. In the terminal it is one.
+            egui::Event::Copy if !keyboard_owned => {
+                let (c, unshifted) = library_key(egui::Key::C).expect("C has a number");
+                for action in [Action::Press, Action::Release] {
+                    done.push(key(Key { action, key: c, mods: held(egui::Modifiers::CTRL), unshifted, text: None }));
+                }
+            }
+            egui::Event::Key { key: logical, physical_key, pressed, repeat, modifiers, .. } if !keyboard_owned => {
+                let action = match (pressed, repeat) {
+                    (false, _) => Action::Release,
+                    (true, true) => Action::Repeat,
+                    (true, false) => Action::Press,
+                };
+                // The text of a key comes right after it, and is part of it.
+                let typed = paired_key_text(&events, index).filter(|_| *pressed).and_then(text);
+                let native = physical_key.unwrap_or(*logical);
+                #[cfg(windows)]
+                if let Some(sequence) = win32_picker_key(native, *modifiers, *pressed) {
+                    // ConPTY accepts Win32 key events as CSI ... _. This preserves
+                    // Ctrl+Shift for PSReadLine, which asks for mode 9001; the
+                    // legacy Ctrl+G byte loses Shift before it reaches it.
+                    done.push(key(Key { text: sequence.into_string().ok(), ..Key::default() }));
+                    continue;
+                }
+                let Some((number, unshifted)) = library_key(native).or_else(|| typed.as_ref().map(|_| (0, 0))) else {
+                    continue;
+                };
+                done.push(key(Key { action, key: number, mods: held(*modifiers), unshifted, text: typed }));
+            }
+            egui::Event::Text(typed) if !keyboard_owned && !text_follows_key(&events, index) => {
+                if let Some(typed) = text(typed) {
+                    done.push(key(Key { mods: held(ui.input(|input| input.modifiers)), text: Some(typed), ..Key::default() }));
+                }
+            }
+            egui::Event::Ime(egui::ImeEvent::Commit(typed)) if !keyboard_owned => {
+                if let Some(typed) = text(typed) {
+                    done.push(key(Key { text: Some(typed), ..Key::default() }));
+                }
+            }
+            egui::Event::Paste(text) if !keyboard_owned => done.push(Event::Input(Input::Paste(text.clone()))),
+            egui::Event::MouseWheel { unit, delta, .. }
+                if !pointer_owned && ui.input(|input| input.pointer.hover_pos().is_some_and(|at| rect.contains(at))) =>
+            {
+                let (factor, pixels) = match unit {
+                    egui::MouseWheelUnit::Point => (f64::from(scale), true),
+                    egui::MouseWheelUnit::Line => (1.0, false),
+                    egui::MouseWheelUnit::Page => (f64::from(size[1]), true),
+                };
+                done.push(Event::Wheel(Turn { y: f64::from(delta.y) * factor, pixels }));
+            }
+            _ => {}
+        }
+    }
+    done
+}
+
+fn held(value: egui::Modifiers) -> Mods {
+    Mods { shift: value.shift, ctrl: value.ctrl, alt: value.alt }
+}
+
+/// The library's number for a key (`GHOSTTY_KEY_*`), and what the key types
+/// without Shift.
+fn library_key(key: egui::Key) -> Option<(i32, u32)> {
+    let (usb, unshifted) = key_to_usb(key)?;
+    let number = match usb & 0xffff {
+        letter @ 0x04..=0x1d => letter as i32 + 16,
+        digit @ 0x1e..=0x26 => digit as i32 - 0x1e + 7,
+        0x27 => 6,
+        0x28 => 58,
+        0x29 => 120,
+        0x2a => 53,
+        0x2b => 64,
+        0x2c => 63,
+        0x2d => 46,
+        0x2e => 16,
+        0x2f => 3,
+        0x30 => 4,
+        0x31 => 2,
+        0x33 => 49,
+        0x34 => 48,
+        0x35 => 1,
+        0x36 => 5,
+        0x37 => 47,
+        0x38 => 50,
+        function @ 0x3a..=0x45 => function as i32 - 0x3a + 121,
+        0x4a => 71,
+        0x4b => 74,
+        0x4c => 68,
+        0x4d => 69,
+        0x4e => 73,
+        0x4f => 77,
+        0x50 => 76,
+        0x51 => 75,
+        0x52 => 78,
+        _ => return None,
+    };
+    Some((number, unshifted))
 }
 
 /// Give the terminal its input. The turns of the wheel over it are given back

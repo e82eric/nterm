@@ -1,4 +1,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+// What a pane is drawn with has more types in it than are looked into otherwise.
+#![recursion_limit = "256"]
 
 mod about;
 mod actions;

@@ -18,7 +18,7 @@ mod quick_select;
 pub(crate) mod rows;
 mod spawn;
 mod surface;
-pub(crate) use surface::wake_from_session as wake_pane_from_session;
+pub(crate) use surface::Wake;
 mod shown;
 pub(crate) mod trial;
 pub(crate) mod workspace;
@@ -677,9 +677,9 @@ impl TerminalView {
     /// and say what there is to say of it: see `ShownWorkspaces::take_up`. Called
     /// every frame.
     fn apply_layout_changes(&mut self, gl: &glow::Context) {
-        let (app, context, proxy, window) = (&self.app, &self.context, &self.proxy, self.window);
+        let (app, context, window) = (&self.app, &self.context, self.window);
         let make = |shell: &crate::session::Adopt, place: &crate::session::Place| {
-            Terminal::create(app, context, gl, proxy.clone(), window, shell, place).map_err(|e| e.to_string())
+            Terminal::create(app, context, gl, window, shell, place).map_err(|e| e.to_string())
         };
         for heard in self.workspaces.take_up(&make) {
             match heard {

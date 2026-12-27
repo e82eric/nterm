@@ -705,6 +705,9 @@ pub enum Frame {
     /// only from the UI that shows the pane's workspace, whether or not it
     /// has asked for the pane's screen; from another it goes nowhere.
     Input { pane: PaneId, bytes: Vec<u8> },
+    /// From a UI: what was done at the pane, for its shell, as
+    /// `input::Input::encode` gave it. It is taken up in turn with `Input`.
+    Done { pane: PaneId, bytes: Vec<u8> },
     /// The visible screen and modes, as a ghostty snapshot that ends at its
     /// READY record. The output that follows continues from it.
     Screen { pane: PaneId, bytes: Vec<u8> },
@@ -771,6 +774,7 @@ const KIND_PREVIEWED: u8 = 7;
 const KIND_FILE: u8 = 8;
 const KIND_LOOKED: u8 = 9;
 const KIND_CHANGED: u8 = 10;
+const KIND_DONE: u8 = 11;
 
 fn yes() -> bool {
     true
@@ -787,6 +791,7 @@ impl Frame {
             }
             Self::Output { pane, bytes } => (KIND_OUTPUT, Some(*pane), Vec::new(), bytes),
             Self::Input { pane, bytes } => (KIND_INPUT, Some(*pane), Vec::new(), bytes),
+            Self::Done { pane, bytes } => (KIND_DONE, Some(*pane), Vec::new(), bytes),
             Self::Screen { pane, bytes } => (KIND_SCREEN, Some(*pane), Vec::new(), bytes),
             Self::Resized { pane, cols, rows } => {
                 (KIND_RESIZED, Some(*pane), [cols.to_le_bytes(), rows.to_le_bytes()].concat(), &[])
@@ -847,6 +852,7 @@ impl Frame {
         match kind {
             KIND_OUTPUT => Ok(Self::Output { pane: id, bytes: bytes.to_vec() }),
             KIND_INPUT => Ok(Self::Input { pane: id, bytes: bytes.to_vec() }),
+            KIND_DONE => Ok(Self::Done { pane: id, bytes: bytes.to_vec() }),
             KIND_SCREEN => Ok(Self::Screen { pane: id, bytes: bytes.to_vec() }),
             KIND_HISTORY => Ok(Self::History { request: id, bytes: bytes.to_vec() }),
             KIND_LOOKED => Ok(Self::Looked { look: id, bytes: bytes.to_vec() }),
@@ -923,6 +929,7 @@ mod tests {
     fn frames_round_trip() {
         round_trip(Frame::Output { pane: 7, bytes: b"\x1b[31mred".to_vec() });
         round_trip(Frame::Input { pane: 7, bytes: vec![] });
+        round_trip(Frame::Done { pane: 7, bytes: vec![1, 2] });
         round_trip(Frame::Screen { pane: 1, bytes: vec![0, 1, 2] });
         round_trip(Frame::Looked { look: 7, bytes: vec![0, 1, 2] });
         round_trip(Frame::Changed { watch: 7, bytes: vec![0, 1, 2] });

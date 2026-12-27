@@ -22,7 +22,35 @@ pub(crate) struct Threads {
     returned: Arc<Mutex<Vec<Renderer>>>,
 }
 
+/// Where a thread puts a grid that it is done with.
+pub(super) struct Returned {
+    to: Arc<Mutex<Vec<Renderer>>>,
+    ctx: egui::Context,
+}
+
+impl Returned {
+    /// The window is woken to free it.
+    pub(super) fn give_back(&self, renderer: Renderer) {
+        self.to.lock().unwrap_or_else(|error| error.into_inner()).push(renderer);
+        crate::app::wake(&self.ctx);
+    }
+}
+
 impl Threads {
+    /// Start one that does `work`, called `name` in a debugger.
+    pub(super) fn start(&self, name: &str, ctx: &egui::Context, work: impl FnOnce(&Returned) + Send + 'static) -> Result<(), String> {
+        let returned = Returned { to: self.returned.clone(), ctx: ctx.clone() };
+        let thread = std::thread::Builder::new()
+            .name(name.into())
+            // As much as Ghostty gives the threads that draw its surfaces: see
+            // host_thread.zig.
+            .stack_size(2 << 20)
+            .spawn(move || work(&returned))
+            .map_err(|error| format!("start a thread to draw a {name}: {error}"))?;
+        self.running.borrow_mut().push(thread);
+        Ok(())
+    }
+
     /// Free the grids that were handed back. A thread that hands one back
     /// wakes the windows, so that this is called.
     pub(crate) fn collect(&self) {
@@ -111,15 +139,8 @@ impl Drawing {
     /// `ctx` is woken for what the thread has when nothing waits for it.
     pub(super) fn start(threads: &Threads, ctx: &egui::Context) -> Result<Self, String> {
         let shared = Arc::new(Shared::default());
-        let (theirs, returned, ctx) = (shared.clone(), threads.returned.clone(), ctx.clone());
-        let thread = std::thread::Builder::new()
-            .name("page".into())
-            // As much as Ghostty gives the threads that draw its surfaces: see
-            // host_thread.zig.
-            .stack_size(2 << 20)
-            .spawn(move || run(&theirs, &returned, &ctx))
-            .map_err(|error| format!("start a thread to draw a page: {error}"))?;
-        threads.running.borrow_mut().push(thread);
+        let (theirs, waker) = (shared.clone(), ctx.clone());
+        threads.start("page", ctx, move |returned| run(&theirs, returned, &waker))?;
         Ok(Self { shared })
     }
 
@@ -203,11 +224,8 @@ impl Drop for Drawing {
 }
 
 /// What the thread does.
-fn run(shared: &Shared, returned: &Mutex<Vec<Renderer>>, ctx: &egui::Context) {
-    let give_back = |renderer: Renderer| {
-        returned.lock().unwrap_or_else(|error| error.into_inner()).push(renderer);
-        crate::app::wake(ctx);
-    };
+fn run(shared: &Shared, returned: &Returned, ctx: &egui::Context) {
+    let give_back = |renderer: Renderer| returned.give_back(renderer);
     let mut renderer: Option<Renderer> = None;
     loop {
         let (job, new) = {

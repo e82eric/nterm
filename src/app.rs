@@ -141,6 +141,11 @@ static REPAINT_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// the rest are dropped, and what a thread finished shows at the next key.
 ///
 /// With no event loop, as in a test, the context is all there is to ask.
+/// Give the app `event`, from any thread. False without an app to take it.
+pub(crate) fn tell(event: UserEvent) -> bool {
+    APP_PROXY.get().is_some_and(|proxy| proxy.send_event(event).is_ok())
+}
+
 pub(crate) fn wake(ctx: &egui::Context) {
     use std::sync::atomic::Ordering;
     let Some(proxy) = APP_PROXY.get() else { return ctx.request_repaint() };

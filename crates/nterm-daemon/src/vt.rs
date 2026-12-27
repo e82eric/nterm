@@ -4,6 +4,7 @@
 //! writes, holds the history, and is the terminal the program talks to: every
 //! reply to a query comes from here, whether or not a UI is attached.
 
+use nterm_session::input::{Action, Input, Key, Mods};
 use nterm_session::lines::{
     self, Page,
     native::Taken,
@@ -226,6 +227,9 @@ unsafe extern "C" {
     fn ghostty_key_event_free(event: *mut c_void);
     fn ghostty_key_event_set_action(event: *mut c_void, action: i32) -> i32;
     fn ghostty_key_event_set_key(event: *mut c_void, key: i32) -> i32;
+    fn ghostty_key_event_set_mods(event: *mut c_void, mods: u16) -> i32;
+    fn ghostty_key_event_set_consumed_mods(event: *mut c_void, mods: u16) -> i32;
+    fn ghostty_key_event_set_unshifted_codepoint(event: *mut c_void, codepoint: u32) -> i32;
     fn ghostty_key_event_set_utf8(event: *mut c_void, utf8: Text) -> i32;
     fn ghostty_paste_encode(
         data: *mut u8,
@@ -238,17 +242,13 @@ unsafe extern "C" {
 }
 
 const OUT_OF_SPACE: i32 = -3;
-const KEY_RELEASE: i32 = 0;
-const KEY_PRESS: i32 = 1;
-const KEY_UNIDENTIFIED: i32 = 0;
 
-/// A key a daemon presses at a shell for a function of its machine's file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key {
-    Backspace = 53,
-    Enter = 58,
-    Delete = 68,
-}
+const KEY_BACKSPACE: i32 = 53;
+const KEY_ENTER: i32 = 58;
+const KEY_DELETE: i32 = 68;
+const MODS_SHIFT: u16 = 1 << 0;
+const MODS_CTRL: u16 = 1 << 1;
+const MODS_ALT: u16 = 1 << 2;
 
 const SYS_OPT_DECODE_PNG: i32 = 2;
 const BUILD_INFO_SNAPSHOT_VERSION: i32 = 20;
@@ -957,13 +957,39 @@ impl Terminal {
     }
 }
 
-/// What a UI's own terminal writes to the shell for a key or a paste, as
-/// the daemon writes it: by the same code of the library, and by what the
-/// shell's program has asked of the terminal, which is all a UI goes by.
+/// What is done at a pane, as the shell's program asked to be told of it.
 impl Terminal {
-    /// What one key event is to the shell: `key` or `text`, pressed or
-    /// let go. Nothing when the program is told nothing of it.
-    fn key_event(&mut self, key: i32, text: &str, action: i32) -> Vec<u8> {
+    /// What the shell is written for it.
+    #[must_use]
+    pub fn done(&mut self, input: &Input) -> Vec<u8> {
+        match input {
+            Input::Key(key) => self.key_event(key),
+            Input::Paste(text) => self.pasted(text),
+            Input::Type(text) => self.typed(text),
+            Input::Replace { text, before, after } => {
+                let mut bytes = Vec::new();
+                for (key, count) in [(KEY_DELETE, *after), (KEY_BACKSPACE, *before)] {
+                    for _ in 0..count.min(4096) {
+                        bytes.extend(self.pressed(key));
+                    }
+                }
+                bytes.extend(self.pasted(text));
+                bytes
+            }
+        }
+    }
+
+    /// What one key event is to the shell. Nothing when the program is told
+    /// nothing of it.
+    fn key_event(&mut self, key: &Key) -> Vec<u8> {
+        let text = key.text.as_deref().unwrap_or_default();
+        let bits = |mods: Mods| {
+            [(mods.shift, MODS_SHIFT), (mods.ctrl, MODS_CTRL), (mods.alt, MODS_ALT)]
+                .iter()
+                .fold(0, |bits, (held, bit)| if *held { bits | bit } else { bits })
+        };
+        // A printable shifted key has already used Shift to produce its text.
+        let consumed = if key.text.is_some() && key.mods.shift { MODS_SHIFT } else { 0 };
         let (mut encoder, mut event) = (std::ptr::null_mut(), std::ptr::null_mut());
         let mut out = vec![0u8; text.len() + 64];
         let mut written = 0usize;
@@ -976,8 +1002,11 @@ impl Terminal {
                 return Vec::new();
             }
             ghostty_key_encoder_set_from_terminal(encoder, self.raw);
-            ghostty_key_event_set_action(event, action);
-            ghostty_key_event_set_key(event, key);
+            ghostty_key_event_set_action(event, key.action as i32);
+            ghostty_key_event_set_key(event, key.key);
+            ghostty_key_event_set_mods(event, bits(key.mods));
+            ghostty_key_event_set_consumed_mods(event, consumed);
+            ghostty_key_event_set_unshifted_codepoint(event, key.unshifted);
             ghostty_key_event_set_utf8(event, Text { ptr: text.as_ptr(), len: text.len() });
             let mut result = ghostty_key_encoder_encode(encoder, event, out.as_mut_ptr(), out.len(), &mut written);
             if result == OUT_OF_SPACE {
@@ -995,24 +1024,23 @@ impl Terminal {
     }
 
     /// `key` pressed and let go.
-    #[must_use]
-    pub fn pressed(&mut self, key: Key) -> Vec<u8> {
-        let mut bytes = self.key_event(key as i32, "", KEY_PRESS);
-        bytes.extend(self.key_event(key as i32, "", KEY_RELEASE));
+    fn pressed(&mut self, key: i32) -> Vec<u8> {
+        let of = |action| Key { action, key, ..Key::default() };
+        let mut bytes = self.key_event(&of(Action::Press));
+        bytes.extend(self.key_event(&of(Action::Release)));
         bytes
     }
 
     /// `text` typed: a line end in it is Enter.
-    #[must_use]
-    pub fn typed(&mut self, text: &str) -> Vec<u8> {
+    fn typed(&mut self, text: &str) -> Vec<u8> {
         let lines = text.replace("\r\n", "\n").replace('\r', "\n");
         let mut bytes = Vec::new();
         for (index, line) in lines.split('\n').enumerate() {
             if index > 0 {
-                bytes.extend(self.pressed(Key::Enter));
+                bytes.extend(self.pressed(KEY_ENTER));
             }
             if !line.is_empty() && !line.contains('\0') {
-                bytes.extend(self.key_event(KEY_UNIDENTIFIED, line, KEY_PRESS));
+                bytes.extend(self.key_event(&Key { text: Some(line.to_owned()), ..Key::default() }));
             }
         }
         bytes
@@ -1020,8 +1048,7 @@ impl Terminal {
 
     /// `text` pasted: marked as a paste for a program that asked for that,
     /// and with its line ends as Enter for one that did not.
-    #[must_use]
-    pub fn pasted(&mut self, text: &str) -> Vec<u8> {
+    fn pasted(&mut self, text: &str) -> Vec<u8> {
         if text.is_empty() {
             return Vec::new();
         }
@@ -1086,9 +1113,9 @@ mod tests {
         // A shell that asked for nothing.
         assert_eq!(terminal.typed("ls -l\necho hi"), b"ls -l\recho hi");
         assert_eq!(terminal.typed("one\r\n"), b"one\r");
-        assert_eq!(terminal.pressed(Key::Enter), b"\r");
-        assert_eq!(terminal.pressed(Key::Backspace), b"\x7f");
-        assert_eq!(terminal.pressed(Key::Delete), b"\x1b[3~");
+        assert_eq!(terminal.pressed(KEY_ENTER), b"\r");
+        assert_eq!(terminal.pressed(KEY_BACKSPACE), b"\x7f");
+        assert_eq!(terminal.pressed(KEY_DELETE), b"\x1b[3~");
         assert_eq!(terminal.pasted("a\nb"), b"a\rb");
         assert_eq!(terminal.pasted(""), b"");
         // One that wants a paste marked.
@@ -1099,10 +1126,10 @@ mod tests {
         // One that wants the cursor keys of an application, and every key
         // as an escape code, its letting go too.
         let _ = terminal.feed(b"\x1b[>11u");
-        assert_eq!(terminal.pressed(Key::Enter), b"\x1b[13u\x1b[13;1:3u");
-        assert_eq!(terminal.pressed(Key::Delete), b"\x1b[3~\x1b[3;1:3~");
+        assert_eq!(terminal.pressed(KEY_ENTER), b"\x1b[13u\x1b[13;1:3u");
+        assert_eq!(terminal.pressed(KEY_DELETE), b"\x1b[3~\x1b[3;1:3~");
         let _ = terminal.feed(b"\x1b[<u");
-        assert_eq!(terminal.pressed(Key::Enter), b"\r");
+        assert_eq!(terminal.pressed(KEY_ENTER), b"\r");
     }
 
     #[test]

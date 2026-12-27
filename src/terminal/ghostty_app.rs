@@ -128,6 +128,22 @@ impl GhosttyApp {
         [precise, notch]
     }
 
+    /// How a terminal of the app's is configured. None without memory for it.
+    pub(super) fn terminal_settings(&self) -> Option<Box<ghostty_ffi::HostSettings>> {
+        let mut settings = Box::<ghostty_ffi::HostSettings>::new_uninit();
+        unsafe {
+            ghostty_ffi::ghostty_app_host_settings(self.library(), settings.as_mut_ptr()).then(|| settings.assume_init())
+        }
+    }
+
+    /// The configured font, or its bold one, for text drawn to match it. None
+    /// if Ghostty could not give it.
+    pub(super) fn font(&self, scale: f32, bold: bool) -> Option<egui::FontData> {
+        let mut data = ghostty_ffi::FontData::default();
+        let read = unsafe { ghostty_ffi::ghostty_app_host_read_font(self.library(), scale.into(), bold, &mut data) };
+        read.then(|| unsafe { super::surface::font_data(data) })
+    }
+
     pub(crate) fn tick(&self) {
         unsafe { ghostty_ffi::nterm_app_tick(self.raw) };
     }

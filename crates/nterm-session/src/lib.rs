@@ -5,6 +5,7 @@
 //! client that can go away and come back.
 
 pub mod arrange;
+pub mod input;
 pub mod layout;
 pub mod lines;
 pub mod log;
@@ -74,6 +75,23 @@ pub fn url_path(pwd: &str) -> String {
         }
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// This machine's name: `COMPUTERNAME` on Windows; elsewhere the system's
+/// host name, which a shell does not export.
+pub fn machine() -> String {
+    #[cfg(unix)]
+    {
+        let mut name = [0u8; 256];
+        if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } == 0 {
+            let end = name.iter().position(|&byte| byte == 0).unwrap_or(name.len());
+            if end > 0 {
+                return String::from_utf8_lossy(&name[..end]).into_owned();
+            }
+        }
+    }
+    let of = |name| std::env::var(name);
+    of("COMPUTERNAME").or_else(|_| of("HOSTNAME")).unwrap_or_default()
 }
 
 /// The folder a shell reported as its directory, as a path a shell can be

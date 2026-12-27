@@ -8,6 +8,7 @@
 //! thread of the page's own (`thread`). It mostly has it in the same pass,
 //! which waits for it a little. If not, the last frame shows on, and the window
 //! is woken once there is another.
+use super::live::Live;
 use super::thread::{Drawing, Job, Threads};
 use super::{App, Picture, Renderer, lines};
 use crate::graphics::Context;
@@ -47,6 +48,22 @@ pub(crate) struct PainterFactory {
 impl PainterFactory {
     pub(crate) fn new(library: Rc<dyn Library>, context: &Context) -> Self {
         Self { library, context: context.clone() }
+    }
+
+    /// The picture of a shell's screen, for a window of `ctx`'s: `wake` is
+    /// called whenever there is one to take.
+    pub(crate) fn live(&self, ctx: &egui::Context, wake: impl Fn() + Send + 'static) -> Result<Live, String> {
+        Live::new(self.library.clone(), &self.context, ctx, wake)
+    }
+
+    /// Nothing yet, for such a picture.
+    pub(crate) fn picture(&self) -> Picture {
+        Picture::new(&self.context)
+    }
+
+    /// How a terminal fits cells, at `scale` pixels to a point.
+    pub(crate) fn cells(&self, scale: f32) -> Option<Cells> {
+        self.library.cells(scale)
     }
 
     /// One for a page that has none yet. It has a thread and a grid from the
@@ -160,13 +177,7 @@ impl Painter {
     /// Ask the thread for a page. It wakes the window for it if `wake`, and
     /// otherwise once `take` has found that it is not there.
     fn ask(&self, state: &mut State, ctx: &egui::Context, asked: Asked, wake: bool) -> Result<(), String> {
-        // wgpu only logs one that is too large, and then nothing in the window
-        // is drawn.
-        let limit = self.context.device().limits().max_texture_dimension_2d;
-        let [width, height] = asked.size;
-        if width.max(height) > limit {
-            return Err(format!("{width} by {height} pixels, of {limit} at the most"));
-        }
+        self.context.fits(asked.size)?;
         let drawing = match &mut state.drawing {
             Some(drawing) => drawing,
             none => none.insert(Drawing::start(self.library.threads(), ctx)?),
@@ -315,27 +326,6 @@ impl Painter {
     /// As `TerminalPainter::set_corner_radius`.
     pub(crate) fn set_corner_radius(&self, radius: f32) {
         self.state.borrow().picture.painter.lock().set_corner_radius(radius);
-    }
-
-    /// Draw `rows`, which a terminal elsewhere shows, as its pane here would be
-    /// drawn without focus. Whether there is a frame of them, which `miniature`
-    /// paints. The thread is not waited for: it wakes the window.
-    pub(crate) fn small(&self, ctx: &egui::Context, rows: Arc<lines::Page>) -> bool {
-        let state = &mut *self.state.borrow_mut();
-        let scale = ctx.pixels_per_point();
-        let Some(cells) = self.library.cells(scale) else { return false };
-        let size = [
-            u32::from(rows.columns) * cells.cell_width + cells.edge_x,
-            u32::from(rows.rows) * cells.cell_height + cells.edge_y,
-        ];
-        self.update(state, ctx, Asked { source: Source::Rows(rows), size, scale, settings: self.library.settings() }, false);
-        state.shown.is_some()
-    }
-
-    /// What paints `pane`, with the frame last drawn in it, scaled to the place
-    /// it is given: the same until the frame or the pane is another.
-    pub(crate) fn miniature(&self, pane: Shrunk) -> PaintCallback {
-        self.state.borrow_mut().picture.small(pane)
     }
 
     /// Log `error` unless it was the last one that was.

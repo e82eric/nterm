@@ -1,7 +1,6 @@
 //! The rows of a terminal that is elsewhere, drawn small.
 use super::*;
 use crate::grid::Painter;
-use crate::painter::Shrunk;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -26,65 +25,91 @@ fn saved_rows_are_those_a_surface_gives() {
     });
 }
 
-/// As the terminal's own pane would be without focus, in the colors that this
-/// app gives a terminal; and once.
+/// By a copy of the terminal's screen that is sent what changes, with focus and
+/// without; and no more often than what it was asked to draw is another.
 #[test]
-fn rows_are_drawn_as_their_terminal_is_in_a_pane() {
+fn a_watched_pane_is_drawn_as_its_terminal_is() {
+    use crate::grid::live::{Fit, Live, Took};
+    use nterm_session::lines::screen::{Modes, Screen};
+    use std::sync::mpsc;
     let around = "window-padding-color = extend\nwindow-padding-balance = true\nbackground-opacity = 0.7";
     let colors = "background = #102030\nforeground = #ddeeff\npalette = 1=#ff8800\ncursor-color = #00ff88";
     on_app_thread(move |fixture| {
         let app = Rc::new(App::new(&format!("{around}\n{colors}")));
         let ctx = egui::Context::default();
-        for (name, scale) in [("text", 1.0), ("colors", 1.5), ("wide", 1.0), ("prompt", 1.0)] {
-            ctx.set_zoom_factor(scale);
-            let painter = Painter::new(app.clone(), &fixture.context);
-            let pane = Shrunk { size: [800.0, 600.0], radius: 0.0 };
-            let pass = |page: &Arc<Page>| {
-                let mut drawn = false;
-                let mut output = ctx.run_ui(Default::default(), |ui| drawn = painter.small(ui.ctx(), page.clone()));
-                output.textures_delta.clear();
-                drawn.then(|| painter.miniature(pane))
-            };
-            // The zoom is there from the second pass on.
-            let _ = ctx.run_ui(Default::default(), |_| ()).textures_delta.clear();
-            let cells = (&*app as &dyn crate::grid::Library).cells(scale).unwrap();
-            let size = [80 * cells.cell_width + cells.edge_x, 24 * cells.cell_height + cells.edge_y];
-            let twin = Terminal::new(&app, &fixture.context, scale.into(), None, size);
-            twin.write(case(name));
-            let rows = |twin: &Terminal| {
-                let mut page = twin.page();
-                (page.colors, page.cursor.color) = (None, None);
-                Arc::new(page)
-            };
-            let compare = |twin: &Terminal| {
-                let (size, rgba) = painter.read_frame().unwrap();
-                let (count, first) = Image { size, rgba }.differing(&twin.draw(false, true));
-                assert_eq!(count, 0, "{name}: the first at {first:?}");
-            };
-
-            // Nothing waits for the first frame.
-            let page = rows(&twin);
-            assert!(pass(&page).is_none());
-            painter.settle();
-            let first = pass(&page).unwrap();
-            compare(&twin);
-            // The same rows are not drawn again, nor painted as others.
-            let again = pass(&page).unwrap();
-            assert!(Arc::ptr_eq(&again, &first));
-            assert_eq!(painter.drawn(), 1);
-
-            // Others are, and the last frame stands until then.
-            twin.write(b"\r\nmore");
-            let page = rows(&twin);
-            let stands = pass(&page).unwrap();
-            painter.settle();
-            let other = pass(&page).unwrap();
-            assert!(!Arc::ptr_eq(&other, &first));
-            assert!(Arc::ptr_eq(&stands, &first) || Arc::ptr_eq(&stands, &other));
-            compare(&twin);
-            // A pane with other corners shows them in another way.
-            assert!(!Arc::ptr_eq(&painter.miniature(Shrunk { radius: 4.0, ..pane }), &other));
+        let (ready, pictures) = mpsc::channel();
+        let live = Live::new(app.clone(), &fixture.context, &ctx, move || ready.send(()).unwrap()).unwrap();
+        let mut picture = crate::grid::Picture::new(&fixture.context);
+        let mut next = || {
+            pictures.recv_timeout(std::time::Duration::from_secs(20)).expect("a picture");
+            picture.show(live.take().expect("the picture"));
+            let (size, rgba) = picture.read().unwrap();
+            Image { size, rgba }
+        };
+        let none = || assert!(pictures.recv_timeout(std::time::Duration::from_millis(30)).is_err());
+        let compare = |drawn: Image, terminal: Image, what: &str| {
+            let (count, first) = drawn.differing(&terminal);
+            assert_eq!(count, 0, "{what}: the first at {first:?}");
+        };
+        let mut sent: Option<Screen> = None;
+        let (took, taken) = mpsc::channel();
+        let mut feed = |twin: &Terminal| {
+            let screen = Screen { page: twin.page(), modes: Modes::default() };
+            let took = took.clone();
+            let took: Took = Box::new(move || took.send(()).unwrap());
+            live.feeder().feed(screen.since(sent.as_ref()).expect("another screen").encode(), took);
+            sent = Some(screen);
+        };
+        for scale in [1.0, 1.5] {
+            let size = app.size(scale.into(), 80, 24);
+            // It is a pane with nothing in it until the shell's screen is there.
+            live.fit(Fit::Size(size), scale);
+            let _ = next();
+            for (name, bytes) in CASES {
+                // Of a terminal without a blinking cursor: when that is seen is
+                // the clock's to say.
+                let twin = Terminal::new(&app, &fixture.context, scale.into(), None, size);
+                twin.write(bytes);
+                twin.write(b"\x1b[2 q");
+                feed(&twin);
+                compare(next(), twin.draw(false, true), name);
+                live.focus(true);
+                compare(next(), twin.draw(true, true), name);
+                live.focus(false);
+                compare(next(), twin.draw(false, true), name);
+                // Without focus it does not blink, nor is anything else new.
+                twin.write(b"\x1b[24;1H\r\n\x1b[5 qmore");
+                feed(&twin);
+                compare(next(), twin.draw(false, true), name);
+                none();
+            }
         }
+        assert_eq!(taken.try_iter().count(), 2 * 2 * CASES.len());
+
+        // As large as the shell is, and the second picture only once the first
+        // is taken: what comes after waits with the daemon.
+        let cells = crate::grid::Library::cells(&*app, 1.0).unwrap();
+        let twin = Terminal::new(&app, &fixture.context, 1.0, None, cells.size(40, 10));
+        twin.write(b"one");
+        live.fit(Fit::Cells(cells), 1.0);
+        let _ = next();
+        feed(&twin);
+        pictures.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        twin.write(b" two");
+        feed(&twin);
+        none();
+        assert_eq!(taken.try_iter().count(), 1);
+        assert!(live.take().is_some());
+        compare(next(), twin.draw(false, true), "its own size");
+        assert_eq!(taken.try_iter().count(), 1);
+
+        // With focus the cursor blinks.
+        live.focus(true);
+        compare(next(), twin.draw(true, true), "a cursor that is seen");
+        compare(next(), twin.draw(true, false), "a cursor that is not");
+        compare(next(), twin.draw(true, true), "a cursor that is seen again");
+        drop(live);
+        crate::grid::Library::threads(&*app).finish();
     });
 }
 

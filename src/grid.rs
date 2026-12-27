@@ -10,6 +10,7 @@
 //! `crate::terminal::trial` shows grids in the panes of terminals, and compares
 //! them with those, when it is asked to.
 pub(crate) mod cells;
+pub(crate) mod live;
 mod native;
 mod page;
 mod thread;
@@ -75,7 +76,7 @@ impl Grid {
 /// The frame that is shown, and what paints it. It is the main thread's: a
 /// frame that is replaced is released at once, which is only right once the
 /// egui frame that last sampled it has been submitted.
-struct Picture {
+pub(crate) struct Picture {
     painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
     /// Another for every frame, and the same until there is one.
     callback: PaintCallback,
@@ -89,7 +90,7 @@ impl Picture {
         Self { callback: crate::painter::callback(painter.clone()), shrunk: None, painter }
     }
 
-    fn show(&mut self, frame: Frame) {
+    pub(crate) fn show(&mut self, frame: Frame) {
         self.painter.lock().show(frame);
         // The window presents what it shows again only once a shape in it is
         // another, and it does not look at frames.
@@ -107,7 +108,7 @@ impl Picture {
     }
 
     /// What paints `pane`, with the frame in it, scaled to its place.
-    fn small(&mut self, pane: Shrunk) -> PaintCallback {
+    pub(crate) fn small(&mut self, pane: Shrunk) -> PaintCallback {
         if self.shrunk != Some(pane) {
             self.callback = crate::painter::miniature(self.painter.clone(), pane);
             self.shrunk = Some(pane);
@@ -204,11 +205,15 @@ impl Renderer {
         let changed: Vec<u16> = (0..page.rows)
             .filter(|y| shown.as_ref().is_none_or(|shown| !page.draws_as(shown, usize::from(*y))))
             .collect();
-        if !unsafe { native::set(self.raw, &page, &changed) } {
-            return Err(native_error("take the rows of a grid"));
-        }
+        self.give(&page, &changed)?;
         self.shown = Some(page);
         Ok(())
+    }
+
+    /// As `show`, by who knows that no other rows of `page` than `changed` are
+    /// drawn otherwise than those it was last given.
+    fn give(&mut self, page: &Page, changed: &[u16]) -> Result<(), String> {
+        if unsafe { native::set(self.raw, page, changed) } { Ok(()) } else { Err(native_error("take the rows of a grid")) }
     }
 
     /// Draw what it shows. `focused` and `blink_visible` are for the cursor:

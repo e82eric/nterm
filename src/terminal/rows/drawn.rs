@@ -2,9 +2,9 @@
 //! is marked on them.
 use super::{HeldRows, Kind, Row};
 use nfm_egui::copy_mode::{CellPosition, CellRange};
-use crate::grid::cells::{Styles, push, rgb};
+use crate::grid::cells::{push, rgb};
 use egui::Color32;
-use nterm_session::lines::{Color, Colors, Line, Page, Prompt, Style, Text, Underline};
+use nterm_session::lines::{Color, Colors, Cursor, Line, Page, Prompt, Style, Styles, Text, Underline};
 
 /// What is drawn on the rows.
 #[derive(Default, PartialEq)]

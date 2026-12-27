@@ -78,6 +78,11 @@ impl Cells {
         (count(width, self.edge_x, self.cell_width), count(height, self.edge_y, self.cell_height))
     }
 
+    /// The pixels of a terminal of so many columns and rows, and no more.
+    pub fn size(&self, columns: u16, rows: u16) -> [u32; 2] {
+        [u32::from(columns) * self.cell_width + self.edge_x, u32::from(rows) * self.cell_height + self.edge_y]
+    }
+
     /// The columns and rows of the shell of a pane drawn in `rect`.
     pub fn fit(&self, rect: Rect) -> (u16, u16) {
         let (width, height) = self.pixels(rect);
