@@ -193,3 +193,49 @@ fn of_the_rows_and_of_a_terminal() {
         }
     });
 }
+
+/// How long each of several takes that draw at once, all of them words that are
+/// new.
+#[test]
+#[ignore = "measures"]
+fn of_many_at_once() {
+    const AT_ONCE: usize = 6;
+    fn measure<W: Way + Send>(name: &str, fixture: &Fixture, make: fn(&Context, &Made) -> W, app: &Rc<App>, pages: &[Vec<Page>], size: [u32; 2]) {
+        let made = Made { app: app.clone(), scale: 1.0, bare: false };
+        let mut ways: Vec<W> = pages.iter().map(|_| make(&fixture.context, &made)).collect();
+        let start = std::sync::Barrier::new(pages.len());
+        let times: Vec<Duration> = std::thread::scope(|scope| {
+            let threads: Vec<_> = ways.iter_mut().zip(pages).map(|(way, pages)| {
+                let start = &start;
+                scope.spawn(move || {
+                    let every: Vec<u16> = (0..pages[0].rows).collect();
+                    let (pictures, album) = Default::default();
+                    let mut times = Vec::new();
+                    for page in pages {
+                        start.wait();
+                        let shown = Shown { page, changed: &every, pictures: &pictures, album: &album, look: Look::plain(true, true), size, terminal: None };
+                        times.push(timed(|| way.draw(&shown).unwrap()));
+                        // The GPU is not to be busy with one as another is timed.
+                        start.wait();
+                        settle(fixture);
+                    }
+                    times
+                })
+            }).collect();
+            // The first loads glyphs.
+            threads.into_iter().flat_map(|thread| thread.join().unwrap().split_off(1)).collect()
+        });
+        report(&format!("{}x{}, {AT_ONCE} at once, everything changed: {name}, returned", size[0], size[1]), times);
+    }
+    on_app_thread(|fixture| {
+        for size in SIZES {
+            let app = Rc::new(App::new(""));
+            let mut written = Written::new(fixture, &app, size);
+            for _ in 0..2 {
+                let pages: Vec<Vec<Page>> = (0..AT_ONCE).map(|_| (0..16).map(|_| written.page()).collect()).collect();
+                measure("grid", fixture, Kept::new, &app, &pages, size);
+                measure("port", fixture, Ported::new, &app, &pages, size);
+            }
+        }
+    });
+}

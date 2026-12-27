@@ -24,7 +24,8 @@ unsafe extern "C" {
 /// load. Open and drop it on the app's thread, and drop it before the app.
 pub(crate) struct Ghostty {
     raw: *mut Raw,
-    /// One text is shaped at a time.
+    /// One text is shaped at a time. Several at once wait for each other all the
+    /// same, for a lock that Ghostty takes for every character, and that takes longer.
     shaping: Mutex<()>,
 }
 

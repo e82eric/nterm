@@ -4,7 +4,7 @@ use super::fonts::{Char, Face, Fit, Fonts, Glyph, Mark, Placed, Shaped};
 use crate::gpu::cells::{Bound, Part, Textures};
 use crate::graphics::Context;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use ahash::HashMap;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, Weak};
 
 /// How many texts are remembered with their glyphs. All are forgotten at once.
@@ -133,7 +133,7 @@ impl Reader<'_> {
                 };
                 sheet.learn(|known| {
                     if known.count == TEXTS {
-                        known.texts = Default::default();
+                        known.texts.iter_mut().for_each(HashMap::clear);
                         known.count = 0;
                     }
                     known.count += 1;

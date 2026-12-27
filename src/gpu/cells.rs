@@ -1,7 +1,7 @@
 //! Draws cells of one size with wgpu: see cells.wgsl.
 use super::bridge::{Context, Exported, Target};
-use egui_wgpu::wgpu;
 use crate::grid::lines::pictures::Layer;
+use egui_wgpu::wgpu;
 use std::collections::HashMap;
 use std::mem::{offset_of, size_of, size_of_val};
 use wgpu::VertexFormat as Format;

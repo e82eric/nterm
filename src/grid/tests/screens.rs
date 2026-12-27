@@ -79,9 +79,7 @@ struct Kind {
 const NOW: Kind = Kind { name: "grid", make: |fixture, made| Box::new(Kept::new(&fixture.context, made)) };
 const OTHER: Kind = Kind {
     name: "port",
-    make: |fixture, Made { app, scale, bare }| {
-        Box::new(Ported { drawer: app.drawer(&fixture.context, *scale, *bare).unwrap(), context: fixture.context.clone(), frame: None })
-    },
+    make: |fixture, made| Box::new(Ported::new(&fixture.context, made)),
 };
 
 const TERMINAL: Kind = Kind {
@@ -97,6 +95,10 @@ struct Ported {
 }
 
 impl Ported {
+    fn new(context: &Context, Made { app, scale, bare }: &Made) -> Self {
+        Self { drawer: app.drawer(context, *scale, *bare).unwrap(), context: context.clone(), frame: None }
+    }
+
     fn release(&mut self) {
         if let Some(frame) = self.frame.take() {
             unsafe { self.context.release(frame.texture) };

@@ -8,7 +8,8 @@
 //! of a terminal in a daemon small, for a miniature. `tests` compares
 //! what a grid draws with a terminal that Ghostty draws in its usual way.
 pub(crate) mod cells;
-#[cfg(test)]
+// The program draws with `Renderer` for now, and only tests with this.
+#[allow(dead_code, unused_imports)]
 mod draw;
 pub(crate) mod live;
 mod native;
