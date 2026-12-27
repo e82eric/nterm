@@ -10,6 +10,8 @@ pub(crate) struct SearchUi {
     pub(crate) query: String,
     pub(crate) regex: bool,
     pub(crate) focus_requested: bool,
+    /// What was typed before it could be, in its first pass.
+    pub(crate) typed: Vec<egui::Event>,
 }
 
 impl SearchUi {
@@ -36,7 +38,22 @@ impl SearchUi {
         let font = egui::FontId::monospace(13.0);
         let height = (rect.height() - 4.0).max(1.0);
 
-        egui::Area::new("terminal-search".into())
+        // Its first pass only finds how large it is, and takes nothing.
+        let (area, field) = (egui::Id::new("terminal-search"), egui::Id::new("terminal-search-query"));
+        if ctx.memory(|memory| memory.area_rect(area).is_none()) {
+            ctx.input_mut(|input| self.typed.append(&mut input.events));
+            ctx.request_repaint();
+        } else {
+            // It has the keys before it is shown: some may have come with the one
+            // that opened it.
+            if std::mem::take(&mut self.focus_requested) {
+                ctx.memory_mut(|memory| memory.request_focus(field));
+            }
+            let typed = std::mem::take(&mut self.typed);
+            ctx.input_mut(|input| drop(input.events.splice(0..0, typed)));
+        }
+
+        egui::Area::new(area)
             // Matches the status chips, which sit 1pt below the bar's center.
             .fixed_pos(rect.min + egui::vec2(0.0, 1.0))
             .order(egui::Order::Foreground)
@@ -81,15 +98,12 @@ impl SearchUi {
                     let response = ui.add_sized(
                         [input_width, height],
                         egui::TextEdit::singleline(&mut self.query)
+                            .id(field)
                             .frame(egui::Frame::NONE)
                             .font(font.clone())
                             .vertical_align(egui::Align::Center)
                             .text_color(palette.text),
                     );
-                    if self.focus_requested {
-                        response.request_focus();
-                        self.focus_requested = false;
-                    }
                     query_changed = response.changed();
 
                     if let Some(status) = status {
@@ -153,4 +167,26 @@ pub(crate) struct SearchUiAction {
     pub(crate) navigate: Option<bool>,
     pub(crate) close: bool,
     pub(crate) accept: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SearchUi;
+
+    #[test]
+    fn what_comes_with_the_key_that_opens_the_bar_is_typed_in_it() {
+        let ctx = egui::Context::default();
+        let text = |text: &str| egui::Event::Text(text.into());
+        // The first time it is shown, and once it has been.
+        for _ in 0..2 {
+            let mut bar = SearchUi { active: true, focus_requested: true, ..SearchUi::default() };
+            for events in [vec![text("a"), text("b")], vec![text("c")], Vec::new()] {
+                let input = egui::RawInput { events, ..Default::default() };
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 24.0));
+                let mut output = ctx.run_ui(input, |ui| drop(bar.show_bar(ui.ctx(), rect, false, None)));
+                output.textures_delta.clear();
+            }
+            assert_eq!(bar.query, "abc");
+        }
+    }
 }
