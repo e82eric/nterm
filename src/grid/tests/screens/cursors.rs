@@ -80,6 +80,11 @@ pub(super) fn screens() -> Vec<Screen> {
             .then("wide", compose("中文"))
             .then("over a ligature", compose("にほんご"))
             .then_again("done", compose("")),
+        compose("中")(at(2, 3, "a word"))
+            .named("composed text while a program prints")
+            .then("below", |stage| stage.print("\x1b7\r\nprinted\r\nmore\x1b8"))
+            .then("in its row", |stage| stage.print("\x1b7\x1b[1;9H=>\x1b8"))
+            .then("so that it moves", |stage| stage.print("\x1b[5;1H\r\n\x1b[2;5H")),
         compose("中文字")(at(2, 39, "word")).named("composed text at the last column"),
         compose("中文字符日本語")(at(2, 3, "")).cells(8, 2).named("composed text wider than the row"),
         compose("中")(at(2, 2, "中文")).named("composed text on half of a wide character"),

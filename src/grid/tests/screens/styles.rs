@@ -37,6 +37,16 @@ pub(super) fn screens() -> Vec<Screen> {
         screens.push(Stage::of(format!("\x1b[4:{kind}m中文 a中 \u{1f600}\x1b[0m")).named(format!("{name} underline under wide characters")));
         screens.push(Stage::of(format!("\x1b[4:{kind};31mfaint \x1b[2mfaint\x1b[22;7m inverse \x1b[0m")).named(format!("{name} underline, faint and inverse")));
     }
+    for settings in [
+        "selection-background = #335577\nselection-foreground = #ffee00",
+        "selection-background = cell-foreground\nselection-foreground = cell-background",
+        "selection-background = cell-background\nselection-foreground = cell-foreground",
+        "selection-foreground = #ff8800",
+    ] {
+        // With colors, without, and both swapped.
+        let text = "a \x1b[31;44mred\x1b[7mred\x1b[0m \x1b[32mgreen\x1b[7mgreen\x1b[0m \x1b[7mswap\x1b[0m plain █ \x1b[43m  \x1b[0m";
+        screens.push(Stage::of(text).settings(settings).by_hand(select(1, 34)).named(format!("selected, {}", settings.replace('\n', ", "))));
+    }
     screens.extend([
         Stage::of("\x1b[4m   \x1b[0m \x1b[9m   \x1b[0m \x1b[53m   \x1b[0m").named("lines with no text"),
         Stage::of("\x1b[4m\x1b[K\x1b[0m\r\n\x1b[4m\x1b[5X\x1b[0m").named("cells cleared while underlined"),

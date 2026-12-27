@@ -2,6 +2,8 @@
 //! grid, which is given only what changes, as a pane's is, and `OTHER`. Until
 //! there is another renderer, that is a terminal that Ghostty draws, or for
 //! what no program can bring about a grid that is made for that one picture.
+//! Each has an app of its own, and with it a font whose glyphs it has loaded
+//! itself: neither draws with what the other asked for.
 //!
 //! A screen is one or more `Stage`s, drawn one after the other. Each says all
 //! there is to its picture, so that it can also be drawn from nothing. No
@@ -21,6 +23,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod bare;
 mod changes;
 mod colors;
 mod cursors;
@@ -47,7 +50,16 @@ struct Shown<'a> {
     terminal: Option<&'a Terminal>,
 }
 
-/// Something that draws pictures one after the other, of one app and scale.
+/// What something that draws is made for.
+#[derive(Clone)]
+struct Made {
+    app: Rc<App>,
+    scale: f64,
+    /// A page of npicker's: see `Renderer::bare`.
+    bare: bool,
+}
+
+/// Something that draws pictures one after the other.
 trait Way {
     /// Draw a picture, which is kept until it is read or the next is drawn.
     fn draw(&mut self, shown: &Shown<'_>) -> Result<(), String>;
@@ -56,24 +68,25 @@ trait Way {
 
 struct Kind {
     name: &'static str,
-    make: fn(&Fixture, &Rc<App>, f64) -> Box<dyn Way>,
+    make: fn(&Fixture, &Made) -> Box<dyn Way>,
 }
 
-const NOW: Kind = Kind { name: "grid", make: |fixture, app, scale| Box::new(Kept::new(fixture, app, scale)) };
+const NOW: Kind = Kind { name: "grid", make: |fixture, made| Box::new(Kept::new(&fixture.context, made)) };
 const OTHER: Kind = Kind {
     name: "other",
-    make: |fixture, app, scale| Box::new(Anew { context: fixture.context.clone(), app: app.clone(), scale, image: None }),
+    make: |fixture, made| Box::new(Anew { context: fixture.context.clone(), made: made.clone(), image: None }),
 };
 
-/// A grid, used as `live` does.
+/// A grid, used as `live` does, or as `thread` does for a bare page.
 struct Kept {
     renderer: Renderer,
     frame: Option<GpuFrame>,
 }
 
 impl Kept {
-    fn new(fixture: &Fixture, app: &App, scale: f64) -> Self {
-        Self { renderer: Renderer::terminal(app, &fixture.context, scale as f32).unwrap(), frame: None }
+    fn new(context: &Context, Made { app, scale, bare }: &Made) -> Self {
+        let renderer = if *bare { Renderer::bare(app.0, context, *scale, [1, 1]) } else { Renderer::terminal(&**app, context, *scale as f32) };
+        Self { renderer: renderer.unwrap(), frame: None }
     }
 
     fn release(&mut self) {
@@ -107,8 +120,7 @@ impl Drop for Kept {
 /// Draws each picture with something that never drew another.
 struct Anew {
     context: Context,
-    app: Rc<App>,
-    scale: f64,
+    made: Made,
     image: Option<Image>,
 }
 
@@ -118,7 +130,7 @@ impl Way for Anew {
         self.image = Some(match shown.terminal {
             Some(terminal) => terminal.draw(focused, blink_visible),
             None => {
-                let mut grid = Kept { renderer: Renderer::terminal(&*self.app, &self.context, self.scale as f32)?, frame: None };
+                let mut grid = Kept::new(&self.context, &self.made);
                 let look = Look { links: shown.look.links, composed: shown.look.composed, focused, blink_visible };
                 let every: Vec<u16> = (0..shown.page.rows).collect();
                 grid.draw(&Shown { changed: &every, look, ..*shown })?;
@@ -138,6 +150,12 @@ impl Way for Anew {
 #[derive(Clone)]
 struct Stage {
     cells: [u32; 2],
+    /// The size of the pane in cells, where it is not that of its page: it
+    /// takes another at once, and its shell some time later.
+    pane: Option<[u32; 2]>,
+    /// The pane is new, and nothing of its shell's has come.
+    blank: bool,
+    bare: bool,
     /// How many pixels there are past the last column and row.
     spare: [u32; 2],
     scale: f64,
@@ -171,6 +189,22 @@ struct Shot {
     size: Size,
     source: Option<[[u32; 2]; 2]>,
     layer: Layer,
+    /// Its pixels have not come. Those that it had before may be there.
+    awaited: Option<Before>,
+}
+
+/// The pixels that a picture had before, if it had any.
+type Before = Option<(u64, Rc<Image>)>;
+
+impl Shot {
+    /// The pixels that there are of it.
+    fn there(&self) -> Before {
+        self.awaited.clone().unwrap_or_else(|| Some((self.pixels, self.image.clone())))
+    }
+
+    fn source(&self) -> [[u32; 2]; 2] {
+        self.source.unwrap_or([[0, 0], self.image.size])
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -187,6 +221,9 @@ impl Stage {
     fn of(printed: impl AsRef<[u8]>) -> Self {
         Self {
             cells: [40, 5],
+            pane: None,
+            blank: false,
+            bare: false,
             spare: [3, 7],
             scale: 1.0,
             settings: String::new(),
@@ -227,21 +264,24 @@ impl Stage {
 
     /// The screen that begins with this.
     fn named(self, name: impl Into<String>) -> Screen {
-        Screen { name: name.into(), stages: vec![(String::new(), self)], allowed: Allowed::default() }
+        Screen { name: name.into(), stages: vec![(String::new(), self)] }
     }
 
     fn size(&self, app: &App) -> [u32; 2] {
         let cells = app.cells(self.scale);
-        let edges = &cells.edges;
+        let edges = if self.bare { &Default::default() } else { &cells.edges };
+        let [columns, rows] = self.pane.unwrap_or(self.cells);
         [
-            self.cells[0] * cells.cell_width + edges.left + edges.right + self.spare[0],
-            self.cells[1] * cells.cell_height + edges.top + edges.bottom + self.spare[1],
+            columns * cells.cell_width + edges.left + edges.right + self.spare[0],
+            rows * cells.cell_height + edges.top + edges.bottom + self.spare[1],
         ]
     }
 
     /// Whether a terminal draws it too.
     fn is_said(&self) -> bool {
         self.by_hand.is_none()
+            && self.pane.is_none()
+            && !self.blank
             && self.their_cell.is_none()
             && self.composed.is_empty()
             && self.links.is_empty()
@@ -253,7 +293,9 @@ impl Stage {
 
     /// A terminal that shows it, but for what `is_said` is about.
     fn terminal(&self, fixture: &Fixture, app: &App) -> Terminal {
-        let terminal = Terminal::new(app, &fixture.context, self.scale, None, self.size(app));
+        // Its own size is that of its page.
+        let size = Self { pane: None, ..self.clone() }.size(app);
+        let terminal = Terminal::make(app, &fixture.context, self.scale, None, size, self.bare);
         terminal.write(&self.printed);
         unsafe { ghostty_grid_twin_password_input(terminal.raw, self.password_input) };
         if self.is_said() && !self.pictures.is_empty() {
@@ -266,9 +308,13 @@ impl Stage {
     fn send_pictures(&self, terminal: &Terminal) {
         let mut out = String::from("\x1b7");
         for (i, shot) in self.pictures.iter().enumerate() {
-            let [width, height] = shot.image.size;
+            let [[x, y], [across, down]] = shot.source();
+            // One that lacks a part of what is asked of it is not drawn.
+            let has = |image: &Image| x + across <= image.size[0] && y + down <= image.size[1];
+            let Some((_, image)) = shot.there().filter(|(_, image)| has(image)) else { continue };
+            let [width, height] = image.size;
             if self.pictures[..i].iter().all(|other| other.number != shot.number) {
-                let data = super::pictures::base64(&shot.image.rgba);
+                let data = super::pictures::base64(&image.rgba);
                 let chunks = data.as_bytes().chunks(4096).map(|chunk| std::str::from_utf8(chunk).unwrap());
                 let last = chunks.len() - 1;
                 for (at, chunk) in chunks.enumerate() {
@@ -282,7 +328,6 @@ impl Stage {
                 Layer::UnderText => i - 1000,
                 Layer::OverText => i + 1,
             };
-            let [[x, y], [across, down]] = shot.source.unwrap_or([[0, 0], shot.image.size]);
             write!(out, "\x1b[{};{}H", shot.cell[1] + 1, shot.cell[0] + 1).unwrap();
             write!(out, "\x1b_Ga=p,q=2,C=1,i={},p={},z={z},x={x},y={y},w={across},h={down}", shot.number, i + 1).unwrap();
             write!(out, ",X={},Y={}", shot.offset[0], shot.offset[1]).unwrap();
@@ -298,7 +343,7 @@ impl Stage {
         let cells = app.cells(self.scale);
         let cell = [cells.cell_width, cells.cell_height];
         let placed = |shot: &Shot| {
-            let source = shot.source.unwrap_or([[0, 0], shot.image.size]);
+            let source = shot.source();
             let size = match shot.size {
                 Size::Own => source[1],
                 Size::Cells([columns, rows]) => [columns * cell[0], rows * cell[1]],
@@ -314,16 +359,6 @@ struct Screen {
     name: String,
     /// With what each is, but for the first.
     stages: Vec<(String, Stage)>,
-    allowed: Allowed,
-}
-
-/// What may differ, which is nothing unless a screen says so.
-#[derive(Clone, Copy, Default)]
-struct Allowed {
-    /// By how much each part of a color may, in any pixel.
-    by: u8,
-    /// How many pixels may by more than that.
-    pixels: usize,
 }
 
 impl Screen {
@@ -338,16 +373,12 @@ impl Screen {
     fn then_again(self, what: impl Into<String>, change: impl FnOnce(Stage) -> Stage) -> Self {
         self.then(what, |stage| Stage { again: true, ..change(stage) })
     }
-
-    fn allowing(self, allowed: Allowed) -> Self {
-        Self { allowed, ..self }
-    }
 }
 
 /// In what two pictures of one size are not the same.
 #[derive(Debug, PartialEq)]
 struct Difference {
-    /// How many pixels differ by more than is allowed.
+    /// How many pixels differ.
     pixels: usize,
     /// The most that a part of a color does.
     most: u8,
@@ -357,13 +388,10 @@ struct Difference {
 }
 
 impl Difference {
-    fn between(one: &Image, other: &Image, allowed: Allowed) -> Option<Self> {
+    fn between(one: &Image, other: &Image) -> Option<Self> {
         let mut found: Option<Self> = None;
         for (i, (a, b)) in one.pixels().zip(other.pixels()).enumerate().filter(|(_, (a, b))| a != b) {
             let by = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-            if by <= allowed.by {
-                continue;
-            }
             let at = [i as u32 % one.size[0], i as u32 / one.size[0]];
             let found = found.get_or_insert(Self { pixels: 0, most: 0, first: at, last: at });
             found.pixels += 1;
@@ -373,7 +401,7 @@ impl Difference {
                 found.last[side] = found.last[side].max(at[side]);
             }
         }
-        found.filter(|found| found.pixels > allowed.pixels)
+        found
     }
 
     /// `cells` are those of the picture that it was found in.
@@ -415,17 +443,21 @@ fn compare(fixture: &Fixture, screen: &Screen, ways: [&Kind; 2], mut each: impl 
     let mut wrong = Vec::new();
     let mut held = Shows::blank();
     let mut shown: Option<Shows> = None;
-    // The ways are dropped before the app.
-    let mut app: Option<(String, Rc<App>)> = None;
-    let mut drawing: Option<(f64, [Box<dyn Way>; 2])> = None;
+    // The ways are dropped before their apps. A font has the glyphs and the
+    // fonts that it looked for as long as something of its app and size is
+    // there: the terminal is for that, as the other way may keep nothing.
+    let mut apps: Option<(String, [Rc<App>; 2])> = None;
+    let mut drawing: Option<((f64, bool), [Box<dyn Way>; 2], Terminal)> = None;
     for (what, stage) in &screen.stages {
         let name = if what.is_empty() { screen.name.clone() } else { format!("{}, {what}", screen.name) };
-        if app.as_ref().is_none_or(|(settings, _)| *settings != stage.settings) {
+        if apps.as_ref().is_none_or(|(settings, _)| *settings != stage.settings) {
             drawing = None;
-            app = Some((stage.settings.clone(), Rc::new(App::new(&stage.settings))));
+            apps = Some((stage.settings.clone(), [0, 1].map(|_| Rc::new(App::new(&stage.settings)))));
         }
-        let app = &app.as_ref().unwrap().1;
-        if drawing.as_ref().is_none_or(|(scale, _)| *scale != stage.scale) {
+        let apps = &apps.as_ref().unwrap().1;
+        let app = &*apps[1];
+        let made = (stage.scale, stage.bare);
+        if drawing.as_ref().is_none_or(|(before, ..)| *before != made) {
             drawing = None;
         }
 
@@ -436,20 +468,24 @@ fn compare(fixture: &Fixture, screen: &Screen, ways: [&Kind; 2], mut each: impl 
         if let Some(change) = &stage.by_hand {
             change(&mut page);
         }
-        let now = Shows { page, pictures: stage.placed(app), modes: Default::default() };
-        let mut changed = match now.since(shown.as_ref()) {
-            Some(change) => held.take(change).unwrap(),
-            None => Vec::new(),
+        let mut changed = if stage.blank {
+            (held, shown) = (Shows::blank(), None);
+            vec![0]
+        } else {
+            let now = Shows { page, pictures: stage.placed(app), modes: Default::default() };
+            let change = now.since(shown.as_ref());
+            shown = Some(now);
+            change.map_or_else(Vec::new, |change| held.take(change).unwrap())
         };
-        shown = Some(now);
-        let (_, drawing) = drawing.get_or_insert_with(|| {
+        let (_, drawing, _) = drawing.get_or_insert_with(|| {
             changed = (0..held.page.rows).collect();
-            (stage.scale, ways.map(|way| (way.make)(fixture, app, stage.scale)))
+            (made, [0, 1].map(|i| (ways[i].make)(fixture, &Made { app: apps[i].clone(), scale: stage.scale, bare: stage.bare })), stage.terminal(fixture, app))
         });
         let album: Album = stage
             .pictures
             .iter()
-            .map(|shot| (shot.pixels, Arc::new(Pixels::unpack(shot.number, &shot.image.encode()).unwrap())))
+            .filter_map(|shot| shot.there().map(|there| (shot.number, there)))
+            .map(|(number, (pixels, image))| (pixels, Arc::new(Pixels::unpack(number, &image.encode()).unwrap())))
             .collect();
         let given = Shown {
             page: &held.page,
@@ -479,7 +515,7 @@ fn compare(fixture: &Fixture, screen: &Screen, ways: [&Kind; 2], mut each: impl 
         }
         if one.size != other.size {
             wrong.push(format!("{name}: of {:?} and {:?} pixels", one.size, other.size));
-        } else if let Some(difference) = Difference::between(&one, &other, screen.allowed) {
+        } else if let Some(difference) = Difference::between(&one, &other) {
             wrong.push(format!("{name}: {}", difference.describe(&app.cells(stage.scale))));
         }
         each(&name, stage, one);
@@ -517,6 +553,11 @@ fn check(group: &'static str, screens: fn() -> Vec<Screen>) {
         println!("{group}: {count} screens, {stages} pictures");
         assert!(wrong.is_empty(), "{} wrong of {stages} pictures of {group}:\n{}", wrong.len(), wrong.join("\n"));
     });
+}
+
+#[test]
+fn bare() {
+    check("bare", bare::screens);
 }
 
 #[test]
@@ -593,14 +634,12 @@ fn a_difference_of_one_pixel_is_found() {
             image
         }
     }
-    const WRONG: Kind = Kind { name: "off", make: |fixture, app, scale| Box::new(Off(Kept::new(fixture, app, scale), false)) };
+    const WRONG: Kind = Kind { name: "off", make: |fixture, made| Box::new(Off(Kept::new(&fixture.context, made), false)) };
     on_app_thread(|fixture| {
         let screen = || Stage::of("text").named("text").then("more", |stage| stage.print(" more"));
         let compare = |screen, ways| compare(fixture, &screen, ways, |_, _, _| {});
         assert_eq!(compare(screen(), [&NOW, &NOW]), [""; 0]);
         let found = compare(screen(), [&NOW, &WRONG]);
         assert_eq!(found, ["text, more: 1 pixels differ, by up to 1, from [29, 33] to [29, 33]: the cells from [2, 1] to [2, 1]"]);
-        assert_eq!(compare(screen().allowing(Allowed { by: 1, pixels: 0 }), [&NOW, &WRONG]), [""; 0]);
-        assert_eq!(compare(screen().allowing(Allowed { by: 0, pixels: 1 }), [&NOW, &WRONG]), [""; 0]);
     });
 }

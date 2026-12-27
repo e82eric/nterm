@@ -20,7 +20,7 @@ pub(super) fn screens() -> Vec<Screen> {
             of(&format!("\x1b]133;A\x07{ROWS}")).named(format!("{name}: a prompt at the top")),
             of(&ROWS.replace("\x1b[44m", "\x1b]133;A\x07\x1b[44m")).named(format!("{name}: a prompt at the bottom")),
             of("\x1b[41m\x1b[K a \u{e0b0}\r\n\r\n\x1b[44m\x1b[K b \u{e0b2}").named(format!("{name}: powerline")),
-            of("\x1b[48;2;40;44;52m\x1b[K\r\n\x1b[42m\x1b[K\r\n\x1b[41m\x1b[K").named(format!("{name}: the screen's own background")),
+            of("\x1b[41mred \x1b[48;2;40;44;52mown\x1b[41m\x1b[K\r\n\x1b[42m\x1b[K\r\n\x1b[41m\x1b[K").named(format!("{name}: the screen's own background")),
             of("中中中中中中\r\n\r\n\x1b[41m中中中中中中\x1b[0m").named(format!("{name}: wide characters")),
         ]);
     }
@@ -36,6 +36,27 @@ pub(super) fn screens() -> Vec<Screen> {
                 .then("one", |stage| Stage { spare: [1, 1], ..stage })
                 .then("almost a cell", |stage| Stage { spare: [6, 18], ..stage }),
         );
+    }
+    let pane = |columns, rows| move |stage: Stage| Stage { pane: Some([columns, rows]), ..stage };
+    let page = |columns, rows| move |stage: Stage| Stage { pane: None, ..stage.cells(columns, rows) };
+    for (name, settings) in [
+        ("not extended", String::new()),
+        ("extended", EXTEND.to_owned()),
+        ("always extended", ALWAYS.to_owned()),
+        ("on both sides", format!("{EXTEND}\nwindow-padding-balance = true")),
+    ] {
+        screens.push(
+            small(ROWS)
+                .settings(&settings)
+                .named(format!("a pane of another size than its page, {name}"))
+                .then("larger", pane(19, 6))
+                .then("its page as well", page(19, 6))
+                .then("smaller", pane(9, 2))
+                .then("its page too", page(9, 2))
+                .then("wider and lower", pane(14, 1)),
+        );
+        let new = Stage { blank: true, ..small(ROWS) }.settings(&format!("{settings}\nbackground = #203050\nbackground-opacity = 0.8"));
+        screens.push(new.named(format!("a new pane, {name}")).then("its shell's first page", |stage| Stage { blank: false, ..stage }));
     }
     screens.extend([
         small(ROWS).settings(&format!("{EXTEND}\nwindow-padding-x = 0\nwindow-padding-y = 0")).named("no padding"),

@@ -9,7 +9,7 @@ const ROWS: &str = "\x1b[41mred\x1b[K\x1b[0m\r\nplain text ██ under it all, 
 /// Picture `number`, of pixels with every opacity, on text.
 pub(super) fn shot(number: u32, size: [u32; 2], cell: [i32; 2]) -> Shot {
     let image = Rc::new(pixels(number, size));
-    Shot { number, pixels: number.into(), image, cell, offset: [0, 0], size: Size::Own, source: None, layer: Layer::UnderText }
+    Shot { number, pixels: number.into(), image, cell, offset: [0, 0], size: Size::Own, source: None, layer: Layer::UnderText, awaited: None }
 }
 
 fn opaque(mut shot: Shot) -> Shot {
@@ -17,6 +17,14 @@ fn opaque(mut shot: Shot) -> Shot {
     image.rgba.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
     shot.image = Rc::new(image);
     shot
+}
+
+/// Picture 1 with other pixels than `shot` gives it, which have not come: there
+/// are those it gives.
+fn with_older(size: [u32; 2], source: Option<[[u32; 2]; 2]>) -> Shot {
+    let before = shot(1, [80, 50], [2, 1]);
+    let awaited = Some(Some((before.pixels, before.image.clone())));
+    Shot { pixels: 99, image: Rc::new(pixels(4, size)), source, awaited, ..before }
 }
 
 fn with(pictures: Vec<Shot>) -> impl FnOnce(Stage) -> Stage {
@@ -64,6 +72,20 @@ pub(super) fn screens() -> Vec<Screen> {
             .print("\x1b[?25h\x1b[2 q\x1b[2;3H")
             .named("over the cursor")
             .then("under it", with(vec![shot(1, [60, 40], [1, 0])])),
+        on_rows(vec![shot(2, [40, 40], [20, 1])])
+            .named("one whose pixels have not come")
+            .then_again("another", with(vec![Shot { awaited: Some(None), ..shot(1, [80, 50], [2, 1]) }, shot(2, [40, 40], [20, 1])]))
+            .then("there", with(vec![shot(1, [80, 50], [2, 1]), shot(2, [40, 40], [20, 1])])),
+        on_rows(vec![shot(1, [80, 50], [2, 1])])
+            .named("one with the pixels it had")
+            .then_again("others are awaited", with(vec![with_older([80, 50], None)]))
+            .then("a part that was there", with(vec![with_older([120, 70], Some([[10, 5], [60, 40]]))]))
+            .then("more than was there", with(vec![with_older([120, 70], None)]))
+            .then("the others", with(vec![Shot { awaited: None, ..with_older([120, 70], None) }])),
+        // Where a picture is shown by characters, which are not seen themselves.
+        Stage::of("a\x1b[38;5;3m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\x1b[0mb\r\n\x1b[44m\u{10EEEE}\x1b[0m \x1b[4m\u{10EEEE}\x1b[0m =>")
+            .named("characters in place of a picture")
+            .then("with one there", with(vec![shot(1, [20, 21], [1, 0])])),
         on_rows(vec![shot(1, [80, 50], [2, 1])])
             .named("one that changes")
             .then("moved", with(vec![shot(1, [80, 50], [9, 0])]))

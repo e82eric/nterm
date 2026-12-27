@@ -29,6 +29,7 @@ const SETTINGS: &[&str] = &[
     "alpha-blending = native",
     "bold-color = bright\nfont-size = 10",
     "font-size = 17",
+    "selection-background = #335577\nselection-foreground = cell-foreground",
 ];
 
 /// xorshift32.
@@ -147,7 +148,9 @@ impl Dice {
         let mut stage = Stage::of(text + &self.cursor(cells)).cells(cells[0], cells[1]).scale(*self.of(&[1.0, 1.0, 1.25, 1.5, 2.0])).settings(self.of(SETTINGS));
         stage.spare = [self.below(7), self.below(14)];
         stage.focused = !self.one_in(4);
-        if self.one_in(3) {
+        stage.bare = self.one_in(8);
+        // Pages of npicker's have no pictures.
+        if self.one_in(3) && !stage.bare {
             stage.pictures = self.pictures(cells);
         }
         stage
@@ -156,7 +159,7 @@ impl Dice {
     /// What it was changed in, and that.
     fn change(&mut self, mut stage: Stage) -> (&'static str, Stage) {
         let cells = stage.cells;
-        let what = match self.below(12) {
+        let what = match self.below(13) {
             0..=2 => {
                 let row = self.below(cells[1]);
                 stage = stage.print(self.row(row) + &self.cursor(cells));
@@ -174,6 +177,7 @@ impl Dice {
             5 => {
                 stage = stage.cells(self.between(1, 60), self.between(1, 12));
                 stage.spare = [self.below(7), self.below(14)];
+                stage.pane = None;
                 "its size"
             }
             6 => {
@@ -190,7 +194,7 @@ impl Dice {
                 stage = stage.print(format!("\x1b]{number};rgb:{red:02x}/{green:02x}/{blue:02x}\x1b\\\x1b]4;{};rgb:{blue:02x}/{red:02x}/{green:02x}\x1b\\", self.below(16)));
                 "its colors"
             }
-            9 => {
+            9 if !stage.bare => {
                 stage.pictures = self.pictures(cells);
                 "its pictures"
             }
@@ -209,6 +213,10 @@ impl Dice {
                     });
                     "a selection"
                 }
+            }
+            11 => {
+                stage.pane = Some([self.between(1, 60), self.between(1, 12)]);
+                "its pane"
             }
             _ => {
                 stage.composed = if stage.composed.is_empty() { "にx".into() } else { String::new() };
