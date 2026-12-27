@@ -17,8 +17,9 @@ A pane whose shell runs in the session daemon has its copy from the daemon.
 Copy mode, quick select and search open at once and wait for it over the live
 screen: the status line shows the mode (COPY, QUICK SELECT), and after a moment
 "waiting for history…"; the search bar, which opens copy mode beneath it, shows
-its own wait. Meanwhile keys, clicks and the wheel do not reach the shell, and
-Escape leaves the mode, or closes the search bar first. A motion that entered
+its own wait. Meanwhile keys, clicks and the wheel do not reach the shell. Keys
+typed before the copy comes are done once it does. Escape as the first of them
+leaves the mode, or closes the search bar first. A motion that entered
 copy mode, such as previous command, moves once the copy comes; more pressed
 meanwhile do nothing. When the copy comes it opens in the pane that asked for
 it, whether or not that pane is still the one in use; one that comes after the
@@ -367,8 +368,11 @@ labels mark rows.
 
 Releasing a mouse selection leaves it highlighted. Right-click copies the
 selection to the system clipboard and clears the highlight; Escape clears it
-without copying. nterm uses Ghostty's `right-click-action=copy`,
-`copy-on-select=none`, and `selection-clear-on-typing=false` settings, and
-forwards Ghostty's clipboard writes through egui. Explicit Ghostty command-line
-options can override these defaults.
+without copying. This is fixed: Ghostty's `right-click-action`,
+`copy-on-select` and `selection-clear-on-typing` change nothing.
+
+Of the keys that Ghostty binds in its own configuration, a pane does those that
+copy, select all, adjust the selection, and write text (`text`, `csi`, `esc`).
+A key bound to any other action does nothing, and of several actions the first
+is done. Key sequences are not bound at all: the program has the keys.
 

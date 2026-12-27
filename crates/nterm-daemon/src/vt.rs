@@ -916,7 +916,7 @@ impl Terminal {
     }
 
     /// Columns and rows.
-    pub fn grid(&mut self) -> (u16, u16) {
+    pub fn grid(&self) -> (u16, u16) {
         let (mut cols, mut rows) = (0u16, 0u16);
         unsafe {
             ghostty_terminal_get(self.raw, DATA_COLS, (&raw mut cols).cast());
@@ -1945,6 +1945,16 @@ mod tests {
         assert_eq!(done, Done { bytes: Vec::new(), copied: Some("words here\nand".into()) });
         assert!(!terminal.read().unwrap().screen().modes.selected);
         assert_eq!(terminal.done(&at([0, 0], press(Button::Right), PLAIN)), Done::default());
+
+        // Beside a screen that a program has made narrower than the pane, or
+        // wider (DECCOLM).
+        for columns in [80, 132] {
+            let mut small = Terminal::new(size(100, 24), &TerminalSettings::default()).unwrap();
+            let _ = small.feed(format!("\x1b[?40h\x1b[?3{}wide", if columns == 132 { 'h' } else { 'l' }).as_bytes());
+            assert_eq!(small.grid().0, columns);
+            small.drag([1, 0], [99, 0], PLAIN);
+            assert_eq!(small.selected_text(), "ide");
+        }
     }
 
     #[test]

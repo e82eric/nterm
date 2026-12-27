@@ -283,16 +283,13 @@ impl TerminalView {
     }
 
     /// Call the Lua function of `call`, with what is selected at its pane: now,
-    /// or once the pane's daemon has said. What is done at the pane until then
-    /// comes after it.
+    /// or once the pane's daemon has said. What is typed until then comes after
+    /// it: see `update_workspaces`.
     pub(super) fn call(&mut self, call: Call, gl: &crate::graphics::Context, ctx: &egui::Context) {
         if self.awaiting.is_empty()
             && let Some(selection) = self.selected_at(call.pane())
         {
             return self.call_with(call, selection, gl, ctx);
-        }
-        if let Some(pane) = call.pane().and_then(|at| self.workspaces.terminal_mut(at)) {
-            pane.terminal_mut().hold_input();
         }
         self.awaiting.push_back(call);
     }
@@ -304,9 +301,6 @@ impl TerminalView {
             let Some(selection) = self.selected_at(at) else { return };
             let call = self.awaiting.pop_front().expect("the first");
             self.call_with(call, selection, gl, ctx);
-            if let Some(pane) = at.and_then(|at| self.workspaces.terminal_mut(at)) {
-                pane.terminal_mut().let_input_go();
-            }
         }
     }
 

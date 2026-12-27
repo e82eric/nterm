@@ -5,7 +5,6 @@ use super::{Terminal, Watched};
 use crate::grid::live::{Pointed, To};
 use crate::input::{At, Event};
 use nterm_session::input::{Button, Input, Mods, Mouse, MouseAct, Picture};
-use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -26,34 +25,12 @@ pub(super) struct Doing {
     asks: u32,
     /// Something may have been selected since it was last asked.
     may_be_selected: bool,
-    /// What waits for each Lua function that was called for and has yet to run:
-    /// what was done at the pane after that.
-    held_back: VecDeque<Vec<Event>>,
 }
 
 impl Terminal {
-    /// Do `events` at the pane, or have them wait if something does: see
-    /// `hold_input`. Whether the wheel was turned over a held copy.
+    /// Do `events` at the pane. Whether the wheel was turned over a held copy.
     pub(super) fn done(&mut self, events: Vec<Event>) -> bool {
-        if let Some(waiting) = self.doing.held_back.back_mut() {
-            waiting.extend(events);
-            return false;
-        }
         events.into_iter().fold(false, |turned, event| self.do_one(event) || turned)
-    }
-
-    /// Have what is done at the pane from now on wait, for a Lua function that
-    /// is called for and cannot run yet.
-    pub(in crate::terminal) fn hold_input(&mut self) {
-        self.doing.held_back.push_back(Vec::new());
-    }
-
-    /// The first of those functions has run: what was done after it was called
-    /// for goes on, as far as the next one.
-    pub(in crate::terminal) fn let_input_go(&mut self) {
-        for event in self.doing.held_back.pop_front().unwrap_or_default() {
-            self.do_one(event);
-        }
     }
 
     /// Whether the wheel was turned over a held copy.
@@ -201,7 +178,7 @@ impl Terminal {
     }
 
     /// What is typed goes elsewhere now, and what was being composed with it.
-    pub(super) fn end_composing(&mut self) {
+    pub(in crate::terminal) fn end_composing(&mut self) {
         self.doing.composed_at = None;
         if !std::mem::take(&mut self.doing.composed).is_empty()
             && let Some(watched) = &self.watched
@@ -264,6 +241,11 @@ impl Terminal {
         self.session.ask_selected(doing.asks);
         self.wake.context.request_repaint_after(SELECTED_WAIT);
         None
+    }
+
+    /// What the daemon was asked for is not wanted now.
+    pub(in crate::terminal) fn forget_asked(&mut self) {
+        self.doing.asked = None;
     }
 
     /// Put on the window's clipboard what was copied at the pane, or by its

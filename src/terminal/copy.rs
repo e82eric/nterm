@@ -128,7 +128,7 @@ impl Copy {
                 if wait.typed.is_empty() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                     return Some(Ended::Nothing);
                 }
-                let typed = |event: &&egui::Event| matches!(event, egui::Event::Key { .. } | egui::Event::Text(_));
+                let typed = |event: &&egui::Event| matches!(event, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_));
                 ctx.input(|input| wait.typed.extend(input.events.iter().filter(typed).cloned()));
                 return None;
             }
@@ -401,6 +401,7 @@ impl Copy {
         let Self::On(on) = self else {
             return terminal.selected_text();
         };
+        terminal.forget_asked();
         if let Some(text) = on.mode.reflow_selection_text() {
             return Some(text.to_owned());
         }

@@ -1026,12 +1026,7 @@ pub(crate) fn prepare_with_reload(
             remaining.push(arg);
         }
     }
-    let mut prepared = vec![
-        program,
-        "--copy-on-select=none".into(),
-        "--right-click-action=copy".into(),
-        "--selection-clear-on-typing=false".into(),
-    ];
+    let mut prepared = vec![program];
     let mut pickers = crate::picker::config::Bindings::default();
     let mut floating_padding = None;
     let mut ui_colors = crate::colors::ColorOverrides::default();
@@ -4108,9 +4103,6 @@ mod tests {
             result.unwrap(),
             [
                 "app",
-                "--copy-on-select=none",
-                "--right-click-action=copy",
-                "--selection-clear-on-typing=false",
                 "--font-family=",
                 "--font-family=Lua Font",
                 "--font-size=12",

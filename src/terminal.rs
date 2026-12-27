@@ -71,7 +71,8 @@ pub(crate) struct TerminalView {
     /// What Lua functions that ran for no pane asked for that answers
     /// later: a pane keeps its own.
     later: later::Laters,
-    /// What was typed after a shortcut in the same pass: the next pass has it.
+    /// What was typed after a shortcut in the same pass, or while a Lua function
+    /// waits: the next pass has it, or the first once none waits.
     later_events: Vec<egui::Event>,
     /// The Lua functions that wait for a daemon to say what is selected, in the
     /// order they were called for.

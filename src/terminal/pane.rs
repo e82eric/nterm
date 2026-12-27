@@ -219,6 +219,7 @@ impl PaneController {
         suppress_scroll: bool,
     ) {
         if suppress_scroll {
+            self.terminal.end_composing();
             return;
         }
         // A daemon pane's surface keeps no history, so the wheel has none to

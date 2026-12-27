@@ -217,7 +217,8 @@ impl Terminal {
     /// What draws a held copy that is gone, while there is nothing to show in
     /// its place.
     pub(super) fn left_painter(&self) -> Option<&Painter> {
-        self.copy_painter.as_ref().filter(|_| self.left.is_some_and(|since| since.elapsed() < LEFT_SHOWN))
+        let shown = self.awaits_picture() && self.left.is_some_and(|since| since.elapsed() < LEFT_SHOWN);
+        self.copy_painter.as_ref().filter(|_| shown)
     }
 
     /// Scroll the held copy.

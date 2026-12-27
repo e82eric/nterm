@@ -442,18 +442,20 @@ impl Terminal {
     /// The cell that was pointed at, or the one nearest to that.
     fn cell(&self, mouse: &Mouse) -> [u16; 2] {
         let size = &self.hooks.size;
+        // A program can have made it wider or narrower than the pane.
+        let (columns, rows) = self.grid();
         let cell = |axis: usize, cell: u32, count: u16| {
             let at = (mouse.at[axis] - mouse.picture.edges[axis] as f32) / cell.max(1) as f32;
             // Below nothing and past everything are the edges.
             (at as u16).min(count.saturating_sub(1))
         };
-        [cell(0, size.cell_width, size.columns), cell(1, size.cell_height, size.rows)]
+        [cell(0, size.cell_width, columns), cell(1, size.cell_height, rows)]
     }
 
     fn cell_at(&self, [x, y]: [u16; 2]) -> GridRef {
         let mut cell = GridRef { node: std::ptr::null_mut(), x: 0, y: 0 };
-        let x = x.min(self.hooks.size.columns.saturating_sub(1));
-        let y = y.min(self.hooks.size.rows.saturating_sub(1));
+        let (columns, rows) = self.grid();
+        let (x, y) = (x.min(columns.saturating_sub(1)), y.min(rows.saturating_sub(1)));
         let result = unsafe { ghostty_terminal_grid_ref(self.raw, point(POINT_VIEWPORT, x, y.into()), &mut cell) };
         assert_eq!(result, 0, "ghostty_terminal_grid_ref failed for a cell of the view");
         cell

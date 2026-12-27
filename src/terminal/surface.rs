@@ -491,7 +491,6 @@ impl Terminal {
         if let Some(watched) = &self.watched {
             let Some(frame) = watched.live.take() else { return false };
             self.painter.lock().show(frame);
-            self.left.take_if(|_| watched.live.is_current());
             return true;
         }
         let mut frame = GpuFrame::default();

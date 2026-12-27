@@ -230,6 +230,12 @@ impl std::fmt::Display for WorkspaceAction {
     }
 }
 /// Why a number is not given or gone to: it is none a workspace has.
+/// Whether it comes from the keyboard, as egui says it.
+fn is_typed(event: &egui::Event) -> bool {
+    use egui::Event::{Copy, Cut, Ime, Key, Paste, Text};
+    matches!(event, Key { .. } | Text(_) | Paste(_) | Ime(_) | Copy | Cut)
+}
+
 fn no_such_number() -> String {
     "workspaces are numbered 1 to 9, and 0".into()
 }
@@ -1242,7 +1248,12 @@ impl TerminalView {
             return;
         }
         self.call_awaiting(gl, &ctx);
-        if !self.later_events.is_empty() {
+        if !self.awaiting.is_empty() {
+            // A Lua function may open something, or go elsewhere: what is typed
+            // after it was called for is for what is there then.
+            let typed = ui.input_mut(|input| input.events.extract_if(.., |event| is_typed(event)).collect::<Vec<_>>());
+            self.later_events.extend(typed);
+        } else if !self.later_events.is_empty() {
             ui.input_mut(|input| drop(input.events.splice(0..0, std::mem::take(&mut self.later_events))));
         }
         // A window with no workspace says why, or asks what to show.
