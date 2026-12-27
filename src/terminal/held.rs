@@ -2,7 +2,8 @@
 //! go here, and nowhere else.
 use super::Terminal;
 use nfm_egui::copy_mode::{CellPosition, View as CopyView};
-use crate::grid::{Painter, lines::Page};
+use crate::grid::lines::pictures::Pictures;
+use crate::grid::{Album, Painter, Rows};
 use crate::terminal::rows::{Held, HeldRows, Marks};
 use std::sync::Arc;
 use std::time::Instant;
@@ -37,7 +38,10 @@ pub(super) struct Copied {
     height: u32,
     marks: Marks,
     /// The rows in view with the marks on them, once they have been drawn.
-    page: Option<Arc<Page>>,
+    page: Option<Arc<Rows>>,
+    /// The pictures of the rows that have come, which the terminal may have no
+    /// more.
+    album: Arc<Album>,
 }
 
 /// Where the view of a held copy goes.
@@ -52,6 +56,16 @@ pub(in crate::terminal) enum Scroll {
 }
 
 impl Copied {
+    /// Keep those of its pictures that are in `album`.
+    fn take_pictures(&mut self, album: &Album) {
+        for placed in &self.held.rows.pictures().placed {
+            if let Some(image) = album.get(&placed.pixels).filter(|_| !self.album.contains_key(&placed.pixels)) {
+                Arc::make_mut(&mut self.album).insert(placed.pixels, image.clone());
+                self.page = None;
+            }
+        }
+    }
+
     fn view(&self) -> CopyView {
         let rows = &self.held.rows;
         CopyView {
@@ -154,7 +168,7 @@ impl Terminal {
                 Some(Err(why)) => Holding::Failed(why.to_owned()),
                 None => {
                     let rows = self.page().and_then(|mut page| {
-                        HeldRows::new(&page.colors.take()?, std::iter::once(Ok(page))).ok()
+                        HeldRows::new(&page.colors.take()?, Pictures::default(), std::iter::once(Ok(page))).ok()
                     });
                     self.held_from(rows.ok_or_else(|| "Unable to read the terminal's rows".to_owned()))
                 }
@@ -192,6 +206,7 @@ impl Terminal {
             height: height.into(),
             marks: Marks::default(),
             page: None,
+            album: Arc::default(),
         };
         copied.top = copied.last_top();
         Holding::At(copied)
@@ -279,8 +294,12 @@ impl Terminal {
     pub(in crate::terminal) fn draw_held(&mut self) {
         let (size, scale) = (self.size, self.scale);
         let Holding::At(copied) = &mut self.holding else { return };
-        let page = (copied.page)
-            .get_or_insert_with(|| Arc::new(copied.held.rows.page(copied.top, copied.height, &copied.marks)));
+        copied.take_pictures(&self.session.album());
+        let page = copied.page.get_or_insert_with(|| {
+            let (rows, album) = (&copied.held.rows, copied.album.clone());
+            let (page, pictures) = (rows.page(copied.top, copied.height, &copied.marks), rows.pictures_from(copied.top, copied.height));
+            Arc::new(Rows { page, pictures, album })
+        });
         let painter = self.copy_painter
             .get_or_insert_with(|| Painter::new(self.app.clone(), &self.gpu));
         painter.ask_rows(&self.wake.context, page.clone(), size, scale);

@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock, mpsc};
 
 mod drawing_thread;
 mod page_timing;
+mod pictures;
 pub(crate) mod pages;
 mod rows;
 mod timing;

@@ -8,6 +8,7 @@
 //!
 //! A pane has one thread for it, which has the pane's lock only while it reads
 //! the rows.
+use crate::pictures;
 use crate::server::{Outbox, Shell};
 use nterm_session::lines::screen::Screen;
 use nterm_session::protocol::{Control, Frame, PaneId};
@@ -58,7 +59,7 @@ impl Watcher {
 }
 
 /// Send what `shell` shows until it has ended.
-pub(crate) fn run(shell: &Shell) {
+pub(crate) fn run(shell: &Arc<Shell>) {
     // The screen last read, and the turn it is of.
     let mut last: Option<(u64, Arc<Screen>)> = None;
     let mut named = Instant::now() - NAMES;
@@ -69,6 +70,7 @@ pub(crate) fn run(shell: &Shell) {
         if held.is_some_and(|until| now >= until) {
             state.terminal.end_hold();
         }
+        let moves = if state.watchers.is_empty() { None } else { state.terminal.animate() };
         let turn = state.terminal.turn();
         let wanted = state.watchers.iter().any(|watcher| watcher.is_due(turn));
         let known = last.as_ref().is_some_and(|(of, _)| *of == turn);
@@ -108,6 +110,10 @@ pub(crate) fn run(shell: &Shell) {
                     }
                 }
             }
+            if let Some((_, screen)) = &last {
+                state.shows = pictures::of(&screen.pictures);
+                pictures::send(shell, &mut state);
+            }
             continue;
         }
         let name = (state.terminal.is_renamed() && state.wants_names()).then(|| named + NAMES);
@@ -120,7 +126,7 @@ pub(crate) fn run(shell: &Shell) {
         if state.has_ended() {
             return;
         }
-        let until = held.into_iter().chain(name).min();
+        let until = held.into_iter().chain(name).chain(moves).min();
         state = match until {
             Some(until) => shell.changed.wait_timeout(state, until.saturating_duration_since(now)).unwrap().0,
             None => shell.changed.wait(state).unwrap(),

@@ -85,11 +85,32 @@ struct Content {
     cursor: native::Cursor,
 }
 
+#[repr(C)]
+pub(crate) struct Image {
+    pub(crate) id: u64,
+    pub(crate) generation: u64,
+    pub(crate) rgba: *const u8,
+    pub(crate) rgba_len: usize,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+#[repr(C)]
+pub(crate) struct Placement {
+    pub(crate) image: u64,
+    pub(crate) cell: [i32; 2],
+    pub(crate) offset: [u32; 2],
+    pub(crate) size: [u32; 2],
+    pub(crate) source: [[u32; 2]; 2],
+    pub(crate) layer: u8,
+}
+
 unsafe extern "C" {
     pub(crate) fn ghostty_grid_new(app: App, options: *const Options) -> *mut Grid;
     pub(crate) fn ghostty_grid_free(grid: *mut Grid);
     pub(crate) fn ghostty_grid_set_size(grid: *mut Grid, width: u32, height: u32);
     fn ghostty_grid_set(grid: *mut Grid, content: *const Content) -> bool;
+    pub(crate) fn ghostty_grid_set_images(grid: *mut Grid, images: *const Image, image_count: usize, placements: *const Placement, placement_count: usize) -> bool;
     pub(crate) fn ghostty_grid_draw(grid: *mut Grid, look: *const Look) -> bool;
     pub(crate) fn ghostty_grid_edges(grid: *mut Grid, left: *mut u32, top: *mut u32);
     pub(crate) fn ghostty_grid_link_at(grid: *mut Grid, x: u16, y: u16, cells: *mut [u16; 4]) -> bool;
@@ -162,6 +183,9 @@ mod abi_tests {
         assert_eq!(size_of::<super::Row>(), 24);
         assert_eq!(size_of::<super::Look>(), 40);
         assert_eq!(size_of::<super::LinkCells>(), 6);
+        assert_eq!(size_of::<super::Image>(), 40);
+        assert_eq!(size_of::<super::Placement>(), 56);
+        assert_eq!(offset_of!(super::Placement, layer), 48);
         assert_eq!(offset_of!(super::Content, cursor), 48);
     }
 }

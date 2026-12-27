@@ -66,7 +66,7 @@ impl Twin {
             let rows = unsafe { native::Taken::new(rows, ghostty_rows_free) }?;
             Some((rows.count(), rows))
         };
-        HeldRows::unpack(&lines::encode_history(read, native::Taken::page).unwrap()).unwrap()
+        HeldRows::unpack(&lines::encode_history(&Default::default(), read, native::Taken::page).unwrap()).unwrap()
     }
 
     /// Up to `count` of its rows from `first` on, as they are.
@@ -386,6 +386,26 @@ fn blank_rows_at_the_end_are_those_after_the_cursor() {
     });
 }
 
+/// Each stays at the cell where it is, wherever that goes.
+#[test]
+fn pictures_are_in_the_rows_that_show_them() {
+    use lines::pictures::{Layer, Pictures, Placed};
+    let one = |pixels, cell| Placed { image: 1, pixels, cell, offset: [0, 4], size: [30, 36], source: [[0; 2], [1; 2]], layer: Layer::OverText };
+    let mut rows = HeldRows::of(10, &["0123456789abcdef", "", "end"]);
+    let placed = vec![one(1, [3, 1]), one(2, [12, 3]), one(3, [-1, -1])];
+    let pictures = Pictures { cell: [10, 20], placed };
+    let (colors, page) = (rows.lines.colors.clone(), lines::Page { colors: None, ..rows.page(0, 4, &Marks::default()) });
+    rows = HeldRows::new(&colors, pictures, std::iter::once(Ok(page))).unwrap();
+    let seen = |rows: &HeldRows, top, height| -> Vec<(u64, [i32; 2])> {
+        rows.pictures_from(top, height).placed.iter().map(|placed| (placed.pixels, placed.cell)).collect()
+    };
+    assert_eq!(seen(&rows, 0, 4), [(1, [3, 1]), (2, [12, 3]), (3, [-1, -1])]);
+    // Each is two rows high.
+    assert_eq!(seen(&rows, 2, 1), [(1, [3, -1])]);
+    assert_eq!(seen(&rows, 1, 1), [(1, [3, 0])]);
+    assert_eq!(seen(&rows, 3, 1), [(2, [12, 0])]);
+}
+
 impl HeldRows {
     /// Lines of narrow characters, wrapped at `columns`.
     pub(crate) fn of(columns: u16, lines: &[&str]) -> Self {
@@ -412,6 +432,6 @@ impl HeldRows {
             },
         };
         let cells: usize = lines.iter().map(|line| line.len().div_ceil(usize::from(columns)).max(1)).sum();
-        Self::new(&colors, std::iter::once(Ok(page))).unwrap().rewrapped(columns.into()).ending(0, cells)
+        Self::new(&colors, Default::default(), std::iter::once(Ok(page))).unwrap().rewrapped(columns.into()).ending(0, cells)
     }
 }

@@ -13,10 +13,12 @@ pub(crate) mod cells;
 pub(crate) mod live;
 mod native;
 mod page;
+mod pictures;
 mod thread;
 pub(crate) use native::{App, take_rows};
 pub(crate) use nterm_session::lines;
-pub(crate) use page::{Library, Painter, PainterFactory};
+pub(crate) use page::{Library, Painter, PainterFactory, Rows};
+pub(crate) use pictures::{Album, Image};
 #[cfg(test)]
 pub(crate) use page::{WAIT, spent};
 pub(crate) use thread::Threads;
@@ -143,6 +145,8 @@ struct Renderer {
     raw: *mut native::Grid,
     /// What it draws with, which must outlive it.
     context: Context,
+    /// The size of its cells, in pixels.
+    cell: [u32; 2],
     /// The page it was last given, to tell which rows of the next differ.
     /// None when Ghostty may not have all of it.
     shown: Option<Page>,
@@ -189,10 +193,19 @@ impl Renderer {
         Ok(Self {
             raw,
             context: context.clone(),
+            cell: [1, 1],
             shown: None,
             #[cfg(debug_assertions)]
             made_on: std::thread::current().id(),
         })
+    }
+
+    /// One for the rows of a terminal elsewhere, in the terminals' font.
+    fn terminal(library: &dyn page::Library, context: &Context, scale: f32) -> Result<Self, String> {
+        let mut renderer = Self::new(library.app(), context, scale.into(), None, [1, 1])?;
+        let cells = library.cells(scale).ok_or("the font has no cells")?;
+        renderer.cell = [cells.cell_width, cells.cell_height];
+        Ok(renderer)
     }
 
     fn resize(&mut self, size: [u32; 2]) {

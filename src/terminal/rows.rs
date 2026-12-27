@@ -8,7 +8,7 @@
 use crate::config::prompts::{LinePrompt, Patterns};
 use nfm_egui::copy_mode::{CellPosition, CellRange, TextRow};
 use nfm_egui::styled_document::{ColumnStyleRun, Style};
-use nterm_session::lines::{self, Color, Colors, Page, Prompt, Text, Underline};
+use nterm_session::lines::{self, Color, Colors, Page, Prompt, Text, Underline, pictures::Pictures};
 use std::collections::HashMap;
 use std::iter::repeat_n;
 use std::ops::Range;
@@ -38,6 +38,9 @@ struct Lines {
     colors: Colors,
     /// Where the terminal's cursor is.
     cursor: Place,
+    pictures: Pictures,
+    /// Where each of those is: at a cell, or so far from one.
+    pictured: Vec<(Place, [i32; 2])>,
 }
 
 /// A cell, by its line and how many cells of the line are before it.
@@ -217,14 +220,14 @@ impl Row<'_> {
 impl HeldRows {
     /// The rows of a history as `lines::encode_history` packs it.
     pub(crate) fn unpack(history: &[u8]) -> Result<Self, String> {
-        let (colors, pages) = lines::decode_history(history)?;
-        Self::new(&colors, pages)
+        let (colors, pictures, pages) = lines::decode_history(history)?;
+        Self::new(&colors, pictures, pages)
     }
 
-    /// The rows of these pages, as the terminal they are of wrapped them. A
-    /// long history is large while it is in pages, so each is let go before
-    /// the next is taken.
-    pub(crate) fn new(colors: &Colors, pages: impl Iterator<Item = Result<Page, String>>) -> Result<Self, String> {
+    /// The rows of these pages, as the terminal they are of wrapped them, with
+    /// the pictures among them. A long history is large while it is in pages, so
+    /// each is let go before the next is taken.
+    pub(crate) fn new(colors: &Colors, pictures: Pictures, pages: impl Iterator<Item = Result<Page, String>>) -> Result<Self, String> {
         let mut columns = 0;
         let mut styles = vec![lines::Style::default()];
         let mut known = HashMap::from([(styles[0], 0)]);
@@ -287,7 +290,18 @@ impl HeldRows {
         if starts.is_empty() {
             return Err("a history without rows".into());
         }
-        Ok(Self { lines: Arc::new(Lines { lines, styles, colors: colors.clone(), cursor }), columns, starts })
+        // One that begins outside the rows is as far from the nearest of their
+        // cells.
+        let pictured = (pictures.placed.iter())
+            .map(|placed| {
+                let [x, y] = placed.cell;
+                let at = [x.clamp(0, columns as i32 - 1), y.clamp(0, starts.len() as i32 - 1)];
+                let start = starts[at[1] as usize];
+                (Place { cell: start.cell + at[0] as u32, ..start }, [x - at[0], y - at[1]])
+            })
+            .collect();
+        let lines = Lines { lines, styles, colors: colors.clone(), cursor, pictures, pictured };
+        Ok(Self { lines: Arc::new(lines), columns, starts })
     }
 
     /// How many of its rows are blank after the last that is not, or that
@@ -382,6 +396,11 @@ impl HeldRows {
     /// of its line it can only be as far as there are columns.
     pub(crate) fn carried(&self, before: &Self, cell: CellPosition) -> Option<CellPosition> {
         Some(self.cell(before.place(cell)?))
+    }
+
+    /// All its pictures, each where the terminal had it.
+    pub(crate) fn pictures(&self) -> &Pictures {
+        &self.lines.pictures
     }
 
     /// Where the terminal's cursor is.

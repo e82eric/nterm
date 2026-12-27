@@ -17,6 +17,7 @@ use crate::{
     conpty,
     log::{log, trace},
     picker::{Opening, Pickers, Showing},
+    pictures::{self, Gallery},
     vt::Terminal,
     watch::{self, Watcher},
 };
@@ -278,6 +279,9 @@ pub(crate) struct State {
     /// Whether it is sent the output: not one that watches the pane.
     outputs: bool,
     pub(crate) watchers: Vec<Watcher>,
+    /// The pictures of the screen last sent, and what each client has of them.
+    pub(crate) shows: Vec<pictures::Picture>,
+    pub(crate) galleries: Vec<Gallery>,
     exited: Option<u32>,
     /// The shell's output has ended. That it has before the shell did is
     /// what is left when the pseudoconsole goes on its own.
@@ -323,6 +327,15 @@ impl State {
     /// to has gone, and no longer shows it.
     pub(crate) fn send(&mut self, frame: Vec<u8>) {
         self.fed.take_if(|(_, outbox)| outbox.send(frame).is_err());
+    }
+
+    /// What `client` has of the pictures of the pane, which is this one's.
+    fn gallery(&mut self, pane: PaneId, client: u64, outbox: &Outbox) -> &mut Gallery {
+        let at = self.galleries.iter().position(|gallery| gallery.of(client)).unwrap_or(self.galleries.len());
+        if at == self.galleries.len() {
+            self.galleries.push(Gallery::new(pane, client, outbox.clone()));
+        }
+        &mut self.galleries[at]
     }
 
     /// Whether a UI shows it that is not sent its output, which has them.
@@ -1288,6 +1301,8 @@ impl Session {
                 fed: None,
                 outputs: false,
                 watchers: Vec::new(),
+                shows: Vec::new(),
+                galleries: Vec::new(),
                 exited: None,
                 silent: false,
             }),
@@ -1674,6 +1689,7 @@ fn serve(session: &Arc<Session>, connection: Connection) {
     for pane in session.shells() {
         pane.state.lock().unwrap().fed.take_if(|(client, _)| *client == id);
         pane.unwatch(|watcher| watcher.of(id));
+        pane.state.lock().unwrap().galleries.retain(|gallery| !gallery.of(id));
     }
     // After it has left every pane, so no program finds it there.
     session.end_channels(|_, channel| channel.ui == id, false);
@@ -1830,6 +1846,7 @@ fn converse(
             | Frame::Changed { .. }
             | Frame::Resized { .. }
             | Frame::Previewed { .. }
+            | Frame::Picture { .. }
             | Frame::History { .. } => continue,
         };
         let missing = |request: Option<u32>, pane: PaneId| {
@@ -1931,6 +1948,7 @@ fn converse(
             Control::Watch { pane, watch } => {
                 if let Some(pane) = session.shell(pane) {
                     pane.change(|state| {
+                        state.gallery(pane.id, id, outbox);
                         state.watchers.push(Watcher::new(id, watch, outbox.clone()));
                         state.terminal.watch(true);
                     });
@@ -1942,6 +1960,12 @@ fn converse(
                         let watcher = state.watchers.iter_mut().find(|watcher| watcher.is(id, watch));
                         watcher.into_iter().for_each(Watcher::took);
                     });
+                }
+            }
+            Control::PieceTaken { pane } => {
+                if let Some(pane) = session.shell(pane) {
+                    let state = pane.state.lock().unwrap();
+                    state.galleries.iter().filter(|gallery| gallery.of(id)).for_each(Gallery::piece_taken);
                 }
             }
             Control::Unwatch { pane, watch } => {
@@ -2017,8 +2041,11 @@ fn converse(
                     continue;
                 };
                 // The pane's output waits while its rows are read, and no longer.
-                let bytes = pane.state.lock().unwrap().terminal.history();
+                let state = &mut *pane.state.lock().unwrap();
+                let (pictures, bytes) = state.terminal.history();
                 let _ = outbox.send(Frame::History { request, bytes }.encode());
+                state.gallery(pane.id, id, outbox).hold(pictures::of(&pictures));
+                pictures::send(&pane, state);
             }
 
             Control::EndSession { request, session: name, window } => {

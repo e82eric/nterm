@@ -283,11 +283,17 @@ fn draw(shared: &Shared, renderer: &mut Renderer, job: &Job) -> Result<Frame, St
     shared.test.fails()?;
     let _ = shared;
     renderer.resize(job.asked.size);
-    let (rows, focused) = match &job.asked.source {
-        Source::Page(page) => (cells::rows(page), true),
-        Source::Rows(rows) => ((**rows).clone(), false),
+    let focused = match &job.asked.source {
+        Source::Page(page) => {
+            renderer.show(cells::rows(page))?;
+            true
+        }
+        Source::Rows(rows) => {
+            renderer.show(rows.page.clone())?;
+            renderer.place(&rows.pictures, &rows.album)?;
+            false
+        }
     };
-    renderer.show(rows)?;
     renderer.draw(&Look::plain(focused, true))
 }
 

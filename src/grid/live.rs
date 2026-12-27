@@ -9,8 +9,9 @@
 use super::lines::{Page, Text};
 use super::native::LinkCells;
 use super::page::Library;
+use super::pictures::completes;
 use super::thread::Returned;
-use super::{Look, Renderer};
+use super::{Album, Look, Renderer};
 use crate::graphics::Context;
 use crate::painter::Frame;
 use nterm_session::arrange::Cells;
@@ -97,6 +98,8 @@ struct Slot {
     current: bool,
     /// What was sent and not yet taken, of that turn.
     change: Option<(Vec<u8>, Took)>,
+    /// The pictures that have come.
+    album: Arc<Album>,
     drawn_as: DrawnAs,
     pointed: Option<Pointed>,
     link: Option<Link>,
@@ -126,6 +129,7 @@ impl Shared {
             turn: 0,
             current: false,
             change: None,
+            album: Arc::default(),
             drawn_as: DrawnAs { fit: None, focused: false, composed: String::new() },
             pointed: None,
             link: None,
@@ -155,6 +159,12 @@ impl Feeder {
         drop(slot);
         self.0.asked.notify_one();
     }
+
+    /// These are the pictures that have come by now.
+    pub(crate) fn show(&self, album: Arc<Album>) {
+        self.0.slot().album = album;
+        self.0.asked.notify_one();
+    }
 }
 
 #[cfg(test)]
@@ -169,6 +179,11 @@ impl Feeder {
         let (bytes, took) = self.0.slot().change.take()?;
         took();
         Some(Change::decode(&bytes).unwrap())
+    }
+
+    /// How many pictures have come.
+    pub(crate) fn pictures(&self) -> usize {
+        self.0.slot().album.len()
     }
 }
 
@@ -204,7 +219,7 @@ impl Live {
     pub(crate) fn fit(&self, fit: Fit, scale: f32) {
         let made = (scale, self.library.settings());
         let renderer = (self.made.get() != Some(made))
-            .then(|| Renderer::new(self.library.app(), &self.context, scale.into(), None, [1, 1]))
+            .then(|| Renderer::terminal(&*self.library, &self.context, scale))
             .transpose()
             .unwrap_or_else(|error| {
                 say("A pane cannot be drawn", &error);
@@ -309,6 +324,8 @@ fn say(what: &str, error: &str) {
 /// What the thread keeps of what it draws.
 struct Drawing {
     screen: Screen,
+    /// The pictures it was last drawn with.
+    album: Arc<Album>,
     /// The rows that its grid does not have as they are now.
     changed: Vec<u16>,
     renderer: Option<Renderer>,
@@ -328,6 +345,7 @@ impl Drawing {
     fn new() -> Self {
         Self {
             screen: Screen::blank(),
+            album: Arc::default(),
             changed: Vec::new(),
             renderer: None,
             last: None,
@@ -392,6 +410,7 @@ impl Drawing {
         self.changed.retain(|y| *y < page.rows);
         renderer.give(page, &self.changed)?;
         self.changed.clear();
+        renderer.place(&self.screen.pictures, &self.album)?;
         self.find_link();
         let look = Look {
             focused: drawn_as.focused,
@@ -407,13 +426,7 @@ impl Drawing {
 fn spans(page: &Page, y: u16) -> impl Iterator<Item = (u16, u16, u16)> {
     let mut next = 0;
     page.lines.get(usize::from(y)).into_iter().flat_map(|line| &line.spans).map(move |span| {
-        let cells = match &span.text {
-            Text::Narrow(text) => text.chars().count() as u16,
-            Text::Wide(text) => 2 * text.chars().count() as u16,
-            Text::Cluster { cells, .. } => u16::from(*cells),
-            Text::Blank(cells) => *cells,
-            Text::Filler => 1,
-        };
+        let cells = span.text.cells() as u16;
         next += cells;
         (next - cells, cells, span.link)
     })
@@ -529,6 +542,12 @@ fn next(shared: &Shared, returned: &Returned, drawing: &mut Drawing) -> Option<N
             if let Some(old) = drawing.renderer.replace(renderer) {
                 returned.give_back(old);
             }
+        }
+        if !Arc::ptr_eq(&slot.album, &drawing.album) {
+            if completes(&slot.album, &drawing.album, &drawing.screen.pictures) {
+                drawing.last = None;
+            }
+            drawing.album = slot.album.clone();
         }
         if slot.pointed != drawing.pointed && drawing.renderer.is_some() && drawing.changed.is_empty() {
             return Some(Next::Point(slot.pointed));

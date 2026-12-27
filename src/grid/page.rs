@@ -8,9 +8,10 @@
 //! thread of the page's own (`thread`). It mostly has it in the same pass,
 //! which waits for it a little. If not, the last frame shows on, and the window
 //! is woken once there is another.
+use super::lines::{self, pictures::Pictures};
 use super::live::Live;
 use super::thread::{Drawing, Job, Threads};
-use super::{App, Picture, Renderer, lines};
+use super::{Album, App, Picture, Renderer};
 use crate::graphics::Context;
 use crate::painter::{PaintCallback, Shrunk};
 use nfm_egui::GridPage;
@@ -111,7 +112,14 @@ pub(super) enum Source {
     /// A page of npicker's, in a place of its own.
     Page(Arc<GridPage>),
     /// What a terminal elsewhere shows, as a pane without focus draws it.
-    Rows(Arc<lines::Page>),
+    Rows(Arc<Rows>),
+}
+
+/// Rows of a terminal's, with colors, and the pictures among them.
+pub(crate) struct Rows {
+    pub(crate) page: lines::Page,
+    pub(crate) pictures: Pictures,
+    pub(crate) album: Arc<Album>,
 }
 
 /// A page, and what else its looks depend on.
@@ -184,11 +192,10 @@ impl Painter {
         };
         // A grid has the font and the settings that there were when it was made.
         let made = (asked.scale, asked.settings);
-        let (app, scale) = (self.library.app(), asked.scale.into());
         let renderer = match asked.source {
             _ if state.made == Some(made) => None,
-            Source::Page(_) => Some(Renderer::bare(app, &self.context, scale, asked.size)?),
-            Source::Rows(_) => Some(Renderer::new(app, &self.context, scale, None, asked.size)?),
+            Source::Page(_) => Some(Renderer::bare(self.library.app(), &self.context, asked.scale.into(), asked.size)?),
+            Source::Rows(_) => Some(Renderer::terminal(&*self.library, &self.context, asked.scale)?),
         };
         state.made = Some(made);
         state.turn += 1;
@@ -273,7 +280,7 @@ impl Painter {
     /// Have `rows` drawn, which a pane is to show in place of its terminal and
     /// at its size, unless they are what was last asked for. Nothing waits for
     /// them: the window is woken once there is a frame, which `take_rows` takes.
-    pub(crate) fn ask_rows(&self, ctx: &egui::Context, rows: Arc<lines::Page>, size: [u32; 2], scale: f32) {
+    pub(crate) fn ask_rows(&self, ctx: &egui::Context, rows: Arc<Rows>, size: [u32; 2], scale: f32) {
         let state = &mut *self.state.borrow_mut();
         let now = Asked { source: Source::Rows(rows), size, scale, settings: self.library.settings() };
         if state.asked.as_ref().is_some_and(|asked| asked.looks_as(&now)) {

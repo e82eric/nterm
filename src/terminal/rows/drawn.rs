@@ -4,6 +4,7 @@ use super::{HeldRows, Kind, Row};
 use nfm_egui::copy_mode::{CellPosition, CellRange};
 use crate::grid::cells::{push, rgb};
 use egui::Color32;
+use nterm_session::lines::pictures::{Pictures, Placed};
 use nterm_session::lines::{Color, Colors, Cursor, Line, Page, Prompt, Style, Styles, Text, Underline};
 
 /// What is drawn on the rows.
@@ -116,6 +117,21 @@ impl HeldRows {
             colors: Some(self.lines.colors.clone()),
             cursor: Cursor::default(),
         }
+    }
+
+    /// The pictures in the `height` rows from `top` on.
+    pub(crate) fn pictures_from(&self, top: u64, height: u32) -> Pictures {
+        let Pictures { cell, placed } = &self.lines.pictures;
+        let placed = (placed.iter().zip(&self.lines.pictured))
+            .filter_map(|(placed, (place, [right, down]))| {
+                let at = self.cell(*place);
+                let y = at.y as i64 + i64::from(*down) - top as i64;
+                let rows = (placed.offset[1] + placed.size[1]).div_ceil(cell[1].max(1));
+                let seen = y < i64::from(height) && y + i64::from(rows) > 0;
+                seen.then(|| Placed { cell: [at.x as i32 + right, y as i32], ..placed.clone() })
+            })
+            .collect();
+        Pictures { cell: *cell, placed }
     }
 
     fn drawn(&self, row: &Row, on: &[On], marks: &Marks, styles: &mut Styles) -> Line {

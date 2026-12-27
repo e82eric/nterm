@@ -1,6 +1,7 @@
 //! What a terminal shows, and how a copy of it is kept elsewhere: the whole of
 //! it is sent once, and then what is different, each `Change` from the screen
 //! that the one before it made. Rows that only moved are not sent again.
+use super::pictures::Pictures;
 use super::{Colors, Cursor, Line, Page, Span, Style, Styles, form};
 use bincode::Options as _;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 pub struct Screen {
     /// With colors.
     pub page: Page,
+    pub pictures: Pictures,
     pub modes: Modes,
 }
 
@@ -37,6 +39,7 @@ pub struct Change {
     styles: Vec<Style>,
     links: Vec<String>,
     colors: Option<Colors>,
+    pictures: Option<Pictures>,
     cursor: Cursor,
     modes: Modes,
 }
@@ -66,6 +69,7 @@ impl Screen {
                 colors: None,
                 cursor: Cursor::default(),
             },
+            pictures: Pictures::default(),
             modes: Modes::default(),
         }
     }
@@ -106,7 +110,8 @@ impl Screen {
             }
         }
         let all_kept = matches!(parts.as_slice(), [Part::Kept { from: 0, count }] if *count == new.rows);
-        if all_kept && old.is_some_and(|old| {
+        let pictures = Some(&self.pictures).filter(|pictures| old.is_none_or(|old| old.pictures != **pictures));
+        if all_kept && pictures.is_none() && old.is_some_and(|old| {
             (old.page.columns, old.page.rows, old.page.cursor, old.modes) == (new.columns, new.rows, new.cursor, self.modes)
                 && old.page.colors == new.colors
         }) {
@@ -119,6 +124,7 @@ impl Screen {
             styles: styles.list,
             links: links.list,
             colors: new.colors.clone().filter(|colors| old_page.is_none_or(|old| old.colors.as_ref() != Some(colors))),
+            pictures: pictures.cloned(),
             cursor: new.cursor,
             modes: self.modes,
         })
@@ -172,6 +178,9 @@ impl Screen {
         (page.lines, page.styles, page.links) = (lines, styles.list, links.list);
         page.colors = change.colors.or(page.colors.take());
         self.modes = change.modes;
+        if let Some(pictures) = change.pictures {
+            self.pictures = pictures;
+        }
         if page.colors.is_none() {
             return Err("a screen without colors".into());
         }
@@ -335,6 +344,7 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lines::pictures::{Layer, Placed};
     use crate::lines::{Color, Text};
 
     fn screen(rows: u16, texts: &[(&str, u8)]) -> Screen {
@@ -348,7 +358,7 @@ mod tests {
             .collect();
         let colors = Colors { foreground: [255; 3], background: [0; 3], palette: [[7; 3]; 256] };
         let page = Page { columns: 20, rows, lines, styles: styles.list, colors: Some(colors), ..Screen::blank().page };
-        Screen { page, modes: Modes::default() }
+        Screen { page, ..Screen::blank() }
     }
 
     fn taken(old: &Screen, new: &Screen) -> (Change, Vec<u16>) {
@@ -384,6 +394,23 @@ mod tests {
         let mut copy = old;
         copy.take(whole).unwrap();
         assert!(copy.shows_as(&new) && copy.page.styles == new.page.styles);
+    }
+
+    #[test]
+    fn pictures_are_sent_when_they_are_others() {
+        let old = screen(3, &[("a", 1), ("b", 2)]);
+        let mut new = old.clone();
+        let placed = Placed { image: 1, pixels: 7, cell: [0, -2], offset: [1, 2], size: [30, 40], source: [[0, 0], [3, 4]], layer: Layer::UnderText };
+        new.pictures = Pictures { cell: [8, 16], placed: vec![placed] };
+        let (change, changed) = taken(&old, &new);
+        assert_eq!((change.sent(), changed), (0, vec![]));
+        let mut next = new.clone();
+        next.page.cursor.at = Some([3, 1]);
+        assert!(taken(&new, &next).0.pictures.is_none());
+        assert_eq!(taken(&next, &old).0.pictures, Some(Pictures::default()));
+        // The whole of a screen takes away what another had.
+        next.take(old.since(None).unwrap()).unwrap();
+        assert!(next.shows_as(&old));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 58;
+pub const PROTOCOL_VERSION: u32 = 59;
 
 /// The rows of a very long history are the largest frame.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -315,6 +315,12 @@ pub enum Control {
     Watch { pane: PaneId, watch: u32 },
     /// `Frame::Changed` was taken, and the next can be sent.
     Took { pane: PaneId, watch: u32 },
+    /// A `Frame::Picture` came, and another can be sent.
+    PieceTaken { pane: PaneId },
+    /// From the daemon: the pane has the pictures no more that have these
+    /// pixels, as `lines::pictures::Placed` says it. All others are to be kept,
+    /// seen or not: none is sent twice.
+    PicturesGone { pane: PaneId, pixels: Vec<u64> },
     /// Send no more of that.
     Unwatch { pane: PaneId, watch: u32 },
     /// What is selected at the pane, which the asker shows, as text, once all
@@ -784,6 +790,10 @@ pub enum Frame {
     /// What is different in what a pane shows, for `Control::Watch` with this
     /// `watch`: `lines::screen::Change::encode` gave the bytes.
     Changed { watch: u32, bytes: Vec<u8> },
+    /// A part of a picture that the pane shows, or had when its history was
+    /// asked for: `lines::pictures::Piece::encode` gave the bytes. Each is
+    /// answered with `Control::PieceTaken`, and a few are on their way at a time.
+    Picture { pane: PaneId, bytes: Vec<u8> },
     /// To a UI: what shows for the row it asked of with `request`, where
     /// that is not text: see `Control::PickerPreviewed`. It is content,
     /// and nothing for the UI to open or run.
@@ -829,6 +839,7 @@ const KIND_FILE: u8 = 8;
 const KIND_LOOKED: u8 = 9;
 const KIND_CHANGED: u8 = 10;
 const KIND_DONE: u8 = 11;
+const KIND_PICTURE: u8 = 12;
 
 fn yes() -> bool {
     true
@@ -860,6 +871,7 @@ impl Frame {
             Self::History { request, bytes } => (KIND_HISTORY, Some(*request), Vec::new(), bytes),
             Self::Looked { look, bytes } => (KIND_LOOKED, Some(*look), Vec::new(), bytes),
             Self::Changed { watch, bytes } => (KIND_CHANGED, Some(*watch), Vec::new(), bytes),
+            Self::Picture { pane, bytes } => (KIND_PICTURE, Some(*pane), Vec::new(), bytes),
             Self::File { request, extension, bytes } => {
                 // The extension's length, the extension, the bytes. One
                 // longer than a byte can say is cut: the daemon refuses it.
@@ -911,6 +923,7 @@ impl Frame {
             KIND_HISTORY => Ok(Self::History { request: id, bytes: bytes.to_vec() }),
             KIND_LOOKED => Ok(Self::Looked { look: id, bytes: bytes.to_vec() }),
             KIND_CHANGED => Ok(Self::Changed { watch: id, bytes: bytes.to_vec() }),
+            KIND_PICTURE => Ok(Self::Picture { pane: id, bytes: bytes.to_vec() }),
             KIND_RESIZED => match bytes {
                 [c0, c1, r0, r1] => Ok(Self::Resized {
                     pane: id,
@@ -987,6 +1000,7 @@ mod tests {
         round_trip(Frame::Screen { pane: 1, bytes: vec![0, 1, 2] });
         round_trip(Frame::Looked { look: 7, bytes: vec![0, 1, 2] });
         round_trip(Frame::Changed { watch: 7, bytes: vec![0, 1, 2] });
+        round_trip(Frame::Picture { pane: 7, bytes: vec![0, 1, 2] });
         let runs = Some("claude --resume a".to_owned());
         round_trip(Control::Split { pane: 2, float: false, focus: true, command: runs, cwd: Some(r"C:\a".into()) }.into());
         round_trip(Control::SplitAdded { pane: 6 }.into());

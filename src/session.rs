@@ -16,9 +16,11 @@
 
 use crate::ghostty_ffi::{self, Host, HostSettings};
 use crate::grid::live::Feeder;
+use crate::grid::{Album, Image};
 use crate::terminal::{HeldRows, Wake};
 use crossbeam_channel::{Receiver, Sender};
 use nfm_egui::fed::{Asked, Feed, Found, Page, Row, Rows};
+use nterm_session::lines::pictures::Piece;
 use nterm_session::{
     DEFAULT_SESSION, GHOSTTY_REVISION,
     input::Input,
@@ -312,7 +314,10 @@ impl Watch {
     /// What is sent goes to `feeder`.
     fn start(daemon: &Arc<Daemon>, pane: PaneId, feeder: Feeder) -> Self {
         let number = daemon.next_request.fetch_add(1, Ordering::Relaxed);
+        let galleries = daemon.galleries.lock().unwrap();
+        feeder.show(galleries.get(&pane).map(|gallery| gallery.album.clone()).unwrap_or_default());
         daemon.watching.lock().unwrap().insert(number, (pane, feeder));
+        drop(galleries);
         daemon.control(Control::Watch { pane, watch: number });
         Self { daemon: daemon.clone(), pane, number }
     }
@@ -323,6 +328,45 @@ impl Drop for Watch {
         self.daemon.watching.lock().unwrap().remove(&self.number);
         self.daemon.control(Control::Unwatch { pane: self.pane, watch: self.number });
     }
+}
+
+/// What has come of a pane's pictures, each of which is sent once.
+#[derive(Default)]
+struct Gallery {
+    album: Arc<Album>,
+    /// The file of the picture whose pieces come.
+    coming: Vec<u8>,
+    /// Those that all has come of, and that are not in the album yet.
+    unpacking: Vec<u64>,
+}
+
+/// A piece of a picture of `pane` has come.
+fn piece_came(daemon: &Arc<Daemon>, pane: PaneId, bytes: &[u8]) -> Result<(), String> {
+    daemon.control(Control::PieceTaken { pane });
+    let Piece { image, pixels, length, from, bytes } = Piece::decode(bytes)?;
+    let mut galleries = daemon.galleries.lock().unwrap();
+    let gallery = galleries.entry(pane).or_default();
+    if from == 0 {
+        gallery.coming.clear();
+    } else if from as usize != gallery.coming.len() {
+        return Err("a piece is missing".into());
+    }
+    gallery.coming.extend(bytes);
+    if gallery.coming.len() < length as usize {
+        return Ok(());
+    }
+    let file = std::mem::take(&mut gallery.coming);
+    gallery.unpacking.push(pixels);
+    drop(galleries);
+    // A large one takes a while, which nothing else that the daemon sends waits
+    // for.
+    let daemon = daemon.clone();
+    let unpack = move || match Image::unpack(image, &file) {
+        Ok(image) => daemon.show_picture(pane, pixels, image),
+        Err(error) => crate::error_log::error("session", "A picture cannot be read", &error),
+    };
+    crate::worker::spawn("unpacking a picture", unpack, |error| crate::error_log::error("session", "A picture cannot be read", &error));
+    Ok(())
 }
 
 /// A shell for a pane to take, as its daemon described it in the news of the
@@ -999,6 +1043,7 @@ struct Daemon {
     /// The pane of each `Watch` there is, and where what it is sent goes, by
     /// its number.
     watching: Mutex<HashMap<u32, (PaneId, Feeder)>>,
+    galleries: Mutex<HashMap<PaneId, Gallery>>,
     /// The layouts the daemon has changed, until the window takes them.
     layouts: Mutex<Vec<LayoutNews>>,
     /// The requests the daemon refused that nothing waited on.
@@ -1044,6 +1089,36 @@ struct Daemon {
 }
 
 impl Daemon {
+    /// Picture `image` of `pane` is there, unless the daemon has said since
+    /// that it is gone.
+    fn show_picture(&self, pane: PaneId, pixels: u64, image: Image) {
+        let mut galleries = self.galleries.lock().unwrap();
+        let Some(gallery) = galleries.get_mut(&pane) else { return };
+        let Some(at) = gallery.unpacking.iter().position(|of| *of == pixels) else { return };
+        gallery.unpacking.swap_remove(at);
+        Arc::make_mut(&mut gallery.album).insert(pixels, Arc::new(image));
+        self.show_album(pane, &gallery.album);
+        drop(galleries);
+        if let Some(link) = self.pane(pane) {
+            link.wake_pane();
+        }
+    }
+
+    /// These of `pane` are gone.
+    fn drop_pictures(&self, pane: PaneId, gone: &[u64]) {
+        let mut galleries = self.galleries.lock().unwrap();
+        let Some(gallery) = galleries.get_mut(&pane) else { return };
+        gallery.unpacking.retain(|pixels| !gone.contains(pixels));
+        Arc::make_mut(&mut gallery.album).retain(|pixels, _| !gone.contains(pixels));
+        self.show_album(pane, &gallery.album);
+    }
+
+    fn show_album(&self, pane: PaneId, album: &Arc<Album>) {
+        for (_, feeder) in self.watching.lock().unwrap().values().filter(|(of, _)| *of == pane) {
+            feeder.show(album.clone());
+        }
+    }
+
     /// Queue something for the writer thread. Nothing is written here, so
     /// no caller waits on the pipe. False once the connection is gone.
     fn queue(&self, out: Out) -> bool {
@@ -1251,6 +1326,7 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
             outbox: Mutex::new(Some(outbox)),
             panes: Mutex::default(),
             watching: Mutex::default(),
+            galleries: Mutex::default(),
             layouts: Mutex::default(),
             refused: Mutex::default(),
 
@@ -1740,6 +1816,12 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                 let daemon = daemon.clone();
                 feeder.feed(bytes, Box::new(move || daemon.control(Control::Took { pane, watch })));
             }
+            Frame::Picture { pane, bytes } => {
+                if let Err(error) = piece_came(&daemon, pane, &bytes) {
+                    crate::error_log::error("session", "A picture cannot be read", &error);
+                }
+            }
+            Frame::Control(Control::PicturesGone { pane, pixels }) => daemon.drop_pictures(pane, &pixels),
             Frame::Control(Control::Named { pane, title, pwd }) => {
                 if let Some(link) = daemon.pane(pane) {
                     link.wake.named(title, pwd);
@@ -2320,6 +2402,12 @@ impl Link {
     /// Have what the shell shows sent to `feeder`.
     pub(crate) fn watch(&self, feeder: Feeder) -> Watch {
         Watch::start(&self.daemon, self.pane, feeder)
+    }
+
+    /// The pictures of its that have come.
+    pub(crate) fn album(&self) -> Arc<Album> {
+        let galleries = self.daemon.galleries.lock().unwrap();
+        galleries.get(&self.pane).map(|gallery| gallery.album.clone()).unwrap_or_default()
     }
 
     /// Send the shell what was done at its pane.

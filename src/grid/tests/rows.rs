@@ -1,6 +1,6 @@
 //! The rows of a terminal that is elsewhere, drawn small.
 use super::*;
-use crate::grid::Painter;
+use crate::grid::{Painter, Rows};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ fn saved_rows_are_those_a_surface_gives() {
 #[test]
 fn a_watched_pane_is_drawn_as_its_terminal_is() {
     use crate::grid::live::{Fit, Live, Took};
-    use nterm_session::lines::screen::{Modes, Screen};
+    use nterm_session::lines::screen::Screen;
     use std::sync::mpsc;
     let around = "window-padding-color = extend\nwindow-padding-balance = true\nbackground-opacity = 0.7";
     let colors = "background = #102030\nforeground = #ddeeff\npalette = 1=#ff8800\ncursor-color = #00ff88";
@@ -55,7 +55,7 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
         let (took, taken) = mpsc::channel();
         let feeder = live.feeder();
         let mut feed = |twin: &Terminal| {
-            let screen = Screen { page: twin.page(), modes: Modes::default() };
+            let screen = Screen { page: twin.page(), ..Screen::blank() };
             let took = took.clone();
             let took: Took = Box::new(move || took.send(()).unwrap());
             feeder.feed(screen.since(sent.as_ref()).expect("another screen").encode(), took);
@@ -127,8 +127,9 @@ fn a_held_copy_is_drawn_as_its_terminal_is() {
         let size = app.size(1.0, 80, 24);
         let ask = |twin: &Terminal| {
             let mut page = twin.page();
-            let rows = HeldRows::new(&page.colors.take().unwrap(), std::iter::once(Ok(page))).unwrap();
-            painter.ask_rows(&ctx, Arc::new(rows.page(0, 24, &Marks::default())), size, 1.0);
+            let rows = HeldRows::new(&page.colors.take().unwrap(), Default::default(), std::iter::once(Ok(page))).unwrap();
+            let rows = Rows { page: rows.page(0, 24, &Marks::default()), pictures: Default::default(), album: Default::default() };
+            painter.ask_rows(&ctx, Arc::new(rows), size, 1.0);
         };
         let mut last = None;
         for (name, bytes) in CASES {
@@ -170,7 +171,7 @@ fn a_held_copy_is_drawn_as_its_terminal_is() {
 #[test]
 fn a_link_is_found_and_underlined_under_the_mouse_and_composed_text_is_at_the_cursor() {
     use crate::grid::live::{Fit, Link, Live, Pointed, To};
-    use nterm_session::lines::screen::{Modes, Screen};
+    use nterm_session::lines::screen::Screen;
     use std::sync::mpsc;
     on_app_thread(|fixture| {
         let app = Rc::new(App::new(""));
@@ -197,7 +198,7 @@ fn a_link_is_found_and_underlined_under_the_mouse_and_composed_text_is_at_the_cu
         assert!(!live.is_current());
         let said = "\x1b]8;;file:///srv\x07";
         let twin = draw(&format!("{said}a \x1b[1mlink\x1b]8;;\x07\x1b[m\r\n--- see https://exa.org/one/two ---"));
-        let screen = Screen { page: twin.page(), modes: Modes::default() };
+        let screen = Screen { page: twin.page(), ..Screen::blank() };
         feeder.feed(screen.since(None).unwrap().encode(), Box::new(|| {}));
         let plain = next();
         assert!(live.is_current());
@@ -246,7 +247,7 @@ fn a_link_is_found_and_underlined_under_the_mouse_and_composed_text_is_at_the_cu
         let again = live.feeder();
         feeder.feed(Vec::new(), Box::new(|| panic!("it was taken")));
         assert!(!live.is_current());
-        again.feed(Screen { page: draw("other").page(), modes: Modes::default() }.since(None).unwrap().encode(), Box::new(|| {}));
+        again.feed(Screen { page: draw("other").page(), ..Screen::blank() }.since(None).unwrap().encode(), Box::new(|| {}));
         assert!(changes(&next(), &plain) && live.is_current());
         drop(live);
         crate::grid::Library::threads(&*app).finish();

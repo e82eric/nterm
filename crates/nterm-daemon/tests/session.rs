@@ -9,6 +9,7 @@ use nterm_session::{
     input::{Button, Input, Mods, Mouse, MouseAct, Picture},
     lines::{
         self, Page, Text,
+        pictures::Piece,
         screen::{Change, Screen},
     },
     pipe::{self, Connection, Writer},
@@ -48,7 +49,7 @@ fn row_text(line: &lines::Line) -> String {
 
 /// The text of every row a `Frame::History` has, one line per row.
 fn history_text(bytes: &[u8]) -> String {
-    let (_, pages) = lines::decode_history(bytes).expect("the rows decode");
+    let (_, _, pages) = lines::decode_history(bytes).expect("the rows decode");
     let mut text = String::new();
     for page in pages.map(Result::unwrap) {
         for y in 0..usize::from(page.rows) {
@@ -228,6 +229,10 @@ struct Ui {
     /// What this UI was first told with each pane no longer starting:
     /// the layout and its panes. See `ran`.
     run: std::collections::HashMap<PaneId, (nterm_session::layout::Workspace, Vec<PaneInfo>)>,
+    /// The pieces of pictures it was sent, none of them answered.
+    pieces: std::collections::VecDeque<Piece>,
+    /// The pixels it was told are gone.
+    gone: Vec<u64>,
 }
 
 impl Ui {
@@ -272,6 +277,8 @@ impl Ui {
             own: Default::default(),
             told: Default::default(),
             run: Default::default(),
+            pieces: Default::default(),
+            gone: Vec::new(),
         };
         ui.send(Control::Hello {
             protocol: PROTOCOL_VERSION,
@@ -327,6 +334,8 @@ impl Ui {
                     self.run.entry(info.pane).or_insert_with(|| (layout.clone(), panes.clone()));
                 }
             }
+            Frame::Picture { bytes, .. } => self.pieces.push_back(Piece::decode(bytes).unwrap()),
+            Frame::Control(Control::PicturesGone { pixels, .. }) => self.gone.extend(pixels),
             _ => {}
         }
     }
@@ -2038,6 +2047,120 @@ fn those_that_watch_a_pane_are_sent_what_changes_as_fast_as_they_take_it() {
     let mut again = Watched::new(&mut other, pane, 2);
     again.next(&mut other, false);
     assert!(again.text().contains("\nafterwards\n"));
+    ui.shutdown();
+}
+
+/// The next picture sent, by its last piece, and its pixels.
+fn picture(ui: &mut Ui, pane: PaneId) -> (Piece, Vec<u8>) {
+    let mut file = Vec::new();
+    loop {
+        while ui.pieces.is_empty() {
+            ui.frame(|frame| matches!(frame, Frame::Picture { .. }));
+        }
+        let piece = ui.pieces.pop_front().unwrap();
+        ui.send(Control::PieceTaken { pane });
+        assert_eq!(piece.from as usize, file.len());
+        file.extend(&piece.bytes);
+        if file.len() == piece.length as usize {
+            let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info().unwrap();
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut pixels).unwrap();
+            return (piece, pixels);
+        }
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (threes, []) = bytes.as_chunks::<3>() else { panic!("not in threes") };
+    let digits = threes.iter().flat_map(|[a, b, c]| {
+        let bits = u32::from_be_bytes([0, *a, *b, *c]);
+        [18, 12, 6, 0].map(|by| char::from(DIGITS[(bits >> by & 63) as usize]))
+    });
+    digits.collect()
+}
+
+#[test]
+fn the_pictures_of_a_pane_are_sent_once_and_beside_what_it_prints() {
+    // The system's pseudoconsole lets no pictures through.
+    let shipped = sidecar();
+    if cfg!(windows) && shipped.is_none() {
+        eprintln!("out/bin/conpty.dll is not built; not run");
+        return;
+    }
+    let session = session("pictures");
+    let _daemon = start(&session, shipped.as_deref());
+    let folder = Tree(std::env::temp_dir().join(format!("nterm-pictures-{session}")));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    // Noise, which nothing packs small: more than is sent at a time.
+    let mut seed = 1u32;
+    let mut noise = |count: usize| -> Vec<u8> {
+        let next = |_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as u8
+        };
+        (0..count).map(next).collect()
+    };
+    let (large, small) = (noise(400 * 300 * 3), noise(20 * 20 * 3));
+    let show = |id: u32, [width, height]: [u32; 2], pixels: &[u8]| {
+        let chunks: Vec<String> = pixels.chunks(3072).map(base64).collect();
+        let mut out = String::new();
+        for (at, chunk) in chunks.iter().enumerate() {
+            let head = if at == 0 { format!("a=T,q=2,C=1,i={id},f=24,s={width},v={height},") } else { String::new() };
+            out += &format!("\x1b_G{head}m={};{chunk}\x1b\\", u8::from(at + 1 < chunks.len()));
+        }
+        out
+    };
+    let file = |name: &str, text: String| {
+        let path = folder.0.join(name);
+        std::fs::write(&path, text).unwrap();
+        format!("{} {}\r", os!("type", "cat"), path.display())
+    };
+    let both = file("both", show(1, [400, 300], &large) + &show(2, [20, 20], &small));
+    let gone = file("gone", "\x1b_Ga=d,d=I,i=1\x1b\\".into());
+
+    let mut ui = Ui::connect(&session);
+    let mut other = Ui::connect(&session);
+    let pane = ui.spawn(SHELL, size(80, 24)).pane;
+    ui.send(Control::Settings { settings: TerminalSettings { image_storage_limit: Some(1 << 26), ..Default::default() } });
+    ui.send(Control::Ready { pane, output: false });
+    let mut shown = Watched::new(&mut ui, pane, 1);
+    shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
+    ui.input(pane, &both);
+    shown.until(&mut ui, "the pictures", |shown| shown.copy.pictures.placed.len() == 2);
+    // While a few pieces are on their way no more are sent, and what is typed
+    // is seen.
+    ui.input(pane, "echo mean^while\r");
+    shown.until(&mut ui, "what was typed", |shown| shown.text().contains("\nmeanwhile"));
+    while ui.pieces.len() < 4 {
+        ui.frame(|frame| matches!(frame, Frame::Picture { .. }));
+    }
+    ui.panes();
+    assert_eq!(ui.pieces.len(), 4);
+    let (first, pixels) = picture(&mut ui, pane);
+    assert!(first.image == 1 && pixels == large);
+    let (second, pixels) = picture(&mut ui, pane);
+    assert!(second.image == 2 && pixels == small);
+
+    // Whoever watches again has them, also one that has only the history, which
+    // says where they are.
+    ui.send(Control::Unwatch { pane, watch: 1 });
+    let mut shown = Watched::new(&mut ui, pane, 2);
+    shown.next(&mut ui, false);
+    assert_eq!(shown.copy.pictures.placed.len(), 2);
+    other.send(Control::History { request: 9, pane });
+    let Frame::History { bytes, .. } = other.frame(|frame| matches!(frame, Frame::History { .. })) else { unreachable!() };
+    assert_eq!(lines::decode_history(&bytes).unwrap().1.placed.len(), 2);
+    let [first_again, second_again] = [(); 2].map(|()| picture(&mut other, pane).1);
+    assert!(first_again == large && second_again == small);
+
+    // The one that goes is taken away. Nothing was sent again.
+    ui.input(pane, &gone);
+    shown.until(&mut ui, "one picture less", |shown| shown.copy.pictures.placed.len() == 1);
+    while ui.gone.is_empty() {
+        ui.frame(|frame| matches!(frame, Frame::Control(Control::PicturesGone { .. })));
+    }
+    assert!(ui.gone == [first.pixels] && ui.pieces.is_empty());
     ui.shutdown();
 }
 

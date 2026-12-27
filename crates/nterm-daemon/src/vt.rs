@@ -4,12 +4,15 @@
 //! writes, holds the history, and is the terminal the program talks to: every
 //! reply to a query comes from here, whether or not a UI is attached.
 
+mod pictures;
 mod pointer;
+pub use pictures::Pixels;
 
 use nterm_session::input::{Action, Input, Key, Mods};
 use nterm_session::lines::{
     self, Page,
     native::Taken,
+    pictures::Pictures,
     screen::{Modes, Screen},
 };
 use nterm_session::protocol::{AtCursor, CursorStyle, Identity, Size, TerminalSettings};
@@ -93,6 +96,7 @@ const DATA_MOUSE_TRACKING: i32 = 11;
 const DATA_TITLE: i32 = 12;
 const DATA_PWD: i32 = 13;
 const DATA_TOTAL_ROWS: i32 = 14;
+const DATA_KITTY_GRAPHICS: i32 = 30;
 
 const FORMATTER_OPT_UNWRAP: i32 = 2;
 const FORMATTER_OPT_TRIM: i32 = 3;
@@ -420,30 +424,38 @@ struct Hooks {
 /// What a terminal shows, read and not yet made into a screen.
 pub struct Shown {
     rows: Taken,
+    pictures: Pictures,
     modes: Modes,
 }
 
 impl Shown {
-    fn read(raw: Raw) -> Option<Self> {
+    fn read(raw: Raw, size: &SizeReport) -> Option<Self> {
         let rows = unsafe { Taken::new(ghostty_terminal_rows(raw), ghostty_rows_free) }?;
-        let (mut screen, mut mouse) = (0i32, false);
-        unsafe {
-            ghostty_terminal_get(raw, DATA_ACTIVE_SCREEN, (&raw mut screen).cast());
-            ghostty_terminal_get(raw, DATA_MOUSE_TRACKING, (&raw mut mouse).cast());
-        }
-        Some(Self { rows, modes: Modes { alternate: screen != 0, mouse, selected: Terminal::is_selected(raw) } })
+        let mut mouse = false;
+        unsafe { ghostty_terminal_get(raw, DATA_MOUSE_TRACKING, (&raw mut mouse).cast()) };
+        Some(Self {
+            rows,
+            pictures: pictures::shown(raw, [size.cell_width, size.cell_height]),
+            modes: Modes { alternate: is_alternate(raw), mouse, selected: Terminal::is_selected(raw) },
+        })
     }
 
     pub fn screen(self) -> Screen {
-        Screen { page: self.rows.page(), modes: self.modes }
+        Screen { page: self.rows.page(), pictures: self.pictures, modes: self.modes }
     }
+}
+
+fn is_alternate(raw: Raw) -> bool {
+    let mut screen = 0i32;
+    unsafe { ghostty_terminal_get(raw, DATA_ACTIVE_SCREEN, (&raw mut screen).cast()) };
+    screen != 0
 }
 
 /// The screen is as the program wants it seen as this is called, and what
 /// follows in the same output is not on it yet.
 extern "C" fn render_hold(raw: Raw, userdata: *mut c_void, held: bool) {
     let hooks = unsafe { &mut *userdata.cast::<Hooks>() };
-    hooks.held = held.then(|| (Instant::now(), hooks.watched.then(|| Shown::read(raw)).flatten()));
+    hooks.held = held.then(|| (Instant::now(), hooks.watched.then(|| Shown::read(raw, &hooks.size)).flatten()));
     hooks.holds += u64::from(held);
 }
 
@@ -568,6 +580,8 @@ pub struct Terminal {
     hooks: Box<Hooks>,
     /// See `turn`.
     turn: u64,
+    /// What the time of its moving pictures is counted from.
+    began: Instant,
     pointer: pointer::Pointer,
     focused: bool,
     /// The key that went to the program and is down.
@@ -658,6 +672,7 @@ impl Terminal {
             raw,
             hooks,
             turn: 0,
+            began: Instant::now(),
             pointer: pointer::Pointer::new(),
             focused: false,
             down: None,
@@ -769,7 +784,7 @@ impl Terminal {
     pub fn read(&mut self) -> Option<Shown> {
         match &mut self.hooks.held {
             Some((_, left)) => left.take(),
-            None => Shown::read(self.raw),
+            None => Shown::read(self.raw, &self.hooks.size),
         }
     }
 
@@ -848,15 +863,22 @@ impl Terminal {
         unsafe { lines::native::take(ghostty_terminal_rows(self.raw), ghostty_rows_free) }
     }
 
-    /// Every row, history included, packed to be sent.
-    pub fn history(&mut self) -> Vec<u8> {
+    /// Whether it shows the alternate screen.
+    pub fn is_alternate(&self) -> bool {
+        is_alternate(self.raw)
+    }
+
+    /// Every row, history included, packed to be sent, and the pictures in them,
+    /// which are in that too.
+    pub fn history(&mut self) -> (Pictures, Vec<u8>) {
+        let pictures = self.all_pictures();
         let step = lines::history_step(self.grid().0);
         let read = |first| {
             let rows = unsafe { Taken::new(ghostty_terminal_screen_rows(self.raw, first, step), ghostty_rows_free) }?;
             Some((rows.count(), rows))
         };
-        lines::encode_history(read, Taken::page)
-        .expect("ghostty_terminal_screen_rows failed")
+        let bytes = lines::encode_history(&pictures, read, Taken::page).expect("ghostty_terminal_screen_rows failed");
+        (pictures, bytes)
     }
 
     /// Rebuild a terminal from `screen` bytes.
@@ -1259,7 +1281,7 @@ mod tests {
 
     const GHOSTTY_KEY_A: i32 = 20;
 
-    fn size(cols: u16, rows: u16) -> Size {
+    pub(super) fn size(cols: u16, rows: u16) -> Size {
         Size { cols, rows, cell_width: 9, cell_height: 18 }
     }
 
@@ -1413,6 +1435,9 @@ mod tests {
                 32 => ["\x1b]133;A\x07$ \x1b]133;B\x07typed", "\x1b]133;C\x07"][random(2) as usize].into(),
                 33 => format!("\x1bM\x1b[{a}A"),
                 34 if random(20) == 0 => "\x1bc".into(),
+                34 => format!("\x1b_Ga=T,q=2,f=24,s=2,v=2,i={},c={a},r={},z={};{}\x1b\\", 1 + random(3), 1 + random(5), random(3), "AAAA".repeat(4)),
+                36 => format!("\x1b_Ga=T,q=2,f=24,s=2,v=2,i=9,U=1,c=2,r=1;{}\x1b\\\x1b[38;5;9m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\x1b[m", "AAAA".repeat(4)),
+                37 if random(4) == 0 => "\x1b_Ga=d,d=A\x1b\\".into(),
                 // Long enough to wrap.
                 35 => "x".repeat(b as usize * 2),
                 _ => format!("{c} "),
@@ -1430,9 +1455,9 @@ mod tests {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (seed >> 16) % below
         };
-        let mut terminal = terminal();
+        let mut terminal = Terminal::new(size(80, 24), &TerminalSettings { image_storage_limit: Some(1 << 20), ..Default::default() }).unwrap();
         let mut copies = [(Screen::blank(), None::<Screen>), (Screen::blank(), None)];
-        let mut sent = 0;
+        let (mut sent, mut pictures) = (0, 0);
         for step in 0..4000 {
             if random(50) == 0 {
                 let _ = terminal.resize(size(2 + random(120) as u16, 1 + random(40) as u16));
@@ -1450,10 +1475,11 @@ mod tests {
                     copy.take(change).unwrap();
                 }
                 assert!(copy.shows_as(&screen), "step {step}: {copy:?}\nis not\n{screen:?}");
+                pictures += screen.pictures.placed.len();
                 *last = Some(screen);
             }
         }
-        assert!(sent > 4000);
+        assert!(sent > 4000 && pictures > 1000, "{sent}, {pictures}");
     }
 
     #[test]
@@ -1551,7 +1577,7 @@ mod tests {
         out
     }
 
-    fn base64(bytes: &[u8]) -> String {
+    pub(super) fn base64(bytes: &[u8]) -> String {
         const DIGITS: &[u8; 64] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = String::new();
@@ -1815,8 +1841,8 @@ mod tests {
             let _ = terminal.feed(format!("\x1b[3{}m{line}\x1b[0m 中文 e\u{301}\r\n", line % 8).as_bytes());
         }
         let _ = terminal.feed(b"\x1b[2;5H");
-        let history = terminal.history();
-        let (colors, pages) = lines::decode_history(&history).unwrap();
+        let (_, history) = terminal.history();
+        let (colors, _, pages) = lines::decode_history(&history).unwrap();
         let pages: Vec<Page> = pages.map(Result::unwrap).collect();
         assert_eq!(Some(&colors), terminal.page().unwrap().colors.as_ref());
         let rows: Vec<(&Page, usize)> =

@@ -7,9 +7,11 @@
 //! that a terminal has is sent with `encode_history`.
 
 pub mod native;
+pub mod pictures;
 pub mod screen;
 
 use bincode::Options as _;
+use pictures::Pictures;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -217,7 +219,7 @@ impl Page {
 
 impl Text {
     /// How many cells it takes.
-    fn cells(&self) -> usize {
+    pub fn cells(&self) -> usize {
         match self {
             Self::Narrow(text) => text.chars().count(),
             Self::Wide(text) => text.chars().count() * 2,
@@ -285,31 +287,36 @@ pub fn history_step(columns: u16) -> u16 {
 }
 
 /// Every row of a terminal, those of its history first, as they are sent: the
-/// colors, and pages with tables of their own, so that they are read, packed
-/// and taken in one after the other. `read` gives a part of them each time, from
-/// this row on, and how many it has: none after the last. `page` makes a
-/// page of one, on another thread, while the next is read. None if it
-/// has nothing to give.
+/// colors, the `pictures` among them, and pages with tables of their own, so
+/// that they are read, packed and taken in one after the other. `read` gives a
+/// part of them each time, from this row on, and how many it has: none after the
+/// last. `page` makes a page of one, on another thread, while the next is read.
+/// None if it has nothing to give.
 pub fn encode_history<P: Send>(
+    pictures: &Pictures,
     mut read: impl FnMut(u64) -> Option<(u16, P)>,
     page: impl Fn(P) -> Page + Send,
 ) -> Option<Vec<u8>> {
+    fn part(bytes: &mut Vec<u8>, part: &impl Serialize) {
+        let start = bytes.len();
+        bytes.extend([0; 4]);
+        form().serialize_into(&mut *bytes, part).expect("a part of a history serializes");
+        let length = (bytes.len() - start - 4) as u32;
+        bytes[start..start + 4].copy_from_slice(&length.to_le_bytes());
+    }
     std::thread::scope(|scope| {
         // Reading waits when it is this many ahead.
         let (give, parts) = std::sync::mpsc::sync_channel(8);
         let packed = scope.spawn(move || {
             let mut bytes = Vec::new();
-            for part in parts {
-                let page = page(part);
+            for read in parts {
+                let page = page(read);
                 if bytes.is_empty() {
                     let colors = page.colors.as_ref()?;
                     bytes = [&[colors.foreground, colors.background], colors.palette.as_slice()].concat().concat();
+                    part(&mut bytes, pictures);
                 }
-                let start = bytes.len();
-                bytes.extend([0; 4]);
-                form().serialize_into(&mut bytes, &page).expect("a page serializes");
-                let length = (bytes.len() - start - 4) as u32;
-                bytes[start..start + 4].copy_from_slice(&length.to_le_bytes());
+                part(&mut bytes, &page);
             }
             Some(bytes)
         });
@@ -327,9 +334,15 @@ pub fn encode_history<P: Send>(
     })
 }
 
-/// The colors and the pages `encode_history` gave these bytes for: see
-/// `Page::decode`. The cursor is on the page that has it `at` a place.
-pub fn decode_history(bytes: &[u8]) -> Result<(Colors, impl Iterator<Item = Result<Page, String>>), String> {
+/// The colors, the pictures and the pages `encode_history` gave these bytes for:
+/// see `Page::decode`. The cursor is on the page that has it `at` a place.
+pub fn decode_history(bytes: &[u8]) -> Result<(Colors, Pictures, impl Iterator<Item = Result<Page, String>>), String> {
+    fn part<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let (length, after) = rest.split_first_chunk()?;
+        let (part, after) = after.split_at_checked(u32::from_le_bytes(*length) as usize)?;
+        *rest = after;
+        Some(part)
+    }
     let (colors, mut rest) = bytes.split_at_checked(3 * 258).ok_or("a history without colors")?;
     let (colors, _) = colors.as_chunks::<3>();
     let colors = Colors {
@@ -337,20 +350,13 @@ pub fn decode_history(bytes: &[u8]) -> Result<(Colors, impl Iterator<Item = Resu
         background: colors[1],
         palette: std::array::from_fn(|index| colors[2 + index]),
     };
-    let pages = std::iter::from_fn(move || {
-        let all = std::mem::take(&mut rest);
-        let page = all.split_first_chunk().and_then(|(length, after)| {
-            after.split_at_checked(u32::from_le_bytes(*length) as usize)
-        });
-        match page {
-            Some((page, after)) => {
-                rest = after;
-                Some(Page::decode(page))
-            }
-            None => (!all.is_empty()).then(|| Err("a page cut short".into())),
-        }
+    let pictures = part(&mut rest).ok_or("a history without a word of pictures")?;
+    let pictures = form().deserialize(pictures).map_err(|error| error.to_string())?;
+    let pages = std::iter::from_fn(move || match part(&mut rest) {
+        Some(page) => Some(Page::decode(page)),
+        None => (!std::mem::take(&mut rest).is_empty()).then(|| Err("a page cut short".into())),
     });
-    Ok((colors, pages))
+    Ok((colors, pictures, pages))
 }
 
 #[cfg(test)]
@@ -443,15 +449,16 @@ mod tests {
             let page = Page { colors: Some(colors.clone()), ..next.cloned().unwrap_or(end) };
             Some((page.rows, page))
         };
-        let bytes = encode_history(read, |page| page).unwrap();
+        let pictures = Pictures { cell: [8, 16], placed: Vec::new() };
+        let bytes = encode_history(&pictures, read, |page| page).unwrap();
         let decode = |end| {
-            let (colors, pages) = decode_history(&bytes[..end])?;
-            Ok::<_, String>((colors, pages.collect::<Result<Vec<_>, _>>()?))
+            let (colors, pictures, pages) = decode_history(&bytes[..end])?;
+            Ok::<_, String>((colors, pictures, pages.collect::<Result<Vec<_>, _>>()?))
         };
-        for end in [0, 773, 777, 790, bytes.len() - 1] {
+        for end in [0, 773, 777, 779, 783, 790, bytes.len() - 1] {
             assert!(decode(end).is_err(), "cut at {end}");
         }
-        assert_eq!(decode(bytes.len()), Ok((colors, pages)));
+        assert_eq!(decode(bytes.len()), Ok((colors, pictures, pages)));
     }
 
     /// Whatever the bytes are, reading them ends with a page or an error.
