@@ -1460,6 +1460,7 @@ dependencies = [
  "nfm_file_system",
  "nfm_search_core",
  "nterm-session",
+ "onig",
  "png",
  "pollster",
  "regex",

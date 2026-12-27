@@ -15,11 +15,11 @@ pub(crate) struct Image {
     /// Its program's number for it.
     image: u32,
     /// In pixels.
-    size: [u32; 2],
+    pub(super) size: [u32; 2],
     /// Four bytes a pixel. The colors are not multiplied by the alpha.
-    rgba: Vec<u8>,
+    pub(super) rgba: Vec<u8>,
     /// It was said that it cannot be drawn.
-    refused: AtomicBool,
+    pub(super) refused: AtomicBool,
 }
 
 /// The pictures there are, by what `Placed` calls their pixels.
@@ -56,7 +56,7 @@ impl Image {
         self.image
     }
 
-    fn has(&self, [at, size]: [[u32; 2]; 2]) -> bool {
+    pub(super) fn has(&self, [at, size]: [[u32; 2]; 2]) -> bool {
         [0, 1].iter().all(|i| at[*i].checked_add(size[*i]).is_some_and(|end| end <= self.size[*i]))
     }
 }

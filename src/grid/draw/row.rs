@@ -1,10 +1,12 @@
 //! A row of a page as what is drawn for it: the colors behind its cells, and its
 //! glyphs, in the order they are drawn in.
 use super::Theme;
-use super::fonts::{Char, Face, Fit, Placed, Shaped};
+use super::fonts::{Char, Face, Fit, Mark, Placed, Shaped};
 use super::sheet::Reader;
 use crate::gpu::cells::{Fill, Glyph, Kind};
-use crate::grid::lines::{Color, Colors, Line, Page, Style, Text};
+use crate::grid::lines::{Color, Colors, Line, Page, Style, Text, Underline};
+use crate::grid::native::LinkCells;
+use std::ops::Range;
 
 /// Where a program can have a picture drawn, by a protocol that nterm's rows know
 /// nothing of. It is drawn as a space.
@@ -18,8 +20,16 @@ pub(super) struct Row {
     pub(super) glyphs: Vec<Glyph>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Width {
+impl Row {
+    /// The color behind a cell, if it is not the page's.
+    pub(super) fn behind(&self, x: u16) -> Option<[u8; 3]> {
+        let fill = self.fills.iter().find(|fill| (u32::from(fill.cell[0])..u32::from(fill.cell[0]) + fill.cells).contains(&x.into()))?;
+        Some([fill.color[0], fill.color[1], fill.color[2]])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Width {
     Narrow,
     Wide,
     /// The second of a wide character.
@@ -53,6 +63,9 @@ pub(super) struct Around<'a> {
     pub(super) colors: &'a Colors,
     pub(super) theme: &'a Theme,
     pub(super) y: u16,
+    pub(super) links: &'a [LinkCells],
+    /// The columns that composed text is drawn in, in place of what they have.
+    pub(super) composed: Option<Range<u16>>,
 }
 
 /// Builds rows. It keeps nothing of one for the next but its memory.
@@ -179,11 +192,19 @@ impl Builder {
     }
 
     fn draw(&mut self, row: &mut Row, selected: Option<[u16; 2]>, around: &Around<'_>, reader: &mut Reader<'_>) {
-        let Around { page, colors, theme, y } = *around;
+        let Around { page, colors, theme, y, links, ref composed } = *around;
         let mut shaped = self.shaped.iter().peekable();
         // The style of the cell before, resolved.
         let mut last: Option<(u16, Resolved)> = None;
         for (x, cell) in self.cells.iter().enumerate() {
+            if let Some(composed) = composed {
+                if composed.contains(&(x as u16)) {
+                    continue;
+                }
+                if x == usize::from(composed.end) {
+                    while shaped.next_if(|shaped| usize::from(shaped.cell) < x).is_some() {}
+                }
+            }
             let (_, of) = *match &mut last {
                 Some(last) if last.0 == cell.style => last,
                 last => last.insert((cell.style, Resolved::new(style_of(page, cell.style), colors))),
@@ -214,23 +235,35 @@ impl Builder {
             let behind = behind.unwrap_or(colors.background);
             let alpha = if of.style.flags & Style::FAINT != 0 { FAINT } else { 255 };
             let mut put = |placed: Placed, [right, up]: [i16; 2], [r, g, b]: [u8; 3]| {
-                if placed.size.contains(&0) {
-                    return;
+                if !placed.size.contains(&0) {
+                    let glyph = glyph_of(&placed, [x, y], [r, g, b, alpha], behind);
+                    let offset = [glyph.offset[0] + right, glyph.offset[1] + up];
+                    row.glyphs.push(Glyph { offset, ..glyph });
                 }
-                row.glyphs.push(Glyph {
-                    at: placed.at.map(|at| at as u16),
-                    size: placed.size.map(|size| size as u16),
-                    offset: [placed.offset[0] as i16 + right, placed.offset[1] as i16 + up],
-                    cell: [x, y],
-                    color: [r, g, b, alpha],
-                    behind,
-                    kind: if placed.colored { Kind::Colored } else { Kind::Letter },
-                });
             };
+            let linked = links.iter().any(|link| link.y == y && (link.first..=link.last).contains(&x));
+            let underline = match (of.style.underline, linked) {
+                // A link that has a line has another then.
+                (Underline::Single, true) | (Underline::Double, false) => Some(Mark::DoubleUnderline),
+                (_, true) | (Underline::Single, false) => Some(Mark::Underline),
+                (Underline::Curly, false) => Some(Mark::CurlyUnderline),
+                (Underline::Dotted, false) => Some(Mark::DottedUnderline),
+                (Underline::Dashed, false) => Some(Mark::DashedUnderline),
+                (Underline::None, false) => None,
+            };
+            if let Some(underline) = underline {
+                put(reader.mark(underline, 1), [0, 0], of.underline.unwrap_or(color));
+            }
+            if of.style.flags & Style::OVERLINE != 0 {
+                put(reader.mark(Mark::Overline, 1), [0, 0], color);
+            }
             while let Some(shaped) = shaped.next_if(|shaped| shaped.cell == x) {
                 let cells = if cell.width == Width::Wide { 2 } else { 1 };
                 let fit = Fit { codepoint: cell.codepoint, cells, room: self.room(x.into()) };
                 put(reader.place(shaped.glyph, fit), shaped.offset, color);
+            }
+            if of.style.flags & Style::STRIKETHROUGH != 0 {
+                put(reader.mark(Mark::Strikethrough, 1), [0, 0], color);
             }
         }
     }
@@ -252,6 +285,37 @@ impl Builder {
     }
 }
 
+pub(super) fn glyph_of(placed: &Placed, cell: [u16; 2], color: [u8; 4], behind: [u8; 3]) -> Glyph {
+    Glyph {
+        at: placed.at.map(|at| at as u16),
+        size: placed.size.map(|size| size as u16),
+        offset: placed.offset.map(|offset| offset as i16),
+        cell,
+        color,
+        behind,
+        kind: if placed.colored { Kind::Colored } else { Kind::Letter },
+    }
+}
+
+/// How wide the character is that a cell of a row belongs to, or that it is its
+/// second.
+pub(super) fn width_at(line: &Line, x: u16) -> Width {
+    let mut from = 0;
+    for span in &line.spans {
+        let cells = span.text.cells();
+        if usize::from(x) < from + cells {
+            return match &span.text {
+                Text::Wide(_) | Text::Cluster { cells: 2, .. } if (usize::from(x) - from) % 2 == 0 => Width::Wide,
+                Text::Wide(_) | Text::Cluster { cells: 2, .. } => Width::Tail,
+                Text::Filler => Width::Filler,
+                _ => Width::Narrow,
+            };
+        }
+        from += cells;
+    }
+    Width::Narrow
+}
+
 /// How much is seen of faint text, of 255.
 const FAINT: u8 = 128;
 
@@ -261,6 +325,7 @@ struct Resolved {
     inverse: bool,
     foreground: [u8; 3],
     background: Option<[u8; 3]>,
+    underline: Option<[u8; 3]>,
 }
 
 impl Resolved {
@@ -275,6 +340,7 @@ impl Resolved {
             inverse: style.flags & Style::INVERSE != 0,
             foreground: color(style.foreground).unwrap_or(colors.foreground),
             background: color(style.background),
+            underline: color(style.underline_color),
         }
     }
 }

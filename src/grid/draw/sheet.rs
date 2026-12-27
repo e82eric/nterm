@@ -57,6 +57,11 @@ impl Sheet {
         add(&mut self.known.write().unwrap_or_else(|error| error.into_inner()))
     }
 
+    /// See `Fonts::width`.
+    pub(super) fn width(&self, character: char) -> u8 {
+        self.fonts.width(character)
+    }
+
     /// Have `bound` be the textures with every glyph that anyone was given.
     pub(crate) fn bind(&self, bound: &mut Bound) {
         let mut drawn = self.textures.lock().unwrap_or_else(|error| error.into_inner());
@@ -162,7 +167,8 @@ impl Reader<'_> {
         )
     }
 
-    pub(super) fn find(&self, character: char) -> Option<Glyph> {
+    pub(super) fn find(&mut self, character: char) -> Option<Glyph> {
+        self.known = None;
         self.sheet.fonts.find(character)
     }
 }

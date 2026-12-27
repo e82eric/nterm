@@ -11,6 +11,10 @@ pub(crate) trait Fonts: Send + Sync {
     /// it may be joined: whoever asks takes it apart where that must not be.
     fn shape(&self, text: &[Char], face: Face) -> Result<Vec<Shaped>, String>;
 
+    /// How many cells a terminal gives a character alone: none for one that goes
+    /// on another, and at most two.
+    fn width(&self, character: char) -> u8;
+
     /// The glyph of a character alone, as text and not as an emoji.
     fn find(&self, character: char) -> Option<Glyph>;
 

@@ -29,10 +29,10 @@ const SETTINGS: &[&str] = &[
 ];
 
 /// xorshift32.
-struct Dice(u32);
+pub(crate) struct Dice(u32);
 
 impl Dice {
-    fn new(seed: u32) -> Self {
+    pub(crate) fn new(seed: u32) -> Self {
         Self((seed + 1).wrapping_mul(2_654_435_761))
     }
 
@@ -241,4 +241,14 @@ pub(super) fn screens() -> Vec<Screen> {
         parts.expect("NTERM_RANDOM is two numbers with .. between them")
     });
     seeds.map(screen).collect()
+}
+
+/// Rows of so many pieces of addresses and paths, and of what is around them.
+pub(crate) fn addresses(dice: &mut Dice, pieces: u32) -> String {
+    let some = [
+        "https://", "http://", "mailto:", "file:", "ssh:", "news:", "example.org", "www", "src", "main.rs", "a", "B9", "_", "/", "/", "/", "/", ".", ".", "..", "./", "../",
+        "~/", "$HOME/", "$1", "~", ":", ":80", "[::1]", "(", ")", "(x)", "[y]", "?q=1", "#", "&", "%20", ",", ";", "!", "=", "-", "'", "\"", "<", ">", " ", " ", " ", "  ", "\r\n", "\r\n",
+        "\u{4e2d}", "\u{e9}", "e\u{301}", "\u{1f600}", "\t", "|", "\x1b[3C", "\x1b[1m", "\x1b[0m",
+    ];
+    (0..pieces).map(|_| *dice.of(&some)).collect()
 }

@@ -83,6 +83,9 @@ pub(super) fn screens() -> Vec<Screen> {
         compose("中文字")(at(2, 39, "word")).named("composed text at the last column"),
         compose("中文字符日本語")(at(2, 3, "")).cells(8, 2).named("composed text wider than the row"),
         compose("中")(at(2, 2, "中文")).named("composed text on half of a wide character"),
+        compose("中x")(at(2, 1, "")).cells(2, 2).named("composed text wider than the screen"),
+        compose("কা கொ e\u{301}ก็")(at(2, 1, "")).named("composed marks"),
+        compose("a😀b")(at(2, 1, "text")).named("composed emoji"),
         compose("x")(at(2, 1, "\x1b[31;44mred")).named("composed text on colors"),
     ]);
     screens

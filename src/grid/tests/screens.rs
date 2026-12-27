@@ -31,7 +31,7 @@ mod cursors;
 mod links;
 mod padding;
 mod pictures;
-mod random;
+pub(super) mod random;
 mod sizes;
 mod speed;
 mod styles;
@@ -107,7 +107,14 @@ impl Ported {
 impl Way for Ported {
     fn draw(&mut self, shown: &Shown<'_>) -> Result<(), String> {
         self.release();
-        self.frame = Some(self.drawer.draw(&Scene { page: shown.page, changed: shown.changed, look: &shown.look, size: shown.size })?);
+        self.frame = Some(self.drawer.draw(&Scene {
+            page: shown.page,
+            changed: shown.changed,
+            pictures: shown.pictures,
+            album: shown.album,
+            look: &shown.look,
+            size: shown.size,
+        }));
         Ok(())
     }
 

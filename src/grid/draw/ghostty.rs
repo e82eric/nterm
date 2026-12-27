@@ -13,6 +13,7 @@ unsafe extern "C" {
     fn ghostty_fonts_close(fonts: *mut Raw);
     fn ghostty_fonts_cell(fonts: *mut Raw, size: *mut [u32; 2]);
     fn ghostty_fonts_shape(fonts: *mut Raw, text: *const Char, len: usize, bold: bool, italic: bool, shaped: *mut *const Shaped, count: *mut usize) -> bool;
+    fn ghostty_fonts_width(codepoint: u32) -> u8;
     fn ghostty_fonts_find(fonts: *mut Raw, codepoint: u32, glyph: *mut Glyph) -> bool;
     fn ghostty_fonts_place(fonts: *mut Raw, glyph: *const Glyph, fit: *const Fit, placed: *mut Placed) -> bool;
     fn ghostty_fonts_mark(fonts: *mut Raw, mark: u8, cells: u8, placed: *mut Placed) -> bool;
@@ -60,6 +61,10 @@ impl Fonts for Ghostty {
         }
         // A pointer to nothing need not be one that a slice can have.
         Ok(if count == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(shaped, count) }.to_vec() })
+    }
+
+    fn width(&self, character: char) -> u8 {
+        unsafe { ghostty_fonts_width(character.into()) }
     }
 
     fn find(&self, character: char) -> Option<Glyph> {

@@ -3,10 +3,12 @@
 // was drawn to be, by how light it is and what it is on: `text_fragment` undoes
 // that, as Ghostty does.
 struct Globals {
-    // In pixels: the picture, a cell, and what is left of and above the first.
-    screen: vec2<f32>,
+    // From pixels after the first cell's corner to the picture's place: multiplied,
+    // and then added.
+    scale: vec2<f32>,
+    shift: vec2<f32>,
+    // In pixels.
     cell: vec2<f32>,
-    edge: vec2<f32>,
     // The cell that a block cursor is on, how many it takes, and the color of
     // the text in them.
     cursor: vec2<u32>,
@@ -31,8 +33,7 @@ fn luminance(v: vec3<f32>) -> f32 { return dot(v, vec3(0.2126, 0.7152, 0.0722));
 fn corner(vertex: u32) -> vec2<f32> { return vec2(f32(vertex & 1u), f32(vertex >> 1u)); }
 // Where a place is that is so far from the first cell, in pixels.
 fn place(at: vec2<f32>) -> vec4<f32> {
-    let part = (at + globals.edge) / globals.screen * 2.0;
-    return vec4(part.x - 1.0, 1.0 - part.y, 0.0, 1.0);
+    return vec4(at * globals.scale + globals.shift, 0.0, 1.0);
 }
 
 struct Fill {
@@ -93,4 +94,30 @@ struct Text {
         part = clamp((linear(vec3(blended)).x - behind) / (text - behind), 0.0, 1.0);
     }
     return in.color * part;
+}
+
+@group(0) @binding(0) var pixels: texture_2d<f32>;
+@group(0) @binding(1) var smooth_pixels: sampler;
+
+struct Picture {
+    @builtin(position) position: vec4<f32>,
+    @location(0) at: vec2<f32>,
+}
+@vertex fn picture_vertex(
+    @builtin(vertex_index) vertex: u32,
+    @location(0) cell: vec2<f32>,
+    @location(1) offset: vec2<f32>,
+    @location(2) size: vec2<f32>,
+    // The part of the picture that is drawn: its place and its size.
+    @location(3) source: vec4<f32>,
+) -> Picture {
+    let at = corner(vertex);
+    return Picture(
+        place(globals.cell * cell + offset + size * at),
+        (source.xy + source.zw * at) / vec2<f32>(textureDimensions(pixels)),
+    );
+}
+@fragment fn picture_fragment(in: Picture) -> @location(0) vec4<f32> {
+    let c = textureSample(pixels, smooth_pixels, in.at);
+    return vec4(c.rgb * c.a, c.a);
 }

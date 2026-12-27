@@ -11,6 +11,7 @@ use lines::{Color, CursorShape, Page, Text};
 use std::ffi::{CString, c_char, c_void};
 use std::sync::{Mutex, OnceLock, mpsc};
 
+mod drawer;
 mod drawing_thread;
 mod page_timing;
 mod pictures;
@@ -144,6 +145,8 @@ unsafe fn theme_of(config: Config) -> Theme {
             background: color("background").unwrap(),
             palette: read(config, "palette", [[0u8; 3]; 256]).unwrap(),
         },
+        cursor: color("cursor-color"),
+        cursor_text: color("cursor-text"),
         selection_foreground: color("selection-foreground"),
         selection_background: color("selection-background"),
     }
