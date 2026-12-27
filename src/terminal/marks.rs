@@ -85,7 +85,8 @@ impl Marks {
     /// The row of `spans`, with what is `on` its cells.
     fn marked(&self, spans: &[Span], on: &[On], colors: &Colors, styles: &mut Styles) -> Vec<Span> {
         let printed: usize = spans.iter().map(|span| span.text.cells()).sum();
-        let blank = Span { style: 0, link: 0, text: Text::Blank((on.len() - printed) as u16) };
+        // A wide character is wider than a page of one column.
+        let blank = Span { style: 0, link: 0, text: Text::Blank(on.len().saturating_sub(printed) as u16) };
         let mut marked = Vec::new();
         let mut at = 0;
         for span in spans.iter().chain([&blank]) {
@@ -117,7 +118,7 @@ impl Marks {
                 let (these, rest) = chars.split_at(chars.char_indices().nth(alike).map_or(chars.len(), |(byte, _)| byte));
                 match (here, &span.text) {
                     // The other half of a wide one is blank, or has the next label.
-                    (On::Label(_), _) => on[at..at + width].iter().for_each(|on| match on {
+                    (On::Label(_), _) => on[at..].iter().take(width).for_each(|on| match on {
                         On::Label(label) => put(Text::Narrow(self.labels[usize::from(*label)].letter.into()), *on),
                         _ => put(Text::Blank(1), *on),
                     }),

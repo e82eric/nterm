@@ -229,10 +229,11 @@ impl std::fmt::Display for WorkspaceAction {
         f.write_str(&self.name())
     }
 }
-/// Whether it comes from the keyboard, as egui says it.
+/// Whether it comes from the keyboard, as egui says it. What is held is said
+/// before a `Copy`, and goes with it.
 fn is_typed(event: &egui::Event) -> bool {
-    use egui::Event::{Copy, Cut, Ime, Key, Paste, Text};
-    matches!(event, Key { .. } | Text(_) | Paste(_) | Ime(_) | Copy | Cut)
+    use egui::Event::{Copy, Cut, Ime, Key, ModifiersChanged, Paste, Text};
+    matches!(event, Key { .. } | Text(_) | Paste(_) | Ime(_) | ModifiersChanged(_) | Copy | Cut)
 }
 
 /// Why a number is not given or gone to: it is none a workspace has.

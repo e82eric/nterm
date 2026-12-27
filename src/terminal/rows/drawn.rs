@@ -50,7 +50,7 @@ impl HeldRows {
             draw(piece.style, text);
         }
         if row.to - row.from < self.columns {
-            draw(row.style(row.to), Text::Blank(1));
+            draw(row.style_after(), Text::Blank(1));
         }
         if spans.last().is_some_and(|last| last.style == 0 && matches!(last.text, Text::Blank(_))) {
             spans.pop();

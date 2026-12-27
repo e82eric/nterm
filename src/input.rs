@@ -19,6 +19,21 @@ pub(crate) struct At {
     pub(crate) keyboard_blocked: bool,
 }
 
+/// Say before each `Copy` what is held then, which it doesn't say itself. What
+/// holds events back, or splits them, keeps the two together.
+pub(crate) fn say_what_copies(held: &mut egui::Modifiers, events: &mut Vec<egui::Event>) {
+    let mut said = Vec::with_capacity(events.len());
+    for event in events.drain(..) {
+        match event {
+            egui::Event::ModifiersChanged(now) => *held = now,
+            egui::Event::Copy => said.push(egui::Event::ModifiersChanged(*held)),
+            _ => {}
+        }
+        said.push(event);
+    }
+    *events = said;
+}
+
 /// What was done at a pane by `events`, in order.
 pub(crate) fn events(events: &[egui::Event], ui: &egui::Ui, pane: &At) -> Vec<Event> {
     let pointer_owned = ui.ctx().egui_wants_pointer_input();
@@ -42,12 +57,9 @@ pub(crate) fn events(events: &[egui::Event], ui: &egui::Ui, pane: &At) -> Vec<Ev
             // a key, with Shift too. In the terminal it is one.
             egui::Event::Copy if !keyboard_owned => {
                 let (c, unshifted) = library_key(egui::Key::C).expect("C has a number");
-                // What was held then, not once all of these had happened.
-                let held = events[..index].iter().rev().find_map(|event| match event {
-                    egui::Event::ModifiersChanged(held) => Some(*held),
-                    _ => None,
-                });
-                let mods = Mods { shift: held.unwrap_or(modifiers).shift, ctrl: true, alt: false };
+                // What was held is said right before it: see `say_what_copies`.
+                let shift = matches!(events[..index].last(), Some(egui::Event::ModifiersChanged(held)) if held.shift);
+                let mods = Mods { shift, ctrl: true, alt: false };
                 for action in [Action::Press, Action::Release] {
                     done.push(key(Key { action, key: c, mods, unshifted, ..Key::default() }));
                 }
@@ -385,20 +397,25 @@ mod tests {
     #[test]
     fn ctrl_shift_c_copies_and_ctrl_c_is_the_programs() {
         use super::*;
-        let press = |modifiers| {
+        let press = |held: &mut egui::Modifiers, mut events: Vec<egui::Event>| {
+            say_what_copies(held, &mut events);
             let mut given = Vec::new();
-            let [held, let_go] = [modifiers, egui::Modifiers::NONE].map(egui::Event::ModifiersChanged);
-            let input = egui::RawInput { events: vec![held, egui::Event::Copy, let_go], ..Default::default() };
-            let mut output = egui::Context::default().run_ui(input, |ui| {
+            let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
                 let pane = At { rect: egui::Rect::NOTHING, scale: 1.0, size: [0; 2], keyboard_blocked: false };
-                given = events(&ui.input(|input| input.events.clone()), ui, &pane);
+                given = super::events(&events, ui, &pane);
             });
             output.textures_delta.clear();
             let Event::Input(Input::Key(key)) = given.remove(0) else { panic!("a key") };
             (key.mods, key.bound)
         };
-        assert_eq!(press(egui::Modifiers::CTRL), (Mods { ctrl: true, ..Mods::default() }, None));
-        assert_eq!(press(egui::Modifiers::CTRL | egui::Modifiers::SHIFT), (CTRL_SHIFT, Some(Act::Copy)));
+        let ctrl = (Mods { ctrl: true, ..Mods::default() }, None);
+        let [both, let_go] = [egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Modifiers::NONE];
+        let changed = egui::Event::ModifiersChanged;
+        let mut held = egui::Modifiers::NONE;
+        assert_eq!(press(&mut held, vec![changed(egui::Modifiers::CTRL), egui::Event::Copy, changed(both)]), ctrl);
+        // They were held before these events, and are let go of in them.
+        assert_eq!(press(&mut held, vec![egui::Event::Copy, changed(let_go)]), (CTRL_SHIFT, Some(Act::Copy)));
+        assert_eq!(held, let_go);
     }
 
     /// Keys, text and the mouse, one after another; and only what is over the
