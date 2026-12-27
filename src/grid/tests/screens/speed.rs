@@ -82,67 +82,86 @@ impl Written {
     }
 }
 
-fn measure(kind: &'static Kind) {
+/// Time the `kinds` in turn, so that what else is busy slows all of them.
+fn measure(kinds: &'static [&'static Kind]) {
     on_app_thread(move |fixture| {
-        println!("{} on {}, debug build: {}", kind.name, fixture.gpu.adapter.get_info().name, cfg!(debug_assertions));
+        println!("On {}, debug build: {}", fixture.gpu.adapter.get_info().name, cfg!(debug_assertions));
         for size in SIZES {
             // With nothing in its font yet, for each time.
             let made = || Made { app: Rc::new(App::new("")), scale: 1.0, bare: false };
-            let one = made();
-            let mut written = Written::new(fixture, &one.app, size);
+            let one: Vec<Made> = kinds.iter().map(|_| made()).collect();
+            let mut written = Written::new(fixture, &one[0].app, size);
             let [columns, rows] = written.cells;
-            let name = |what: &str| format!("{} {}x{} ({columns}x{rows} cells), {what}", kind.name, size[0], size[1]);
+            let name = |kind: &Kind, what: &str| format!("{}x{} ({columns}x{rows} cells), {what}: {}", size[0], size[1], kind.name);
             let every: Vec<u16> = (0..rows as u16).collect();
             let none = Default::default();
             fn showing<'a>(page: &'a Page, changed: &'a [u16], (pictures, album): &'a (Pictures, Album), size: [u32; 2]) -> Shown<'a> {
                 Shown { page, changed, pictures, album, look: Look::plain(true, true), size, terminal: None }
             }
+            // Which goes first is another each time.
+            let turns = |i: usize| (0..kinds.len()).map(move |k| (k + i) % kinds.len());
 
             // What a pane that opens waits for: it is made, with its shaders
             // and textures, shapes its text and draws.
             let page = written.page();
-            let (mut fresh, mut loaded) = (Times::default(), Times::default());
-            for _ in 0..11 {
-                let made = made();
-                // The font has its glyphs for as long as something draws with it.
-                let mut ways = Vec::new();
-                for times in [&mut fresh, &mut loaded] {
-                    times.add(fixture, || {
-                        let mut way = (kind.make)(fixture, &made);
-                        way.draw(&showing(&page, &every, &none, size)).unwrap();
-                        ways.push(way);
-                    });
+            let mut first: Vec<[Times; 2]> = kinds.iter().map(|_| Default::default()).collect();
+            for i in 0..11 {
+                for k in turns(i) {
+                    let made = made();
+                    // The font has its glyphs for as long as something draws with it.
+                    let mut ways = Vec::new();
+                    for times in &mut first[k] {
+                        times.add(fixture, || {
+                            let mut way = (kinds[k].make)(fixture, &made);
+                            way.draw(&showing(&page, &every, &none, size)).unwrap();
+                            ways.push(way);
+                        });
+                    }
                 }
             }
-            fresh.report(&name("made and drawn first, with glyphs to load"));
-            loaded.report(&name("made and drawn first, with the glyphs there"));
+            let mut all = [Vec::new(), Vec::new()];
+            for of_kind in first {
+                all.iter_mut().zip(of_kind).for_each(|(all, times)| all.push(times));
+            }
+            for (what, all) in ["made and drawn first, with glyphs to load", "made and drawn first, with the glyphs there"].into_iter().zip(all) {
+                kinds.iter().zip(all).for_each(|(kind, times)| times.report(&name(kind, what)));
+            }
 
-            settle(fixture);
-            let before = fixture.context.usage().2;
-            let mut way = (kind.make)(fixture, &one);
-            way.draw(&showing(&page, &every, &none, size)).unwrap();
-            let memory = fixture.context.usage().2 - before;
+            let mut memory = Vec::new();
+            let mut ways: Vec<Box<dyn Way>> = Vec::new();
+            for (kind, made) in kinds.iter().zip(&one) {
+                settle(fixture);
+                let before = fixture.context.usage().2;
+                let mut way = (kind.make)(fixture, made);
+                way.draw(&showing(&page, &every, &none, size)).unwrap();
+                memory.push(fixture.context.usage().2 - before + way.memory());
+                ways.push(way);
+            }
             let mut time = |what: &str, changed: &[u16], next: &mut dyn FnMut() -> Page| {
-                let mut times = Times::default();
-                for _ in 0..30 {
+                let mut times: Vec<Times> = kinds.iter().map(|_| Times::default()).collect();
+                for i in 0..30 {
                     let page = next();
-                    times.add(fixture, || way.draw(&showing(&page, changed, &none, size)).unwrap());
+                    for k in turns(i) {
+                        times[k].add(fixture, || ways[k].draw(&showing(&page, changed, &none, size)).unwrap());
+                    }
                 }
-                times.report(&name(what));
+                kinds.iter().zip(times).for_each(|(kind, times)| times.report(&name(kind, what)));
             };
             time("everything changed", &every, &mut || written.page());
             time("scrolled by a row", &every, &mut || written.scrolled());
             time("a changed row", &[20], &mut || written.row(20));
             time("nothing changed", &[], &mut || written.print(""));
-            println!("{}: {:.1} MiB", name("the GPU's memory after its first picture"), memory as f64 / f64::from(1 << 20));
+            for (kind, memory) in kinds.iter().zip(memory) {
+                println!("{}, {:.1} MiB", name(kind, "the GPU's memory after its first picture"), memory as f64 / f64::from(1 << 20));
+            }
         }
     });
 }
 
 #[test]
 #[ignore = "measures"]
-fn of_the_grid() {
-    measure(&NOW);
+fn of_the_grid_and_of_the_other() {
+    measure(&[&NOW, &OTHER]);
 }
 
 /// What the grid's times can be told apart into, and those of a terminal that

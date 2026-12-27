@@ -1,8 +1,6 @@
 //! Screens to compare two ways of drawing with, pixel by pixel: `NOW`, the
-//! grid, which is given only what changes, as a pane's is, and `OTHER`. Until
-//! there is another renderer, that is a terminal that Ghostty draws, or for
-//! what no program can bring about a grid that is made for that one picture.
-//! Each has an app of its own, and with it a font whose glyphs it has loaded
+//! grid, and `OTHER`, the one in `draw`. Both are given only what changes, as a
+//! pane's is. Each has an app of its own, and with it a font whose glyphs it has loaded
 //! itself: neither draws with what the other asked for.
 //!
 //! A screen is one or more `Stage`s, drawn one after the other. Each says all
@@ -13,6 +11,9 @@
 //! NTERM_SCREENS=ligature     those with this in the name of the group or their own
 //! NTERM_SCREEN_IMAGES=1      also write both pictures, and what differs in them,
 //!                            to target/screens
+//! NTERM_AGAINST=terminal     compare the grid with a terminal that Ghostty draws,
+//!                            or for what no program can bring about with a grid
+//!                            that is made for that one picture
 //! ```
 use super::*;
 use crate::grid::lines::pictures::{Layer, Pictures, Placed};
@@ -64,6 +65,10 @@ trait Way {
     /// Draw a picture, which is kept until it is read or the next is drawn.
     fn draw(&mut self, shown: &Shown<'_>) -> Result<(), String>;
     fn read(&mut self) -> Image;
+    /// What it has on the GPU that `Context::usage` does not say.
+    fn memory(&self) -> u64 {
+        0
+    }
 }
 
 struct Kind {
@@ -73,9 +78,53 @@ struct Kind {
 
 const NOW: Kind = Kind { name: "grid", make: |fixture, made| Box::new(Kept::new(&fixture.context, made)) };
 const OTHER: Kind = Kind {
-    name: "other",
+    name: "port",
+    make: |fixture, Made { app, scale, bare }| {
+        Box::new(Ported { drawer: app.drawer(&fixture.context, *scale, *bare).unwrap(), context: fixture.context.clone(), frame: None })
+    },
+};
+
+const TERMINAL: Kind = Kind {
+    name: "terminal",
     make: |fixture, made| Box::new(Anew { context: fixture.context.clone(), made: made.clone(), image: None }),
 };
+
+/// `Drawer`, given what a grid is.
+struct Ported {
+    drawer: Drawer,
+    context: Context,
+    frame: Option<GpuFrame>,
+}
+
+impl Ported {
+    fn release(&mut self) {
+        if let Some(frame) = self.frame.take() {
+            unsafe { self.context.release(frame.texture) };
+        }
+    }
+}
+
+impl Way for Ported {
+    fn draw(&mut self, shown: &Shown<'_>) -> Result<(), String> {
+        self.release();
+        self.frame = Some(self.drawer.draw(&Scene { page: shown.page, changed: shown.changed, look: &shown.look, size: shown.size })?);
+        Ok(())
+    }
+
+    fn read(&mut self) -> Image {
+        Image::take(&self.context, self.frame.take().expect("a picture"))
+    }
+
+    fn memory(&self) -> u64 {
+        self.drawer.bytes()
+    }
+}
+
+impl Drop for Ported {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
 
 /// A grid, used as `live` does, or as `thread` does for a bare page.
 struct Kept {
@@ -532,13 +581,14 @@ fn chosen(group: &str, screen: &Screen) -> bool {
 /// before it, or as none if it is to be as one of them `again`.
 fn check(group: &'static str, screens: fn() -> Vec<Screen>) {
     on_app_thread(move |fixture| {
+        let other = if std::env::var("NTERM_AGAINST").is_ok_and(|other| other == "terminal") { &TERMINAL } else { &OTHER };
         let mut wrong = Vec::new();
         let (mut count, mut stages) = (0, 0);
         for screen in screens().iter().filter(|screen| chosen(group, screen)) {
             let start = std::time::Instant::now();
             let mut alike = Vec::new();
             let mut seen: Vec<(String, Image)> = Vec::new();
-            wrong.extend(compare(fixture, screen, [&NOW, &OTHER], |name, stage, image| {
+            wrong.extend(compare(fixture, screen, [&NOW, other], |name, stage, image| {
                 let before = seen.iter().find(|(_, before)| *before == image).map(|(name, _)| name.clone());
                 if before.is_some() != stage.again && group != "random" {
                     alike.push(format!("{name}: it looks as {before:?}"));

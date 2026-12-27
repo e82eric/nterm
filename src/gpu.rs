@@ -2,6 +2,8 @@
 //! same device and queue, so terminal frames are ordinary textures that egui
 //! samples directly: there is no cross-device or cross-API sharing.
 pub(crate) mod bridge;
+#[cfg(test)]
+pub(crate) mod cells;
 
 use egui_wgpu::wgpu;
 

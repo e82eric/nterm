@@ -2,6 +2,7 @@
 //! a pane's, from the same bytes and in the same state. What goes to the grid
 //! has gone from the terminal's cells to a `Page` and back. Every pixel must
 //! be the same.
+use super::draw::{self, Drawer, Scene, Sheet, Sheets, Theme};
 use super::{Look, Picture, Renderer, lines, native};
 use crate::gpu::SharedGpu;
 use crate::graphics::Context;
@@ -38,6 +39,7 @@ unsafe extern "C" {
     fn ghostty_config_load_file(config: Config, path: *const c_char);
     fn ghostty_config_finalize(config: Config);
     fn ghostty_config_free(config: Config);
+    fn ghostty_config_get(config: Config, result: *mut c_void, key: *const c_char, len: usize) -> bool;
     fn ghostty_config_diagnostics_count(config: Config) -> u32;
     fn ghostty_app_new(runtime: *const Runtime, config: Config) -> native::App;
     fn ghostty_app_free(app: native::App);
@@ -122,7 +124,30 @@ pub(crate) fn on_app_thread(test: impl FnOnce(&Fixture) + Send + 'static) {
 
 /// An app with the settings a test gives, and Ghostty's own for the rest.
 /// With what draws pages with it, and what `Library::settings` says.
-pub(crate) struct App(native::App, pub(crate) super::Threads, pub(crate) std::cell::Cell<u64>);
+pub(crate) struct App(native::App, pub(crate) super::Threads, pub(crate) std::cell::Cell<u64>, Port);
+
+/// What `draw` has of an app.
+struct Port {
+    theme: std::sync::Arc<Theme>,
+    sheets: Sheets,
+}
+
+/// The colors that a configuration comes to.
+unsafe fn theme_of(config: Config) -> Theme {
+    fn read<T>(config: Config, key: &str, mut value: T) -> Option<T> {
+        unsafe { ghostty_config_get(config, (&raw mut value).cast(), key.as_ptr().cast(), key.len()) }.then_some(value)
+    }
+    let color = |key| read(config, key, [0u8; 3]);
+    Theme {
+        colors: lines::Colors {
+            foreground: color("foreground").unwrap(),
+            background: color("background").unwrap(),
+            palette: read(config, "palette", [[0u8; 3]; 256]).unwrap(),
+        },
+        selection_foreground: color("selection-foreground"),
+        selection_background: color("selection-background"),
+    }
+}
 
 impl App {
     pub(crate) fn new(settings: &str) -> Self {
@@ -132,7 +157,7 @@ impl App {
         let path = std::env::temp_dir().join(name);
         std::fs::write(&path, format!("window-padding-x = 5\nwindow-padding-y = 3\n{settings}")).unwrap();
         let c_path = CString::new(path.to_str().unwrap()).unwrap();
-        let app = unsafe {
+        let (app, theme) = unsafe {
             let config = ghostty_config_new();
             ghostty_config_load_file(config, c_path.as_ptr());
             ghostty_config_finalize(config);
@@ -144,12 +169,13 @@ impl App {
                 surface_callbacks: [None; 5],
             };
             let app = ghostty_app_new(&runtime, config);
+            let theme = theme_of(config);
             ghostty_config_free(config);
-            app
+            (app, theme)
         };
         std::fs::remove_file(path).unwrap();
         assert!(!app.0.is_null());
-        Self(app, Default::default(), Default::default())
+        Self(app, Default::default(), Default::default(), Port { theme: theme.into(), sheets: Default::default() })
     }
 
     /// The pixels that `columns` by `rows` cells take at `scale`, with a few
@@ -165,6 +191,13 @@ impl App {
 }
 
 impl App {
+    /// One that draws as its panes are drawn, or as `Renderer::bare` does.
+    fn drawer(&self, context: &Context, scale: f64, bare: bool) -> Result<Drawer, String> {
+        let sheet = self.3.sheets.at(scale, || Ok(Sheet::new(Box::new(draw::Ghostty::open(self.0, scale)?), context)))?;
+        let edges = self.cells(scale).edges;
+        Ok(Drawer::new(context, sheet, self.3.theme.clone(), if bare { [0, 0] } else { [edges.left, edges.top] }))
+    }
+
     fn cells(&self, scale: f64) -> crate::ghostty_ffi::AppCells {
         let mut cells = crate::ghostty_ffi::AppCells::default();
         assert!(unsafe { ghostty_app_host_cells(self.0, scale, scale, &mut cells) });

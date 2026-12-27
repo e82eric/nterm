@@ -1,0 +1,349 @@
+//! Draws cells of one size with wgpu: see cells.wgsl.
+use super::bridge::{Context, Exported, Target};
+use egui_wgpu::wgpu;
+use std::mem::{offset_of, size_of, size_of_val};
+use wgpu::VertexFormat as Format;
+
+/// Cells of a row that have one color behind them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Fill {
+    /// The first, by its column and row.
+    pub(crate) cell: [u16; 2],
+    pub(crate) cells: u32,
+    pub(crate) color: [u8; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Glyph {
+    /// Its place in the texture, and its size.
+    pub(crate) at: [u16; 2],
+    pub(crate) size: [u16; 2],
+    /// Its left from that of the cell, and its top up from the cell's bottom.
+    pub(crate) offset: [i16; 2],
+    pub(crate) cell: [u16; 2],
+    pub(crate) color: [u8; 4],
+    /// The color that the cell has behind it.
+    pub(crate) behind: [u8; 3],
+    pub(crate) kind: Kind,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Kind {
+    #[default]
+    Letter = 0,
+    /// One with colors of its own, which is in another texture.
+    Colored = 1,
+    Cursor = 2,
+}
+
+/// As in cells.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Globals {
+    screen: [f32; 2],
+    cell: [f32; 2],
+    edge: [f32; 2],
+    cursor: [u32; 2],
+    cursor_cells: u32,
+    cursor_text: [u8; 4],
+}
+
+/// What pictures of cells are drawn with, one for each `Context`.
+pub(super) struct Pipelines {
+    fill: wgpu::RenderPipeline,
+    text: wgpu::RenderPipeline,
+    textures: wgpu::BindGroupLayout,
+    /// In place of a texture that has nothing yet.
+    nothing: wgpu::TextureView,
+}
+
+impl Pipelines {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Cells"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("cells.wgsl").into()),
+        });
+        let texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Glyphs"),
+            entries: &[texture(0), texture(1)],
+        });
+        let pipeline = |name: &str, groups: &[Option<&wgpu::BindGroupLayout>], size: usize, attributes: &[(usize, Format)], blend| {
+            let attributes: Vec<_> = attributes
+                .iter()
+                .zip(0..)
+                .map(|((offset, format), shader_location)| wgpu::VertexAttribute { format: *format, offset: *offset as u64, shader_location })
+                .collect();
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(name),
+                layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(name),
+                    bind_group_layouts: groups,
+                    immediate_size: size_of::<Globals>() as u32,
+                })),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(&format!("{name}_vertex")),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &attributes,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(&format!("{name}_fragment")),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: Target::FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let fill = pipeline(
+            "fill",
+            &[],
+            size_of::<Fill>(),
+            &[(offset_of!(Fill, cell), Format::Uint16x2), (offset_of!(Fill, cells), Format::Uint32), (offset_of!(Fill, color), Format::Uint8x4)],
+            None,
+        );
+        let text = pipeline(
+            "text",
+            &[Some(&textures)],
+            size_of::<Glyph>(),
+            &[
+                (offset_of!(Glyph, at), Format::Uint16x2),
+                (offset_of!(Glyph, size), Format::Uint16x2),
+                (offset_of!(Glyph, offset), Format::Sint16x2),
+                (offset_of!(Glyph, cell), Format::Uint16x2),
+                (offset_of!(Glyph, color), Format::Uint8x4),
+                (offset_of!(Glyph, behind), Format::Uint8x4),
+            ],
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
+        let nothing = texture_of(device, 1, false).create_view(&Default::default());
+        Self { fill, text, textures, nothing }
+    }
+}
+
+/// The textures that the glyphs of a font are in: those of one color, and those
+/// that have their own. Each is there once something is in it.
+#[derive(Default)]
+pub(crate) struct Textures {
+    of: [Option<wgpu::Texture>; 2],
+    /// Another whenever one of them is.
+    made: u64,
+}
+
+/// A part of a texture, from its first corner to its last.
+pub(crate) type Part = [[u32; 2]; 2];
+
+fn texture_of(device: &wgpu::Device, side: u32, colored: bool) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Glyphs"),
+        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: if colored { wgpu::TextureFormat::Bgra8UnormSrgb } else { wgpu::TextureFormat::R8Unorm },
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+impl Textures {
+    /// Take `part` of the pixels of a texture, which has `side` squared of them,
+    /// or all if there is none of that size yet.
+    pub(crate) fn put(&mut self, context: &Context, colored: bool, side: u32, pixels: &[u8], part: Part) {
+        let held = &mut self.of[usize::from(colored)];
+        let there = held.as_ref().is_some_and(|texture| texture.width() == side);
+        let texture = if there {
+            held.as_ref().unwrap()
+        } else {
+            self.made += 1;
+            held.insert(texture_of(context.device(), side, colored))
+        };
+        let [[left, top], [right, bottom]] = if there { part } else { [[0, 0], [side, side]] };
+        let texel = if colored { 4 } else { 1 };
+        context.queue().write_texture(
+            wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: left, y: top, z: 0 }, ..texture.as_image_copy() },
+            pixels,
+            wgpu::TexelCopyBufferLayout { offset: u64::from((top * side + left) * texel), bytes_per_row: Some(side * texel), rows_per_image: None },
+            wgpu::Extent3d { width: right - left, height: bottom - top, depth_or_array_layers: 1 },
+        );
+    }
+
+    /// What `Canvas` draws glyphs with.
+    pub(crate) fn bound(&self, context: &Context, bound: &mut Bound) {
+        if bound.group.is_some() && bound.made == self.made {
+            return;
+        }
+        let pipelines = context.cells();
+        let views = self.of.each_ref().map(|texture| texture.as_ref().map(|texture| texture.create_view(&Default::default())));
+        let entry = |i: usize| wgpu::BindGroupEntry {
+            binding: i as u32,
+            resource: wgpu::BindingResource::TextureView(views[i].as_ref().unwrap_or(&pipelines.nothing)),
+        };
+        let group = context.device().create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Glyphs"),
+            layout: &pipelines.textures,
+            entries: &[entry(0), entry(1)],
+        });
+        *bound = Bound { group: Some(group), made: self.made };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> u64 {
+        self.of.iter().flatten().map(|texture| u64::from(texture.width()).pow(2) * u64::from(texture.format().block_copy_size(None).unwrap())).sum()
+    }
+}
+
+/// Textures as something draws with them, which can go on when there are others.
+#[derive(Default)]
+pub(crate) struct Bound {
+    group: Option<wgpu::BindGroup>,
+    made: u64,
+}
+
+/// A buffer of vertices that grows.
+#[derive(Default)]
+struct Vertices {
+    buffer: Option<wgpu::Buffer>,
+    /// How many are drawn.
+    count: u32,
+}
+
+impl Vertices {
+    /// Have these from the next picture on.
+    fn set<T: Copy>(&mut self, context: &Context, items: &[T]) {
+        self.count = items.len() as u32;
+        let size = size_of_val(items) as u64;
+        if size == 0 {
+            return;
+        }
+        let buffer = match &self.buffer {
+            Some(buffer) if buffer.size() >= size => buffer,
+            _ => self.buffer.insert(context.device().create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Cells"),
+                size: size.next_power_of_two().max(4096),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })),
+        };
+        context.queue().write_buffer(buffer, 0, bytes(items));
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, which: std::ops::Range<u32>) {
+        if let Some(buffer) = self.buffer.as_ref().filter(|_| !which.is_empty()) {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..4, which);
+        }
+    }
+}
+
+/// `T` is one of the types here, none of which has a gap between its fields.
+fn bytes<T: Copy>(items: &[T]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(items.as_ptr().cast(), size_of_val(items)) }
+}
+
+/// Draws pictures of cells, one after the other.
+pub(crate) struct Canvas {
+    context: Context,
+    target: Option<Target>,
+    fills: Vertices,
+    glyphs: Vertices,
+    pub(crate) bound: Bound,
+}
+
+/// All that a picture is drawn from but for `Canvas::set`.
+pub(crate) struct View {
+    pub(crate) size: [u32; 2],
+    pub(crate) cell: [u32; 2],
+    /// What is left of and above the first cell, in pixels.
+    pub(crate) edge: [u32; 2],
+    pub(crate) background: [u8; 3],
+}
+
+impl Canvas {
+    pub(crate) fn new(context: &Context) -> Self {
+        Self { context: context.clone(), target: None, fills: Default::default(), glyphs: Default::default(), bound: Default::default() }
+    }
+
+    /// Have these from the next picture on.
+    pub(crate) fn set(&mut self, fills: &[Fill], glyphs: &[Glyph]) {
+        self.fills.set(&self.context, fills);
+        self.glyphs.set(&self.context, glyphs);
+    }
+
+    /// Draw a frame, which is the caller's to release.
+    pub(crate) fn draw(&mut self, view: &View) -> crate::ghostty_ffi::GpuFrame {
+        let [width, height] = view.size;
+        if self.target.as_ref().is_none_or(|target| target.size() != view.size) {
+            self.target = Some(Target::new(width, height, true));
+        }
+        let output = self.context.acquire(self.target.as_ref().unwrap());
+        let globals = Globals {
+            screen: view.size.map(|side| side as f32),
+            cell: view.cell.map(|side| side as f32),
+            edge: view.edge.map(|side| side as f32),
+            cursor: [0; 2],
+            cursor_cells: 0,
+            cursor_text: [0; 4],
+        };
+        let pipelines = self.context.cells();
+        let mut encoder = self.context.device().create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Cells"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output.view(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(linear(view.background)), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipelines.fill);
+            pass.set_immediates(0, bytes(&[globals]));
+            self.fills.draw(&mut pass, 0..self.fills.count);
+            pass.set_pipeline(&pipelines.text);
+            pass.set_immediates(0, bytes(&[globals]));
+            pass.set_bind_group(0, self.bound.group.as_ref().expect("the textures of a font"), &[]);
+            self.glyphs.draw(&mut pass, 0..self.glyphs.count);
+        }
+        self.context.submit(encoder.finish());
+        self.context.export(Exported { frame: output, size: view.size })
+    }
+
+    /// Of what it has on the GPU, but for the textures of its font.
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> u64 {
+        let buffers = [&self.fills, &self.glyphs].into_iter().filter_map(|vertices| vertices.buffer.as_ref()).map(wgpu::Buffer::size);
+        buffers.sum::<u64>() + self.target.as_ref().map_or(0, Target::bytes)
+    }
+}
+
+/// An opaque color as the target takes it, which is stored as it was.
+fn linear(color: [u8; 3]) -> wgpu::Color {
+    let [r, g, b] = color.map(|part| {
+        let part = f64::from(part) / 255.0;
+        if part > 0.04045 { ((part + 0.055) / 1.055).powf(2.4) } else { part / 12.92 }
+    });
+    wgpu::Color { r, g, b, a: 1.0 }
+}

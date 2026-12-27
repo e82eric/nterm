@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     ffi::c_void,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -76,6 +76,8 @@ struct Core {
     next_id: AtomicU64,
     /// What frame textures are used for.
     frame_usage: wgpu::TextureUsages,
+    /// Made when something first draws with them: see `cells`.
+    cells: OnceLock<super::cells::Pipelines>,
     /// The handles Zig or the host has yet to release.
     #[cfg(test)]
     live: Mutex<std::collections::HashSet<usize>>,
@@ -94,7 +96,7 @@ pub(crate) struct Texture {
 }
 
 /// A texture of a frame target's pool.
-struct Pooled {
+pub(super) struct Pooled {
     /// The view rendered to, in the target's format.
     render: wgpu::TextureView,
     /// The view the host samples: the stored bytes, without sRGB decoding,
@@ -102,7 +104,7 @@ struct Pooled {
     sample: wgpu::TextureView,
 }
 
-struct Target {
+pub(super) struct Target {
     width: u32,
     height: u32,
     format: wgpu::TextureFormat,
@@ -145,14 +147,16 @@ enum Resource {
         texture: Texture,
     },
     Target(Target),
-    /// A finished frame, owned by the host until released.
-    Exported {
-        frame: Arc<Pooled>,
-        size: [u32; 2],
-    },
+    Exported(Exported),
     /// By its kind: see `terminal_pipeline`.
     Pipeline(usize),
     Frame(Mutex<Frame>),
+}
+
+/// A finished frame, owned by the host until released.
+pub(super) struct Exported {
+    pub(super) frame: Arc<Pooled>,
+    pub(super) size: [u32; 2],
 }
 
 /// A finished frame, borrowed from its resource for composition.
@@ -240,6 +244,7 @@ impl Context {
             bind_groups: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             frame_usage,
+            cells: OnceLock::new(),
             #[cfg(test)]
             live: Default::default(),
         });
@@ -271,7 +276,7 @@ impl Context {
     /// `handle` must be an exported frame that has not been released.
     pub(crate) unsafe fn exported(&self, handle: usize) -> ExportedFrame {
         match unsafe { resource(handle) } {
-            Resource::Exported { frame, size } => ExportedFrame {
+            Resource::Exported(Exported { frame, size }) => ExportedFrame {
                 view: frame.sample.clone(),
                 size: *size,
             },
@@ -289,6 +294,38 @@ impl Context {
     }
 }
 
+/// For what draws with wgpu itself.
+impl Context {
+    pub(super) fn queue(&self) -> &wgpu::Queue {
+        &self.core.queue
+    }
+
+    pub(super) fn cells(&self) -> &super::cells::Pipelines {
+        self.core.cells.get_or_init(|| super::cells::Pipelines::new(&self.core.device))
+    }
+
+    pub(super) fn acquire(&self, target: &Target) -> Arc<Pooled> {
+        target.acquire(&self.core.device, self.core.frame_usage)
+    }
+
+    pub(super) fn submit(&self, commands: wgpu::CommandBuffer) {
+        let _submission = self.core.submission.lock().unwrap_or_else(|e| e.into_inner());
+        self.core.queue.submit([commands]);
+    }
+
+    /// Hand a frame out, to be released as one of Ghostty's is.
+    pub(super) fn export(&self, frame: Exported) -> crate::ghostty_ffi::GpuFrame {
+        let [width, height] = frame.size;
+        crate::ghostty_ffi::GpuFrame { texture: boxed(&self.core, Resource::Exported(frame)), width, height }
+    }
+}
+
+impl Pooled {
+    pub(super) fn view(&self) -> &wgpu::TextureView {
+        &self.render
+    }
+}
+
 /// For looking at what was drawn.
 #[cfg(test)]
 impl Context {
@@ -303,7 +340,7 @@ impl Context {
     /// # Safety
     /// `handle` must be an exported frame that has not been released.
     pub(crate) unsafe fn read(&self, handle: usize) -> Vec<u8> {
-        let Resource::Exported { frame, size: [width, height] } = (unsafe { resource(handle) }) else {
+        let Resource::Exported(Exported { frame, size: [width, height] }) = (unsafe { resource(handle) }) else {
             panic!("Expected an exported frame")
         };
         let row = width * 4;
@@ -393,7 +430,19 @@ fn make_texture(
 }
 
 impl Target {
-    fn new(width: u32, height: u32, srgb: bool) -> Self {
+    /// Of one whose bytes are sRGB.
+    pub(super) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+    pub(super) fn size(&self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+
+    #[cfg(test)]
+    pub(super) fn bytes(&self) -> u64 {
+        self.pool.lock().unwrap().len() as u64 * u64::from(self.width) * u64::from(self.height) * 4
+    }
+
+    pub(super) fn new(width: u32, height: u32, srgb: bool) -> Self {
         Self {
             width,
             height,
@@ -632,10 +681,10 @@ unsafe fn execute(core: &Core, op: u32, a: &[usize; 12]) -> usize {
             let Resource::Target(target) = (unsafe { resource(frame.target) }) else {
                 panic!("Expected frame target")
             };
-            boxed(core, Resource::Exported {
+            boxed(core, Resource::Exported(Exported {
                 frame: frame.output,
                 size: [target.width, target.height],
-            })
+            }))
         }
         op::CREATE_PIPELINE => boxed(core, Resource::Pipeline(a[0])),
         _ => panic!("Unknown terminal render operation {op}"),
