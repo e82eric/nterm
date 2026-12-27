@@ -1,6 +1,7 @@
 //! What these rows say is compared with what Ghostty says of a terminal of its
 //! own that it reads and rewraps.
 use super::*;
+use crate::terminal::marks::{Label, Layer, Marks, Paint};
 use nfm_egui::search_service::SearchDocument;
 use crate::grid::tests::on_app_thread;
 use nterm_session::lines::native;
@@ -201,7 +202,7 @@ fn same(twin: &Twin, rows: &HeldRows, rewrapped: bool, numbers: &mut Numbers, ca
     let columns = rows.columns();
     let first = numbers.below(rows.len());
     let height = numbers.below(20).min(rows.len() - first - 1) as u16 + 1;
-    let (ours, theirs) = (rows.page(first, height.into(), &Marks::default()), twin.page(first, height));
+    let (ours, theirs) = (rows.page(first, height.into()), twin.page(first, height));
     assert_eq!((ours.columns, ours.rows, &ours.colors), (theirs.columns, theirs.rows, &theirs.colors), "{case}");
     // The cell left free before a wide character that did not fit has the
     // color it was printed with, and Ghostty's no longer has once it has been
@@ -331,7 +332,8 @@ fn a_cell_is_marked_by_the_first_layer_that_covers_it() {
             paint: Paint { foreground: foreground.map(color), background: color(background), inverts },
         };
         let look = |layers, labels| {
-            let page = rows.page(0, 3, &Marks { layers, labels });
+            let mut page = rows.page(0, 3);
+            Marks { layers, labels }.put_on(&mut page, 0);
             let (cells, _) = drawn(&page, 0);
             assert!(drawn(&page, 1).0.iter().all(|cell| *cell == (String::new(), lines::Style::default())));
             let texts: Vec<_> = cells.iter().map(|(text, _)| text.clone()).collect();
@@ -356,6 +358,9 @@ fn a_cell_is_marked_by_the_first_layer_that_covers_it() {
         let (texts, colors) = look(vec![layer(None, 3, false, &[(0, 2)])], vec![label(0, 'x'), label(1, 'y')]);
         assert_eq!(texts, ["x", "y", "", "b", "c", "d", "", ""]);
         assert_eq!(colors[..4], [(rgb(8), rgb(9)), (rgb(8), rgb(9)), second, (none, none)]);
+        // Unless a label is on that too.
+        let (texts, _) = look(vec![], vec![label(1, 'y'), label(2, 'z')]);
+        assert_eq!(texts, ["a", "y", "z", "b", "c", "d", "", ""]);
     });
 }
 
@@ -363,7 +368,7 @@ fn a_cell_is_marked_by_the_first_layer_that_covers_it() {
 fn a_row_left_short_keeps_the_color_of_the_cell_it_is_short_by() {
     on_app_thread(|_| {
         let rows = rows_of(4, "\x1b[41mabc界\x1b[0m");
-        let last = |rows: &HeldRows| drawn(&rows.page(0, 2, &Marks::default()), 0).0.pop().unwrap();
+        let last = |rows: &HeldRows| drawn(&rows.page(0, 2), 0).0.pop().unwrap();
         assert_eq!(last(&rows), (String::new(), lines::Style { background: Color::Palette(1), ..Default::default() }));
         let wide = rows.rewrapped(5).ending(0, 3);
         assert_eq!(last(&wide).0, "…");
@@ -394,7 +399,7 @@ fn pictures_are_in_the_rows_that_show_them() {
     let mut rows = HeldRows::of(10, &["0123456789abcdef", "", "end"]);
     let placed = vec![one(1, [3, 1]), one(2, [12, 3]), one(3, [-1, -1])];
     let pictures = Pictures { cell: [10, 20], placed };
-    let (colors, page) = (rows.lines.colors.clone(), lines::Page { colors: None, ..rows.page(0, 4, &Marks::default()) });
+    let (colors, page) = (rows.lines.colors.clone(), lines::Page { colors: None, ..rows.page(0, 4) });
     rows = HeldRows::new(&colors, pictures, std::iter::once(Ok(page))).unwrap();
     let seen = |rows: &HeldRows, top, height| -> Vec<(u64, [i32; 2])> {
         rows.pictures_from(top, height).placed.iter().map(|placed| (placed.pixels, placed.cell)).collect()

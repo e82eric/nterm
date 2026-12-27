@@ -15,7 +15,6 @@ use std::ops::Range;
 use std::sync::Arc;
 
 mod drawn;
-pub(crate) use drawn::{Label, Layer, Marks, Paint};
 
 /// A held copy, to read.
 #[derive(Clone)]

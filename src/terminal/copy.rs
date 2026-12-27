@@ -5,7 +5,8 @@
 #[path = "command_blocks.rs"]
 mod command_blocks;
 use super::pane::{Ended, Over};
-use super::rows::{HeldRows, Layer, Marks, Paint};
+use super::marks::{Layer, Marks, Paint};
+use super::rows::HeldRows;
 use super::surface::{Scroll, Terminal};
 use crate::actions::AppAction;
 use crate::picker::config::Bindings;

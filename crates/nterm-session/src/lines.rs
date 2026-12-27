@@ -155,7 +155,7 @@ pub struct Styles {
 }
 
 impl Styles {
-    fn of(list: Vec<Style>) -> Self {
+    pub fn of(list: Vec<Style>) -> Self {
         let places = list.iter().copied().zip(1..).collect();
         Self { list, places }
     }

@@ -1,7 +1,7 @@
 //! Quick select over the pane's held copy of the terminal: its hints, made,
 //! paged and made again over the copy, and drawn on it as labels.
 use super::pane::Ended;
-use super::rows::{Label, Layer, Marks, Paint};
+use super::marks::{Label, Layer, Marks, Paint};
 use super::surface::{Scroll, Terminal};
 use crate::config::quick_selects::{Accept, Definition};
 use nfm_egui::copy_mode::{CellPosition, CellRange, View as CopyView};

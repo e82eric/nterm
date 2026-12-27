@@ -63,9 +63,6 @@ program expects. The daemon also selects with the mouse, and the marks come back
 with the screen; what is selected is asked for before a Lua action reads it.
 Links, what an input method composes and the clipboard are the window's.
 
-A grid does not draw custom shaders (`custom-shader`) or a background image
-(`background-image`), so no pane has them.
-
 ## Shared NFM components
 
 All nterm pickers now embed the shared `nfm-egui` control used by
@@ -133,7 +130,8 @@ The window has the top of the view, and what is marked on the rows
 (`src/terminal/held.rs`): the selection, the matches, the copy cursor, the
 yank pulse and quick select's labels are layers and labels over the cells in view.
 At the end of a pass that changed any of it, the rows in view are made into a page
-with the marks in it (`src/terminal/rows/drawn.rs`), and a grid of the pane's own
+(`src/terminal/rows/drawn.rs`), the marks are put on it (`src/terminal/marks.rs`,
+which any page may be given to), and a grid of the pane's own
 size draws that on its own thread, as a picker's page is drawn. A picture always
 has the rows and the marks of one moment. Nothing waits for it: the last one
 stands until it is there, and of pages asked for meanwhile only the last is drawn.

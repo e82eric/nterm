@@ -7,6 +7,7 @@ mod empty;
 pub(crate) mod floating;
 pub(crate) mod ghostty_app;
 mod layout;
+mod marks;
 mod miniature;
 mod later;
 mod apply;

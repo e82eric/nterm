@@ -41,7 +41,7 @@ fn line(cells: &[PreviewCell], background: Color32, styles: &mut Styles) -> Line
         if cell.text.is_empty() {
             // The rest of a character that is not on the page, or that a
             // label was written over.
-            push(&mut spans, style, Text::Blank(1));
+            push(&mut spans, Span { style, link: 0, text: Text::Blank(1) });
             continue;
         }
         // How many cells it takes is npicker's to say, and is never worked
@@ -60,25 +60,25 @@ fn line(cells: &[PreviewCell], background: Color32, styles: &mut Styles) -> Line
             (1, true) => Text::Wide(text),
             _ => Text::Cluster { text, cells: if wide { 2 } else { 1 } },
         };
-        push(&mut spans, style, text);
+        push(&mut spans, Span { style, link: 0, text });
         // Ghostty has no character of more than two cells.
         if rest > 1 {
-            push(&mut spans, style, Text::Blank(rest as u16 - 1));
+            push(&mut spans, Span { style, link: 0, text: Text::Blank(rest as u16 - 1) });
         }
     }
     Line { spans, ..Line::default() }
 }
 
-/// Add `text` to the last span if it is of the same kind and style.
-pub(crate) fn push(spans: &mut Vec<Span>, style: u16, text: Text) {
-    if let Some(last) = spans.last_mut().filter(|last| last.style == style) {
-        match (&mut last.text, &text) {
+/// Add the text of `span` to the last one if it is of the same kind and style.
+pub(crate) fn push(spans: &mut Vec<Span>, span: Span) {
+    if let Some(last) = spans.last_mut().filter(|last| (last.style, last.link) == (span.style, span.link)) {
+        match (&mut last.text, &span.text) {
             (Text::Narrow(last), Text::Narrow(more)) | (Text::Wide(last), Text::Wide(more)) => return last.push_str(more),
             (Text::Blank(cells), Text::Blank(more)) => return *cells += more,
             _ => {}
         }
     }
-    spans.push(Span { style, link: 0, text });
+    spans.push(span);
 }
 
 /// Whether a cell looks as one that nothing was printed in.

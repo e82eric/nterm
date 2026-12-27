@@ -3,7 +3,8 @@
 use super::Terminal;
 use nfm_egui::copy_mode::{CellPosition, View as CopyView};
 use crate::grid::{Album, Painter, Rows, image_of};
-use crate::terminal::rows::{Held, HeldRows, Marks};
+use crate::terminal::marks::Marks;
+use crate::terminal::rows::{Held, HeldRows};
 use nterm_session::input::ROWS_A_NOTCH;
 use std::sync::Arc;
 use std::time::Instant;
@@ -291,7 +292,8 @@ impl Terminal {
         copied.take_pictures(&self.session.album());
         let page = copied.page.get_or_insert_with(|| {
             let (rows, album) = (&copied.held.rows, copied.album.clone());
-            let (page, pictures) = (rows.page(copied.top, copied.height, &copied.marks), rows.pictures_from(copied.top, copied.height));
+            let (mut page, pictures) = (rows.page(copied.top, copied.height), rows.pictures_from(copied.top, copied.height));
+            copied.marks.put_on(&mut page, copied.top);
             Arc::new(Rows { page, pictures, album })
         });
         let painter = self.copy_painter

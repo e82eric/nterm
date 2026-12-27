@@ -202,7 +202,6 @@ fn a_pane_and_a_copy_of_it_show_the_pictures_that_come() {
     use crate::grid::live::{Fit, Live};
     use crate::grid::lines::screen::Screen;
     use crate::terminal::HeldRows;
-    use crate::terminal::rows::Marks;
     use std::sync::mpsc;
     on_app_thread(|fixture| {
         let app = Rc::new(App::new(""));
@@ -251,7 +250,7 @@ fn a_pane_and_a_copy_of_it_show_the_pictures_that_come() {
         let mut page = page;
         let rows = HeldRows::new(&page.colors.take().unwrap(), pictures, std::iter::once(Ok(page))).unwrap();
         let painter = crate::grid::Painter::new(app.clone(), &fixture.context);
-        let rows = Rows { page: rows.page(0, 24, &Marks::default()), pictures: rows.pictures_from(0, 24), album: Arc::new(album) };
+        let rows = Rows { page: rows.page(0, 24), pictures: rows.pictures_from(0, 24), album: Arc::new(album) };
         painter.ask_rows(&ctx, Arc::new(rows), size, 1.0);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while !painter.take_rows(&ctx) {

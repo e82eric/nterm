@@ -118,7 +118,7 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
 /// from when it is there until it is left.
 #[test]
 fn a_held_copy_is_drawn_as_its_terminal_is() {
-    use crate::terminal::rows::{HeldRows, Marks};
+    use crate::terminal::rows::HeldRows;
     let settings = "window-padding-color = extend\nwindow-padding-balance = true\nbackground-opacity = 0.7";
     on_app_thread(move |fixture| {
         let app = Rc::new(App::new(settings));
@@ -128,7 +128,7 @@ fn a_held_copy_is_drawn_as_its_terminal_is() {
         let ask = |twin: &Terminal| {
             let mut page = twin.page();
             let rows = HeldRows::new(&page.colors.take().unwrap(), Default::default(), std::iter::once(Ok(page))).unwrap();
-            let rows = Rows { page: rows.page(0, 24, &Marks::default()), pictures: Default::default(), album: Default::default() };
+            let rows = Rows { page: rows.page(0, 24), pictures: Default::default(), album: Default::default() };
             painter.ask_rows(&ctx, Arc::new(rows), size, 1.0);
         };
         let mut last = None;
