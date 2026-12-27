@@ -83,7 +83,7 @@ Unmodified arrow and page keys continue to navigate the results.
 
 Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> to open the scrollback fuzzy
 picker from terminal or copy mode. Nonblank logical lines stream newest first
-from a frozen snapshot into `nfm-search-core`. In a pane whose shell runs in the
+from the held copy of the pane into `nfm-search-core`. In a pane whose shell runs in the
 session daemon, the picker opens at once and the lines come when the daemon has
 sent the pane's history; the query can be typed meanwhile, and if the history
 does not come the picker's error line says why. Type to filter;
@@ -104,7 +104,7 @@ terminal, and Ctrl+C copies it. These shortcuts appear in picker help.
 In copy mode, **Ctrl+B** opens the same line-split picker for the copy cursor's
 current physical row. Escape returns to copy mode with the cursor preserved;
 Enter inserts the selected piece and exits copy mode. This entry point reuses
-the frozen copy-mode snapshot and does not scan the full scrollback.
+copy mode's held copy and does not scan the full scrollback.
 
 The shared `nfm-picker-sources::line_split` extractor prioritizes fixed-width
 table fields and quoted/bracketed values before whitespace tokens and path/URL
@@ -1093,12 +1093,12 @@ Callbacks run on the UI thread after the picker stops, so keep them short.
 They retain Lua closure state between invocations. Actions are queued and applied
 in order only after a successful return; errors discard them and are printed to
 stderr. App handles expire when the callback returns. Navigation requires an
-active snapshot; perform it before any action that returns to the live terminal.
+held copy of the pane; perform it before any action that returns to the live terminal.
 
 Filesystem pickers use `nfm_file_system` from
 [npicker](https://github.com/e82eric/npicker), at the revision pinned in
-`Cargo.toml`, on Windows and Linux. Filesystem scans do not capture or read
-terminal snapshots, and cancellation leaves existing copy mode intact.
+`Cargo.toml`, on Windows and Linux. Filesystem scans do not read
+the terminal, and cancellation leaves existing copy mode intact.
 
 
 ## Codex suggestions

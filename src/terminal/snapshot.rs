@@ -146,7 +146,7 @@ impl Terminal {
     /// once.
     pub(in crate::terminal) fn read_held(&mut self) -> Option<Result<u64, String>> {
         if let Snapshot::Live = self.snapshot {
-            self.snapshot = match self.session.ask_snapshot() {
+            self.snapshot = match self.session.ask_history() {
                 Some(Ok(ask)) => Snapshot::Asked { ask, since: Instant::now() },
                 Some(Err(why)) => Snapshot::Failed(why.to_owned()),
                 None => {

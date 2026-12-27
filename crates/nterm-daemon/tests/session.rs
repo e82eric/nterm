@@ -5,7 +5,8 @@
 
 use nterm_daemon::vt::Terminal;
 use nterm_session::{
-    GHOSTTY_REVISION, lines,
+    GHOSTTY_REVISION,
+    lines::{self, Page, Text},
     pipe::{self, Connection, Writer},
     relay,
     protocol::{
@@ -25,6 +26,33 @@ const WAIT: Duration = Duration::from_secs(20);
 
 fn size(cols: u16, rows: u16) -> Size {
     Size { cols, rows, cell_width: 9, cell_height: 18 }
+}
+
+/// The text of a row, without the blank at its end.
+fn row_text(line: &lines::Line) -> String {
+    let mut row = String::new();
+    for span in &line.spans {
+        match &span.text {
+            Text::Narrow(text) | Text::Wide(text) | Text::Cluster { text, .. } => row += text,
+            Text::Blank(cells) => row.extend(std::iter::repeat_n(' ', usize::from(*cells))),
+            Text::Filler => {}
+        }
+    }
+    row.truncate(row.trim_end().len());
+    row
+}
+
+/// The text of every row a `Frame::History` has, one line per row.
+fn history_text(bytes: &[u8]) -> String {
+    let (_, pages) = lines::decode_history(bytes).expect("the rows decode");
+    let mut text = String::new();
+    for page in pages.map(Result::unwrap) {
+        for y in 0..usize::from(page.rows) {
+            text += &page.lines.get(y).map(row_text).unwrap_or_default();
+            text.push('\n');
+        }
+    }
+    text
 }
 
 /// The one pane a change's answer tells of, if it tells of one.
@@ -313,31 +341,20 @@ impl Ui {
         }
     }
 
-    /// Ask for the daemon's terminal and compare it with the mirror at the
-    /// point in the output where it was made. The mirror is kept, not
+    /// Ask for what the daemon's terminal shows and compare it with the mirror
+    /// at the point in the output where it was made. The mirror is kept, not
     /// replaced. Returns what differs, if anything does.
     fn differs_from_daemon(&mut self, pane: PaneId) -> Option<String> {
-        let mut theirs = self.snapshot(pane);
-        let ours = self.mirror.as_mut().unwrap();
-        let (their_grid, our_grid) = (theirs.grid(), ours.grid());
-        let cursor = |terminal: &mut Terminal| {
-            String::from_utf8_lossy(&terminal.feed(b"[6n")).replace('', "")
+        self.send(Control::Peek { pane, look: 42 });
+        let Frame::Looked { bytes, .. } = self.frame(|frame| matches!(frame, Frame::Looked { look: 42, .. })) else {
+            unreachable!()
         };
-        let (their_cursor, our_cursor) = (cursor(&mut theirs), cursor(&mut *ours));
-        // The rows from the top of the screen down to the cursor.
-        let rows: usize = their_cursor
-            .trim_start_matches('[')
-            .split(';')
-            .next()
-            .and_then(|row| row.parse().ok())
-            .unwrap_or(1);
-        let tail = |terminal: &mut Terminal| -> Vec<String> {
-            let text = terminal.text();
-            let lines: Vec<&str> = text.lines().collect();
-            lines[lines.len().saturating_sub(rows)..].iter().map(|l| l.to_string()).collect()
-        };
-        let (their_rows, our_rows) = (tail(&mut theirs), tail(&mut *ours));
-        if their_grid == our_grid && their_cursor == our_cursor && their_rows == our_rows {
+        let theirs = Page::decode(&bytes).expect("what it shows decodes");
+        let ours = self.mirror.as_mut().unwrap().page().unwrap();
+        let shown = |page: &Page| -> Vec<String> { page.lines.iter().map(row_text).collect() };
+        let (their_rows, our_rows) = (shown(&theirs), shown(&ours));
+        let (their_grid, our_grid) = ((theirs.columns, theirs.rows), (ours.columns, ours.rows));
+        if their_grid == our_grid && theirs.cursor.at == ours.cursor.at && their_rows == our_rows {
             return None;
         }
         let rows_off: Vec<usize> = (0..their_rows.len().max(our_rows.len()))
@@ -345,8 +362,10 @@ impl Ui {
             .collect();
         let end = |rows: &[String]| rows[rows.len().saturating_sub(3)..].to_vec();
         Some(format!(
-            "grid daemon {their_grid:?} copy {our_grid:?}, cursor daemon {their_cursor} copy 
-             {our_cursor}, rows that differ {rows_off:?} of {}, the daemon's end {:?}, the copy's {:?}",
+            "grid daemon {their_grid:?} copy {our_grid:?}, cursor daemon {:?} copy \
+             {:?}, rows that differ {rows_off:?} of {}, the daemon's end {:?}, the copy's {:?}",
+            theirs.cursor.at,
+            ours.cursor.at,
             their_rows.len(),
             end(&their_rows),
             end(&our_rows)
@@ -607,26 +626,21 @@ impl Ui {
         }
     }
 
-    fn snapshot(&mut self, pane: PaneId) -> Terminal {
-        self.send(Control::Snapshot { request: 42, pane });
-        match self.frame(|frame| matches!(frame, Frame::Snapshot { request: 42, .. })) {
-            Frame::Snapshot { bytes, rows, .. } => {
-                let mut terminal = Terminal::decode(&bytes).expect("snapshot decodes");
-                let (_, pages) = lines::decode_history(&rows).expect("its rows decode");
-                let count: usize = pages.map(|page| usize::from(page.unwrap().rows)).sum();
-                assert_eq!(count, terminal.total_rows(), "as many rows as the snapshot has");
-                terminal
-            }
+    /// The text of every row the daemon has of the pane, one line per row.
+    fn history(&mut self, pane: PaneId) -> String {
+        self.send(Control::History { request: 42, pane });
+        match self.frame(|frame| matches!(frame, Frame::History { request: 42, .. })) {
+            Frame::History { bytes, .. } => history_text(&bytes),
             _ => unreachable!(),
         }
     }
 
-    /// The pane's screen as the daemon has it, once `done` says it has
+    /// The pane's rows as the daemon has them, once `done` says it has
     /// what is waited for.
     fn until_shown(&mut self, pane: PaneId, what: &str, done: impl Fn(&str) -> bool) -> String {
         let deadline = Instant::now() + WAIT;
         loop {
-            let text = self.snapshot(pane).text();
+            let text = self.history(pane);
             if done(&text) {
                 return text;
             }
@@ -672,7 +686,7 @@ fn daemon_pid(ui: &Ui) -> u32 {
 }
 
 #[test]
-fn spawn_type_resize_disconnect_reconnect_snapshot() {
+fn spawn_type_resize_disconnect_reconnect_history() {
     each_conpty("lifecycle", lifecycle);
 }
 
@@ -686,9 +700,9 @@ fn lifecycle(session: &str) {
     };
     // The commit it was built from, which is this test's.
     assert_eq!(nterm, nterm_session::REVISION);
-    // The version at the start of the snapshots it sends.
+    // The version at the start of the screens it sends.
     let mut terminal = Terminal::new(size(80, 24), &TerminalSettings::default()).unwrap();
-    assert_eq!(terminal.snapshot()[8..10], snapshot.to_le_bytes());
+    assert_eq!(terminal.screen()[8..10], snapshot.to_le_bytes());
     assert_ne!(snapshot, 0);
     assert!(files, "the daemon says it keeps files");
     // And where it is: this machine, as this user, here or through a relay.
@@ -755,7 +769,7 @@ fn lifecycle(session: &str) {
     // The whole history is there even though nobody was attached for it.
     let deadline = Instant::now() + WAIT;
     let text = loop {
-        let text = ui.snapshot(pane.pane).text();
+        let text = ui.history(pane.pane);
         if text.contains("\nwhile-away-300") {
             break text;
         }
@@ -802,8 +816,8 @@ fn a_ui_through_a_relay() {
     ui.prompt();
     ui.input(pane.pane, "echo through-the-relay\r");
     ui.until_text("the echoed line", |text| text.contains("\nthrough-the-relay"));
-    // The whole terminal, as one large frame.
-    assert!(ui.snapshot(pane.pane).text().contains("through-the-relay"));
+    // Every row of the terminal, as one large frame.
+    assert!(ui.history(pane.pane).contains("through-the-relay"));
 
     // The UI goes: the relay goes with it, and the daemon and shell stay.
     let relay = ui.connection.peer_pid();
@@ -992,7 +1006,7 @@ fn errors_are_reported_and_the_daemon_carries_on() {
         // The pane goes once its shell has: it is listed until then.
         ui.until_gone(info.pane);
     }
-    ui.send(Control::Snapshot { request: 10, pane: 999 });
+    ui.send(Control::History { request: 10, pane: 999 });
     let error = ui.control(|c| matches!(c, Control::Error { request: Some(10), .. }));
     assert!(matches!(error, Control::Error { request: Some(10), .. }), "{error:?}");
 
@@ -2124,13 +2138,13 @@ fn a_program_is_refused_for_no_pane_or_with_no_ui() {
     let deadline = Instant::now() + WAIT;
     let mut answered = 0;
     loop {
-        ui.send(Control::Snapshot { request: 42, pane });
+        ui.send(Control::History { request: 42, pane });
         let answer = ui.frame(|frame| {
-            matches!(frame, Frame::Snapshot { request: 42, .. } | Frame::Control(Control::Error { request: Some(42), .. }))
+            matches!(frame, Frame::History { request: 42, .. } | Frame::Control(Control::Error { request: Some(42), .. }))
         });
         let text = match answer {
-            Frame::Snapshot { bytes, .. } => Terminal::decode(&bytes).expect("snapshot decodes").text(),
-            Frame::Control(error) => panic!("the daemon gave no snapshot, after {answered} that it gave: {error:?}"),
+            Frame::History { bytes, .. } => history_text(&bytes),
+            Frame::Control(error) => panic!("the daemon gave no rows, after {answered} that it gave: {error:?}"),
             _ => unreachable!(),
         };
         answered += 1;
@@ -2140,7 +2154,7 @@ fn a_program_is_refused_for_no_pane_or_with_no_ui() {
         let sent = ui.mirror.as_mut().map(|mirror| mirror.text()).unwrap_or_default();
         assert!(
             Instant::now() < deadline,
-            "the program was not refused. {answered} snapshots were given, and the last is:\n{text}\nwhat this UI was sent \
+            "the program was not refused. The rows were given {answered} times, and the last are:\n{text}\nwhat this UI was sent \
              of the pane:\n{sent}"
         );
         std::thread::sleep(Duration::from_millis(50));

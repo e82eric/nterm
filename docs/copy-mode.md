@@ -59,7 +59,7 @@ operate on the preview document, including history beyond the displayed page.
 Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> to enter copy
 mode. The visible terminal and scrollback stand still while the shell keeps
 running. A steady, styled cell marks the terminal's insertion point.
-With a floating pane visible, copy mode freezes and controls that pane instead.
+With a floating pane visible, copy mode holds and controls that pane instead.
 A permanent 24-point status row below the terminal shows the pane's command
 name (such as `PWSH.EXE`) in live mode and a `COPY` label in the accent color in
 copy mode. Visual selection shows `VISUAL`, `V-LINE`, or `V-BLOCK` instead, in

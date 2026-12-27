@@ -1787,7 +1787,7 @@ fn converse(
             | Frame::Looked { .. }
             | Frame::Resized { .. }
             | Frame::Previewed { .. }
-            | Frame::Snapshot { .. } => continue,
+            | Frame::History { .. } => continue,
         };
         let missing = |request: Option<u32>, pane: PaneId| {
             fail(request, format!("no pane {pane}"));
@@ -1933,17 +1933,16 @@ fn converse(
                     None => log(format_args!("workspace {name}: window {window} of client {id} says where it is shown, and does not show it")),
                 }
             }
-            Control::Snapshot { request, pane: pane_id } => {
+            Control::History { request, pane: pane_id } => {
                 let Some(pane) = session.shell(pane_id) else {
                     missing(Some(request), pane_id);
                     continue;
                 };
-                // A snapshot is at a point in the pane's output: nothing of
-                // the pane is sent between taking it and sending it, and its
-                // rows are taken at the same one.
+                // The rows are those of a point in the pane's output: nothing
+                // of the pane is sent between taking them and sending them.
                 let mut state = pane.state.lock().unwrap();
-                let (bytes, rows) = (state.terminal.snapshot(), state.terminal.history());
-                let _ = outbox.send(Frame::Snapshot { request, bytes, rows }.encode());
+                let bytes = state.terminal.history();
+                let _ = outbox.send(Frame::History { request, bytes }.encode());
             }
 
             Control::EndSession { request, session: name, window } => {

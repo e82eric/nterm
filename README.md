@@ -9,8 +9,8 @@ remove your own quality-of-life workflows with a few lines of Lua.
 
 ### Scrollback navigation and copying
 
-Copy mode, search, quick select, and the scrollback pickers all work on a frozen
-snapshot of the full scrollback, so output stays still while you move through
+Copy mode, search, quick select, and the scrollback pickers all work on a fixed
+copy of the full scrollback, so output stays still while you move through
 it and the shell keeps running behind it. Each one can hand off to copy mode at
 the place it found, so finding text and copying it is one continuous sequence of
 keys.
@@ -29,7 +29,7 @@ keys.
     scrollback.
   - Alt+Space then a hint: at the hinted word (see quick select below).
 
-- **[Copy mode](docs/copy-mode.md):** Vim motions and yanks over the snapshot.
+- **[Copy mode](docs/copy-mode.md):** Vim motions and yanks over the scrollback.
   - Motions: `hjkl`, `w`/`b`/`e`, `0`/`^`/`$`, `f`/`t` with `;` and `,`, `%`,
     `gg`/`G`, `H`/`M`/`L`, Ctrl+U/D, and counts such as `10j`.
   - Text objects: `yiw`, `yi(`, `ya"`, and the same for brackets, braces,

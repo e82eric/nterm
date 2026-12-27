@@ -162,15 +162,15 @@ pub(crate) use nfm_egui::copy_mode::{
 
 #[repr(C)]
 #[derive(Default)]
-pub(crate) struct SnapshotSelectionText {
-    pub(crate) text: *const u8,
-    pub(crate) len: usize,
+struct SelectionText {
+    text: *const u8,
+    len: usize,
 }
 
 /// The text selected on the live terminal, as Ghostty formats a selection.
 /// None when nothing is selected.
 pub(crate) fn selection_text(host: *mut Host) -> Option<Vec<u8>> {
-    let mut result = SnapshotSelectionText::default();
+    let mut result = SelectionText::default();
     if !unsafe { nterm_host_selection_text(host, &mut result) } {
         return None;
     }
@@ -220,11 +220,8 @@ unsafe extern "C" {
         text: *const c_char,
     ) -> bool;
     pub(crate) fn nterm_host_wheel_wants_history(host: *mut Host) -> bool;
-    fn nterm_host_selection_text(
-        host: *mut Host,
-        result: *mut SnapshotSelectionText,
-    ) -> bool;
-    fn nterm_host_selection_text_free(result: *mut SnapshotSelectionText);
+    fn nterm_host_selection_text(host: *mut Host, result: *mut SelectionText) -> bool;
+    fn nterm_host_selection_text_free(result: *mut SelectionText);
     pub(crate) fn nterm_host_live_cursor(host: *mut Host, result: *mut LiveCursor);
     pub(crate) fn nterm_host_text(host: *mut Host, text: *const c_char, len: usize);
     pub(crate) fn nterm_host_preedit(host: *mut Host, text: *const c_char, len: usize);

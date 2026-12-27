@@ -446,20 +446,14 @@ bool nterm_host_key(
     ghostty_clear_error();
     bool succeeded = ghostty_surface_key_usb(host->surface, action_value, mods, usb, unshifted, text); runtime_error(host, "nterm_host_key"); return succeeded;
 }
-bool nterm_host_snapshot_begin(NtermHost *host, uint64_t *snapshot_generation) {
-    ghostty_clear_error();
-    bool succeeded = ghostty_surface_snapshot_begin(host->surface, snapshot_generation); runtime_error(host, "nterm_host_snapshot_begin"); return succeeded;
-}
 bool nterm_host_wheel_wants_history(NtermHost *host) {
     return ghostty_surface_host_wheel_wants_history(host->surface);
 }
-/* As nterm_host_snapshot_begin, freezing the terminal in a whole encoded
-   snapshot: the session daemon's, which holds the history. */
-bool nterm_host_snapshot_begin_from(NtermHost *host, const uint8_t *snapshot, size_t len, uint64_t *snapshot_generation) {
-    ghostty_clear_error();
-    bool succeeded = ghostty_surface_snapshot_begin_from(host->surface, snapshot, len, snapshot_generation); runtime_error(host, "nterm_host_snapshot_begin_from"); return succeeded;
-}
-bool nterm_host_selection_text(NtermHost *host, ghostty_snapshot_selection_text_s *result) {
+typedef struct {
+    char *text;
+    size_t len;
+} NtermSelectionText;
+bool nterm_host_selection_text(NtermHost *host, NtermSelectionText *result) {
     ghostty_clear_error();
     ghostty_text_s text = {0};
     memset(result, 0, sizeof(*result));
@@ -478,42 +472,13 @@ bool nterm_host_selection_text(NtermHost *host, ghostty_snapshot_selection_text_
     ghostty_surface_free_text(host->surface, &text);
     return copy != NULL;
 }
-void nterm_host_selection_text_free(ghostty_snapshot_selection_text_s *result) {
-    free((void *)result->text);
+void nterm_host_selection_text_free(NtermSelectionText *result) {
+    free(result->text);
     memset(result, 0, sizeof(*result));
-}
-bool nterm_host_snapshot_end(NtermHost *host, uint64_t snapshot_generation) {
-    return ghostty_surface_snapshot_end(host->surface, snapshot_generation);
-}
-bool nterm_host_snapshot_view(
-    NtermHost *host, uint64_t generation, ghostty_snapshot_view_s *view
-) {
-    ghostty_clear_error(); bool succeeded = ghostty_surface_snapshot_view(host->surface, generation, view); runtime_error(host, "nterm_host_snapshot_view"); return succeeded; }
-bool nterm_host_snapshot_resize(NtermHost *host, uint64_t generation,
-    ghostty_snapshot_cell_s *cells, size_t count) {
-    ghostty_clear_error();
-    return ghostty_surface_snapshot_resize(host->surface, generation, cells, count);
 }
 void nterm_host_live_cursor(NtermHost *host, ghostty_live_cursor_s *result) {
     ghostty_surface_live_cursor(host->surface, result);
 }
-bool nterm_host_snapshot_apply_decorations(
-    NtermHost *host, uint64_t generation,
-    const ghostty_snapshot_decoration_layer_s *layers, size_t count,
-    const ghostty_snapshot_viewport_options_s *viewport
-) {
-    ghostty_clear_error(); bool succeeded = ghostty_surface_snapshot_apply_decorations(
-    host->surface, generation, layers, count, NULL, 0, viewport
-); runtime_error(host, "nterm_host_snapshot_apply_decorations"); return succeeded; }
-bool nterm_host_snapshot_apply_cell_text(
-    NtermHost *host, uint64_t generation,
-    const ghostty_snapshot_decoration_layer_s *layers, size_t count,
-    const ghostty_snapshot_cell_text_s *text, size_t text_count,
-    const ghostty_snapshot_viewport_options_s *viewport
-) {
-    ghostty_clear_error(); bool succeeded = ghostty_surface_snapshot_apply_decorations(
-    host->surface, generation, layers, count, text, text_count, viewport
-); runtime_error(host, "nterm_host_snapshot_apply_cell_text"); return succeeded; }
 void nterm_host_text(NtermHost *host, const char *text, size_t len) {
     ghostty_clear_error();
     ghostty_surface_text(host->surface, text, len);

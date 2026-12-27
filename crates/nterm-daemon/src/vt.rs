@@ -151,7 +151,6 @@ const CONTINUATION_MAX: usize = 1 << 20;
 const ENVELOPE_LEN: usize = 10;
 const RECORD_HEADER_LEN: usize = 10;
 const RECORD_READY: u16 = 5;
-const RECORD_FINISH: u16 = 6;
 const RECORD_KITTY_IMAGE_PAYLOAD: u16 = 9;
 
 unsafe extern "C" {
@@ -185,7 +184,6 @@ unsafe extern "C" {
     fn ghostty_snapshot_decoder_set(decoder: *mut c_void, option: i32, value: *const c_void)
     -> i32;
     fn ghostty_snapshot_decoder_ready(decoder: *mut c_void, terminal: *mut Raw) -> i32;
-    fn ghostty_snapshot_decoder_decode(decoder: *mut c_void, terminal: *mut Raw) -> i32;
     fn ghostty_snapshot_decoder_free(decoder: *mut c_void);
     fn ghostty_formatter_terminal_new(
         allocator: *const c_void,
@@ -611,15 +609,6 @@ impl Terminal {
         std::mem::take(&mut self.hooks.replies)
     }
 
-    /// The whole terminal, history included.
-    pub fn snapshot(&mut self) -> Vec<u8> {
-        let mut out = Vec::new();
-        let writer = Writer { write: collect, userdata: (&raw mut out).cast() };
-        let result = unsafe { ghostty_snapshot_encode(self.raw, writer) };
-        assert_eq!(result, 0, "ghostty_snapshot_encode failed");
-        out
-    }
-
     /// The visible screen, modes and any unfinished escape sequence: a
     /// snapshot cut before its history. It carries the page the screen
     /// sits on, so some recent history comes along, but the cost does not
@@ -655,7 +644,7 @@ impl Terminal {
         .expect("ghostty_terminal_screen_rows failed")
     }
 
-    /// Rebuild a terminal from `snapshot` or `screen` bytes.
+    /// Rebuild a terminal from `screen` bytes.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         init();
         let mut decoder = std::ptr::null_mut();
@@ -681,12 +670,7 @@ impl Terminal {
                 DECODER_OPT_RETAIN_CONTINUATION,
                 (&raw const retain).cast(),
             );
-            // A screen stops at READY; a whole snapshot goes on to FINISH.
-            let result = if is_screen_only(bytes) {
-                ghostty_snapshot_decoder_ready(decoder, &mut raw)
-            } else {
-                ghostty_snapshot_decoder_decode(decoder, &mut raw)
-            };
+            let result = ghostty_snapshot_decoder_ready(decoder, &mut raw);
             ghostty_snapshot_decoder_free(decoder);
             result
         };
@@ -964,19 +948,6 @@ fn report(size: Size) -> SizeReport {
     }
 }
 
-/// Whether a snapshot was cut before its history: it has no FINISH record.
-fn is_screen_only(bytes: &[u8]) -> bool {
-    let mut next = ENVELOPE_LEN;
-    let mut last = 0u16;
-    while bytes.len() >= next + RECORD_HEADER_LEN {
-        last = u16::from_le_bytes([bytes[next], bytes[next + 1]]);
-        let payload =
-            u32::from_le_bytes([bytes[next + 2], bytes[next + 3], bytes[next + 4], bytes[next + 5]]);
-        next += RECORD_HEADER_LEN + payload as usize;
-    }
-    last != RECORD_FINISH
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,11 +1131,10 @@ mod tests {
         // the UI's screen.
         let cursor = terminal.feed(b"\x1b[6n");
         assert_ne!(cursor, b"\x1b[1;1R", "{:?}", String::from_utf8_lossy(&cursor));
-        // A screen has its pixels, as the whole snapshot does.
+        // A screen has its pixels.
         let pixels = 64 * 64 * 3;
         let screen = terminal.screen();
         assert!(screen.len() >= plain + pixels);
-        assert!(terminal.snapshot().len() >= plain + pixels);
         assert_eq!(Terminal::decode(&screen).unwrap().text(), terminal.text());
         // Once the picture has scrolled into the history its pixels are
         // not part of the screen.
@@ -1317,28 +1287,27 @@ mod tests {
                 refused += 1;
             }
         };
-        for good in [terminal.screen(), terminal.snapshot()] {
-            // Cut short, anywhere.
-            for _ in 0..200 {
-                attempt(&good[..random() as usize % good.len()]);
+        let good = terminal.screen();
+        // Cut short, anywhere.
+        for _ in 0..200 {
+            attempt(&good[..random() as usize % good.len()]);
+        }
+        // One byte wrong, then a run of them.
+        for round in 0..600 {
+            let mut bad = good.clone();
+            let at = random() as usize % bad.len();
+            let run = if round % 3 == 0 { 1 + random() as usize % 64 } else { 1 };
+            for byte in bad.iter_mut().skip(at).take(run) {
+                *byte = random() as u8;
             }
-            // One byte wrong, then a run of them.
-            for round in 0..600 {
-                let mut bad = good.clone();
-                let at = random() as usize % bad.len();
-                let run = if round % 3 == 0 { 1 + random() as usize % 64 } else { 1 };
-                for byte in bad.iter_mut().skip(at).take(run) {
-                    *byte = random() as u8;
-                }
-                attempt(&bad);
-            }
-            // Lengths and counts that claim far more than is there.
-            for _ in 0..200 {
-                let mut bad = good.clone();
-                let at = random() as usize % bad.len().saturating_sub(8);
-                bad[at..at + 8].copy_from_slice(&[0xff; 8]);
-                attempt(&bad);
-            }
+            attempt(&bad);
+        }
+        // Lengths and counts that claim far more than is there.
+        for _ in 0..200 {
+            let mut bad = good.clone();
+            let at = random() as usize % bad.len().saturating_sub(8);
+            bad[at..at + 8].copy_from_slice(&[0xff; 8]);
+            attempt(&bad);
         }
         // Nothing of a snapshot at all.
         for length in [0, 1, 7, 64, 4096] {
@@ -1359,12 +1328,7 @@ mod tests {
         let _ = terminal.feed(b"prompt> typed \x1b[3");
         assert!(terminal.total_rows() > 4000);
 
-        let whole = terminal.snapshot();
-        let screen = terminal.screen();
-        assert!(screen.len() * 10 < whole.len(), "{} vs {}", screen.len(), whole.len());
-        assert_eq!(&whole[..screen.len()], &screen[..]);
-
-        let mut mirror = Terminal::decode(&screen).unwrap();
+        let mut mirror = Terminal::decode(&terminal.screen()).unwrap();
         assert_eq!(mirror.grid(), (80, 24));
         // The screen comes with the rest of the page it sits on, so a few
         // hundred rows of recent history ride along, and no more.
@@ -1378,9 +1342,6 @@ mod tests {
         let rest = b"1mbold\x1b[0m\x1b[6n";
         assert_eq!(terminal.feed(rest), mirror.feed(rest));
         assert!(mirror.text().trim_end().ends_with("prompt> typed bold"));
-
-        let mut full = Terminal::decode(&whole).unwrap();
-        assert_eq!(full.total_rows(), terminal.total_rows() );
     }
 
     #[test]

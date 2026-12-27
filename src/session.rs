@@ -1018,9 +1018,9 @@ struct Daemon {
     /// The programs in shells that are talking to panes here, by the
     /// daemon's number for each conversation.
     programs: Mutex<HashMap<u32, Program>>,
-    /// The snapshots asked for and not yet sent: the number of the pane's
+    /// The histories asked for and not yet sent: the number of the pane's
     /// ask each answers, by request. The pane is among `asks`.
-    snapshots: Mutex<HashMap<u32, u64>>,
+    histories: Mutex<HashMap<u32, u64>>,
     /// The pickers the daemon runs that are shown here, by its number for
     /// each.
     pickers: Mutex<HashMap<u32, Arc<Shown>>>,
@@ -1266,7 +1266,7 @@ fn open(number: u64, client: &Arc<Client>) -> io::Result<Arc<Daemon>> {
             refused: Mutex::default(),
 
             programs: Mutex::default(),
-            snapshots: Mutex::default(),
+            histories: Mutex::default(),
             pickers: Mutex::default(),
             asks: Mutex::default(),
             folders: Mutex::default(),
@@ -1430,9 +1430,9 @@ pub(crate) enum Event {
     /// What the session daemon says is at the pane's cursor, asked for with
     /// the number `ask`.
     AtCursor { ask: u64, at: nterm_session::protocol::AtCursor },
-    /// The pane's whole terminal, history included, asked for with the
-    /// number `ask`: see `Link::ask_snapshot`.
-    Snapshot { ask: u64, rows: HeldRows },
+    /// Every row of the pane's terminal, those of its history first, asked for
+    /// with the number `ask`: see `Link::ask_history`.
+    History { ask: u64, rows: HeldRows },
     /// The session daemon has a note to show over the pane: what a
     /// function of its file asked to be said, or, with `error`, what it
     /// could not do for one.
@@ -1761,15 +1761,15 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     Err(error) => report("What a waiting shell shows cannot be read", &error),
                 }
             }
-            Frame::Snapshot { request, rows, .. } => {
-                let ask = daemon.snapshots.lock().unwrap().remove(&request);
+            Frame::History { request, bytes } => {
+                let ask = daemon.histories.lock().unwrap().remove(&request);
                 // A long history takes a while to unpack, which neither what
                 // else the daemon sends nor the window waits for.
                 if let Some(ask) = ask {
                     let (daemon, failed) = (daemon.clone(), daemon.clone());
                     let unpack = move || {
-                        let event = match HeldRows::unpack(&rows) {
-                            Ok(rows) => Event::Snapshot { ask, rows },
+                        let event = match HeldRows::unpack(&bytes) {
+                            Ok(rows) => Event::History { ask, rows },
                             Err(message) => Event::Refused { ask, message },
                         };
                         answer(&daemon, ask, event);
@@ -2021,8 +2021,8 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
             }
             Frame::Control(Control::Error { request, message, session, window, .. }) => {
                 if let Some(id) = request {
-                    // A snapshot's refusal is the pane's to say.
-                    let ask = daemon.snapshots.lock().unwrap().remove(&id);
+                    // A history's refusal is the pane's to say.
+                    let ask = daemon.histories.lock().unwrap().remove(&id);
                     if let Some(ask) = ask {
                         answer(&daemon, ask, Event::Refused { ask, message });
                         continue;
@@ -2091,7 +2091,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
         Some(said) => format!("{error}\n\nssh said:\n{said}"),
         None => error,
     };
-    daemon.snapshots.lock().unwrap().clear();
+    daemon.histories.lock().unwrap().clear();
     daemon.looking.lock().unwrap().clear();
     let programs: Vec<u32> = daemon.programs.lock().unwrap().keys().copied().collect();
     for channel in programs {
@@ -2346,18 +2346,18 @@ impl Link {
         self.attached.load(Ordering::Acquire).then_some(self.pane)
     }
 
-    /// Ask the session daemon for the pane's whole terminal, history
-    /// included: the surface keeps only its screen, so anything that reads
-    /// history asks here. Returns the number the answer comes with:
-    /// `Event::Snapshot`, or `Event::Refused`. None before the shell has
+    /// Ask the session daemon for every row of the pane's terminal, those of
+    /// its history first: the surface keeps only its screen, so anything that
+    /// reads history asks here. Returns the number the answer comes with:
+    /// `Event::History`, or `Event::Refused`. None before the shell has
     /// started, when there is no history; see `ask` for when nothing is
     /// asked.
-    pub(crate) fn ask_snapshot(self: &Arc<Self>) -> Option<Result<u64, &'static str>> {
+    pub(crate) fn ask_history(self: &Arc<Self>) -> Option<Result<u64, &'static str>> {
         self.attached()?;
         let request = self.daemon.next_request.fetch_add(1, Ordering::Relaxed);
         Some(self.ask(|ask, pane| {
-            self.daemon.snapshots.lock().unwrap().insert(request, ask);
-            Control::Snapshot { request, pane }
+            self.daemon.histories.lock().unwrap().insert(request, ask);
+            Control::History { request, pane }
         }))
     }
 
@@ -2911,15 +2911,15 @@ mod tests {
         assert!(held(&after) && !held(&shown));
         until("the screen of the link that has it now", || after.screened.load(Ordering::Acquire).then_some(()));
         assert!(looks.iter().all(|look| look.page().is_none()));
-        // The pane's whole terminal comes to the link that asked for it, as
+        // The pane's rows come to the link that asked for it, as
         // the answer to its ask, and nothing waits for it meanwhile.
-        let Some(Ok(ask)) = after.ask_snapshot() else { panic!("the snapshot is asked for") };
-        let (answered, rows) = until("the snapshot", || match after.request() {
-            Some(Event::Snapshot { ask, rows }) => Some((ask, rows)),
+        let Some(Ok(ask)) = after.ask_history() else { panic!("the history is asked for") };
+        let (answered, rows) = until("the history", || match after.request() {
+            Some(Event::History { ask, rows }) => Some((ask, rows)),
             _ => None,
         });
         assert!(answered == ask && rows.len() > 0);
-        assert!(daemon_now.snapshots.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
+        assert!(daemon_now.histories.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
         // A link another has taken the place of takes nothing from that
         // one as it goes. And a link that goes says nothing to the
         // daemon: the pane's shell runs, and the pane is sent here still.
@@ -2955,17 +2955,17 @@ mod tests {
         to_pane(&daemon_now, Frame::Output { pane: other, bytes: b"late".to_vec() });
         assert_eq!(unheard(other), 3);
         // Before its shell has started a pane has no history to ask for.
-        assert!(early.ask_snapshot().is_none());
-        // The daemon refuses the terminal of a pane it has not, and the
+        assert!(early.ask_history().is_none());
+        // The daemon refuses the rows of a pane it has not, and the
         // pane that asked hears it as the answer to its ask.
         early.attached.store(true, Ordering::Release);
-        let Some(Ok(ask)) = early.ask_snapshot() else { panic!("the snapshot is asked for") };
+        let Some(Ok(ask)) = early.ask_history() else { panic!("the history is asked for") };
         let refused = until("the refusal", || match early.request() {
             Some(Event::Refused { ask, .. }) => Some(ask),
             _ => None,
         });
         assert_eq!(refused, ask);
-        assert!(daemon_now.snapshots.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
+        assert!(daemon_now.histories.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
         change_layout(here, maker, "made".into(), nterm_session::layout::Change::SetName { name: Some("after the links".into()) });
         let listed_after = until("the list after", || {
             sessions().filter(|held| {
@@ -3014,17 +3014,17 @@ mod tests {
         daemon_now.control(Control::Shutdown);
         // What is asked after that is asked of nobody.
         let unanswered = change_layout(here, maker, "two".into(), nterm_session::layout::Change::SetName { name: None });
-        let Some(Ok(unsent)) = early.ask_snapshot() else { panic!("the snapshot is asked for") };
+        let Some(Ok(unsent)) = early.ask_history() else { panic!("the history is asked for") };
         until("the loss", || (status(here) == Status::Lost).then_some(()));
         assert!(unanswered.is_some_and(|asked| !asked.awaited()));
-        // A pane's terminal asked for then is refused with the loss, and
+        // A pane's history asked for then is refused with the loss, and
         // nothing waits for it.
-        let refused = until("the snapshot's refusal", || match early.request() {
+        let refused = until("the history's refusal", || match early.request() {
             Some(Event::Refused { ask, .. }) => Some(ask),
             _ => None,
         });
         assert_eq!(refused, unsent);
-        assert!(daemon_now.snapshots.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
+        assert!(daemon_now.histories.lock().unwrap().is_empty() && daemon_now.asks.lock().unwrap().is_empty());
         // The link was that connection's, and is lost with it.
         until("the link to hear", || link.lost().then_some(()));
         assert!(daemon().is_none());

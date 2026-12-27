@@ -534,7 +534,7 @@ impl Pages {
                 }
             }
             // The pane's own.
-            Event::Note(_) | Event::Snapshot { .. } => {}
+            Event::Note(_) | Event::History { .. } => {}
         }
     }
 

@@ -1,55 +1,27 @@
-//! What these rows say is compared with what Ghostty says of a terminal it
-//! froze and rewrapped, the way a surface does.
+//! What these rows say is compared with what Ghostty says of a terminal of its
+//! own that it reads and rewraps.
 use super::*;
 use nfm_egui::search_service::SearchDocument;
-use crate::ghostty_ffi::SnapshotSelectionText;
 use crate::grid::tests::on_app_thread;
 use nterm_session::lines::native;
 
 enum Raw {}
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct RawRun {
-    start: u32,
-    end: u32,
-    colors: [u32; 3],
-    flags: u8,
-    underline: u8,
-    reserved: u16,
-}
-
-#[repr(C)]
-struct RawRow {
-    text: *const u8,
-    columns: *const u32,
-    len: usize,
-    widths: *const u8,
-    cell_count: u32,
-    runs: *const RawRun,
-    run_count: usize,
-    wraps: bool,
-    prompt: u8,
-    input: u32,
-}
-
 unsafe extern "C" {
-    fn ghostty_snapshot_twin_new(columns: u16, rows: u16) -> *mut Raw;
-    fn ghostty_snapshot_twin_free(twin: *mut Raw);
-    fn ghostty_snapshot_twin_write(twin: *mut Raw, bytes: *const u8, len: usize);
-    fn ghostty_snapshot_twin_total_rows(twin: *const Raw) -> u64;
-    fn ghostty_snapshot_twin_rows(twin: *mut Raw, first: u64, count: u16) -> *const native::Rows;
-    fn ghostty_snapshot_twin_row(twin: *const Raw, y: u64, row: *mut RawRow) -> bool;
-    fn ghostty_snapshot_twin_text(
+    fn ghostty_rows_twin_new(columns: u16, rows: u16) -> *mut Raw;
+    fn ghostty_rows_twin_free(twin: *mut Raw);
+    fn ghostty_rows_twin_write(twin: *mut Raw, bytes: *const u8, len: usize);
+    fn ghostty_rows_twin_total(twin: *const Raw) -> u64;
+    fn ghostty_rows_twin_rows(twin: *mut Raw, first: u64, count: u16) -> *const native::Rows;
+    fn ghostty_rows_twin_text(
         twin: *mut Raw,
-        range: SnapshotCellRange,
+        start: SnapshotCell,
+        end: SnapshotCell,
         trim: bool,
         rectangle: bool,
-        text: *mut SnapshotSelectionText,
-    ) -> bool;
-    fn ghostty_snapshot_twin_resize(twin: *mut Raw, columns: u16, rows: u16, cells: *mut SnapshotCell, count: usize) -> bool;
-    fn ghostty_surface_snapshot_row_free(row: *mut RawRow);
-    fn ghostty_surface_snapshot_selection_text_free(text: *mut SnapshotSelectionText);
+        len: *mut usize,
+    ) -> *const u8;
+    fn ghostty_rows_twin_resize(twin: *mut Raw, columns: u16, rows: u16, cells: *mut SnapshotCell, count: usize) -> bool;
     fn ghostty_rows_free(rows: *const native::Rows);
 }
 
@@ -58,10 +30,9 @@ struct Twin(*mut Raw);
 
 /// One of its rows.
 struct TwinRow {
+    /// Each cell as it is drawn.
+    cells: Vec<(String, lines::Style)>,
     text: TextRow,
-    /// 0 for the second half of a wide character.
-    widths: Vec<u8>,
-    styles: Vec<ColumnStyleRun>,
     primary: bool,
     marked: bool,
     input: Option<u32>,
@@ -70,32 +41,28 @@ struct TwinRow {
 impl TwinRow {
     /// Whether nothing is printed in its last cell, which is `x`.
     fn free(&self, x: u32) -> bool {
-        x as usize == self.widths.len() - 1 && !self.text.columns.contains(&x)
+        x as usize == self.cells.len() - 1 && self.cells[x as usize].0.is_empty()
     }
-}
-
-unsafe fn copied<T: Clone>(ptr: *const T, len: usize) -> Vec<T> {
-    if len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec() }
 }
 
 impl Twin {
     fn new(columns: u16, rows: u16, output: &str) -> Self {
-        let twin = Self(unsafe { ghostty_snapshot_twin_new(columns, rows) });
+        let twin = Self(unsafe { ghostty_rows_twin_new(columns, rows) });
         assert!(!twin.0.is_null());
         // A surface's has colors of its own, which are set here.
         let output = format!("\x1b]10;#dddddd\x07\x1b]11;#111111\x07{output}");
-        unsafe { ghostty_snapshot_twin_write(twin.0, output.as_ptr(), output.len()) };
+        unsafe { ghostty_rows_twin_write(twin.0, output.as_ptr(), output.len()) };
         twin
     }
 
     fn total(&self) -> u64 {
-        unsafe { ghostty_snapshot_twin_total_rows(self.0) }
+        unsafe { ghostty_rows_twin_total(self.0) }
     }
 
     /// Read as the session daemon reads its own.
     fn held(&self, columns: u16) -> HeldRows {
         let read = |first| {
-            let rows = unsafe { ghostty_snapshot_twin_rows(self.0, first, lines::history_step(columns)) };
+            let rows = unsafe { ghostty_rows_twin_rows(self.0, first, lines::history_step(columns)) };
             let rows = unsafe { native::Taken::new(rows, ghostty_rows_free) }?;
             Some((rows.count(), rows))
         };
@@ -104,42 +71,31 @@ impl Twin {
 
     /// Up to `count` of its rows from `first` on, as they are.
     fn page(&self, first: u64, count: u16) -> lines::Page {
-        unsafe { native::take(ghostty_snapshot_twin_rows(self.0, first, count), ghostty_rows_free) }.unwrap()
+        unsafe { native::take(ghostty_rows_twin_rows(self.0, first, count), ghostty_rows_free) }.unwrap()
     }
 
     fn row(&self, y: u64) -> TwinRow {
-        let mut raw = unsafe { std::mem::zeroed::<RawRow>() };
-        assert!(unsafe { ghostty_snapshot_twin_row(self.0, y, &mut raw) });
-        let runs = unsafe { copied(raw.runs, raw.run_count) };
-        let color = |rgb: u32| {
-            (rgb != u32::MAX).then(|| egui::Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
-        };
-        let row = TwinRow {
-            text: TextRow {
-                text: String::from_utf8(unsafe { copied(raw.text, raw.len) }).unwrap(),
-                columns: unsafe { copied(raw.columns, raw.len) },
-                wraps_to_next: raw.wraps,
-            },
-            widths: unsafe { copied(raw.widths, raw.cell_count as usize) },
-            styles: runs
-                .iter()
-                .map(|run| ColumnStyleRun {
-                    columns: run.start..run.end,
-                    style: Style {
-                        foreground: color(run.colors[0]),
-                        background: color(run.colors[1]),
-                        underline_color: color(run.colors[2]),
-                        flags: run.flags,
-                        underline: run.underline != 0,
-                    },
-                })
-                .collect(),
-            primary: raw.prompt == 1,
-            marked: raw.prompt != 0,
-            input: (raw.input != u32::MAX).then_some(raw.input),
-        };
-        unsafe { ghostty_surface_snapshot_row_free(&mut raw) };
-        row
+        let page = self.page(y, 1);
+        let line = page.lines.first().cloned().unwrap_or_default();
+        let cells = drawn(&page, 0).0;
+        // A blank cell is a space where something is printed after it.
+        let (mut text, mut columns) = (String::new(), Vec::new());
+        let printed = cells.iter().rposition(|(text, _)| !text.is_empty()).map_or(0, |last| last + 1);
+        for (x, (cell, _)) in (0..).zip(&cells[..printed]) {
+            text += match cell.as_str() {
+                "" => " ",
+                "…" => "",
+                cell => cell,
+            };
+            columns.resize(text.len(), x);
+        }
+        TwinRow {
+            cells,
+            text: TextRow { text, columns, wraps_to_next: line.wraps },
+            primary: line.prompt_cells && line.prompt == Prompt::Primary,
+            marked: line.prompt_cells && line.prompt != Prompt::None,
+            input: line.input_column.map(u32::from),
+        }
     }
 
     /// Whether `ours` is its position `theirs`. It may leave one of a wide
@@ -150,21 +106,20 @@ impl Twin {
     }
 
     fn text(&self, range: SnapshotCellRange, trim: bool, rectangle: bool) -> String {
-        let mut raw = SnapshotSelectionText::default();
-        assert!(unsafe { ghostty_snapshot_twin_text(self.0, range, trim, rectangle, &mut raw) }, "{range:?}");
-        let text = String::from_utf8(unsafe { copied(raw.text, raw.len) }).unwrap();
-        unsafe { ghostty_surface_snapshot_selection_text_free(&mut raw) };
-        text
+        let mut len = 0;
+        let text = unsafe { ghostty_rows_twin_text(self.0, range.start, range.end, trim, rectangle, &mut len) };
+        assert!(!text.is_null(), "{range:?}");
+        String::from_utf8(unsafe { std::slice::from_raw_parts(text, len) }.to_vec()).unwrap()
     }
 
     fn resize(&self, columns: u16, rows: u16, cells: &mut [SnapshotCell]) {
-        assert!(unsafe { ghostty_snapshot_twin_resize(self.0, columns, rows, cells.as_mut_ptr(), cells.len()) });
+        assert!(unsafe { ghostty_rows_twin_resize(self.0, columns, rows, cells.as_mut_ptr(), cells.len()) });
     }
 }
 
 impl Drop for Twin {
     fn drop(&mut self) {
-        unsafe { ghostty_snapshot_twin_free(self.0) };
+        unsafe { ghostty_rows_twin_free(self.0) };
     }
 }
 
@@ -292,15 +247,13 @@ fn same(twin: &Twin, rows: &HeldRows, rewrapped: bool, numbers: &mut Numbers, ca
         assert!(blank.iter().all(|byte| *byte == b' ') && cells.starts_with(&ours.columns), "{case}, row {y}");
         assert_eq!((&ours.text, &ours.columns), (&theirs.text.text, &theirs.text.columns), "{case}, row {y}");
         assert_eq!(ours.wraps_to_next, theirs.text.wraps_to_next, "{case}, row {y}");
-        let each = |runs: &[ColumnStyleRun]| -> Vec<Style> {
-            runs.iter().flat_map(|run| run.columns.clone().map(|_| run.style)).collect()
-        };
-        let differs = each(&rows.styles(y)).into_iter().zip(each(&theirs.styles)).enumerate().find(|(x, (a, b))| a != b && !free(y, *x));
-        assert_eq!(differs, None, "{case}, row {y}");
-        for (x, width) in (0..).zip(&theirs.widths) {
-            let moved = |right| match (*width, right) {
-                (0, true) if x + 1 < columns => x + 1,
-                (0, _) => x - 1,
+        let styles: Vec<_> = rows.styles(y).iter().flat_map(|run| run.columns.clone().map(|_| run.style)).collect();
+        assert_eq!(styles.len(), theirs.cells.len());
+        for (x, (ours, (text, style))) in (0..).zip(styles.iter().zip(&theirs.cells)) {
+            assert!(*ours == resolved(style, &rows.lines.colors) || free(y, x as usize), "{case}, row {y}, cell {x}");
+            let moved = |right| match (text.as_str(), right) {
+                ("…", true) if x + 1 < columns => x + 1,
+                ("…", _) => x - 1,
                 _ => x,
             };
             assert_eq!([false, true].map(|right| rows.resolve(at(x, y), right).unwrap().x), [false, true].map(moved));

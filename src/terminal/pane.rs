@@ -543,7 +543,7 @@ impl PaneController {
                 Event::Note(note) => self.terminal.daemon_note(note),
                 // The pane's whole terminal, or the daemon's refusal to send it:
                 // the terminal holds it, and what waits for it reads it there.
-                Event::Snapshot { ask, rows } => self.held_came(ask, Ok(rows)),
+                Event::History { ask, rows } => self.held_came(ask, Ok(rows)),
                 Event::Refused { ask, message } if self.terminal.asked() == Some(ask) => {
                     self.held_came(ask, Err(message));
                 }
