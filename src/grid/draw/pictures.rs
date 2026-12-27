@@ -24,7 +24,7 @@ pub(super) fn place(canvas: &mut Canvas, context: &Context, cell: [u32; 2], pict
         let Some((pixels, image)) = image_of(album, placed).filter(|(_, image)| image.has(placed.source)) else { continue };
         if let Err(error) = context.fits(image.size) {
             if !image.refused.swap(true, Ordering::Relaxed) {
-                crate::error_log::error("pane", "A picture is too large to be drawn", &error);
+                crate::error_log::error("pane", "A picture cannot be drawn at its size", &error);
             }
             continue;
         }

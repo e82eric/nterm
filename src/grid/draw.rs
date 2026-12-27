@@ -107,8 +107,15 @@ impl Drawer {
     }
 
     /// Draw a frame, which is the caller's to release.
-    pub(crate) fn draw(&mut self, scene: &Scene<'_>) -> GpuFrame {
+    pub(crate) fn draw(&mut self, scene: &Scene<'_>) -> Result<GpuFrame, String> {
         let Scene { page, look, .. } = *scene;
+        self.context.fits(scene.size)?;
+        if page.columns == 0 || page.rows == 0 {
+            return Err(format!("A page of {} columns and {} rows", page.columns, page.rows));
+        }
+        if let Some([x, y]) = page.cursor.at.filter(|[x, y]| *x >= page.columns || *y >= page.rows) {
+            return Err(format!("A cursor at column {x} of {} and row {y} of {}", page.columns, page.rows));
+        }
         let theme = self.theme.clone();
         let colors = page.colors.as_ref().unwrap_or(&theme.colors);
         let composed = Composed::new(look.composed, page, &self.sheet);
@@ -119,7 +126,7 @@ impl Drawer {
         };
         pictures::place(&mut self.canvas, &self.context, self.sheet.cell, scene.pictures, scene.album);
         self.sheet.bind(&mut self.canvas.bound);
-        self.canvas.draw(&View { size: scene.size, cell: self.sheet.cell, edge: self.edge, background: colors.background, cursor })
+        Ok(self.canvas.draw(&View { size: scene.size, cell: self.sheet.cell, edge: self.edge, background: colors.background, cursor }))
     }
 
     /// Build the rows that are not as they were.

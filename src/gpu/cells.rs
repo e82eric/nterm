@@ -201,6 +201,8 @@ pub(crate) struct Textures {
     of: [Option<wgpu::Texture>; 2],
     /// Another whenever one of them is.
     made: u64,
+    /// It was said that one cannot be as large as the font's.
+    full: bool,
 }
 
 /// A part of a texture, from its first corner to its last.
@@ -221,18 +223,32 @@ fn texture_of(device: &wgpu::Device, [width, height]: [u32; 2], format: wgpu::Te
 
 impl Textures {
     /// Take `part` of the pixels of a texture, which has `side` squared of them,
-    /// or all if there is none of that size yet.
+    /// or all if there is none of that size yet. One that would be too large for
+    /// the GPU stays as it is, without the glyphs that are past its end.
     pub(crate) fn put(&mut self, context: &Context, colored: bool, side: u32, pixels: &[u8], part: Part) {
         let held = &mut self.of[usize::from(colored)];
-        let there = held.as_ref().is_some_and(|texture| texture.width() == side);
-        let texture = if there {
-            held.as_ref().unwrap()
-        } else {
-            self.made += 1;
-            let format = if colored { wgpu::TextureFormat::Bgra8UnormSrgb } else { wgpu::TextureFormat::R8Unorm };
-            held.insert(texture_of(context.device(), [side, side], format))
-        };
-        let [[left, top], [right, bottom]] = if there { part } else { [[0, 0], [side, side]] };
+        let mut part = part;
+        if held.as_ref().is_none_or(|texture| texture.width() != side) {
+            match context.fits([side, side]) {
+                Ok(()) => {
+                    self.made += 1;
+                    let format = if colored { wgpu::TextureFormat::Bgra8UnormSrgb } else { wgpu::TextureFormat::R8Unorm };
+                    *held = Some(texture_of(context.device(), [side, side], format));
+                    part = [[0, 0], [side, side]];
+                }
+                Err(error) if !self.full => {
+                    self.full = true;
+                    crate::error_log::error("pane", "There is no room for more characters of a font", &error);
+                }
+                Err(_) => {}
+            }
+        }
+        let Some(texture) = held else { return };
+        let [[left, top], end] = part;
+        let [right, bottom] = end.map(|end| end.min(texture.width()));
+        if left >= right || top >= bottom {
+            return;
+        }
         let texel = if colored { 4 } else { 1 };
         context.queue().write_texture(
             wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: left, y: top, z: 0 }, ..texture.as_image_copy() },
@@ -478,4 +494,24 @@ fn linear(color: [u8; 3]) -> wgpu::Color {
         if part > 0.04045 { ((part + 0.055) / 1.055).powf(2.4) } else { part / 12.92 }
     });
     wgpu::Color { r, g, b, a: 1.0 }
+}
+
+#[cfg(test)]
+#[test]
+fn a_texture_that_the_gpu_cannot_have_stays_as_it_was() {
+    crate::grid::tests::on_app_thread(|fixture| {
+        let context = &fixture.context;
+        let largest = context.device().limits().max_texture_dimension_2d;
+        let errors = context.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut textures = Textures::default();
+        textures.put(context, false, 4, &[1; 16], [[0, 0], [2, 2]]);
+        let made = textures.made;
+        // A row is all that is read of these.
+        let pixels = vec![2; largest as usize * 2];
+        for part in [[[2, 0], [9, 1]], [[5, 0], [9, 1]]] {
+            textures.put(context, false, largest * 2, &pixels, part);
+            assert_eq!((textures.made, textures.bytes(), textures.full), (made, 16, true));
+        }
+        assert!(pollster::block_on(errors.pop()).is_none());
+    });
 }

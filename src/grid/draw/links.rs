@@ -1,7 +1,7 @@
 //! What in a page's text is a link that nobody says is one: an address, or the
 //! path of a file.
 use crate::grid::lines::{Page, Text};
-use onig::Regex;
+use onig::{MatchParam, Regex, Region, SearchOptions};
 use std::sync::LazyLock;
 
 const PATH: &str = r"[\w\-.~:\/?#@!$&*+;=%]";
@@ -22,6 +22,21 @@ static LINK: LazyLock<Regex> = LazyLock::new(|| {
     );
     Regex::new(&pattern).expect("the pattern of a link")
 });
+
+/// How often the pattern may be tried another way at one place. An address with
+/// many dots after it has twice as many ways with each of them.
+const RETRIES: u32 = 100_000;
+
+/// Where the first link of a text is, by its bytes. None as well if it takes too
+/// many tries to tell.
+fn find(text: &str) -> Option<(usize, usize)> {
+    let mut limits = MatchParam::default();
+    limits.set_retry_limit_in_match(RETRIES);
+    let mut found = Region::new();
+    // `Regex::find` would panic at the limit.
+    LINK.search_with_param(text, 0, text.len(), SearchOptions::SEARCH_OPTION_NONE, Some(&mut found), limits).ok()??;
+    found.pos(0)
+}
 
 /// The first and the last cell of the link that a cell is in.
 pub(crate) fn link_at(page: &Page, at: [u16; 2]) -> Option<[[u16; 2]; 2]> {
@@ -61,7 +76,7 @@ pub(crate) fn link_at(page: &Page, at: [u16; 2]) -> Option<[[u16; 2]; 2]> {
     let of = |byte: usize| ends.partition_point(|(end, _)| *end <= byte);
     let mut from = 0;
     // Each is looked for in what is left after the one before.
-    while let Some((first, last)) = LINK.find(&text[from..]).map(|(first, end)| (of(from + first), of(from + end - 1))) {
+    while let Some((first, last)) = find(&text[from..]).map(|(first, end)| (of(from + first), of(from + end - 1))) {
         if ends[first..=last].iter().any(|(_, cell)| *cell == at) {
             return Some([ends[first].1, ends[last].1]);
         }

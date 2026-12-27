@@ -30,8 +30,11 @@ struct Runtime {
     userdata: *mut c_void,
     selection_clipboard: bool,
     wakeup: extern "C" fn(*mut c_void),
+    /// Called when the settings are others. What else it is given is not read, and
+    /// is the caller's.
+    action: extern "C" fn(*mut c_void) -> bool,
     /// Never called: there is no surface.
-    surface_callbacks: [Option<extern "C" fn()>; 5],
+    surface_callbacks: [Option<extern "C" fn()>; 4],
 }
 
 unsafe extern "C" {
@@ -44,6 +47,7 @@ unsafe extern "C" {
     fn ghostty_config_diagnostics_count(config: Config) -> u32;
     fn ghostty_app_new(runtime: *const Runtime, config: Config) -> native::App;
     fn ghostty_app_free(app: native::App);
+    fn ghostty_app_update_config(app: native::App, config: Config);
     fn ghostty_app_host_cells(app: native::App, x: f64, y: f64, result: *mut crate::ghostty_ffi::AppCells) -> bool;
 
     fn ghostty_grid_twin_new(app: native::App, options: *const native::Options) -> *mut Twin;
@@ -129,7 +133,7 @@ pub(crate) struct App(native::App, pub(crate) super::Threads, pub(crate) std::ce
 
 /// What `draw` has of an app.
 struct Port {
-    theme: std::sync::Arc<Theme>,
+    theme: std::cell::RefCell<std::sync::Arc<Theme>>,
     sheets: Sheets,
 }
 
@@ -152,33 +156,54 @@ unsafe fn theme_of(config: Config) -> Theme {
     }
 }
 
+/// The configuration that a test's `settings` come to.
+fn with_config<T>(settings: &str, with: impl FnOnce(Config) -> T) -> T {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let name = format!("nterm-grid-{}-{}.conf", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, format!("window-padding-x = 5\nwindow-padding-y = 3\n{settings}")).unwrap();
+    let c_path = CString::new(path.to_str().unwrap()).unwrap();
+    let result = unsafe {
+        let config = ghostty_config_new();
+        ghostty_config_load_file(config, c_path.as_ptr());
+        ghostty_config_finalize(config);
+        assert_eq!(ghostty_config_diagnostics_count(config), 0, "{settings}");
+        let result = with(config);
+        ghostty_config_free(config);
+        result
+    };
+    std::fs::remove_file(path).unwrap();
+    result
+}
+
 impl App {
     pub(crate) fn new(settings: &str) -> Self {
         extern "C" fn wakeup(_: *mut c_void) {}
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let name = format!("nterm-grid-{}-{}.conf", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-        let path = std::env::temp_dir().join(name);
-        std::fs::write(&path, format!("window-padding-x = 5\nwindow-padding-y = 3\n{settings}")).unwrap();
-        let c_path = CString::new(path.to_str().unwrap()).unwrap();
-        let (app, theme) = unsafe {
-            let config = ghostty_config_new();
-            ghostty_config_load_file(config, c_path.as_ptr());
-            ghostty_config_finalize(config);
-            assert_eq!(ghostty_config_diagnostics_count(config), 0, "{settings}");
+        extern "C" fn action(_: *mut c_void) -> bool {
+            false
+        }
+        let (app, theme) = with_config(settings, |config| unsafe {
             let runtime = Runtime {
                 userdata: std::ptr::null_mut(),
                 selection_clipboard: false,
                 wakeup,
-                surface_callbacks: [None; 5],
+                action,
+                surface_callbacks: [None; 4],
             };
-            let app = ghostty_app_new(&runtime, config);
-            let theme = theme_of(config);
-            ghostty_config_free(config);
-            (app, theme)
-        };
-        std::fs::remove_file(path).unwrap();
+            (ghostty_app_new(&runtime, config), theme_of(config))
+        });
         assert!(!app.0.is_null());
-        Self(app, Default::default(), Default::default(), Port { theme: theme.into(), sheets: Default::default() })
+        Self(app, Default::default(), Default::default(), Port { theme: std::cell::RefCell::new(theme.into()), sheets: Default::default() })
+    }
+
+    /// Have other settings, as the program does when its configuration is loaded
+    /// again.
+    fn configure(&self, settings: &str) {
+        with_config(settings, |config| unsafe {
+            ghostty_app_update_config(self.0, config);
+            self.3.theme.replace(theme_of(config).into());
+        });
+        self.2.set(self.2.get() + 1);
     }
 
     /// The pixels that `columns` by `rows` cells take at `scale`, with a few
@@ -196,9 +221,9 @@ impl App {
 impl App {
     /// One that draws as its panes are drawn, or as `Renderer::bare` does.
     fn drawer(&self, context: &Context, scale: f64, bare: bool) -> Result<Drawer, String> {
-        let sheet = self.3.sheets.at(scale, || Ok(Sheet::new(Box::new(draw::Ghostty::open(self.0, scale)?), context)))?;
+        let sheet = self.3.sheets.at(self.2.get(), scale, || Ok(Sheet::new(Box::new(draw::Ghostty::open(self.0, scale)?), context)))?;
         let edges = self.cells(scale).edges;
-        Ok(Drawer::new(context, sheet, self.3.theme.clone(), if bare { [0, 0] } else { [edges.left, edges.top] }))
+        Ok(Drawer::new(context, sheet, self.3.theme.borrow().clone(), if bare { [0, 0] } else { [edges.left, edges.top] }))
     }
 
     fn cells(&self, scale: f64) -> crate::ghostty_ffi::AppCells {

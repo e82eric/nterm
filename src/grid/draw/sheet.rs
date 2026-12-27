@@ -173,21 +173,21 @@ impl Reader<'_> {
     }
 }
 
-/// The sheets of an app that something draws with, one for each scale. It is the
-/// app's thread's.
+/// The sheets of an app that something draws with, one for each scale and each
+/// `Library::settings` that its font is of. It is the app's thread's.
 #[derive(Default)]
-pub(crate) struct Sheets(RefCell<Vec<(f64, Weak<Sheet>)>>);
+pub(crate) struct Sheets(RefCell<Vec<((u64, f64), Weak<Sheet>)>>);
 
 impl Sheets {
-    /// The one at `scale`, which `open` gives the font of if there is none.
-    pub(crate) fn at(&self, scale: f64, open: impl FnOnce() -> Result<Sheet, String>) -> Result<Arc<Sheet>, String> {
+    /// The one with `settings` at `scale`, which `open` gives if there is none.
+    pub(crate) fn at(&self, settings: u64, scale: f64, open: impl FnOnce() -> Result<Sheet, String>) -> Result<Arc<Sheet>, String> {
         let mut sheets = self.0.borrow_mut();
         sheets.retain(|(_, sheet)| sheet.strong_count() > 0);
-        if let Some(sheet) = sheets.iter().find(|(of, _)| *of == scale).and_then(|(_, sheet)| sheet.upgrade()) {
+        if let Some(sheet) = sheets.iter().find(|(of, _)| *of == (settings, scale)).and_then(|(_, sheet)| sheet.upgrade()) {
             return Ok(sheet);
         }
         let sheet = Arc::new(open()?);
-        sheets.push((scale, Arc::downgrade(&sheet)));
+        sheets.push(((settings, scale), Arc::downgrade(&sheet)));
         Ok(sheet)
     }
 }

@@ -31,6 +31,79 @@ fn links_are_those_that_ghostty_finds() {
     });
 }
 
+/// A search that would take too long finds nothing, and what is before it is
+/// found all the same.
+#[test]
+fn a_link_with_many_dots_after_it_ends_the_search() {
+    on_app_thread(|fixture| {
+        let app = App::new("");
+        let terminal = Terminal::new(&app, &fixture.context, 1.0, None, app.size(1.0, 80, 4));
+        for dots in [".", ","] {
+            terminal.write(format!("\x1b[2J\x1b[Hsee https://example.org there\r\nhttps://example.com/a{} x\r\nhttps://example.net", dots.repeat(40)).as_bytes());
+            let page = terminal.page();
+            assert_eq!(link_at(&page, [6, 0]), Some([[4, 0], [22, 0]]));
+            let start = std::time::Instant::now();
+            assert_eq!([[3, 1], [79, 1], [3, 2]].map(|at| link_at(&page, at)), [None; 3]);
+            println!("{:?} for three searches that end", start.elapsed());
+        }
+        terminal.write(format!("\x1b[2J\x1b[Hhttps://example.com/a{} x", ".".repeat(8)).as_bytes());
+        assert_eq!(link_at(&terminal.page(), [3, 0]), Some([[0, 0], [20, 0]]));
+    });
+}
+
+/// What is made after the settings changed draws with the new ones, though what
+/// was made before is still there and goes on with the old.
+#[test]
+fn another_font_size_is_seen_while_the_old_one_is_drawn() {
+    on_app_thread(|fixture| {
+        let [small, large] = ["font-size = 10\n", "font-size = 17\nforeground = #ff0000\n"];
+        let draw = |drawer: &mut draw::Drawer, app: &App| {
+            let size = app.size(1.0, 20, 3);
+            let terminal = Terminal::new(app, &fixture.context, 1.0, None, size);
+            terminal.write(b"some text");
+            let (page, pictures, album) = (terminal.page(), Pictures::default(), Default::default());
+            let scene = Scene { page: &page, changed: &[0, 1, 2], pictures: &pictures, album: &album, look: &Look::plain(true, true), size };
+            Image::take(&fixture.context, drawer.draw(&scene).unwrap())
+        };
+        let new = |app: &App| app.drawer(&fixture.context, 1.0, false).unwrap();
+        let app = App::new(small);
+        let mut old = new(&app);
+        let before = draw(&mut old, &app);
+        app.configure(large);
+        let after = draw(&mut new(&app), &app);
+        let only = App::new(large);
+        assert!(after == draw(&mut new(&only), &only));
+        assert!(after != before);
+        app.configure(small);
+        assert!(draw(&mut old, &app) == before);
+    });
+}
+
+#[test]
+fn what_cannot_be_drawn_is_an_error() {
+    on_app_thread(|fixture| {
+        let app = App::new("");
+        let mut drawer = app.drawer(&fixture.context, 1.0, true).unwrap();
+        let size = app.size(1.0, 10, 3);
+        let page = Terminal::new(&app, &fixture.context, 1.0, None, size).page();
+        let mut draws = |page: &Page, size| {
+            let every: Vec<u16> = (0..page.rows).collect();
+            let (pictures, album) = (Pictures::default(), Default::default());
+            let scene = Scene { page, changed: &every, pictures: &pictures, album: &album, look: &Look::plain(true, true), size };
+            drawer.draw(&scene).map(|frame| drop(Image::take(&fixture.context, frame))).is_ok()
+        };
+        assert!(draws(&page, size));
+        assert!(!draws(&page, [size[0], 0]) && !draws(&page, [0, size[1]]) && !draws(&page, [size[0], u32::MAX]));
+        let mut none = page.clone();
+        (none.rows, none.lines, none.cursor.at) = (0, Vec::new(), None);
+        assert!(!draws(&none, size));
+        let mut outside = page.clone();
+        outside.cursor.at = Some([page.columns, 0]);
+        assert!(!draws(&outside, size));
+        assert!(draws(&page, size));
+    });
+}
+
 /// Several draw at once with one sheet, some of them the same glyphs for the
 /// first time, and each has the pictures it has alone.
 #[test]
@@ -62,7 +135,7 @@ fn many_threads_draw_with_one_sheet() {
                 .iter()
                 .map(|page| {
                     let (pictures, album) = (Pictures::default(), Default::default());
-                    let frame = drawer.draw(&Scene { page, changed: &every, pictures: &pictures, album: &album, look: &look, size });
+                    let frame = drawer.draw(&Scene { page, changed: &every, pictures: &pictures, album: &album, look: &look, size }).unwrap();
                     Image::take(&fixture.context, frame)
                 })
                 .collect()

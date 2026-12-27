@@ -116,7 +116,7 @@ impl Way for Ported {
             album: shown.album,
             look: &shown.look,
             size: shown.size,
-        }));
+        })?);
         Ok(())
     }
 
