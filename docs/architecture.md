@@ -61,9 +61,9 @@ Matched positions use bold text in the `picker_match_highlight` color (see
 [UI colors](ui-colors.md)); selection uses a background highlight.
 Unsupported non-SFNT font formats use egui's monospace fallback.
 
-Copy mode uses the shared `nfm-egui::copy_mode` engine. Ghostty supplies native
-terminal snapshots, rendering, clipboard operations, and
-terminal-specific actions such as hint yank and line splits.
+Copy mode uses the shared `nfm-egui::copy_mode` engine. nterm supplies the held
+rows, their drawing, clipboard operations, and terminal-specific actions such as
+hint yank and line splits.
 
 ## Search
 
@@ -88,18 +88,30 @@ Search matching runs on a dedicated Rust worker thread. It is given the held
 rows a logical line at a time, with the terminal cell of every UTF-8 byte, so the
 worker can return cell ranges directly. The rows never change, and the worker
 keeps those it searches: nothing waits for it when search closes, the pane is
-resized or the copy is let go. Snapshot generations and per-query revisions
-prevent completed work for an older snapshot or query from replacing current
-results.
+resized or the copy is let go. The number of the held copy and per-query
+revisions prevent completed work for an older copy or query from replacing
+current results.
 
 ## The held copy
 
-What copy mode, search, quick select and the scrollback pickers read of a pane is
-`HeldRows` (`src/terminal/rows.rs`): every row of the history and the screen, as
-plain data. The session daemon sends them, with a Ghostty snapshot of the same
-moment, and they are unpacked on a thread of their own. Lines are kept whole, with
-a list of where each row starts. The frozen terminal made of the snapshot only
-draws.
+What copy mode, search, quick select and the scrollback pickers read of a pane,
+and what the pane shows meanwhile, is `HeldRows` (`src/terminal/rows.rs`): every
+row of the history and the screen, as plain data. The session daemon sends them,
+and they are unpacked on a thread of their own. Lines are kept whole, with a list
+of where each row starts. A pane whose shell has yet to start holds the rows its
+surface shows.
+
+The window has the top of the view, and what is marked on the rows
+(`src/terminal/snapshot.rs`): the selection, the matches, the copy cursor, the
+yank pulse and quick select's labels are layers and labels over the cells in view.
+At the end of a pass that changed any of it, the rows in view are made into a page
+with the marks in it (`src/terminal/rows/drawn.rs`), and a grid of the pane's own
+size draws that on its own thread, as a picker's page is drawn. A picture always
+has the rows and the marks of one moment. Nothing waits for it: the last one
+stands until it is there, and of pages asked for meanwhile only the last is drawn.
+The live terminal's picture stands until the first of the copy, and its newest is
+shown again once the copy is let go. A held copy has no pictures (Kitty graphics):
+the cells they take are blank.
 
 ## Drawing previews and pages
 
@@ -142,18 +154,15 @@ Completed records appear while the command is still running. Total candidate
 output is not subject to preview byte limits; individual physical lines and
 joined continuation records are limited to 4 MiB, and retained stderr to 16 KiB.
 
-## Snapshot resize
+## Resizing a held copy
 
-Snapshot resize is coordinated by Rust. The pane retains a single frozen
-terminal: live output stays independent, while that terminal reflows in place.
-Rust wraps the held rows at the new width itself, which makes a new list of where
-rows start and shares the text. A cell is carried by its line and how many cells
-of the line are before it, which are the same at every width; so are the cursor
-and the selection. Both must wrap alike while the frozen terminal draws, and a
-test compares them (`src/terminal/rows/tests.rs`). Zig preserves the viewport's
-top-cell anchor.
+A pane that is resized wraps its held rows at the new width, which makes a new
+list of where rows start and shares the text. A cell is carried by its line and
+how many cells of the line are before it, which are the same at every width; so
+are the cursor, the selection and the first row in view. The rows are wrapped as
+Ghostty wraps a terminal's, and a test compares them (`src/terminal/rows/tests.rs`).
 
-Rust updates copy-mode dimensions and saved search-origin state, clears prompt
+nterm then updates copy-mode dimensions and saved search-origin state, clears prompt
 caches and yank flashes, restarts search, and rebuilds quick-select hints with
 an empty prefix. Loaded scrollback pickers and line splitters retain their
 document, query, results, and selected item. Preview copy mode resets and the

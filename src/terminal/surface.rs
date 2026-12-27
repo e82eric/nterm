@@ -5,13 +5,17 @@
 mod held;
 pub(super) use held::WAIT_SHOWN;
 use held::Snapshot;
+pub(super) use held::Scroll;
 
 use crate::app::UserEvent;
 use crate::ghostty_ffi::{self, GpuFrame, Host, SnapshotCell};
 use nfm_egui::copy_mode::TextRow;
 use crate::graphics as glow;
+use crate::grid::Painter;
 use crate::painter::TerminalPainter;
+use crate::terminal::ghostty_app::GhosttyApp;
 use std::ffi::{c_char, c_void};
+use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -167,6 +171,15 @@ pub(super) struct Terminal {
     focused: bool,
     /// The held copy of the terminal: see `Snapshot`.
     snapshot: Snapshot,
+    /// How many there have been.
+    copies: u64,
+    /// What draws it, from the first time on, and until it is gone.
+    copy_painter: Option<Rc<Painter>>,
+    /// How far the wheel has been turned over it that is less than a row.
+    unscrolled: f64,
+    /// What that takes: let go of after it.
+    app: Rc<GhosttyApp>,
+    gpu: glow::Context,
     toasts: crate::toast::Toasts,
 }
 
@@ -184,7 +197,7 @@ impl Terminal {
     /// is created with its callbacks; then the surface; then the link is
     /// told the surface. A failure in between drops the link.
     pub(super) fn create(
-        app: &super::ghostty_app::GhosttyApp,
+        app: &Rc<GhosttyApp>,
         ctx: &egui::Context,
         gl: &glow::Context,
         proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
@@ -246,6 +259,11 @@ impl Terminal {
             scale: 0.0,
             focused: false,
             snapshot: Snapshot::Live,
+            copies: 0,
+            copy_painter: None,
+            unscrolled: 0.0,
+            app: app.clone(),
+            gpu: gl.clone(),
             toasts: crate::toast::Toasts::default(),
         })
     }
@@ -277,6 +295,7 @@ impl Terminal {
     /// surface can make no more of them.
     pub(super) fn destroy(&mut self) {
         self.painter.lock().destroy();
+        self.copy_painter = None;
         self.session.detach();
         unsafe { ghostty_ffi::nterm_host_destroy(self.host) };
         self.host = std::ptr::null_mut();
@@ -307,8 +326,7 @@ impl Terminal {
     }
 
     /// Say what the terminal library reported going wrong since last asked.
-    /// Whether the held copy is gone with it.
-    pub(super) fn runtime_issues(&mut self) -> bool {
+    pub(super) fn runtime_issues(&mut self) {
         let issues = std::mem::take(
             &mut *self
                 .wake
@@ -316,16 +334,13 @@ impl Terminal {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()),
         );
-        let mut expired = false;
         for (operation, cause) in issues {
-            expired |= matches!(cause.as_str(), "SnapshotExpired" | "SnapshotUnavailable");
             self.toasts.push_error(
                 "Terminal operation failed".into(),
                 format!("{operation}: {cause}"),
                 10000,
             );
         }
-        expired
     }
 
     /// Show the toasts in `bounds`, clear of the cursor's row.
@@ -358,10 +373,13 @@ impl Terminal {
         true
     }
 
-    /// A callback that draws `pane`, with the terminal's last frame in it,
+    /// A callback that draws `pane`, with what the terminal shows in it,
     /// fitted to a smaller rectangle.
     pub(super) fn miniature(&self, pane: crate::painter::Shrunk) -> crate::painter::PaintCallback {
-        crate::painter::miniature(Arc::clone(&self.painter), pane)
+        match self.held_painter() {
+            Some(painter) => painter.also_small(pane),
+            None => crate::painter::miniature(Arc::clone(&self.painter), pane),
+        }
     }
 
     /// The rows it shows now, which its last frame may be older than.
@@ -404,6 +422,9 @@ impl Terminal {
 
     pub(super) fn set_corner_radius(&self, radius: f32) {
         self.painter.lock().set_corner_radius(radius);
+        if let Some(painter) = &self.copy_painter {
+            painter.set_corner_radius(radius);
+        }
     }
 
     pub(super) fn title(&self) -> String {
@@ -414,8 +435,10 @@ impl Terminal {
         self.wake.pwd.lock().unwrap().clone()
     }
 
+    /// What draws the held copy, or else the terminal: it does until there is
+    /// a picture of the copy, and is current again as soon as that is gone.
     pub(super) fn paint_callback(&self) -> crate::painter::PaintCallback {
-        self.paint_callback.clone()
+        self.held_painter().map_or_else(|| self.paint_callback.clone(), Painter::callback)
     }
 
     /// Put what the shell wrote to the clipboard on the window's.
@@ -477,9 +500,15 @@ impl Terminal {
     }
 
     /// Give the shell the keys, clicks and turns of the wheel over `rect`;
-    /// not the keys if `keyboard_blocked`. Whether the wheel scrolled.
+    /// not the keys if `keyboard_blocked`. The wheel scrolls the held copy
+    /// instead if there is one. Whether it was turned over one.
     pub(super) fn forward(&mut self, ui: &egui::Ui, rect: egui::Rect, keyboard_blocked: bool) -> bool {
-        crate::input::forward(self.host, self.size, ui, rect, self.scale, keyboard_blocked)
+        let held = self.held().is_some();
+        let turns = crate::input::forward(self.host, self.size, ui, rect, self.scale, keyboard_blocked, held);
+        for turn in &turns {
+            self.wheel_held(turn.y, turn.pixels);
+        }
+        !turns.is_empty()
     }
 
     /// Whether a turn of the wheel up wants history the surface does not

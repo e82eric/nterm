@@ -157,8 +157,9 @@ impl Painter {
         Some(egui::vec2(cells.cell_width as f32, cells.cell_height as f32) / scale)
     }
 
-    /// Ask the thread for a page.
-    fn ask(&self, state: &mut State, ctx: &egui::Context, asked: Asked) -> Result<(), String> {
+    /// Ask the thread for a page. It wakes the window for it if `wake`, and
+    /// otherwise once `take` has found that it is not there.
+    fn ask(&self, state: &mut State, ctx: &egui::Context, asked: Asked, wake: bool) -> Result<(), String> {
         // wgpu only logs one that is too large, and then nothing in the window
         // is drawn.
         let limit = self.context.device().limits().max_texture_dimension_2d;
@@ -181,7 +182,7 @@ impl Painter {
         state.made = Some(made);
         state.turn += 1;
         state.waits = true;
-        drawing.ask(Job { turn: state.turn, asked }, renderer);
+        drawing.ask(Job { turn: state.turn, asked }, renderer, wake);
         Ok(())
     }
 
@@ -215,7 +216,7 @@ impl Painter {
             // another grid.
             self.say(state, &error);
             let asked = state.asked.clone().expect("it waits for a page");
-            self.ask(state, ctx, asked)?;
+            self.ask(state, ctx, asked, false)?;
             waits_for_it = waits;
         }
         Ok(())
@@ -243,15 +244,72 @@ impl Painter {
                 state.forget();
             } else {
                 asks = true;
-                result = self.ask(state, ctx, now);
+                result = self.ask(state, ctx, now, false);
             }
         }
         if let Err(error) = result.and_then(|()| self.take(state, ctx, asks, waits)) {
-            self.say(state, &error);
-            state.forget();
-            state.picture.clear();
-            (state.shown, state.failed) = (None, true);
+            self.failed(state, &error);
         }
+    }
+
+    fn failed(&self, state: &mut State, error: &str) {
+        self.say(state, error);
+        state.forget();
+        state.picture.clear();
+        (state.shown, state.failed) = (None, true);
+    }
+
+    /// Have `rows` drawn, which a pane is to show in place of its terminal and
+    /// at its size, unless they are what was last asked for. Nothing waits for
+    /// them: the window is woken once there is a frame, which `take_rows` takes.
+    pub(crate) fn ask_rows(&self, ctx: &egui::Context, rows: Arc<lines::Page>, size: [u32; 2], scale: f32) {
+        let state = &mut *self.state.borrow_mut();
+        let now = Asked { source: Source::Rows(rows), size, scale, settings: self.library.settings() };
+        if state.asked.as_ref().is_some_and(|asked| asked.looks_as(&now)) {
+            return;
+        }
+        state.asked = Some(now.clone());
+        if let Err(error) = self.ask(state, ctx, now, true) {
+            self.failed(state, &error);
+        }
+    }
+
+    /// Have `callback` paint the newest frame there is of such rows. Whether
+    /// there is one.
+    pub(crate) fn take_rows(&self, ctx: &egui::Context) -> bool {
+        let state = &mut *self.state.borrow_mut();
+        if let Err(error) = self.take(state, ctx, false, false) {
+            self.failed(state, &error);
+        }
+        state.shown.is_some()
+    }
+
+    /// Whether rows are being drawn that were asked for.
+    pub(crate) fn awaits_rows(&self) -> bool {
+        self.state.borrow().waits
+    }
+
+    /// The rows are not shown any more, nor any that are being drawn. The frame
+    /// stays until there is one of others: the window may have yet to draw it.
+    pub(crate) fn leave(&self) {
+        let state = &mut *self.state.borrow_mut();
+        state.forget();
+        (state.asked, state.shown) = (None, None);
+    }
+
+    /// What paints the frame last taken.
+    pub(crate) fn callback(&self) -> PaintCallback {
+        self.state.borrow().picture.callback()
+    }
+
+    /// As `callback`, in a miniature of the pane, which is painted as well.
+    pub(crate) fn also_small(&self, pane: Shrunk) -> PaintCallback {
+        crate::painter::miniature(self.state.borrow().picture.painter.clone(), pane)
+    }
+
+    /// As `TerminalPainter::set_corner_radius`.
+    pub(crate) fn set_corner_radius(&self, radius: f32) {
+        self.state.borrow().picture.painter.lock().set_corner_radius(radius);
     }
 
     /// Draw `rows`, which a terminal elsewhere shows, as its pane here would be

@@ -5,13 +5,10 @@
 #[path = "command_blocks.rs"]
 mod command_blocks;
 use super::pane::{Ended, Over};
-use super::rows::HeldRows;
-use super::surface::Terminal;
+use super::rows::{HeldRows, Layer, Marks, Paint};
+use super::surface::{Scroll, Terminal};
 use crate::actions::AppAction;
-use crate::ghostty_ffi::{
-    SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
-    SnapshotView, SnapshotViewportOptions,
-};
+use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange, SnapshotView};
 use crate::picker::config::Bindings;
 use crate::search::{SearchResult, SearchUi, SnapshotSearchAdapter};
 use nfm_egui::copy_controller::{CopyController, CopyEffect, CopyUpdate};
@@ -179,14 +176,14 @@ impl Copy {
         let now = std::time::Instant::now();
         if on.mode.clear_expired_yank_highlight(now) {
             on.pulse = None;
-            on.draw(terminal, false);
+            on.draw(terminal, Scroll::Stay);
         } else if let Some(remaining) = on.mode.yank_highlight_remaining(now) {
             let (step, next) = nfm_egui::copy_mode::yank_pulse_timing(remaining);
             if let Some(current) = &mut on.pulse
                 && *current != step
             {
                 *current = step;
-                on.draw(terminal, false);
+                on.draw(terminal, Scroll::Stay);
             }
             terminal.context().request_repaint_after(next);
         }
@@ -452,18 +449,18 @@ impl Copy {
         } else if let Some((pattern, regex, _)) = on.query.clone() {
             on.restart_search(terminal, pattern, regex)?;
         }
-        if !on.bar.active && !hints && !on.draw(terminal, true) {
-            return Err("Unable to reveal copy-mode cursor after resize".into());
+        if !on.bar.active && !hints {
+            on.draw(terminal, on.reveal());
         }
         Ok(())
     }
 
-    /// Draw copy mode on the held copy, its cursor scrolled into view if
-    /// `reveal`; None while it waits, with nothing to draw. Whether it could
-    /// be.
-    pub(super) fn draw(&self, terminal: &Terminal, reveal: bool) -> Option<bool> {
-        let Self::On(on) = self else { return None };
-        Some(on.draw(terminal, reveal))
+    /// Draw copy mode on the held copy, as that is scrolled. False while it
+    /// waits, with nothing to draw.
+    pub(super) fn draw(&self, terminal: &mut Terminal) -> bool {
+        let Self::On(on) = self else { return false };
+        on.draw(terminal, Scroll::Stay);
+        true
     }
 }
 
@@ -498,9 +495,7 @@ impl On {
             refresh: None,
             wheel,
         };
-        if !copy.draw(terminal, true) {
-            return Err(LOST.into());
-        }
+        copy.draw(terminal, copy.reveal());
         if copy.bar.active {
             copy.search_at(terminal);
         }
@@ -508,16 +503,9 @@ impl On {
         Ok(copy)
     }
 
-    /// Draw copy mode on the held copy, its cursor scrolled into view if
-    /// `reveal`.
-    fn draw(&self, terminal: &Terminal, reveal: bool) -> bool {
-        let cursor = self.mode.cursor;
-        let viewport = SnapshotViewportOptions {
-            reveal: if reveal { &cursor } else { std::ptr::null() },
-            padding_rows: self.mode.scroll_padding(),
-            ..Default::default()
-        };
-        self.draw_in(terminal, &viewport)
+    /// Scrolls the cursor into view, with the rows around it.
+    fn reveal(&self) -> Scroll {
+        Scroll::Reveal(self.mode.cursor, self.mode.scroll_padding())
     }
 
     /// Ask copy mode's controller for an update with `ask`, over the held
@@ -557,19 +545,12 @@ impl On {
     ) -> Result<bool, Ended> {
         let ctx = terminal.context().clone();
         if update.changed {
-            let viewport = SnapshotViewportOptions {
-                reveal: update.reveal.as_ref().map_or(std::ptr::null(), |cell| cell),
-                top_row: update
-                    .viewport_top
-                    .as_ref()
-                    .filter(|_| update.reveal.is_none())
-                    .map_or(std::ptr::null(), |top| top),
-                padding_rows: self.mode.scroll_padding(),
-                ..Default::default()
+            let scroll = match (update.reveal, update.viewport_top) {
+                (Some(cell), _) => Scroll::Reveal(cell, self.mode.scroll_padding()),
+                (None, Some(top)) => Scroll::Top(top),
+                (None, None) => Scroll::Stay,
             };
-            if !self.draw_in(terminal, &viewport) {
-                return Err(failed(terminal, "Unable to publish copy-mode viewport".into()));
-            }
+            self.draw(terminal, scroll);
             ctx.request_repaint();
         }
         if let Some(delay) = update.repaint_after {
@@ -604,7 +585,7 @@ impl On {
                         let words = bindings.quick_selects.words.clone();
                         let purpose = Purpose::YankLines { origin };
                         if !over.quick_select(terminal, words, self.generation, purpose) {
-                            self.draw(terminal, false);
+                            self.draw(terminal, Scroll::Stay);
                         }
                     }
                 }
@@ -647,9 +628,8 @@ impl On {
         let generation = self.generation;
         if let Some(actual) = terminal.resolve(generation, requested, snap_right) {
             self.mode.moved_with_rows(motion, actual, |row| terminal.row(generation, row));
-            if self.draw(terminal, true) {
-                return Ok(());
-            }
+            self.draw(terminal, self.reveal());
+            return Ok(());
         }
         terminal.show_error(
             "Copy navigation failed",
@@ -739,7 +719,7 @@ impl On {
         let moved = match target {
             Some(target) => self.move_to(terminal, Motion::CharacterJump, target, false),
             None => {
-                self.draw(terminal, true);
+                self.draw(terminal, self.reveal());
                 Ok(())
             }
         };
@@ -785,7 +765,7 @@ impl On {
                 // cursor stays.
                 self.mode.begin_search(result.query_revision, forward, 1);
                 self.mode.finish_search(result.query_revision, result.matches);
-                self.draw(terminal, false);
+                self.draw(terminal, Scroll::Stay);
             }
             return Ok(());
         }
@@ -814,7 +794,7 @@ impl On {
     }
 
     /// Ctrl+N / Ctrl+P in the bar: pick the next or previous match.
-    fn navigate_search(&mut self, terminal: &Terminal, previous: bool) {
+    fn navigate_search(&mut self, terminal: &mut Terminal, previous: bool) {
         let count = self.mode.search_matches().len();
         self.bar.selected =
             nfm_egui::document_search::navigate_match_index(self.bar.selected, count, previous);
@@ -824,16 +804,14 @@ impl On {
 
     /// Draw copy mode with the bar's picked match in view; with none, its
     /// view at `top`, or else its cursor in view.
-    fn publish_search(&self, terminal: &Terminal, top: Option<u64>) {
+    fn publish_search(&self, terminal: &mut Terminal, top: Option<u64>) {
         let picked = self.bar.selected.and_then(|index| self.mode.search_matches().get(index));
-        let reveal = picked.map(|range| range.start).or(top.is_none().then_some(self.mode.cursor));
-        let viewport = SnapshotViewportOptions {
-            reveal: reveal.as_ref().map_or(std::ptr::null(), |cell| cell),
-            top_row: top.as_ref().filter(|_| reveal.is_none()).map_or(std::ptr::null(), |top| top),
-            padding_rows: self.mode.scroll_padding(),
-            ..Default::default()
+        let scroll = match (picked, top) {
+            (Some(range), _) => Scroll::Reveal(range.start, self.mode.scroll_padding()),
+            (None, Some(top)) => Scroll::Top(top),
+            (None, None) => self.reveal(),
         };
-        self.draw_in(terminal, &viewport);
+        self.draw(terminal, scroll);
     }
 
     fn submit_search(
@@ -855,7 +833,7 @@ impl On {
             }
         };
         self.mode.begin_search(query_revision, forward, count);
-        self.draw(terminal, false);
+        self.draw(terminal, Scroll::Stay);
     }
 
     /// Find copy mode's search again, after a resize or the bar, without
@@ -865,78 +843,12 @@ impl On {
         Ok(())
     }
 
-    /// Draw copy mode on the held copy, scrolled as `viewport` asks.
-    fn draw_in(&self, terminal: &Terminal, viewport: *const SnapshotViewportOptions) -> bool {
-        let generation = self.generation;
+    /// Draw copy mode on the held copy, scrolled as `scroll` says.
+    fn draw(&self, terminal: &mut Terminal, scroll: Scroll) {
+        terminal.scroll_held(scroll);
+        let Some(view) = terminal.view(self.generation) else { return };
+        let palette = crate::colors::palette();
         let cell = self.mode.cursor;
-        let range = SnapshotCellRange {
-            start: cell,
-            end: cell,
-        };
-        // No caret while the search bar is open: what it picks is shown.
-        let caret_layer = (!self.bar.active).then_some(SnapshotDecorationLayer {
-            ranges: &range,
-            range_count: 1,
-            style: SnapshotDecorationStyle {
-                foreground_rgb: crate::colors::rgb(crate::colors::palette().background),
-                background_rgb: crate::colors::rgb(
-                    crate::colors::palette()
-                        .copy_cursor_background
-                        .unwrap_or(crate::colors::palette().accent),
-                ),
-                // Bit 3 marks the caret so cursor shaders can track it.
-                flags: 3 | 8,
-            },
-        });
-        let selection = self
-            .mode
-            .visual_selection_to(cell, |row| terminal.row(generation, row));
-        let selection_ranges = self
-            .mode
-            .reflow_selection_ranges()
-            .map(<[_]>::to_vec)
-            .unwrap_or_else(|| {
-                decoration_ranges(
-                    terminal,
-                    generation,
-                    selection.as_ref().map(|selection| selection.range),
-                    selection
-                        .as_ref()
-                        .is_some_and(|selection| selection.rectangle),
-                    viewport,
-                )
-            });
-        let selection_layer = selection.map(|_| SnapshotDecorationLayer {
-            ranges: selection_ranges.as_ptr(),
-            range_count: selection_ranges.len(),
-            style: copy_selection_style(),
-        });
-        let matches_layer = SnapshotDecorationLayer {
-            ranges: self.mode.search_matches().as_ptr(),
-            range_count: self.mode.search_matches().len(),
-            style: SnapshotDecorationStyle {
-                foreground_rgb: crate::colors::rgb(crate::colors::palette().search_match_text),
-                background_rgb: crate::colors::rgb(
-                    crate::colors::palette().search_match_background,
-                ),
-                flags: 3,
-            },
-        };
-        let yank = self.mode.yank_highlight_range();
-        let yank_ranges = decoration_ranges(
-                    terminal,
-            generation,
-            yank,
-            self.mode.yank_highlight_is_rectangle(),
-            viewport,
-        );
-        let yank_layer = yank.map(|_| SnapshotDecorationLayer {
-            ranges: yank_ranges.as_ptr(),
-            range_count: yank_ranges.len(),
-            style: copy_yank_style(nfm_egui::copy_mode::yank_pulse_strength(
-                self.pulse.unwrap_or(0),
-            )),
-        });
         // The bar's picked match, or else the one under the cursor.
         let matches = self.mode.search_matches();
         let active_match = if self.bar.active {
@@ -947,15 +859,44 @@ impl On {
                     && (cell.y, cell.x) <= (range.end.y, range.end.x)
             })
         };
-        let mut layers =
-            copy_decoration_layers(caret_layer, selection_layer, yank_layer, matches_layer);
-        if let Some(range) = active_match {
-            // Earlier layers win. Keep cursor/yank precedence, but color the
-            // whole active match before ordinary search matches.
-            let index = layers.len() - 1;
-            layers.insert(index, active_search_layer(range));
-        }
-        terminal.draw_held(&layers, &[], viewport)
+        let selection = self.mode.visual_selection_to(cell, |row| terminal.row(self.generation, row));
+        let selected = match (self.mode.reflow_selection_ranges(), selection) {
+            (Some(ranges), _) => ranges.iter().copied().filter(|range| in_view(range, view)).collect(),
+            (None, Some(selection)) => seen(selection.range, selection.rectangle, view),
+            (None, None) => Vec::new(),
+        };
+        let yanked = self.mode.yank_highlight_range();
+        // The first that covers a cell is seen. What is yanked is, also over
+        // the cursor: that may be all that was copied.
+        let layers = vec![
+            Layer {
+                ranges: yanked.map_or_else(Vec::new, |range| seen(range, self.mode.yank_highlight_is_rectangle(), view)),
+                paint: yank_paint(nfm_egui::copy_mode::yank_pulse_strength(self.pulse.unwrap_or(0))),
+            },
+            Layer {
+                // No cursor while the search bar is open: what it picks is shown.
+                ranges: if self.bar.active { Vec::new() } else { seen(SnapshotCellRange { start: cell, end: cell }, false, view) },
+                paint: Paint {
+                    foreground: Some(palette.background),
+                    background: palette.copy_cursor_background.unwrap_or(palette.accent),
+                    inverts: false,
+                },
+            },
+            Layer { ranges: selected, paint: selection_paint() },
+            Layer {
+                ranges: active_match.map_or_else(Vec::new, |range| seen(*range, false, view)),
+                paint: Paint { foreground: Some(palette.background), background: palette.match_highlight, inverts: false },
+            },
+            Layer {
+                ranges: matches_seen(matches, view).to_vec(),
+                paint: Paint {
+                    foreground: Some(palette.search_match_text),
+                    background: palette.search_match_background,
+                    inverts: false,
+                },
+            },
+        ];
+        terminal.mark_held(Marks { layers, labels: Vec::new() });
     }
 }
 
@@ -971,54 +912,29 @@ fn failed(terminal: &mut Terminal, error: String) -> Ended {
     Ended::Nothing
 }
 
-fn decoration_ranges(
-    terminal: &Terminal,
-    generation: u64,
-    range: Option<SnapshotCellRange>,
-    rectangle: bool,
-    viewport: *const SnapshotViewportOptions,
-) -> Vec<SnapshotCellRange> {
-    let Some(range) = range else {
-        return Vec::new();
-    };
-    if !rectangle {
-        return vec![range];
-    }
-    let Some(view) = terminal
-        .view(generation)
-        .filter(|view| view.viewport_rows != 0)
-    else {
-        return Vec::new();
-    };
-    let height = u64::from(view.viewport_rows);
-    let max_top = view.total_rows.saturating_sub(height);
-    let mut top = view.viewport_top.min(max_top);
-    // These pointers borrow local values for this decoration call only.
-    if let Some(options) = unsafe { viewport.as_ref() } {
-        if let Some(requested) = unsafe { options.top_row.as_ref() } {
-            top = (*requested).min(max_top);
-        } else if let Some(cell) = unsafe { options.reveal.as_ref() } {
-            let padding = u64::from(options.padding_rows).min((height - 1) / 2);
-            if cell.y < top + padding {
-                top = cell.y.saturating_sub(padding);
-            } else if cell.y > top + height - 1 - padding {
-                top = cell.y.saturating_sub(height - 1 - padding);
-            }
-            top = top.min(max_top);
-        }
-    }
-    nfm_egui::copy_mode::rectangle_row_ranges(range, top, height)
+fn in_view(range: &SnapshotCellRange, view: SnapshotView) -> bool {
+    range.start.y < view.viewport_top + u64::from(view.viewport_rows) && range.end.y >= view.viewport_top
 }
 
-// The renderer uses the first matching decoration. Yank feedback must cover the
-// caret, even when the copied range contains only the caret's cell.
-fn copy_selection_style() -> SnapshotDecorationStyle {
-    SnapshotDecorationStyle {
-        foreground_rgb: 0,
-        background_rgb: crate::colors::rgb(crate::colors::palette().selection_background),
-        // Invert original colors on non-default backgrounds.
-        flags: 2 | 16,
+/// What is in `view` of a range, which may be a rectangle.
+fn seen(range: SnapshotCellRange, rectangle: bool, view: SnapshotView) -> Vec<SnapshotCellRange> {
+    if rectangle {
+        nfm_egui::copy_mode::rectangle_row_ranges(range, view.viewport_top, view.viewport_rows.into())
+    } else {
+        Some(range).filter(|range| in_view(range, view)).into_iter().collect()
     }
+}
+
+/// The matches in `view`. They are given from the last to the first, and there
+/// can be many.
+fn matches_seen(matches: &[SnapshotCellRange], view: SnapshotView) -> &[SnapshotCellRange] {
+    let end = view.viewport_top + u64::from(view.viewport_rows);
+    let matches = &matches[matches.partition_point(|range| range.start.y >= end)..];
+    &matches[..matches.partition_point(|range| range.end.y >= view.viewport_top)]
+}
+
+fn selection_paint() -> Paint {
+    Paint { foreground: None, background: crate::colors::palette().selection_background, inverts: true }
 }
 
 /// The yank pulse background at `strength`, from the terminal background up to
@@ -1029,46 +945,10 @@ fn yank_pulse_background(palette: &crate::colors::UiPalette, strength: f32) -> e
     crate::colors::blend(palette.background, peak, strength)
 }
 
-fn copy_yank_style(strength: f32) -> SnapshotDecorationStyle {
-    SnapshotDecorationStyle {
-        foreground_rgb: 0,
-        background_rgb: crate::colors::rgb(yank_pulse_background(
-            &crate::colors::palette(),
-            strength,
-        )),
-        // Only the background changes, so the copied text keeps its colors;
-        // cells with a colored background invert, as in the selection.
-        flags: 2 | 16,
-    }
-}
-
-fn active_search_layer(range: &SnapshotCellRange) -> SnapshotDecorationLayer {
-    let palette = crate::colors::palette();
-    SnapshotDecorationLayer {
-        ranges: std::ptr::from_ref(range),
-        range_count: 1,
-        style: SnapshotDecorationStyle {
-            foreground_rgb: crate::colors::rgb(palette.background),
-            background_rgb: crate::colors::rgb(palette.match_highlight),
-            flags: 3,
-        },
-    }
-}
-
-fn copy_decoration_layers(
-    caret: Option<SnapshotDecorationLayer>,
-    selection: Option<SnapshotDecorationLayer>,
-    yank: Option<SnapshotDecorationLayer>,
-    matches: SnapshotDecorationLayer,
-) -> Vec<SnapshotDecorationLayer> {
-    let mut layers = Vec::with_capacity(4);
-    if let Some(layer) = yank {
-        layers.push(layer);
-    }
-    layers.extend(caret);
-    layers.extend(selection);
-    layers.push(matches);
-    layers
+/// Only the background changes, so the copied text keeps its colors, but for
+/// cells with one of their own, as in the selection.
+fn yank_paint(strength: f32) -> Paint {
+    Paint { background: yank_pulse_background(&crate::colors::palette(), strength), ..selection_paint() }
 }
 
 /// The held copy as copy mode's controller reads it, which `ic`/`ac` select
@@ -1200,23 +1080,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn active_search_layer_uses_full_match_and_distinct_configured_color() {
-        let range = SnapshotCellRange {
-            start: SnapshotCell { x: 3, y: 2 },
-            end: SnapshotCell { x: 8, y: 3 },
-        };
-        let layer = active_search_layer(&range);
-        assert_eq!(layer.ranges, std::ptr::from_ref(&range));
-        assert_eq!(layer.range_count, 1);
-        assert_eq!(layer.style.flags, 3);
-        assert_eq!(
-            layer.style.background_rgb,
-            crate::colors::rgb(crate::colors::palette().match_highlight)
-        );
-        assert_eq!(
-            layer.style.foreground_rgb,
-            crate::colors::rgb(crate::colors::palette().background)
-        );
+    fn matches_are_marked_only_in_view() {
+        let row = |y| SnapshotCellRange { start: SnapshotCell { x: 3, y }, end: SnapshotCell { x: 8, y: y + 1 } };
+        let matches: Vec<_> = [40, 29, 22, 19, 18, 4].map(row).into();
+        let view = |viewport_top| SnapshotView { viewport_top, viewport_rows: 10, ..Default::default() };
+        assert_eq!(matches_seen(&matches, view(20)), &matches[1..4]);
+        assert_eq!(matches_seen(&matches, view(30)), &matches[1..2]);
+        assert_eq!(matches_seen(&matches, view(6)), &[]);
+        assert_eq!(seen(row(19), false, view(20)), [row(19)]);
+        assert_eq!(seen(row(18), false, view(20)), []);
     }
 
     #[test]
@@ -1244,33 +1116,6 @@ mod tests {
             let faded = yank_pulse_background(&palette, nfm_egui::copy_mode::YANK_PULSE[4]);
             assert!(stand_out(faded) < stand_out(peak));
         }
-        // Only the background changes, and colored cells invert like the selection.
-        assert_eq!(copy_yank_style(1.0).flags, copy_selection_style().flags);
-    }
-
-    #[test]
-    fn single_cell_yank_takes_precedence_over_caret_and_restores_after_expiry() {
-        let range = SnapshotCellRange {
-            start: SnapshotCell { x: 0, y: 0 },
-            end: SnapshotCell { x: 0, y: 0 },
-        };
-        let layer = |color| SnapshotDecorationLayer {
-            ranges: &range,
-            range_count: 1,
-            style: SnapshotDecorationStyle {
-                foreground_rgb: 0,
-                background_rgb: color,
-                flags: 3,
-            },
-        };
-        let active = copy_decoration_layers(Some(layer(1)), Some(layer(2)), Some(layer(3)), layer(4));
-        assert_eq!(active[0].style.background_rgb, 3);
-        assert_eq!(active[1].style.background_rgb, 1);
-        assert_eq!(active[0].ranges, &range as *const _);
-        assert_eq!(active[0].range_count, 1);
-        let expired = copy_decoration_layers(Some(layer(1)), Some(layer(2)), None, layer(4));
-        assert_eq!(expired[0].style.background_rgb, 1);
-        assert_eq!(expired.len(), 3);
     }
 }
 
@@ -1299,7 +1144,7 @@ mod resize_tests {
         assert_eq!(anchors.text.as_deref(), Some("bcd\nbcd\nbcd"));
         // Cursor/anchor duplicate two of the six row-segment endpoints.
         assert_eq!(cells.len(), 8);
-        let narrow = rows.rewrapped(4, 6);
+        let narrow = rows.rewrapped(4).ending(0, 6);
         for cell in &mut cells {
             *cell = narrow.carried(&rows, *cell).unwrap();
         }
@@ -1336,7 +1181,7 @@ mod resize_tests {
         let rows = HeldRows::of(4, &["abcd"; 3]);
         let anchors = capture(&mode, &rows, &mut cells).unwrap();
         let widened = SnapshotView { columns: 8, ..view };
-        let rows = rows.rewrapped(8, 3);
+        let rows = rows.rewrapped(8).ending(0, 3);
         restore(&mut mode, anchors, &cells, widened, &rows).unwrap();
         let document = SnapshotNavigationDocument {
             rows: &rows,

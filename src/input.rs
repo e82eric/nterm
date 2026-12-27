@@ -4,6 +4,14 @@ use crate::ghostty_ffi::{
 };
 use std::ffi::CString;
 
+/// A turn of the wheel, in pixels, or else in notches. Up is positive.
+pub(crate) struct Turn {
+    pub(crate) y: f64,
+    pub(crate) pixels: bool,
+}
+
+/// Give the terminal its input. The turns of the wheel over it are given back
+/// instead if `keep_wheel`.
 pub(crate) fn forward(
     host: *mut Host,
     terminal_size: [u32; 2],
@@ -11,11 +19,12 @@ pub(crate) fn forward(
     rect: egui::Rect,
     scale: f32,
     modal_input_blocked: bool,
-) -> bool {
+    keep_wheel: bool,
+) -> Vec<Turn> {
     let events = ui.input(|input| input.events.clone());
     let pointer_owned = ui.ctx().egui_wants_pointer_input();
     let keyboard_owned = modal_input_blocked || ui.ctx().egui_wants_keyboard_input();
-    let mut scrolled = false;
+    let mut turns = Vec::new();
 
     for (index, event) in events.iter().cloned().enumerate() {
         match event {
@@ -161,6 +170,10 @@ pub(crate) fn forward(
                     egui::MouseWheelUnit::Line => (1.0, 0),
                     egui::MouseWheelUnit::Page => (terminal_size[1] as f64, 1),
                 };
+                if keep_wheel {
+                    turns.push(Turn { y: delta.y as f64 * factor, pixels: scroll_mods == 1 });
+                    continue;
+                }
                 unsafe {
                     nterm_host_mouse_scroll(
                         host,
@@ -169,12 +182,11 @@ pub(crate) fn forward(
                         scroll_mods,
                     );
                 }
-                scrolled = true;
             }
             _ => {}
         }
     }
-    scrolled
+    turns
 }
 
 fn surface_pointer_position(pos: egui::Pos2, rect: egui::Rect) -> (f64, f64) {

@@ -120,6 +120,14 @@ impl GhosttyApp {
         self.settings.get()
     }
 
+    /// What the pixels of a precise scroll are multiplied by, and how many rows
+    /// one notch of a wheel scrolls, as configured.
+    pub(super) fn scroll_multiplier(&self) -> [f64; 2] {
+        let [mut precise, mut notch] = [0.0; 2];
+        unsafe { ghostty_ffi::ghostty_app_host_scroll_multiplier(self.library(), &mut precise, &mut notch) };
+        [precise, notch]
+    }
+
     pub(crate) fn tick(&self) {
         unsafe { ghostty_ffi::nterm_app_tick(self.raw) };
     }

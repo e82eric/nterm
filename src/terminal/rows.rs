@@ -12,7 +12,11 @@ use nfm_egui::styled_document::{ColumnStyleRun, Style};
 use nterm_session::lines::{self, Color, Colors, Page, Prompt, Text, Underline};
 use std::collections::HashMap;
 use std::iter::repeat_n;
+use std::ops::Range;
 use std::sync::Arc;
+
+mod drawn;
+pub(crate) use drawn::{Label, Layer, Marks, Paint};
 
 /// A held copy, to read.
 #[derive(Clone)]
@@ -30,7 +34,11 @@ pub(crate) struct HeldRows {
 
 struct Lines {
     lines: Vec<Line>,
-    styles: Vec<Style>,
+    /// The first is that of a cell without one.
+    styles: Vec<lines::Style>,
+    colors: Colors,
+    /// Where the terminal's cursor is.
+    cursor: Place,
 }
 
 /// A cell, by its line and how many cells of the line are before it.
@@ -51,6 +59,9 @@ struct Line {
     cells: u32,
     primary: bool,
     marked: bool,
+    /// Those of the rows that OSC 133 left a mark on, as the daemon wrapped
+    /// it.
+    prompts: Vec<Range<u32>>,
     /// The first cell of what was typed at a prompt.
     input: Option<u32>,
 }
@@ -72,6 +83,9 @@ enum Kind {
     /// One character of several codepoints, and how many cells it takes.
     Cluster(u32),
     Blank,
+    /// None: the cell that a row was left short by, before the wide character
+    /// that did not fit in it. It is no part of the line, but has a style.
+    Filler,
 }
 
 /// The characters of a run that start in some cells.
@@ -95,7 +109,7 @@ impl Kind {
     /// How many cells a character takes.
     fn width(self) -> u32 {
         match self {
-            Self::Narrow | Self::Blank => 1,
+            Self::Narrow | Self::Blank | Self::Filler => 1,
             Self::Wide => 2,
             Self::Cluster(cells) => cells,
         }
@@ -121,6 +135,7 @@ static EMPTY: Line = Line {
     cells: 0,
     primary: false,
     marked: false,
+    prompts: Vec::new(),
     input: None,
 };
 
@@ -131,8 +146,7 @@ impl Line {
             Text::Wide(text) => (Kind::Wide, text.chars().count() * 2),
             Text::Cluster { cells, .. } => (Kind::Cluster(u32::from(*cells)), usize::from(*cells)),
             Text::Blank(cells) => (Kind::Blank, usize::from(*cells)),
-            // At another width there may be none, or one somewhere else.
-            Text::Filler => return,
+            Text::Filler => (Kind::Filler, 0),
         };
         self.runs.push(Run { cell: self.cells, byte: self.text.len(), kind, style });
         self.cells += cells as u32;
@@ -187,6 +201,20 @@ impl Line {
     }
 }
 
+impl Row<'_> {
+    /// The style of a cell of its line, or of the one after its last: that
+    /// has one if it was left free before a wide character.
+    fn style(&self, cell: u32) -> usize {
+        let runs = &self.line.runs;
+        let run = if cell < self.to {
+            runs[..runs.partition_point(|run| run.cell <= cell)].last()
+        } else {
+            runs.iter().rev().find(|run| run.cell == cell && run.kind == Kind::Filler)
+        };
+        run.map_or(0, |run| run.style)
+    }
+}
+
 impl HeldRows {
     /// The rows of a history as `lines::encode_history` packs it.
     pub(crate) fn unpack(history: &[u8]) -> Result<Self, String> {
@@ -199,9 +227,9 @@ impl HeldRows {
     /// the next is taken.
     pub(crate) fn new(colors: &Colors, pages: impl Iterator<Item = Result<Page, String>>) -> Result<Self, String> {
         let mut columns = 0;
-        let plain = lines::Style::default();
-        let mut styles = vec![resolved(&plain, colors)];
-        let mut known = HashMap::from([(plain, 0)]);
+        let mut styles = vec![lines::Style::default()];
+        let mut known = HashMap::from([(styles[0], 0)]);
+        let mut cursor = Place { line: 0, cell: 0 };
         let mut lines: Vec<Line> = Vec::new();
         let mut starts = Vec::new();
         let mut wrapped = false;
@@ -214,7 +242,7 @@ impl HeldRows {
             let ids: Vec<usize> = (page.styles.iter())
                 .map(|style| {
                     *known.entry(*style).or_insert_with(|| {
-                        styles.push(resolved(style, colors));
+                        styles.push(*style);
                         styles.len() - 1
                     })
                 })
@@ -235,29 +263,42 @@ impl HeldRows {
                 // The blank cells at its end that are part of its line: all,
                 // if that goes on, and otherwise those up to the cursor. A
                 // prompt that is blank has one.
-                let cursor = page.cursor.at.filter(|at| at[1] == y).map_or(0, |at| u32::from(at[0]) + 1);
-                let least = match row.spans.last() {
-                    Some(lines::Span { text: Text::Filler, .. }) => 0,
-                    _ if row.wraps => columns,
-                    _ => cursor.max(u32::from(row.prompt != Prompt::None)),
-                };
+                let mut least = u32::from(row.prompt != Prompt::None);
+                if let Some([x, _]) = page.cursor.at.filter(|at| at[1] == y) {
+                    cursor = Place { cell: place.cell + u32::from(x), ..place };
+                    least = u32::from(x) + 1;
+                }
+                match row.spans.last() {
+                    Some(lines::Span { text: Text::Filler, .. }) => least = 0,
+                    _ if row.wraps => least = columns,
+                    _ => {}
+                }
                 if let Some(missing) = (place.cell + least).checked_sub(line.cells).filter(|missing| *missing > 0) {
                     line.push(&Text::Blank(missing as u16), 0);
                 }
                 line.primary |= row.prompt_cells && row.prompt == Prompt::Primary;
                 line.marked |= row.prompt_cells && row.prompt != Prompt::None;
+                if row.prompt != Prompt::None {
+                    let start = line.prompts.pop_if(|cells| cells.end == place.cell).map_or(place.cell, |cells| cells.start);
+                    line.prompts.push(start..line.cells);
+                }
                 line.input = line.input.or(row.input_column.map(|column| place.cell + u32::from(column)));
             }
         }
         if starts.is_empty() {
             return Err("a history without rows".into());
         }
-        Ok(Self { lines: Arc::new(Lines { lines, styles }), columns, starts })
+        Ok(Self { lines: Arc::new(Lines { lines, styles, colors: colors.clone(), cursor }), columns, starts })
     }
 
-    /// The same text `columns` wide, in `rows` rows: blank ones are added at
-    /// the end, or left out there.
-    pub(crate) fn rewrapped(&self, columns: u32, rows: usize) -> Self {
+    /// How many of its rows are blank after the last that is not, or that
+    /// the cursor is in.
+    pub(crate) fn blank(&self) -> usize {
+        self.starts.iter().rev().take_while(|start| self.line(start.line).cells == 0).count()
+    }
+
+    /// The same text `columns` wide, without the blank rows at the end.
+    pub(crate) fn rewrapped(&self, columns: u32) -> Self {
         let mut starts = if columns == self.columns {
             self.starts.clone()
         } else {
@@ -265,10 +306,51 @@ impl HeldRows {
                 .flat_map(|(line, number)| line.starts(columns).map(move |cell| Place { line: number, cell }))
                 .collect()
         };
-        starts.truncate(rows);
-        let next = starts.last().map_or(0, |last| last.line + 1);
-        starts.extend((next..).map(|line| Place { line, cell: 0 }).take(rows - starts.len()));
+        starts.truncate(starts.iter().rposition(|start| self.line(start.line).cells > 0).map_or(0, |last| last + 1));
         Self { lines: self.lines.clone(), columns, starts }
+    }
+
+    /// With `blank` blank rows after the last, or as many as make `least` rows
+    /// in all.
+    pub(crate) fn ending(mut self, blank: usize, least: usize) -> Self {
+        let next = self.starts.last().map_or(0, |last| last.line + 1);
+        let blank = blank.max(least.saturating_sub(self.starts.len()));
+        self.starts.extend((next..).map(|line| Place { line, cell: 0 }).take(blank));
+        self
+    }
+
+    /// As the rows of a terminal whose screen is made `columns` by `height`
+    /// cells, from `was` rows. It is how many blank ones are at the end that
+    /// takes this: see `resize` of Ghostty's PageList.zig.
+    pub(crate) fn resized(&self, columns: u32, was: usize, height: usize) -> Self {
+        let rows = self.rewrapped(columns);
+        let (cursor, now) = (self.cursor().y as usize, rows.cursor().y as usize);
+        let mut total = self.starts.len();
+        // A lower screen has fewer of them, and a higher one more, unless the
+        // cursor is in the last row.
+        let pulls = cursor + 1 == total;
+        let resize = |total: usize, blank: usize| match height.checked_sub(was) {
+            None => total - blank.min(was - height),
+            Some(more) => total + if pulls { 0 } else { more },
+        };
+        let narrower = columns < self.columns;
+        if narrower {
+            total = resize(total, self.blank());
+        }
+        if columns != self.columns {
+            // As many stay after the cursor as there were, but for the rows
+            // before it on the screen that lines are continued in.
+            let screen = if narrower { height } else { was };
+            let wrapped = |rows: &Self, total: usize, cursor: usize| {
+                (total.saturating_sub(screen)..=cursor).filter(|y| rows.starts[*y].cell > 0).count()
+            };
+            let more = wrapped(&rows, rows.starts.len(), now).saturating_sub(wrapped(self, total, cursor));
+            total = rows.starts.len().max(now + (total - cursor).saturating_sub(more));
+        }
+        if !narrower {
+            total = resize(total, total - rows.starts.len());
+        }
+        rows.ending(0, total.max(height))
     }
 
     pub(crate) fn len(&self) -> u64 {
@@ -300,11 +382,19 @@ impl HeldRows {
     /// Where `cell` is of `before`, these rows at another width. Past the end
     /// of its line it can only be as far as there are columns.
     pub(crate) fn carried(&self, before: &Self, cell: SnapshotCell) -> Option<SnapshotCell> {
-        let place = before.place(cell)?;
-        let y = self.starts.partition_point(|start| *start <= place).checked_sub(1)?;
+        Some(self.cell(before.place(cell)?))
+    }
+
+    /// Where the terminal's cursor is.
+    pub(crate) fn cursor(&self) -> SnapshotCell {
+        self.cell(self.lines.cursor)
+    }
+
+    fn cell(&self, place: Place) -> SnapshotCell {
+        let y = self.starts.partition_point(|start| *start <= place) - 1;
         let start = self.starts[y];
         let x = if start.line == place.line { place.cell - start.cell } else { 0 };
-        Some(SnapshotCell { x: x.min(self.columns - 1), y: y as u64 })
+        SnapshotCell { x: x.min(self.columns - 1), y: y as u64 }
     }
 
     /// `cell`, moved off the second half of a wide character: to its first
@@ -342,13 +432,15 @@ impl HeldRows {
         let Some(row) = self.shown(y) else {
             return Vec::new();
         };
-        // The cells after the last piece are plain.
+        // The cells after the last piece are plain, but the first of them may
+        // have been left free.
+        let end = row.to - row.from;
         let starts = (row.line.pieces(row.from, row.to))
             .map(|piece| (piece.cell - row.from, piece.style))
-            .chain(std::iter::once((row.to - row.from, 0)));
+            .chain([(end, row.style(row.to)), (self.columns.min(end + 1), 0)]);
         let mut runs: Vec<ColumnStyleRun> = Vec::new();
         for (start, style) in starts {
-            let style = self.lines.styles[style];
+            let style = resolved(&self.lines.styles[style], &self.lines.colors);
             match runs.last_mut() {
                 Some(last) if last.style == style => {}
                 last => {

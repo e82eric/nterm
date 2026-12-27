@@ -363,7 +363,8 @@ pub(crate) fn palette() -> UiPalette {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-/// Packed RGB expected by Ghostty's decoration API (not RGBA).
+/// 0xRRGGBB, as the tests write colors.
+#[cfg(test)]
 pub(crate) fn rgb(color: Color32) -> u32 {
     (u32::from(color.r()) << 16) | (u32::from(color.g()) << 8) | u32::from(color.b())
 }

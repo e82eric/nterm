@@ -174,33 +174,19 @@ impl PaneController {
         self.terminal.set_focus(active && window_focused);
     }
 
-    pub(super) fn resize(&mut self, rect: egui::Rect, scale: f32) -> bool {
+    pub(super) fn resize(&mut self, rect: egui::Rect, scale: f32) {
         // Resize the live surface, then lay the held copy out again.
-        let resized = self.terminal.resize(rect, scale);
-        if resized
-            && let Err(error) = self.resize_snapshot()
-        {
-            self.pages.close();
-            self.quick_select = None;
-            self.close_copy_mode();
-            self.terminal.show_error("Snapshot resize failed", error);
+        if self.terminal.resize(rect, scale) {
+            self.resize_snapshot();
         }
-        resized
     }
 
     pub(super) fn update_modes(&mut self, ctx: &egui::Context) {
+        self.terminal.drop_painter();
         // Font/scale changes can alter the native grid without changing pane pixels.
-        if let Err(error) = self.resize_snapshot() {
-            self.pages.close();
-            self.quick_select = None;
-            self.close_copy_mode();
-            self.terminal.show_error("Snapshot resize failed", error);
-        }
+        self.resize_snapshot();
         self.copy_frame();
         self.quick_select_frame();
-        // Native code invalidates decorations when their presentation changes,
-        // including a reflow that leaves the viewport at the same row.
-        self.refresh_decorations();
         // The held copy waited for is said to be once it has been for long
         // enough: see `status`.
         if self.snapshot_read()
@@ -210,25 +196,14 @@ impl PaneController {
         }
     }
 
-    /// Draw on the held copy again once its view has moved: what was drawn
-    /// covers only the view it was drawn for.
-    pub(super) fn refresh_decorations(&mut self) {
-        if self.terminal.held_stale() {
-            self.redraw();
-        }
-    }
-
     /// Draw on the held copy what is shown over it, as its view is scrolled
     /// now: quick select's labels, or else copy mode, or else nothing.
-    /// Whether it could be drawn.
-    fn redraw(&self) -> bool {
-        if let Some(drawn) = self.quick_select.as_ref().and_then(|quick| quick.draw(&self.terminal)) {
-            drawn
-        } else if let Some(drawn) = self.copy.as_ref().and_then(|copy| copy.draw(&self.terminal, false)) {
-            drawn
-        } else {
-            self.terminal.clear_held();
-            true
+    fn redraw(&mut self) {
+        let terminal = &mut self.terminal;
+        let drawn = self.quick_select.as_ref().is_some_and(|quick| quick.draw(terminal))
+            || self.copy.as_ref().is_some_and(|copy| copy.draw(terminal));
+        if !drawn {
+            terminal.mark_held(Default::default());
         }
     }
 
@@ -257,9 +232,8 @@ impl PaneController {
                 return;
             }
         }
-        let scrolled = self.terminal.forward(ui, rect, keyboard_blocked);
-        if scrolled {
-            self.refresh_decorations();
+        if self.terminal.forward(ui, rect, keyboard_blocked) {
+            self.redraw();
             if let Some(copy) = &self.copy {
                 let ended = copy.wheeled(&self.terminal, wheel);
                 self.copy_ended(ended);
@@ -432,11 +406,7 @@ impl PaneController {
         self.copy.is_some()
     }
     pub(super) fn show_toasts(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
-        if self.terminal.runtime_issues() {
-            self.pages.close();
-            self.cancel_quick_select();
-            self.close_copy_mode();
-        }
+        self.terminal.runtime_issues();
         let cursor_row = self.picker_cursor_row();
         self.terminal.show_toasts(ctx, bounds, cursor_row);
     }
@@ -573,9 +543,9 @@ impl PaneController {
                 Event::Note(note) => self.terminal.daemon_note(note),
                 // The pane's whole terminal, or the daemon's refusal to send it:
                 // the terminal holds it, and what waits for it reads it there.
-                Event::Snapshot { ask, bytes, rows } => self.terminal.held_came(ask, Ok((bytes, rows))),
+                Event::Snapshot { ask, rows } => self.held_came(ask, Ok(rows)),
                 Event::Refused { ask, message } if self.terminal.asked() == Some(ask) => {
-                    self.terminal.held_came(ask, Err(message));
+                    self.held_came(ask, Err(message));
                 }
                 // A picker the daemon runs, or what one waits for: it may open
                 // over the held copy, as one the user opens does.
@@ -585,6 +555,14 @@ impl PaneController {
                 }
             }
         }
+    }
+
+    /// What waits for the held copy starts now, and not in the next pass, so
+    /// that the first picture of the copy has it.
+    fn held_came(&mut self, ask: u64, rows: Result<crate::terminal::rows::HeldRows, String>) {
+        self.terminal.held_came(ask, rows);
+        self.copy_frame();
+        self.quick_select_frame();
     }
 
     /// Land in copy mode at `target`, which a picker or quick select chose,
@@ -673,10 +651,18 @@ impl PaneController {
     }
 
     /// Let go of the held copy, or of asking for it, once nothing reads it.
-    pub(super) fn settle_snapshot(&mut self) {
+    fn settle_snapshot(&mut self) {
         if !self.snapshot_read() {
             self.terminal.release_held();
         }
+    }
+
+    /// The last of a pass: nothing changes what the pane shows after it. A
+    /// held copy that nothing reads any more is let go, and one that something
+    /// does is drawn as it is now.
+    pub(super) fn end_pass(&mut self) {
+        self.settle_snapshot();
+        self.terminal.draw_held();
     }
 
     /// Leave copy mode, and close the pickers shown over it.
@@ -759,18 +745,25 @@ impl PaneController {
         }
     }
 
-    /// Coordinate an in-place frozen-terminal resize without retaining its old pages.
-    pub(super) fn resize_snapshot(&mut self) -> Result<(), String> {
-        let Some(generation) = self.terminal.held() else {
-            return Ok(());
-        };
+    /// Lay the held copy out again if the terminal has another size, with
+    /// what is shown over it.
+    fn resize_snapshot(&mut self) {
+        let Some(generation) = self.terminal.held() else { return };
         let (columns, rows) = self.terminal.grid_size();
-        let Some(before) = self.terminal.view(generation) else {
-            return Err("Snapshot unavailable during resize".into());
-        };
-        if before.columns == u32::from(columns) && before.viewport_rows == u32::from(rows) {
-            return Ok(());
+        if (self.terminal.view(generation))
+            .is_some_and(|view| (view.columns, view.viewport_rows) == (columns.into(), rows.into()))
+        {
+            return;
         }
+        if let Err(error) = self.reflow_held(generation) {
+            self.pages.close();
+            self.quick_select = None;
+            self.close_copy_mode();
+            self.terminal.show_error("Snapshot resize failed", error);
+        }
+    }
+
+    fn reflow_held(&mut self, generation: u64) -> Result<(), String> {
         let mut cells = Vec::new();
         let anchors = match (&mut self.copy, self.terminal.rows(generation)) {
             (Some(copy), Some(rows)) => copy.cells(rows, &mut cells)?,
@@ -781,9 +774,7 @@ impl PaneController {
             cells.push(origin);
             index
         });
-        if !self.terminal.reflow_held(&mut cells) {
-            return Err("Unable to reflow snapshot".into());
-        }
+        self.terminal.reflow_held(&mut cells);
         if let Some(held) = self.terminal.held_copy() {
             self.pages.reflowed(held);
         }
@@ -797,8 +788,7 @@ impl PaneController {
             let hints = self.quick_select.is_some();
             copy.reflowed(&mut self.terminal, anchors, &cells, view, hints)?;
         }
-        // What copy mode did not draw: the hints, or nothing.
-        self.refresh_decorations();
+        self.redraw();
         Ok(())
     }
 }

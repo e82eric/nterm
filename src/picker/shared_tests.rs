@@ -129,7 +129,7 @@ fn scrollback_resize_retains_loaded_document_query_and_selection() {
     let ctx = egui::Context::default();
     // A line of 1000 cells, 10 to a row and then 25.
     let listed = Arc::new(HeldRows::of(10, &[&"x".repeat(1000)]));
-    let resized = Held { generation: 1, rows: Arc::new(listed.rewrapped(25, 40)) };
+    let resized = Held { generation: 1, rows: Arc::new(listed.rewrapped(25).ending(0, 40)) };
     let store = Arc::new(SnapshotStore::new());
     let range = SnapshotCellRange {
         start: SnapshotCell { x: 2, y: 50 },

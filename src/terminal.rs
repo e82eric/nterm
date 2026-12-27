@@ -15,7 +15,7 @@ mod pages;
 mod stack;
 mod pane;
 mod quick_select;
-mod rows;
+pub(crate) mod rows;
 mod spawn;
 mod surface;
 pub(crate) use surface::wake_from_session as wake_pane_from_session;
@@ -264,6 +264,12 @@ impl TerminalView {
             acquired |= pane.acquire_frame();
         }
         acquired
+    }
+
+    /// Whether a held copy's picture is being drawn, which wakes the window
+    /// once it is there.
+    pub(crate) fn awaits_held_copy(&mut self) -> bool {
+        self.workspaces.terminals_mut().any(|pane| pane.terminal().awaits_held())
     }
 
     fn run_picker_callback(&mut self, origin: workspace::PaneAt, gl: &glow::Context, ctx: &egui::Context) {

@@ -5,6 +5,9 @@ pub(crate) struct Presentation {
     pub(crate) frame_pending: bool,
     pub(crate) ui_dirty: bool,
     pub(crate) force: bool,
+    /// Until when a frame that is being drawn elsewhere is waited for, so that
+    /// what else has changed is presented with it.
+    held: Option<Instant>,
     pub(crate) interval: Duration,
     last_present: Option<Instant>,
     pub(crate) repaint_deadline: Option<Instant>,
@@ -16,6 +19,7 @@ impl Default for Presentation {
             frame_pending: false,
             ui_dirty: false,
             force: true,
+            held: None,
             interval: Duration::from_nanos(16_666_667),
             last_present: None,
             repaint_deadline: None,
@@ -33,8 +37,16 @@ impl Presentation {
         }
         Some(
             self.last_present
-                .map_or(now, |last| (last + self.interval).max(now)),
+                .map_or(now, |last| last + self.interval)
+                .max(self.held.unwrap_or(now))
+                .max(now),
         )
+    }
+
+    /// Hold presentation while a frame is `awaited`, for as long as one is
+    /// shown at the most.
+    pub(crate) fn hold(&mut self, awaited: bool, now: Instant) {
+        self.held = awaited.then(|| self.held.unwrap_or(now + self.interval));
     }
 
     pub(crate) fn ready(&self, now: Instant) -> bool {
@@ -141,6 +153,23 @@ mod tests {
         assert!(state.ready(now + state.interval));
         state.presented(now + state.interval);
         assert_eq!(state.next_deadline(now + state.interval), None);
+    }
+
+    #[test]
+    fn an_awaited_frame_holds_presentation_for_one_interval() {
+        let now = Instant::now();
+        let mut state = Presentation { ui_dirty: true, force: false, ..Default::default() };
+        let half = state.interval / 2;
+        state.hold(true, now);
+        // Another that is awaited later holds it no longer.
+        state.hold(true, now + half);
+        assert_eq!(state.present_deadline(now + half), Some(now + state.interval));
+        // It is there.
+        state.hold(false, now + half);
+        assert!(state.ready(now + half));
+        state.hold(true, now);
+        state.force = true;
+        assert!(state.ready(now));
     }
 
     #[test]

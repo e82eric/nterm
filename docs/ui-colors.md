@@ -98,8 +98,8 @@ picker highlight; its role is independent of error even when defaults coincide.
 Active copy and visual status now share accent. Geometry and alpha/dimming factors
 remain component styling rather than additional palette roles.
 
-UI-owned terminal snapshot decorations convert colors through `colors::rgb` for
-Ghostty's packed RGB API. Actual terminal rendering remains controlled by Ghostty.
+What copy mode, search and quick select mark on a held copy is drawn in palette
+colors. Actual terminal rendering remains controlled by Ghostty.
 Explicit ANSI/RGB preview content colors are preserved; only its default text and
 background come from the shared palette. The isolated preview VT still uses its
 own ANSI palette until theme integration is implemented.

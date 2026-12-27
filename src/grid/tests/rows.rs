@@ -87,3 +87,55 @@ fn rows_are_drawn_as_their_terminal_is_in_a_pane() {
         }
     });
 }
+
+/// As the terminal itself draws them, but for its cursor; and in the pane
+/// from when it is there until it is left.
+#[test]
+fn a_held_copy_is_drawn_as_its_terminal_is() {
+    use crate::terminal::rows::{HeldRows, Marks};
+    let settings = "window-padding-color = extend\nwindow-padding-balance = true\nbackground-opacity = 0.7";
+    on_app_thread(move |fixture| {
+        let app = Rc::new(App::new(settings));
+        let ctx = egui::Context::default();
+        let painter = Painter::new(app.clone(), &fixture.context);
+        let size = app.size(1.0, 80, 24);
+        let ask = |twin: &Terminal| {
+            let mut page = twin.page();
+            let rows = HeldRows::new(&page.colors.take().unwrap(), std::iter::once(Ok(page))).unwrap();
+            painter.ask_rows(&ctx, Arc::new(rows.page(0, 24, &Marks::default())), size, 1.0);
+        };
+        let mut last = None;
+        for (name, bytes) in CASES {
+            let twin = Terminal::new(&app, &fixture.context, 1.0, None, size);
+            twin.write(bytes);
+            // It is out of the way of the text, which is shaped apart around it.
+            twin.write(b"\x1b[?25l\x1b[24;80H");
+            // The one before stands until this one is there.
+            ask(&twin);
+            assert!(last.is_none() || painter.take_rows(&ctx), "{name}");
+            painter.settle();
+            assert!(painter.take_rows(&ctx), "{name}");
+            let (size, rgba) = painter.read_frame().unwrap();
+            let (count, first) = Image { size, rgba }.differing(&twin.draw(false, true));
+            assert_eq!(count, 0, "{name}: the first at {first:?}");
+            let callback = painter.callback();
+            assert!(last.replace(callback.clone()).is_none_or(|last| !Arc::ptr_eq(&last, &callback)));
+        }
+        // One that is left is not shown again, nor what was being drawn. What
+        // was in the window stays there until others are.
+        painter.leave();
+        assert!(!painter.take_rows(&ctx) && painter.read_frame().is_some());
+        let twin = Terminal::new(&app, &fixture.context, 1.0, None, size);
+        twin.write(b"other");
+        ask(&twin);
+        painter.leave();
+        assert!(!painter.take_rows(&ctx));
+        // Of those asked for one after the other, the last is shown.
+        for text in ["1", "2", "3"] {
+            twin.write(text.as_bytes());
+            ask(&twin);
+        }
+        painter.settle();
+        assert!(painter.take_rows(&ctx) && painter.is_shown());
+    });
+}

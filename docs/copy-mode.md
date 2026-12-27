@@ -9,9 +9,10 @@ all entry points, motions, selections, searches, and yank commands.
 
 Copy mode captures an independently owned copy of the full terminal and
 scrollback when it opens. Search, copy, and quick select read this fixed copy
-while shell output continues updating the live terminal. Exiting removes the
-decorations and returns to the live terminal. Snapshot history remains resident;
-large histories require more memory and take longer to capture at mode entry.
+while shell output continues updating the live terminal. Exiting returns to the
+live terminal. The copy stays in memory until then; large histories require more
+memory and take longer to capture at mode entry. Pictures that a program put in
+the terminal are not shown in the copy: their place is blank.
 A pane whose shell runs in the session daemon has its copy from the daemon.
 Copy mode, quick select and search open at once and wait for it over the live
 screen: the status line shows the mode (COPY, QUICK SELECT), and after a moment
@@ -56,8 +57,8 @@ Ctrl+P or Ctrl+Space, then press Ctrl+W to focus it. Preview motions and yanks
 operate on the preview document, including history beyond the displayed page.
 
 Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> to enter copy
-mode. Ghostty freezes the visible terminal and scrollback while the live PTY
-keeps running. A steady, styled cell marks the terminal's insertion point.
+mode. The visible terminal and scrollback stand still while the shell keeps
+running. A steady, styled cell marks the terminal's insertion point.
 With a floating pane visible, copy mode freezes and controls that pane instead.
 A permanent 24-point status row below the terminal shows the pane's command
 name (such as `PWSH.EXE`) in live mode and a `COPY` label in the accent color in
@@ -121,8 +122,8 @@ two rows of padding above and below the cursor when possible (set
 `cursor_scroll_padding` to change it). Short viewports
 reduce the padding; <kbd>zz</kbd> keeps the cursor centered.
 Prefix a motion with a count, such as <kbd>10j</kbd>, <kbd>3w</kbd>, or
-<kbd>2f:</kbd>. <kbd>3gg</kbd>/<kbd>3G</kbd> go to the third snapshot row;
-<kbd>50%</kbd> goes halfway through the snapshot. <kbd>ge</kbd>/<kbd>gE</kbd>
+<kbd>2f:</kbd>. <kbd>3gg</kbd>/<kbd>3G</kbd> go to the third row of the copy;
+<kbd>50%</kbd> goes halfway through the copy. <kbd>ge</kbd>/<kbd>gE</kbd>
 move to the end of the previous word or whitespace-delimited word.
 <kbd>+</kbd> and <kbd>-</kbd> move to the first nonblank cell on the next or
 previous row; <kbd>_</kbd> does so on the current row (or the counted row).
@@ -145,7 +146,7 @@ Press Enter to return to copy mode at the selected match. If the search is still
 running, Enter waits; an invalid query or no matches leaves the field open.
 Escape cancels the field and returns the copy cursor to where it was before the
 search. `/` and `?` end a visual selection. Use `n` to repeat the accepted search direction and `N` to reverse
-it; navigation wraps through the snapshot. `*` and `#` start a search for the
+it; navigation wraps through the copy. `*` and `#` start a search for the
 word under the cursor toward newer and older output respectively.
 
 ### Selecting and copying
@@ -229,17 +230,14 @@ and draws the search bar inside it. Hiding, closing, or resizing the pane closes
 its search safely.
 
 Search queries, result highlighting, match selection,
-and viewport movement are owned by the Rust egui application. It asks Ghostty
-for a frozen copy of the complete scrollback, performs Unicode-aware,
-case-insensitive literal matching over its streamed UTF-8 text, and sends
-matching cell ranges back through the snapshot API. Press <kbd>Ctrl</kbd>+<kbd>R</kbd>
+and viewport movement are nterm's own. It matches literal text over the held copy
+of the complete scrollback, Unicode-aware and case-insensitive. Press <kbd>Ctrl</kbd>+<kbd>R</kbd>
 in the search field to toggle regex mode. Regexes are case-sensitive by default;
 use `(?i)` for case-insensitive regex matching. Search is scoped to logical
 lines, so patterns do not span newlines. Invalid regexes appear in the search
 bar. Canonically equivalent Unicode spellings are not normalized.
-Ghostty renders the selected match and other matches as ordered decoration
-layers on the frozen snapshot. PTY output
-continues updating the live terminal behind the snapshot. Press
+The selected match and the others are drawn on the held copy. The shell's output
+continues updating the live terminal behind it. Press
 <kbd>Ctrl</kbd>+<kbd>N</kbd> for the next older result,
 <kbd>Ctrl</kbd>+<kbd>P</kbd> for the previous newer result, and Escape to close
 the field, back to copy mode as it was; Escape again returns to the live
@@ -267,7 +265,7 @@ select. When the floating pane is visible, it selects from that pane and places
 its copy cursor there. It labels visible big words using the regex `\S+`
 ([custom quick selects](#custom-quick-selects) use other patterns), including
 words across soft wraps. Type a label to enter copy mode at the word's first
-cell. Hold Shift on the final hint letter to leave the snapshot and paste the
+cell. Hold Shift on the final hint letter to leave the held copy and paste the
 matched text into the live terminal without submitting it. Caps Lock alone
 does not trigger paste. Labels are case-insensitive; as you type, only matching labels remain
 with bold yellow labels on muted gray matches. Hint cells retain their original
@@ -275,7 +273,7 @@ background. After typing a prefix, the already typed letters disappear and the
 remaining letters stay yellow. Backspace removes
 a prefix character.
 Escape (or Alt+Space again) returns to the previous mode. Quick select reuses
-the existing copy snapshot and preserves its cursor and selection on cancel.
+the copy that is held already and preserves its cursor and selection on cancel.
 The hint engine is shared with NFM. Alt+Space also enters Quick Select in a
 picker's preview from results or preview focus. Selecting a hint moves the
 preview copy cursor; cancellation restores the previous focus and viewport.
@@ -288,9 +286,8 @@ cancels without changing the selection. Shift on the final hint letter still
 completes the yank rather than sending text to the terminal.
 Page Up/Down moves through the frozen scrollback, regenerates visible labels,
 and clears the typed prefix. Other scrolling is blocked while labels are displayed.
-Labels are rendered by
-Ghostty using generic printable-ASCII cell text overrides; the frozen terminal
-text stays unchanged.
+Labels are drawn in place of the text in their cells; the text itself stays as it
+is.
 
 ### Custom quick selects
 

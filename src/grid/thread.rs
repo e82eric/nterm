@@ -124,10 +124,12 @@ impl Drawing {
     }
 
     /// Draw `job` next, and with `renderer` from it on if there is one. The two
-    /// go together: an earlier page is never drawn with a later one's.
-    pub(super) fn ask(&self, job: Job, renderer: Option<Renderer>) {
+    /// go together: an earlier page is never drawn with a later one's. `wake`
+    /// if nothing asks for the answer before the window is woken for it.
+    pub(super) fn ask(&self, job: Job, renderer: Option<Renderer>, wake: bool) {
         let mut slot = self.shared.slot();
         slot.next = Some(job);
+        slot.wake |= wake;
         let unused = renderer.and_then(|renderer| slot.renderer.replace(renderer));
         drop(slot);
         self.shared.asked.notify_one();

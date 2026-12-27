@@ -25,20 +25,23 @@ pub(crate) fn rows(page: &GridPage) -> Page {
         links: Vec::new(),
         // No cell has a color of the palette.
         colors: Some(Colors { foreground: rgb(page.foreground), background: rgb(page.background), palette: [[0; 3]; 256] }),
-        cursor: Cursor { at: None, shape: CursorShape::Block, visible: false, blinking: false, password_input: false, color: None },
+        cursor: NO_CURSOR,
     }
 }
 
+pub(crate) const NO_CURSOR: Cursor =
+    Cursor { at: None, shape: CursorShape::Block, visible: false, blinking: false, password_input: false, color: None };
+
 /// The styles of a page, each of them once.
 #[derive(Default)]
-struct Styles {
-    list: Vec<Style>,
+pub(crate) struct Styles {
+    pub(crate) list: Vec<Style>,
     places: HashMap<Style, u16>,
 }
 
 impl Styles {
     /// What a span has for `style`: one more than its place in the list.
-    fn place(&mut self, style: Style) -> u16 {
+    pub(crate) fn place(&mut self, style: Style) -> u16 {
         if style == Style::default() {
             return 0;
         }
@@ -95,7 +98,7 @@ fn line(cells: &[PreviewCell], background: Color32, styles: &mut Styles) -> Line
 }
 
 /// Add `text` to the last span if it is of the same kind and style.
-fn push(spans: &mut Vec<Span>, style: u16, text: Text) {
+pub(crate) fn push(spans: &mut Vec<Span>, style: u16, text: Text) {
     if let Some(last) = spans.last_mut().filter(|last| last.style == style) {
         match (&mut last.text, &text) {
             (Text::Narrow(last), Text::Narrow(more)) | (Text::Wide(last), Text::Wide(more)) => return last.push_str(more),
@@ -142,7 +145,7 @@ fn behind(cell: &PreviewCell, background: Color32) -> Color {
     }
 }
 
-fn rgb(color: Color32) -> [u8; 3] {
+pub(crate) fn rgb(color: Color32) -> [u8; 3] {
     [color.r(), color.g(), color.b()]
 }
 

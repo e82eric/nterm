@@ -1349,9 +1349,7 @@ impl TerminalView {
             }
             if let Some(p) = self.workspaces.terminal_mut(PaneAt { workspace: shown_id, pane: *id }) {
                 p.update_modes(&ctx);
-                if p.resize(style.content_rect(*r), scale) {
-                    p.refresh_decorations();
-                }
+                p.resize(style.content_rect(*r), scale);
             }
         }
         let Some(shown) = self.workspaces.current() else { return };
@@ -1399,9 +1397,7 @@ impl TerminalView {
         for (id, r) in &float_rects {
             if let Some(p) = self.workspaces.terminal_mut(PaneAt { workspace: shown_id, pane: *id }) {
                 p.update_modes(&ctx);
-                if p.resize(floating_style.content_rect(*r), scale) {
-                    p.refresh_decorations();
-                }
+                p.resize(floating_style.content_rect(*r), scale);
             }
         }
         if let Some(a) = shortcut {
@@ -1492,10 +1488,10 @@ impl TerminalView {
             p.terminal().drain_clipboard(&ctx);
         }
         self.answer_laters(&ctx);
-        // Last, before anything is drawn: a held copy that nothing reads
-        // any more, closed this frame on this pane or another, is let go.
+        // Last, as something may have closed this frame on this pane or
+        // another.
         for p in self.workspaces.terminals_mut() {
-            p.settle_snapshot();
+            p.end_pass();
         }
         self.toasts
             .show(&ctx, content, egui::Id::new("window-toasts"), None, 0.0);

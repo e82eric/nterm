@@ -1,12 +1,10 @@
 //! Quick select over the pane's held copy of the terminal: its hints, made,
 //! paged and made again over the copy, and drawn on it as labels.
 use super::pane::Ended;
-use super::surface::Terminal;
+use super::rows::{Label, Layer, Marks, Paint};
+use super::surface::{Scroll, Terminal};
 use crate::config::quick_selects::{Accept, Definition};
-use crate::ghostty_ffi::{
-    self, SnapshotCell, SnapshotCellRange, SnapshotDecorationLayer, SnapshotDecorationStyle,
-    SnapshotView, SnapshotViewportOptions,
-};
+use crate::ghostty_ffi::{SnapshotCell, SnapshotCellRange, SnapshotView};
 use nfm_egui::quick_select::{InputAction, Purpose, QuickSelect as Labels};
 use std::rc::Rc;
 
@@ -28,7 +26,7 @@ pub(super) struct Open {
 impl QuickSelect {
     /// Quick select of `definition` over the held copy `generation`, for
     /// `purpose`, its labels drawn. None when there is none to show: a
-    /// toast says why if the copy could not be read or the labels drawn.
+    /// toast says why if the copy could not be read.
     pub(super) fn open(
         terminal: &mut Terminal,
         definition: Rc<Definition>,
@@ -45,13 +43,7 @@ impl QuickSelect {
         };
         let hints = Open::over(terminal, definition, generation, from_copy, view, purpose)?;
         terminal.context().request_repaint();
-        if !hints.draw(terminal) {
-            terminal.show_error(
-                "Quick select failed",
-                "Unable to display selection labels".into(),
-            );
-            return None;
-        }
+        hints.draw(terminal);
         Some(Self::Open(Box::new(hints)))
     }
 
@@ -167,21 +159,18 @@ impl QuickSelect {
             }
         }
         if changed {
-            if !open.draw(terminal) {
-                return Some(Ended::Nothing);
-            }
+            open.draw(terminal);
             ctx.request_repaint();
         }
         None
     }
 
-    /// Draw the labels on the held copy; None while it waits, with none to
-    /// draw. Whether they could be.
-    pub(super) fn draw(&self, terminal: &Terminal) -> Option<bool> {
-        match self {
-            Self::Open(open) => Some(open.draw(terminal)),
-            Self::Waiting(_) => None,
-        }
+    /// Draw the labels on the held copy. False while it waits, with none to
+    /// draw.
+    pub(super) fn draw(&self, terminal: &mut Terminal) -> bool {
+        let Self::Open(open) = self else { return false };
+        open.draw(terminal);
+        true
     }
 }
 
@@ -293,59 +282,41 @@ impl Open {
 
     /// Draw the labels, and the origin row of a linewise yank, on the held
     /// copy, scrolled to the screen the hints were made for.
-    fn draw(&self, terminal: &Terminal) -> bool {
+    fn draw(&self, terminal: &mut Terminal) {
         let quick = &self.state;
         let palette = crate::colors::palette();
-        let ranges: Vec<_> = quick.visible_hints().map(|hint| hint.range).collect();
-        let text: Vec<_> = quick
-            .cell_text()
-            .into_iter()
-            .map(|hint| ghostty_ffi::SnapshotCellText {
+        let labels = (quick.cell_text().into_iter())
+            .map(|hint| Label {
                 cell: hint.cell,
-                codepoint: hint.codepoint,
-                style: SnapshotDecorationStyle {
-                    foreground_rgb: crate::colors::rgb(palette.accent),
-                    background_rgb: crate::colors::rgb(palette.background),
-                    flags: 7,
-                },
-                bold: true,
+                letter: char::from_u32(hint.codepoint).expect("a letter"),
+                paint: Paint { foreground: Some(palette.accent), background: palette.background, inverts: false },
             })
             .collect();
-        let style = SnapshotDecorationStyle {
-            foreground_rgb: crate::colors::rgb(palette.selection_text),
-            background_rgb: crate::colors::rgb(palette.selection_background),
-            flags: 3,
+        let hints = Layer {
+            ranges: quick.visible_hints().map(|hint| hint.range).collect(),
+            paint: Paint {
+                foreground: Some(palette.selection_text),
+                background: palette.selection_background,
+                inverts: false,
+            },
         };
         // Linewise yanks start from the origin row, so mark it with a
         // cursorline bar. It sits after the hints because earlier layers win.
-        let origin_row = quick.origin_row().map(|y| SnapshotCellRange {
-            start: SnapshotCell { x: 0, y },
-            end: SnapshotCell {
-                x: quick.view.columns.saturating_sub(1) as _,
-                y,
+        let origin = Layer {
+            ranges: (quick.origin_row().into_iter())
+                .map(|y| SnapshotCellRange {
+                    start: SnapshotCell { x: 0, y },
+                    end: SnapshotCell { x: quick.view.columns.saturating_sub(1), y },
+                })
+                .collect(),
+            paint: Paint {
+                foreground: Some(palette.cursor_line_text),
+                background: palette.cursor_line_background,
+                inverts: false,
             },
-        });
-        let mut layers = vec![SnapshotDecorationLayer {
-            ranges: ranges.as_ptr(),
-            range_count: ranges.len(),
-            style,
-        }];
-        if let Some(range) = &origin_row {
-            layers.push(SnapshotDecorationLayer {
-                ranges: range,
-                range_count: 1,
-                style: SnapshotDecorationStyle {
-                    foreground_rgb: crate::colors::rgb(palette.cursor_line_text),
-                    background_rgb: crate::colors::rgb(palette.cursor_line_background),
-                    flags: 3,
-                },
-            });
-        }
-        let viewport = SnapshotViewportOptions {
-            top_row: &quick.view.viewport_top,
-            ..Default::default()
         };
-        terminal.draw_held(&layers, &text, &viewport)
+        terminal.scroll_held(Scroll::Top(quick.view.viewport_top));
+        terminal.mark_held(Marks { layers: vec![hints, origin], labels });
     }
 }
 

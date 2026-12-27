@@ -1,25 +1,11 @@
 //! The terminal's held copy of itself: taken, waited for, drawn on and let
 //! go here, and nowhere else.
 use super::Terminal;
-use crate::ghostty_ffi::{
-    self, Host, SnapshotCell, SnapshotCellText, SnapshotDecorationLayer, SnapshotView, SnapshotViewportOptions,
-};
-use crate::terminal::rows::{Held, HeldRows};
-use std::cell::Cell;
+use crate::ghostty_ffi::{SnapshotCell, SnapshotView};
+use crate::grid::{Painter, PainterFactory, lines::Page};
+use crate::terminal::rows::{Held, HeldRows, Marks};
 use std::sync::Arc;
 use std::time::Instant;
-
-// Only the terminal begins and ends a held copy.
-unsafe extern "C" {
-    fn nterm_host_snapshot_begin(host: *mut Host, snapshot_generation: *mut u64) -> bool;
-    fn nterm_host_snapshot_begin_from(
-        host: *mut Host,
-        snapshot: *const u8,
-        len: usize,
-        snapshot_generation: *mut u64,
-    ) -> bool;
-    fn nterm_host_snapshot_end(host: *mut Host, snapshot_generation: u64) -> bool;
-}
 
 /// How long the held copy is waited for before the wait is said: one that
 /// comes sooner shows nothing of it.
@@ -34,19 +20,84 @@ pub(super) enum Snapshot {
     Live,
     /// Asked of the session daemon at `since`; it comes to `held_came`.
     Asked { ask: u64, since: Instant },
-    /// Held, and the view, its top and rows, that its decorations were last
-    /// drawn for: they cover only that view.
-    At(Held, Cell<Option<(u64, u32)>>),
+    At(Copied),
     /// It could not be had, and why: each that reads it is told, and it is
     /// not asked for again until it is let go.
     Failed(String),
+}
+
+/// The held copy, and what is seen of it.
+pub(super) struct Copied {
+    held: Held,
+    /// The first row in view, and how many there are.
+    top: u64,
+    height: u32,
+    marks: Marks,
+    /// The rows in view with the marks on them, once they have been drawn.
+    page: Option<Arc<Page>>,
+}
+
+/// Where the view of a held copy goes.
+#[derive(Clone, Copy)]
+pub(in crate::terminal) enum Scroll {
+    Stay,
+    /// No further than it takes to have the cell's row in view, with this many
+    /// rows around it.
+    Reveal(SnapshotCell, u32),
+    /// To this row as the first.
+    Top(u64),
+}
+
+impl Copied {
+    fn view(&self) -> SnapshotView {
+        let rows = &self.held.rows;
+        SnapshotView {
+            cursor: rows.cursor(),
+            viewport_top: self.top,
+            total_rows: rows.len(),
+            viewport_rows: self.height,
+            columns: rows.columns(),
+        }
+    }
+
+    /// The last row that can be the first in view.
+    fn last_top(&self) -> u64 {
+        self.held.rows.len() - u64::from(self.height)
+    }
+
+    fn scroll(&mut self, scroll: Scroll) {
+        let top = match scroll {
+            Scroll::Stay => self.top,
+            Scroll::Reveal(cell, padding) => revealed(self.top, self.height, cell.y, padding),
+            Scroll::Top(top) => top,
+        };
+        let top = top.min(self.last_top());
+        if top != std::mem::replace(&mut self.top, top) {
+            self.page = None;
+        }
+    }
+}
+
+/// The first row of a view of `height` rows once `row` is in it with `padding`
+/// rows around it, or as many as there is room for.
+fn revealed(top: u64, height: u32, row: u64, padding: u32) -> u64 {
+    let last = u64::from(height) - 1;
+    let padding = u64::from(padding).min(last / 2);
+    top.min(row.saturating_sub(padding)).max((row + padding).saturating_sub(last))
 }
 
 impl Terminal {
     /// The held copy, while there is one.
     pub(in crate::terminal) fn held_copy(&self) -> Option<&Held> {
         match &self.snapshot {
-            Snapshot::At(held, _) => Some(held),
+            Snapshot::At(copied) => Some(&copied.held),
+            _ => None,
+        }
+    }
+
+    fn copied(&mut self) -> Option<&mut Copied> {
+        match &mut self.snapshot {
+            Snapshot::At(copied) => Some(copied),
             _ => None,
         }
     }
@@ -64,7 +115,10 @@ impl Terminal {
     /// The held copy `generation`: its size and where it is scrolled to. None
     /// once it has gone.
     pub(in crate::terminal) fn view(&self, generation: u64) -> Option<SnapshotView> {
-        view(self.host, generation)
+        match &self.snapshot {
+            Snapshot::At(copied) if copied.held.generation == generation => Some(copied.view()),
+            _ => None,
+        }
     }
 
     /// The terminal's number for the ask, while the held copy is asked for.
@@ -88,156 +142,167 @@ impl Terminal {
     /// are given the same. A terminal whose shell runs in the session daemon
     /// keeps only its screen, so the daemon's terminal, which holds the
     /// history, is asked for, and comes to `held_came`. Before the shell has
-    /// started there is no history, and the surface's own terminal is held
-    /// at once.
+    /// started there is no history, and the rows the surface shows are held at
+    /// once.
     pub(in crate::terminal) fn read_held(&mut self) -> Option<Result<u64, String>> {
         if let Snapshot::Live = self.snapshot {
             self.snapshot = match self.session.ask_snapshot() {
                 Some(Ok(ask)) => Snapshot::Asked { ask, since: Instant::now() },
                 Some(Err(why)) => Snapshot::Failed(why.to_owned()),
                 None => {
-                    // Its rows are those it shows.
                     let rows = self.page().and_then(|mut page| {
                         HeldRows::new(&page.colors.take()?, std::iter::once(Ok(page))).ok()
                     });
-                    let mut generation = 0;
-                    let held = rows
-                        .filter(|_| unsafe { nterm_host_snapshot_begin(self.host, &mut generation) })
-                        .ok_or_else(|| "Unable to freeze the terminal".to_owned());
-                    self.held_from(held.map(|rows| (generation, rows)))
+                    self.held_from(rows.ok_or_else(|| "Unable to read the terminal's rows".to_owned()))
                 }
             };
         }
         match &self.snapshot {
-            Snapshot::At(held, _) => Some(Ok(held.generation)),
+            Snapshot::At(copied) => Some(Ok(copied.held.generation)),
             Snapshot::Failed(why) => Some(Err(why.clone())),
             Snapshot::Live | Snapshot::Asked { .. } => None,
         }
     }
 
-    /// The held copy asked for with `ask` has come, `bytes` and its `rows`,
-    /// or will not, and why: it is read when next it is. One no longer asked
-    /// for is dropped unread.
-    pub(in crate::terminal) fn held_came(&mut self, ask: u64, copy: Result<(Vec<u8>, HeldRows), String>) {
-        if self.asked() != Some(ask) {
-            return;
+    /// The held copy asked for with `ask` has come, or will not, and why: it
+    /// is read when next it is. One no longer asked for is dropped unread.
+    pub(in crate::terminal) fn held_came(&mut self, ask: u64, rows: Result<HeldRows, String>) {
+        if self.asked() == Some(ask) {
+            self.snapshot = self.held_from(rows);
+            self.context().request_repaint();
         }
-        let held = copy.and_then(|(bytes, rows)| {
-            let mut generation = 0;
-            unsafe { nterm_host_snapshot_begin_from(self.host, bytes.as_ptr(), bytes.len(), &mut generation) }
-                .then_some((generation, rows))
-                .ok_or_else(|| "Unable to read the session daemon's terminal".to_owned())
-        });
-        self.snapshot = self.held_from(held);
-        self.context().request_repaint();
     }
 
-    /// What is held once the surface shows a copy, as this generation, of
-    /// which these are the rows. It shows it at its own size, which may not
-    /// be the daemon's yet.
-    fn held_from(&self, held: Result<(u64, HeldRows), String>) -> Snapshot {
-        match held {
-            Ok((generation, rows)) => {
-                let rows = view(self.host, generation).map(|view| laid_out(&rows, view)).unwrap_or(rows);
-                Snapshot::At(Held { generation, rows: Arc::new(rows) }, Cell::default())
-            }
-            Err(why) => Snapshot::Failed(why),
-        }
+    /// What is held once there are `rows`, the last of them in view. They are
+    /// laid out at the surface's size, which may not be the daemon's yet.
+    fn held_from(&mut self, rows: Result<HeldRows, String>) -> Snapshot {
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(why) => return Snapshot::Failed(why),
+        };
+        self.copies += 1;
+        let (columns, height) = self.grid_size();
+        let rows = rows.rewrapped(columns.into()).ending(rows.blank(), height.into());
+        let mut copied = Copied {
+            held: Held { generation: self.copies, rows: Arc::new(rows) },
+            top: 0,
+            height: height.into(),
+            marks: Marks::default(),
+            page: None,
+        };
+        copied.top = copied.last_top();
+        Snapshot::At(copied)
     }
 
     /// Let go of the held copy, of asking for it, or of why it could not be
     /// had: one that comes then is dropped.
     pub(in crate::terminal) fn release_held(&mut self) {
-        if let Snapshot::At(held, _) = std::mem::take(&mut self.snapshot) {
-            unsafe { nterm_host_snapshot_end(self.host, held.generation) };
+        if let Snapshot::At(_) = std::mem::take(&mut self.snapshot)
+            && let Some(painter) = &self.copy_painter
+        {
+            painter.leave();
         }
     }
 
-    /// Draw on the held copy its one set of decorations: `layers`, the
-    /// earlier over the later, and `text` written over cells, with the view
-    /// scrolled as `viewport` asks, or left where it is if null. Whether it
-    /// could be drawn.
-    pub(in crate::terminal) fn draw_held(
-        &self,
-        layers: &[SnapshotDecorationLayer],
-        text: &[SnapshotCellText],
-        viewport: *const SnapshotViewportOptions,
-    ) -> bool {
-        let Snapshot::At(held, drawn) = &self.snapshot else {
-            return false;
-        };
-        // The natives are handed nothing, not an empty list.
-        let layer_list = if layers.is_empty() { std::ptr::null() } else { layers.as_ptr() };
-        let text_list = if text.is_empty() { std::ptr::null() } else { text.as_ptr() };
-        let applied = unsafe {
-            ghostty_ffi::nterm_host_snapshot_apply_cell_text(
-                self.host,
-                held.generation,
-                layer_list,
-                layers.len(),
-                text_list,
-                text.len(),
-                viewport,
-            )
-        };
-        if applied {
-            drawn.set(top_and_rows(self.view(held.generation)));
+    /// Scroll the held copy.
+    pub(in crate::terminal) fn scroll_held(&mut self, scroll: Scroll) {
+        if let Some(copied) = self.copied() {
+            copied.scroll(scroll);
         }
-        applied
     }
 
-    /// Take every decoration off the held copy.
-    pub(in crate::terminal) fn clear_held(&self) {
-        self.draw_held(&[], &[], std::ptr::null());
+    /// Have these marks on the held copy, and no others. They have to be those
+    /// of the rows in view alone.
+    pub(in crate::terminal) fn mark_held(&mut self, marks: Marks) {
+        if let Some(copied) = self.copied() {
+            (copied.marks, copied.page) = (marks, None);
+        }
     }
 
-    /// Whether the held copy's view has moved since it was last drawn on,
-    /// which its decorations then no longer cover.
-    pub(in crate::terminal) fn held_stale(&self) -> bool {
-        match &self.snapshot {
-            Snapshot::At(held, drawn) => top_and_rows(self.view(held.generation)) != drawn.get(),
-            _ => false,
+    /// A turn of the wheel by `y` pixels, or notches unless `pixels`, scrolls
+    /// the held copy as it does a terminal of Ghostty's: see
+    /// `Surface.scrollCallback`.
+    pub(super) fn wheel_held(&mut self, y: f64, pixels: bool) {
+        let cell = f64::from(self.cells().1);
+        let [precise, notch] = self.app.scroll_multiplier();
+        self.unscrolled += if pixels {
+            y * precise
+        } else if cfg!(target_os = "macos") && y != 0.0 {
+            y.signum() * y.abs().max(1.0) * cell * notch
+        } else {
+            y * cell * notch
+        };
+        let rows = (self.unscrolled / cell).trunc();
+        self.unscrolled -= rows * cell;
+        if let Some(copied) = self.copied() {
+            copied.scroll(Scroll::Top(copied.top.saturating_add_signed(-rows as i64)));
         }
     }
 
     /// Lay the held copy out again at the terminal's new size, carrying
-    /// `cells` along to where their text went. Its decorations are gone.
-    pub(in crate::terminal) fn reflow_held(&mut self, cells: &mut [SnapshotCell]) -> bool {
-        let host = self.host;
-        let Snapshot::At(held, drawn) = &mut self.snapshot else {
-            return false;
-        };
-        drawn.set(None);
-        if !unsafe { ghostty_ffi::nterm_host_snapshot_resize(host, held.generation, std::ptr::null_mut(), 0) } {
-            return false;
+    /// `cells` along to where their text went. Its marks are gone.
+    pub(in crate::terminal) fn reflow_held(&mut self, cells: &mut [SnapshotCell]) {
+        let (columns, height) = self.grid_size();
+        let Some(copied) = self.copied() else { return };
+        let (before, height) = (copied.held.rows.clone(), u32::from(height));
+        let rows = before.resized(columns.into(), copied.height as usize, height as usize);
+        let first = rows.carried(&before, SnapshotCell { x: 0, y: copied.top }).expect("a row of the copy");
+        for cell in cells {
+            *cell = rows.carried(&before, *cell).expect("a cell of the copy");
         }
-        let Some(view) = view(host, held.generation) else {
-            return false;
-        };
-        let rows = laid_out(&held.rows, view);
-        let carried = cells.iter_mut().all(|cell| match rows.carried(&held.rows, *cell) {
-            Some(now) => {
-                *cell = now;
-                true
-            }
-            None => false,
-        });
-        held.rows = Arc::new(rows);
-        carried
+        copied.held.rows = Arc::new(rows);
+        (copied.height, copied.marks, copied.page) = (height, Marks::default(), None);
+        copied.scroll(Scroll::Top(first.y));
+    }
+
+    /// Have what is seen of the held copy drawn, if there is one, unless it is.
+    /// The window is woken once it has been.
+    pub(in crate::terminal) fn draw_held(&mut self) {
+        let (size, scale) = (self.size, self.scale);
+        let Snapshot::At(copied) = &mut self.snapshot else { return };
+        let page = (copied.page)
+            .get_or_insert_with(|| Arc::new(copied.held.rows.page(copied.top, copied.height, &copied.marks)));
+        let painter = self.copy_painter
+            .get_or_insert_with(|| PainterFactory::new(self.app.clone(), &self.gpu).painter());
+        painter.ask_rows(&self.wake.context, page.clone(), size, scale);
+    }
+
+    /// Whether a picture of the held copy is being drawn.
+    pub(in crate::terminal) fn awaits_held(&self) -> bool {
+        self.copy_painter.as_ref().is_some_and(|painter| painter.awaits_rows())
+    }
+
+    /// Let go of what drew a held copy that is gone. Not before the frame it
+    /// was last in is on the screen, so this is called as another begins.
+    pub(in crate::terminal) fn drop_painter(&mut self) {
+        if !matches!(self.snapshot, Snapshot::At(_)) {
+            self.copy_painter = None;
+        }
+    }
+
+    /// What draws the held copy, once a picture of it is there to show in
+    /// place of the terminal's.
+    pub(super) fn held_painter(&self) -> Option<&Painter> {
+        let painter = self.copy_painter.as_deref().filter(|_| matches!(self.snapshot, Snapshot::At(_)))?;
+        painter.take_rows(&self.wake.context).then_some(painter)
     }
 }
 
-/// `rows` as the surface wraps the copy it shows. How many blank ones there
-/// are at the end is its decision while it draws them.
-fn laid_out(rows: &HeldRows, view: SnapshotView) -> HeldRows {
-    rows.rewrapped(view.columns, view.total_rows as usize)
-}
+#[cfg(test)]
+mod tests {
+    use super::revealed;
 
-fn view(host: *mut Host, generation: u64) -> Option<SnapshotView> {
-    let mut view = SnapshotView::default();
-    unsafe { ghostty_ffi::nterm_host_snapshot_view(host, generation, &mut view) }.then_some(view)
-}
-
-fn top_and_rows(view: Option<SnapshotView>) -> Option<(u64, u32)> {
-    view.map(|view| (view.viewport_top, view.viewport_rows))
+    #[test]
+    fn a_row_is_revealed_with_rows_around_it_and_no_further() {
+        let top = |row, padding| revealed(40, 20, row, padding);
+        assert_eq!([43, 56, 42, 57, 10, 90, 0].map(|row| top(row, 3)), [40, 40, 39, 41, 7, 74, 0]);
+        assert_eq!([39, 40, 59, 60].map(|row| top(row, 0)), [39, 40, 40, 41]);
+        // In a low view there is less around it, and the row is in it.
+        for height in 1..8 {
+            for row in [0, 9, 10, 11, 50, 99] {
+                let top = revealed(10, height, row, 3);
+                assert!((top..top + u64::from(height)).contains(&row), "{height}, {row}");
+            }
+        }
+    }
 }
