@@ -207,7 +207,7 @@ impl Page {
         let empty = Line::default();
         let ours = self.lines.get(y).unwrap_or(&empty);
         let theirs = other.lines.get(y).unwrap_or(&empty);
-        ours.prompt == theirs.prompt
+        (ours.prompt, ours.selected) == (theirs.prompt, theirs.selected)
             && ours.spans.len() == theirs.spans.len()
             && ours.spans.iter().zip(&theirs.spans).all(|(a, b)| a.text == b.text && self.style(a) == other.style(b))
     }
