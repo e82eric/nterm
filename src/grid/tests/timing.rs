@@ -16,7 +16,7 @@ const SIZES: [[u32; 2]; 2] = [[240, 60], [426, 108]];
 
 /// A screen full of words, in a color of their own every few. Another `seed`
 /// has other words in every row.
-fn screen(seed: u32, [columns, rows]: [u32; 2]) -> String {
+pub(super) fn screen(seed: u32, [columns, rows]: [u32; 2]) -> String {
     let mut out = String::from("\x1b[H");
     let mut state = seed.wrapping_mul(2_654_435_761) | 1;
     let mut next = move || {
@@ -41,18 +41,18 @@ fn screen(seed: u32, [columns, rows]: [u32; 2]) -> String {
     out + "\x1b[0m\x1b[H"
 }
 
-fn report(what: &str, mut times: Vec<Duration>) {
+pub(super) fn report(what: &str, mut times: Vec<Duration>) {
     times.sort();
     let at = |part: usize| times[(times.len() - 1) * part / 100].as_secs_f64() * 1000.0;
     println!("{what}: median {:.2} ms, 95th {:.2} ms, worst {:.2} ms, of {}", at(50), at(95), at(100), times.len());
 }
 
 /// Wait for the GPU, so that what is timed next does not wait behind it.
-fn settle(fixture: &Fixture) {
+pub(super) fn settle(fixture: &Fixture) {
     fixture.gpu.device.poll(egui_wgpu::wgpu::PollType::wait_indefinitely()).unwrap();
 }
 
-fn timed(run: impl FnOnce()) -> Duration {
+pub(super) fn timed(run: impl FnOnce()) -> Duration {
     let start = Instant::now();
     run();
     start.elapsed()

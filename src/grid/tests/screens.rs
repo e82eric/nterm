@@ -16,10 +16,21 @@ use super::*;
 use crate::grid::lines::pictures::{Layer, Pictures, Placed};
 use crate::grid::lines::screen::Screen as Shows;
 use crate::grid::{Album, Image as Pixels};
+use native::LinkCells;
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod changes;
+mod colors;
+mod cursors;
+mod links;
+mod padding;
+mod pictures;
+mod random;
+mod sizes;
+mod speed;
+mod styles;
 mod symbols;
 mod text;
 
@@ -143,7 +154,7 @@ struct Stage {
     blink_visible: bool,
     password_input: bool,
     composed: String,
-    links: Vec<native::LinkCells>,
+    links: Vec<LinkCells>,
     /// The picture is as one before it, which is what it is there to show.
     again: bool,
 }
@@ -234,7 +245,10 @@ impl Stage {
             && self.their_cell.is_none()
             && self.composed.is_empty()
             && self.links.is_empty()
-            && self.pictures.iter().all(|shot| shot.cell.iter().all(|at| *at >= 0) && !matches!(shot.size, Size::Pixels(_)))
+            && self.pictures.iter().all(|shot| {
+                let inside = |i: usize| (0..self.cells[i] as i32).contains(&shot.cell[i]);
+                inside(0) && inside(1) && !matches!(shot.size, Size::Pixels(_))
+            })
     }
 
     /// A terminal that shows it, but for what `is_said` is about.
@@ -325,7 +339,6 @@ impl Screen {
         self.then(what, |stage| Stage { again: true, ..change(stage) })
     }
 
-    #[allow(dead_code)]
     fn allowing(self, allowed: Allowed) -> Self {
         Self { allowed, ..self }
     }
@@ -397,7 +410,7 @@ fn write_images(name: &str, pictures: [(&str, &Image); 2]) {
 
 /// Draw `screen` both ways, and give what is wrong with each stage. `each` is
 /// called with the name of every stage and its picture.
-fn compare(fixture: &Fixture, screen: &Screen, ways: [&Kind; 2], mut each: impl FnMut(&str, &Stage, &Image)) -> Vec<String> {
+fn compare(fixture: &Fixture, screen: &Screen, ways: [&Kind; 2], mut each: impl FnMut(&str, &Stage, Image)) -> Vec<String> {
     let images = std::env::var_os("NTERM_SCREEN_IMAGES").is_some();
     let mut wrong = Vec::new();
     let mut held = Shows::blank();
@@ -460,13 +473,13 @@ fn compare(fixture: &Fixture, screen: &Screen, ways: [&Kind; 2], mut each: impl 
                 way.read()
             })
             .collect();
-        let [one, other] = &drawn[..] else { unreachable!() };
+        let [one, other] = <[Image; 2]>::try_from(drawn).ok().unwrap();
         if images {
-            write_images(&name, [(ways[0].name, one), (ways[1].name, other)]);
+            write_images(&name, [(ways[0].name, &one), (ways[1].name, &other)]);
         }
         if one.size != other.size {
             wrong.push(format!("{name}: of {:?} and {:?} pixels", one.size, other.size));
-        } else if let Some(difference) = Difference::between(one, other, screen.allowed) {
+        } else if let Some(difference) = Difference::between(&one, &other, screen.allowed) {
             wrong.push(format!("{name}: {}", difference.describe(&app.cells(stage.scale))));
         }
         each(&name, stage, one);
@@ -478,29 +491,31 @@ fn chosen(group: &str, screen: &Screen) -> bool {
     std::env::var("NTERM_SCREENS").map_or(true, |part| group.contains(&part) || screen.name.contains(&part))
 }
 
-/// Draw the screens of a group, and fail with all that differ. That a picture
-/// is as another of the group is wrong too: it does not show what it is for.
+/// Draw the screens of a group, and fail with all that differ. Where a stage of
+/// a screen looks as it should not that is wrong too, but for `random`: as one
+/// before it, or as none if it is to be as one of them `again`.
 fn check(group: &'static str, screens: fn() -> Vec<Screen>) {
     on_app_thread(move |fixture| {
         let mut wrong = Vec::new();
-        let mut seen = std::collections::HashMap::new();
         let (mut count, mut stages) = (0, 0);
         for screen in screens().iter().filter(|screen| chosen(group, screen)) {
             let start = std::time::Instant::now();
             let mut alike = Vec::new();
+            let mut seen: Vec<(String, Image)> = Vec::new();
             wrong.extend(compare(fixture, screen, [&NOW, &OTHER], |name, stage, image| {
-                let before = seen.insert((image.size, image.rgba.clone()), name.to_owned());
-                if before.is_some() != stage.again {
+                let before = seen.iter().find(|(_, before)| *before == image).map(|(name, _)| name.clone());
+                if before.is_some() != stage.again && group != "random" {
                     alike.push(format!("{name}: it looks as {before:?}"));
                 }
-                stages += 1;
+                seen.push((name.to_owned(), image));
             }));
             wrong.extend(alike);
             count += 1;
+            stages += screen.stages.len();
             println!("{group}: {}, {} stages, {:.0} ms", screen.name, screen.stages.len(), start.elapsed().as_secs_f64() * 1000.0);
         }
         println!("{group}: {count} screens, {stages} pictures");
-        assert!(wrong.is_empty(), "{} of {stages} pictures of {group} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+        assert!(wrong.is_empty(), "{} wrong of {stages} pictures of {group}:\n{}", wrong.len(), wrong.join("\n"));
     });
 }
 
@@ -512,4 +527,80 @@ fn text() {
 #[test]
 fn symbols() {
     check("symbols", symbols::screens);
+}
+
+#[test]
+fn styles() {
+    check("styles", styles::screens);
+}
+
+#[test]
+fn colors() {
+    check("colors", colors::screens);
+}
+
+#[test]
+fn cursors() {
+    check("cursors", cursors::screens);
+}
+
+#[test]
+fn padding() {
+    check("padding", padding::screens);
+}
+
+#[test]
+fn links() {
+    check("links", links::screens);
+}
+
+#[test]
+fn pictures() {
+    check("pictures", pictures::screens);
+}
+
+#[test]
+fn sizes() {
+    check("sizes", sizes::screens);
+}
+
+#[test]
+fn changes() {
+    check("changes", changes::screens);
+}
+
+#[test]
+fn random() {
+    check("random", random::screens);
+}
+
+/// One part of one pixel's color, by one, on every picture but a screen's first.
+#[test]
+fn a_difference_of_one_pixel_is_found() {
+    struct Off(Kept, bool);
+    impl Way for Off {
+        fn draw(&mut self, shown: &Shown<'_>) -> Result<(), String> {
+            self.0.draw(shown)
+        }
+
+        fn read(&mut self) -> Image {
+            let mut image = self.0.read();
+            if std::mem::replace(&mut self.1, true) {
+                // In the third column of the second row.
+                let [x, y] = [5 + 2 * 10 + 4, 3 + 21 + 9];
+                image.rgba[(y * image.size[0] as usize + x) * 4 + 1] ^= 1;
+            }
+            image
+        }
+    }
+    const WRONG: Kind = Kind { name: "off", make: |fixture, app, scale| Box::new(Off(Kept::new(fixture, app, scale), false)) };
+    on_app_thread(|fixture| {
+        let screen = || Stage::of("text").named("text").then("more", |stage| stage.print(" more"));
+        let compare = |screen, ways| compare(fixture, &screen, ways, |_, _, _| {});
+        assert_eq!(compare(screen(), [&NOW, &NOW]), [""; 0]);
+        let found = compare(screen(), [&NOW, &WRONG]);
+        assert_eq!(found, ["text, more: 1 pixels differ, by up to 1, from [29, 33] to [29, 33]: the cells from [2, 1] to [2, 1]"]);
+        assert_eq!(compare(screen().allowing(Allowed { by: 1, pixels: 0 }), [&NOW, &WRONG]), [""; 0]);
+        assert_eq!(compare(screen().allowing(Allowed { by: 0, pixels: 1 }), [&NOW, &WRONG]), [""; 0]);
+    });
 }

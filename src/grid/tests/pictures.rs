@@ -10,7 +10,7 @@ use std::sync::Arc;
 const UNDER_CELLS: i32 = i32::MIN / 2 - 1;
 
 /// Every opacity, and colors that differ with `kind`.
-fn pixels(kind: u32, size: [u32; 2]) -> Image {
+pub(super) fn pixels(kind: u32, size: [u32; 2]) -> Image {
     let pixel = |x: u32, y: u32| {
         let color = [x * 255 / size[0], y * 255 / size[1], kind * 90 % 256, (x * 7 + y * 3) % 256];
         color.map(|part| part as u8)
