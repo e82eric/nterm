@@ -157,21 +157,24 @@ pub(crate) struct GpuFrame {
 
 #[repr(C)]
 #[derive(Default)]
-struct SelectionText {
+struct Text {
+    top_left: [f64; 2],
+    offset_start: u32,
+    offset_len: u32,
     text: *const u8,
-    len: usize,
+    text_len: usize,
 }
 
 /// The text selected on the live terminal, as Ghostty formats a selection.
 /// None when nothing is selected.
 pub(crate) fn selection_text(host: *mut Host) -> Option<Vec<u8>> {
-    let mut result = SelectionText::default();
-    if !unsafe { nterm_host_selection_text(host, &mut result) } {
+    let mut result = Text::default();
+    if !unsafe { nterm_host_read_selection(host, &mut result) } {
         return None;
     }
     // Its bytes are there, and a zero after them, also when it is empty.
-    let text = unsafe { std::slice::from_raw_parts(result.text, result.len) }.to_vec();
-    unsafe { nterm_host_selection_text_free(&mut result) };
+    let text = unsafe { std::slice::from_raw_parts(result.text, result.text_len) }.to_vec();
+    unsafe { nterm_host_free_text(host, &mut result) };
     Some(text)
 }
 
@@ -215,8 +218,8 @@ unsafe extern "C" {
         text: *const c_char,
     ) -> bool;
     pub(crate) fn nterm_host_wheel_wants_history(host: *mut Host) -> bool;
-    fn nterm_host_selection_text(host: *mut Host, result: *mut SelectionText) -> bool;
-    fn nterm_host_selection_text_free(result: *mut SelectionText);
+    fn nterm_host_read_selection(host: *mut Host, result: *mut Text) -> bool;
+    fn nterm_host_free_text(host: *mut Host, text: *mut Text);
     pub(crate) fn nterm_host_live_cursor(host: *mut Host, result: *mut LiveCursor);
     pub(crate) fn nterm_host_text(host: *mut Host, text: *const c_char, len: usize);
     pub(crate) fn nterm_host_preedit(host: *mut Host, text: *const c_char, len: usize);

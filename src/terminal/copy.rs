@@ -440,7 +440,7 @@ impl Copy {
         let Self::On(on) = self else {
             return Ok(());
         };
-        let rows = terminal.rows(on.generation).ok_or("Resized snapshot unavailable")?;
+        let rows = terminal.rows(on.generation).expect("the held copy");
         restore(&mut on.mode, anchors, cells, view, rows)?;
         on.boundaries.clear();
         on.bar.selected = None;
@@ -451,7 +451,7 @@ impl Copy {
             on.restart_search(terminal, pattern, regex)?;
         }
         if !on.bar.active && !hints {
-            on.draw(terminal, on.reveal());
+            terminal.scroll_held(on.reveal());
         }
         Ok(())
     }

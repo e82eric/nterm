@@ -113,11 +113,15 @@ impl ShownWorkspaces {
     /// during the previous frame, whose paint callbacks have run or been
     /// dropped by now, then closes what a lost connection held. Those are
     /// released before the next frame, like any other close. A pane whose
-    /// shell has ended is taken out by its daemon, which says so. True
-    /// when a workspace lost its panes so.
+    /// shell has ended is taken out by its daemon, which says so. What drew
+    /// the held copies that are gone goes too, of panes that are hidden as
+    /// well. True when a workspace lost its panes so.
     pub(super) fn before_frame(&mut self) -> bool {
         for mut terminal in self.closed.drain(..) {
             terminal.destroy();
+        }
+        for pane in self.workspaces.terminals_mut() {
+            pane.drop_painter();
         }
         self.close_lost()
     }

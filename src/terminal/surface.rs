@@ -174,7 +174,7 @@ pub(super) struct Terminal {
     /// How many there have been.
     copies: u64,
     /// What draws it, from the first time on, and until it is gone.
-    copy_painter: Option<Rc<Painter>>,
+    copy_painter: Option<Painter>,
     /// How far the wheel has been turned over it that is less than a row.
     unscrolled: f64,
     /// What that takes: let go of after it.
@@ -359,7 +359,14 @@ impl Terminal {
         );
     }
 
+    /// Take the terminal's newest frame. Whether there was one to show.
     pub(super) fn acquire_frame(&mut self) -> bool {
+        // Nothing is seen of a terminal that its held copy covers. Its newest
+        // frame waits, and says nothing of those after it: it is taken for the
+        // first frame of the window without the copy.
+        if self.covered() {
+            return false;
+        }
         // Clear before taking the mailbox so a concurrent publication cannot
         // lose its notification. The callback always draws the current frame.
         self.wake

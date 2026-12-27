@@ -31,7 +31,8 @@ terminal drawing into egui.
 
 Input updates run promptly, independently of presentation pacing. Completed
 terminal frame notifications are coalesced, and the host acquires the newest
-frame when a presentation is due. The terminal paint callback has a stable
+frame when a presentation is due. A terminal that its held copy covers wakes the
+window for none: its newest frame is taken once the copy is gone. The terminal paint callback has a stable
 identity and draws the painter's current texture. UI changes (including search
 and caret blinking) are detected by comparing egui drawing commands, without
 copying or comparing terminal pixels. A separate cleanup deadline polls GPU
@@ -111,7 +112,8 @@ has the rows and the marks of one moment. Nothing waits for it: the last one
 stands until it is there, and of pages asked for meanwhile only the last is drawn.
 The live terminal's picture stands until the first of the copy, and its newest is
 shown again once the copy is let go. A held copy has no pictures (Kitty graphics):
-the cells they take are blank.
+the cells they take are blank. A grid does not draw custom shaders or a background
+image either, so a pane is without them meanwhile.
 
 ## Drawing previews and pages
 

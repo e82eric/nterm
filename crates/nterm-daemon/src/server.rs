@@ -1938,10 +1938,8 @@ fn converse(
                     missing(Some(request), pane_id);
                     continue;
                 };
-                // The rows are those of a point in the pane's output: nothing
-                // of the pane is sent between taking them and sending them.
-                let mut state = pane.state.lock().unwrap();
-                let bytes = state.terminal.history();
+                // The pane's output waits while its rows are read, and no longer.
+                let bytes = pane.state.lock().unwrap().terminal.history();
                 let _ = outbox.send(Frame::History { request, bytes }.encode());
             }
 

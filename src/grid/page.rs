@@ -284,6 +284,11 @@ impl Painter {
         state.shown.is_some()
     }
 
+    /// Whether `callback` paints a frame of such rows.
+    pub(crate) fn shows_rows(&self) -> bool {
+        self.state.borrow().shown.is_some()
+    }
+
     /// Whether rows are being drawn that were asked for.
     pub(crate) fn awaits_rows(&self) -> bool {
         self.state.borrow().waits

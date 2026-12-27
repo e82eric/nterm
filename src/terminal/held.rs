@@ -2,7 +2,7 @@
 //! go here, and nowhere else.
 use super::Terminal;
 use nfm_egui::copy_mode::{CellPosition, View as CopyView};
-use crate::grid::{Painter, PainterFactory, lines::Page};
+use crate::grid::{Painter, lines::Page};
 use crate::terminal::rows::{Held, HeldRows, Marks};
 use std::sync::Arc;
 use std::time::Instant;
@@ -214,7 +214,9 @@ impl Terminal {
     /// Have these marks on the held copy, and no others. They have to be those
     /// of the rows in view alone.
     pub(in crate::terminal) fn mark_held(&mut self, marks: Marks) {
-        if let Some(copied) = self.copied() {
+        if let Some(copied) = self.copied()
+            && copied.marks != marks
+        {
             (copied.marks, copied.page) = (marks, None);
         }
     }
@@ -263,7 +265,7 @@ impl Terminal {
         let page = (copied.page)
             .get_or_insert_with(|| Arc::new(copied.held.rows.page(copied.top, copied.height, &copied.marks)));
         let painter = self.copy_painter
-            .get_or_insert_with(|| PainterFactory::new(self.app.clone(), &self.gpu).painter());
+            .get_or_insert_with(|| Painter::new(self.app.clone(), &self.gpu));
         painter.ask_rows(&self.wake.context, page.clone(), size, scale);
     }
 
@@ -283,8 +285,13 @@ impl Terminal {
     /// What draws the held copy, once a picture of it is there to show in
     /// place of the terminal's.
     pub(super) fn held_painter(&self) -> Option<&Painter> {
-        let painter = self.copy_painter.as_deref().filter(|_| matches!(self.holding, Holding::At(_)))?;
+        let painter = self.copy_painter.as_ref().filter(|_| matches!(self.holding, Holding::At(_)))?;
         painter.take_rows(&self.wake.context).then_some(painter)
+    }
+
+    /// Whether a picture of the held copy covers the terminal's own.
+    pub(super) fn covered(&self) -> bool {
+        matches!(self.holding, Holding::At(_)) && self.copy_painter.as_ref().is_some_and(Painter::shows_rows)
     }
 }
 

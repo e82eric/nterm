@@ -181,8 +181,12 @@ impl PaneController {
         }
     }
 
-    pub(super) fn update_modes(&mut self, ctx: &egui::Context) {
+    /// As `Terminal::drop_painter`.
+    pub(super) fn drop_painter(&mut self) {
         self.terminal.drop_painter();
+    }
+
+    pub(super) fn update_modes(&mut self, ctx: &egui::Context) {
         // Font/scale changes can alter the native grid without changing pane pixels.
         self.resize_held();
         self.copy_frame();
@@ -778,9 +782,7 @@ impl PaneController {
         if let Some(held) = self.terminal.held_copy() {
             self.pages.reflowed(held);
         }
-        let Some(view) = self.terminal.view(generation) else {
-            return Err("Resized snapshot unavailable".into());
-        };
+        let view = self.terminal.view(generation).expect("the held copy");
         let origin = purpose.map(|index| cells[index]);
         self.quick_select = (self.quick_select.as_ref())
             .and_then(|quick| quick.resized(&self.terminal, view, origin));

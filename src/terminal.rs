@@ -37,6 +37,8 @@ pub(crate) struct TerminalView {
     /// The window's own notices and errors, shown over the workspace.
     toasts: crate::toast::Toasts,
     context: egui::Context,
+    /// The panes that were drawn in the last pass.
+    on_screen: Vec<workspace::PaneAt>,
 
     command_label: String,
     reload_source: crate::config::ReloadSource,
@@ -199,6 +201,7 @@ impl TerminalView {
             command_label,
             reload_source,
             close_requested: false,
+            on_screen: Vec::new(),
             miniature: Default::default(),
             pages: Default::default(),
             later: Default::default(),
@@ -266,10 +269,12 @@ impl TerminalView {
         acquired
     }
 
-    /// Whether a held copy's picture is being drawn, which wakes the window
-    /// once it is there.
-    pub(crate) fn awaits_held_copy(&mut self) -> bool {
-        self.workspaces.terminals_mut().any(|pane| pane.terminal().awaits_held())
+    /// Whether a held copy's picture is being drawn that a pane on the screen
+    /// is to show. It wakes the window once it is there.
+    pub(crate) fn awaits_held_copy(&self) -> bool {
+        self.on_screen.iter().any(|pane| {
+            self.workspaces.terminal(*pane).is_some_and(|pane| pane.terminal().awaits_held())
+        })
     }
 
     fn run_picker_callback(&mut self, origin: workspace::PaneAt, gl: &glow::Context, ctx: &egui::Context) {

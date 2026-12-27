@@ -449,32 +449,14 @@ bool nterm_host_key(
 bool nterm_host_wheel_wants_history(NtermHost *host) {
     return ghostty_surface_host_wheel_wants_history(host->surface);
 }
-typedef struct {
-    char *text;
-    size_t len;
-} NtermSelectionText;
-bool nterm_host_selection_text(NtermHost *host, NtermSelectionText *result) {
+bool nterm_host_read_selection(NtermHost *host, ghostty_text_s *text) {
     ghostty_clear_error();
-    ghostty_text_s text = {0};
-    memset(result, 0, sizeof(*result));
-    if (!ghostty_surface_read_selection(host->surface, &text)) {
-        runtime_error(host, "read terminal selection");
-        return false;
-    }
-    char *copy = malloc(text.text_len + 1);
-    if (!copy) nterm_runtime_issue(ghostty_surface_userdata(host->surface), "copy terminal selection", strerror(errno));
-    if (copy) {
-        if (text.text_len) memcpy(copy, text.text, text.text_len);
-        copy[text.text_len] = 0;
-        result->text = copy;
-        result->len = text.text_len;
-    }
-    ghostty_surface_free_text(host->surface, &text);
-    return copy != NULL;
+    bool succeeded = ghostty_surface_read_selection(host->surface, text);
+    runtime_error(host, "read terminal selection");
+    return succeeded;
 }
-void nterm_host_selection_text_free(NtermSelectionText *result) {
-    free(result->text);
-    memset(result, 0, sizeof(*result));
+void nterm_host_free_text(NtermHost *host, ghostty_text_s *text) {
+    ghostty_surface_free_text(host->surface, text);
 }
 void nterm_host_live_cursor(NtermHost *host, ghostty_live_cursor_s *result) {
     ghostty_surface_live_cursor(host->surface, result);

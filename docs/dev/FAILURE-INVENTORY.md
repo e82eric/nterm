@@ -87,7 +87,7 @@ Related propagation sites are grouped rather than counted as separate failures.
 | O09 | `src/search.rs`: regex evaluation | Regex error returned in SearchOutcome for search UI | User input / edit query | Keep inline validation; avoid accumulating an error for each keystroke |
 | O10 | `src/search.rs`: worker creation, request channels, cursor operations | Worker starts lazily; creation/send/disconnection/panic failures stop the request without stopping the app; snapshot scan failure returns an error | Operational/internal / restart worker or operation | Implemented: notification/history/stderr and recreation on a later user request; regex errors remain inline |
 | O11 | `src/terminal/pane.rs`: enter_copy_mode | Snapshot creation/cursor initialization errors use a toast, history, and stderr | Operational / retry | Implemented for these explicit failures |
-| O12 | `src/terminal/pane.rs`: quick select, paging, copy movement/decorations, prompt navigation; shim snapshot APIs | Invalid/expired snapshot failures cancel affected overlays/navigation and preserve diagnostics; native caught errors cross the shim | Mixed operational and expected boundary/no-match cases | Implemented for app-owned operations; normal boundary/no-match results remain quiet, and unexposed shared-core failures remain an audit limit |
+| O12 | `src/terminal/pane.rs`: quick select, paging, copy movement/decorations, prompt navigation, over the held copy of the pane | Failures over a copy that has gone cancel affected overlays/navigation and preserve diagnostics; no native code is involved | Mixed operational and expected boundary/no-match cases | Implemented for app-owned operations; normal boundary/no-match results remain quiet, and unexposed shared-core failures remain an audit limit |
 | O13 | `src/terminal/pane.rs`: protocol callback and OSC request handling | Rejected protocol and unknown-picker requests enter history/stderr; authentication token not logged; busy-overlay requests remain stderr only | Invalid external input or busy state / caller-dependent | Partially addressed: repeat aggregation implemented; normal overlay contention is excluded; oversized/null payloads are still dropped |
 | D01 | `src/picker/font.rs`: terminal font export | Terminal font export failure retains monospace fallback and records warning in history/stderr | Degraded / continues | Implemented: identical fallback warnings aggregate across regular/bold fonts |
 | D02 | `src/app.rs`: WindowSurface::new present mode | Mailbox presentation falls back to AutoNoVsync when the surface lacks it | Degraded / continues | Implemented: no failure path |
@@ -140,8 +140,8 @@ exit, and unsupported actions are not automatically errors.
    individually, preserving normal absence, boundaries, and cancellation.
 4. Describe optional shell integration/resource and working-directory fallbacks
    accurately when adding their warnings.
-5. Extend existing worker and subprocess failure tests with native stale-snapshot
-   and graphics failure injection.
+5. Extend existing worker and subprocess failure tests with graphics failure
+   injection.
 
 ## Review limits
 

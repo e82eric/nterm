@@ -12,7 +12,9 @@ scrollback when it opens. Search, copy, and quick select read this fixed copy
 while shell output continues updating the live terminal. Exiting returns to the
 live terminal. The copy stays in memory until then; large histories require more
 memory and take longer to capture at mode entry. Pictures that a program put in
-the terminal are not shown in the copy: their place is blank.
+the terminal are not shown in the copy: their place is blank. Nor are custom
+shaders (`custom-shader`) and a background image (`background-image`): they are
+back with the live terminal.
 A pane whose shell runs in the session daemon has its copy from the daemon.
 Copy mode, quick select and search open at once and wait for it over the live
 screen: the status line shows the mode (COPY, QUICK SELECT), and after a moment

@@ -1237,6 +1237,7 @@ impl TerminalView {
     }
     pub(super) fn update_workspaces(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         let ctx = ui.ctx().clone();
+        self.on_screen.clear();
         if self.close_requested {
             return;
         }
@@ -1337,6 +1338,7 @@ impl TerminalView {
         if let Some(left) = self.workspaces.quiet_for() {
             ctx.request_repaint_after(left);
         }
+        self.on_screen.extend(rects.iter().chain(&float_rects).map(|(pane, _)| PaneAt { workspace: shown_id, pane: *pane }));
         // What the trial shows in the panes without focus.
         let focused_at = focus.map(|pane| PaneAt { workspace: shown_id, pane });
         let trial_page = self

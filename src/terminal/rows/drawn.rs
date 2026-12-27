@@ -7,7 +7,7 @@ use egui::Color32;
 use nterm_session::lines::{Color, Colors, Line, Page, Prompt, Style, Text, Underline};
 
 /// What is drawn on the rows.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct Marks {
     /// A cell has the colors of the first that covers it. A wide character
     /// has those of its first half.
@@ -15,6 +15,7 @@ pub(crate) struct Marks {
     pub(crate) labels: Vec<Label>,
 }
 
+#[derive(PartialEq)]
 pub(crate) struct Layer {
     pub(crate) ranges: Vec<CellRange>,
     pub(crate) paint: Paint,
@@ -32,6 +33,7 @@ pub(crate) struct Paint {
 }
 
 /// A character in place of the one in a cell, whatever layers cover that.
+#[derive(PartialEq)]
 pub(crate) struct Label {
     pub(crate) cell: CellPosition,
     pub(crate) letter: char,
