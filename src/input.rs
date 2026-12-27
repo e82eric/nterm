@@ -39,11 +39,17 @@ pub(crate) fn events(events: &[egui::Event], ui: &egui::Ui, pane: &At) -> Vec<Ev
     for (index, event) in events.iter().enumerate() {
         match event {
             // egui-winit takes Ctrl+C for the clipboard's before it gives it as
-            // a key. In the terminal it is one.
+            // a key, with Shift too. In the terminal it is one.
             egui::Event::Copy if !keyboard_owned => {
                 let (c, unshifted) = library_key(egui::Key::C).expect("C has a number");
+                // What was held then, not once all of these had happened.
+                let held = events[..index].iter().rev().find_map(|event| match event {
+                    egui::Event::ModifiersChanged(held) => Some(*held),
+                    _ => None,
+                });
+                let mods = Mods { shift: held.unwrap_or(modifiers).shift, ctrl: true, alt: false };
                 for action in [Action::Press, Action::Release] {
-                    done.push(key(Key { action, key: c, mods: held(egui::Modifiers::CTRL), unshifted, ..Key::default() }));
+                    done.push(key(Key { action, key: c, mods, unshifted, ..Key::default() }));
                 }
             }
             egui::Event::Key { key: logical, physical_key, pressed, repeat, modifiers, .. } if !keyboard_owned => {
@@ -374,6 +380,25 @@ mod tests {
         let mut expected = vec![(egui::Key::A, 3, Act::SelectAll), (egui::Key::C, 3, Act::Copy)];
         expected.extend(adjusts.into_iter().zip(0..).map(|(key, way)| (key, 1, Act::Adjust(way))));
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn ctrl_shift_c_copies_and_ctrl_c_is_the_programs() {
+        use super::*;
+        let press = |modifiers| {
+            let mut given = Vec::new();
+            let [held, let_go] = [modifiers, egui::Modifiers::NONE].map(egui::Event::ModifiersChanged);
+            let input = egui::RawInput { events: vec![held, egui::Event::Copy, let_go], ..Default::default() };
+            let mut output = egui::Context::default().run_ui(input, |ui| {
+                let pane = At { rect: egui::Rect::NOTHING, scale: 1.0, size: [0; 2], keyboard_blocked: false };
+                given = events(&ui.input(|input| input.events.clone()), ui, &pane);
+            });
+            output.textures_delta.clear();
+            let Event::Input(Input::Key(key)) = given.remove(0) else { panic!("a key") };
+            (key.mods, key.bound)
+        };
+        assert_eq!(press(egui::Modifiers::CTRL), (Mods { ctrl: true, ..Mods::default() }, None));
+        assert_eq!(press(egui::Modifiers::CTRL | egui::Modifiers::SHIFT), (CTRL_SHIFT, Some(Act::Copy)));
     }
 
     /// Keys, text and the mouse, one after another; and only what is over the
