@@ -3,7 +3,8 @@
 //! what is typed, and sends what is seen of it in place of the shell's screen.
 use super::Terminal;
 use crate::terminal::marks::{Labels, Marks};
-use nterm_session::copying::{Copying, Shown};
+use nfm_egui::keys;
+use nterm_session::copying::{Copying, Shown, Start};
 use nterm_session::input::{Input, ROWS_A_NOTCH};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -30,9 +31,12 @@ pub(super) struct Kept {
     /// The columns and rows it was last laid out in.
     size: [u16; 2],
     since: Instant,
-    /// How many `Input::Typed` were sent since, and what the last were made of.
-    count: u32,
-    typed: VecDeque<Vec<egui::Event>>,
+    /// The number of what was typed last, or of the start of copy mode after it,
+    /// and of the last start: see `copying::Said`.
+    last: u32,
+    started: u32,
+    /// The last that were typed, by their numbers, and what each was made of.
+    typed: VecDeque<(u32, Vec<egui::Event>)>,
     /// How far the wheel has been turned over it that is less than a row.
     unscrolled: f64,
 }
@@ -46,7 +50,7 @@ impl Terminal {
         self.copies += 1;
         let (columns, rows) = self.grid_size();
         let (number, size) = (self.copies, [columns, rows]);
-        self.kept = Some(Kept { number, size, since: Instant::now(), count: 0, typed: VecDeque::new(), unscrolled: 0.0 });
+        self.kept = Some(Kept { number, size, since: Instant::now(), last: 0, started: 0, typed: VecDeque::new(), unscrolled: 0.0 });
         self.copying(Copying::Open { number, size });
         CopyAt { number, columns }
     }
@@ -63,14 +67,27 @@ impl Terminal {
         }
     }
 
-    /// The daemon has let go of the copy.
-    pub(in crate::terminal) fn gone(&mut self) {
-        self.kept = None;
-    }
-
     /// Have the daemon do something with the copy.
     pub(in crate::terminal) fn copying(&self, what: Copying) {
         self.session.done(&Input::Copying(what));
+    }
+
+    /// Have copy mode start on the copy there is, or a new one. Nothing if it is
+    /// on: it may have ended without that being known here yet, and what is done
+    /// after this is then done in a new one.
+    pub(in crate::terminal) fn start_copy(&mut self, wheel: bool, padding: u32, words: Vec<String>) {
+        self.keep();
+        let kept = self.kept.as_mut().expect("a copy");
+        kept.last += 1;
+        kept.started = kept.last;
+        let number = kept.last;
+        self.copying(Copying::Start(Start { number, wheel, padding, words }));
+    }
+
+    /// Whether copy mode is over, which the daemon says it is after what has the
+    /// number `after`: not if it was started again since.
+    pub(in crate::terminal) fn is_over(&self, after: u32) -> bool {
+        self.kept.as_ref().is_none_or(|kept| kept.started <= after)
     }
 
     /// What is seen of the copy, once it is.
@@ -103,23 +120,22 @@ impl Terminal {
         true
     }
 
-    /// `input` was typed, made of the events `from`.
-    pub(super) fn typed(&mut self, input: Input, from: Vec<egui::Event>) {
-        if let Some(kept) = &mut self.kept {
-            kept.count += 1;
-            kept.typed.push_back(from);
-            if kept.typed.len() > TYPED {
-                kept.typed.pop_front();
-            }
+    /// This was typed for copy mode, which is on: see `input::Event::Typed`.
+    pub(super) fn typed(&mut self, keys: Vec<keys::Event>, or: Vec<Input>, from: Vec<egui::Event>) {
+        let Some(kept) = &mut self.kept else { return };
+        kept.last += 1;
+        kept.typed.push_back((kept.last, from));
+        if kept.typed.len() > TYPED {
+            kept.typed.pop_front();
         }
-        self.session.done(&input);
+        let number = kept.last;
+        self.session.done(&Input::Typed { number, keys, or });
     }
 
-    /// What was typed after the `first` keys: for what the last of those opened.
-    pub(in crate::terminal) fn typed_after(&self, first: u32) -> Vec<egui::Event> {
-        let Some(kept) = &self.kept else { return Vec::new() };
-        let after = kept.count.saturating_sub(first) as usize;
-        kept.typed.iter().skip(kept.typed.len().saturating_sub(after)).flatten().cloned().collect()
+    /// What was typed after what has the number `after`: for what that opened.
+    pub(in crate::terminal) fn typed_after(&self, after: u32) -> Vec<egui::Event> {
+        let typed = self.kept.iter().flat_map(|kept| &kept.typed);
+        typed.filter(|(number, _)| *number > after).flat_map(|(_, from)| from).cloned().collect()
     }
 
     /// A turn of the wheel by `y` pixels, or notches unless `pixels`, scrolls

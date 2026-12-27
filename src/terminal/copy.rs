@@ -4,7 +4,7 @@
 use super::surface::Terminal;
 use crate::actions::AppAction;
 use crate::search::SearchUi;
-use nterm_session::copying::{Copying, Mode, Search, Selects, Shown, Start};
+use nterm_session::copying::{Copying, Mode, Search, Selects, Shown};
 
 /// Copy mode, from when it is asked for until it is left or the daemon says
 /// that it has ended.
@@ -15,18 +15,6 @@ pub(super) struct Copy {
 }
 
 impl Copy {
-    /// Start copy mode on the pane's rows as they are now, or on the copy that
-    /// it has of them. It then does `action`.
-    pub(super) fn start(terminal: &mut Terminal, start: Start, action: Option<&AppAction>) -> Self {
-        terminal.keep();
-        terminal.copying(Copying::Start(start));
-        let mut copy = Self::default();
-        if let Some(action) = action {
-            copy.action(terminal, action);
-        }
-        copy
-    }
-
     /// Whether the search bar is open, which has the keys then.
     pub(super) fn searching(&self) -> bool {
         self.bar.active
@@ -60,10 +48,11 @@ impl Copy {
 
     /// The search bar in `rect`, the status bar's free space, while it is
     /// open. What is typed shows at once, and what is found for it once the
-    /// daemon has said.
-    pub(super) fn show_bar(&mut self, terminal: &mut Terminal, ctx: &egui::Context, rect: egui::Rect) {
+    /// daemon has said. What was typed after the key that closed it, for copy
+    /// mode.
+    pub(super) fn show_bar(&mut self, terminal: &mut Terminal, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::Event> {
         if !self.bar.active {
-            return;
+            return Vec::new();
         }
         let shown = terminal.shown();
         let found = mode_of(&shown).and_then(|mode| mode.found.as_ref());
@@ -85,6 +74,7 @@ impl Copy {
             });
             ctx.request_repaint();
         }
+        action.later
     }
 
     /// The pane has the keys again: the bar, if open, takes them.

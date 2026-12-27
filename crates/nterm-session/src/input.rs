@@ -21,8 +21,9 @@ pub enum Input {
     Focus(bool),
     /// What is typed while the window's copy of the rows has copy mode on: what
     /// that is to copy mode, and what it is to the program, if anything. It is
-    /// for the program if copy mode has ended by then.
-    Typed { keys: Vec<keys::Event>, or: Vec<Input> },
+    /// for the program if copy mode has ended by then. For its number see
+    /// `copying::Said`.
+    Typed { number: u32, keys: Vec<keys::Event>, or: Vec<Input> },
     Copying(Copying),
 }
 

@@ -291,7 +291,8 @@ impl HeldRows {
         Ok(Self { lines: Arc::new(lines), columns, starts })
     }
 
-    /// Lines of narrow characters, wrapped at `columns`: for tests.
+    /// Lines of narrow characters, wrapped at `columns`: for tests, and for where
+    /// there are none.
     pub fn of(columns: u16, lines: &[&str]) -> Self {
         let line = |line: &&str| lines::Line {
             spans: vec![lines::Span { style: 0, link: 0, text: Text::Narrow((*line).into()) }],

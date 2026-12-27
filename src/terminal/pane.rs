@@ -1,7 +1,7 @@
 use super::copy::Copy;
 use super::quick_select::QuickSelect;
 use super::surface::{CopyAt, Terminal, WAIT_SHOWN};
-use nterm_session::copying::{Copying, Said, Start};
+use nterm_session::copying::{Copying, Said};
 
 use crate::config::quick_selects::Definitions;
 use nfm_egui::copy_mode::CellPosition;
@@ -45,6 +45,10 @@ pub(super) struct PaneController {
     scroll_padding: u32,
     quick_selects: Definitions,
     quick_select: Option<QuickSelect>,
+
+    /// What was typed after a key that closed what had the keys, in one pass:
+    /// it is for what has them in the next.
+    typed_later: Vec<egui::Event>,
 
     pages: Pages,
     /// A picker or quick select action for the window to run, which the pane
@@ -93,6 +97,7 @@ impl PaneController {
             scroll_padding: 0,
             quick_selects: Definitions::default(),
             quick_select: None,
+            typed_later: Vec::new(),
             pending_callback: None,
             later: Default::default(),
         }
@@ -145,6 +150,7 @@ impl PaneController {
                 copy.focus();
             }
             self.active = active;
+            self.typed_later.clear();
         }
         self.terminal.set_focus(active && window_focused);
     }
@@ -184,7 +190,7 @@ impl PaneController {
         // The window has no history for the wheel to scroll. Wheel-up enters
         // copy mode on the daemon's instead, and those after it scroll that.
         if wheel_over(ui, rect) > 0.0 && !self.copying() && self.terminal.wheel_wants_history() {
-            self.enter_copy_mode(None, true);
+            self.enter_copy_mode(true);
             return;
         }
         self.terminal.forward(ui, rect, keyboard_blocked, !keyboard_blocked && self.copying());
@@ -271,13 +277,14 @@ impl PaneController {
             return;
         };
         let events = ui.input(|input| input.events.clone());
-        let ended = quick.keys(&mut self.terminal, ui.ctx(), &events);
-        self.quick_select_ended(ended);
+        if let Some((ended, later)) = quick.keys(&mut self.terminal, ui.ctx(), &events) {
+            self.typed_later = later;
+            self.quick_select_ended(ended);
+        }
     }
 
-    /// Quick select has ended, if it has: it goes.
-    fn quick_select_ended(&mut self, ended: Option<Ended>) {
-        let Some(ended) = ended else { return };
+    /// Quick select has ended: it goes.
+    fn quick_select_ended(&mut self, ended: Ended) {
         // Yanking lines is what the daemon's hints are for, and ends them.
         if !matches!(ended, Ended::YankLines(_)) {
             self.terminal.copying(Copying::CloseHints);
@@ -366,6 +373,11 @@ impl PaneController {
             let events: Vec<_> = ui.input_mut(|input| input.events.drain(..count).collect());
             self.terminal.typed_before(&events, ui, self.copy.is_some());
         }
+    }
+
+    /// What was typed in the last pass for what has the keys now.
+    pub(super) fn typed_later(&mut self) -> Vec<egui::Event> {
+        std::mem::take(&mut self.typed_later)
     }
 
     /// Take what was typed here while a Lua function waited, if it is for the
@@ -461,21 +473,19 @@ impl PaneController {
             // Over the copy too, as a picker the user opens is.
             let here = self.opening_picker();
             self.pages.resume(&mut self.terminal, &here);
-        } else if let Some(copy) = &mut self.copy {
-            copy.action(&mut self.terminal, action);
-        } else {
-            match action {
-                // Outside copy mode, they enter it, and are done in it.
-                AppAction::OpenSearch
+        } else if matches!(
+            action,
+            AppAction::OpenSearch
                 | AppAction::EnterCopyMode
                 | AppAction::PreviousCommand
                 | AppAction::NextCommand
                 | AppAction::ScrollLineUp
-                | AppAction::ScrollLineDown => {
-                    let then = (!matches!(action, AppAction::EnterCopyMode)).then(|| action.clone());
-                    self.enter_copy_mode(then, false);
-                }
-                _ => {}
+                | AppAction::ScrollLineDown
+        ) {
+            // Outside copy mode, they enter it, and are done in it.
+            self.enter_copy_mode(false);
+            if let Some(copy) = &mut self.copy {
+                copy.action(&mut self.terminal, action);
             }
         }
         ctx.request_repaint();
@@ -516,9 +526,11 @@ impl PaneController {
         ctx.request_repaint();
         let free = self.top() == Top::Copy && !self.search_active();
         let typed = match said {
-            Said::Ended => {
-                self.terminal.gone();
-                return self.close_copy_mode();
+            // What the user has opened since the key that left stays, and the
+            // copy with it if it reads that.
+            Said::Ended { after } => {
+                self.copy.take_if(|_| self.terminal.is_over(after));
+                return;
             }
             Said::NoHints => return self.quick_select = None,
             Said::Hints(hints) => {
@@ -567,9 +579,7 @@ impl PaneController {
         if !self.is_kept(copy) {
             return;
         }
-        if self.copy.is_none() {
-            self.start_copy(None, false);
-        }
+        self.start_copy(false);
         self.terminal.copying(Copying::Land { cell: target, columns: copy.columns });
     }
 
@@ -607,24 +617,27 @@ impl PaneController {
     /// Leave quick select: back to copy mode, with its cursor, if that is on.
     fn cancel_quick_select(&mut self) {
         if self.quick_select.is_some() {
-            self.quick_select_ended(Some(Ended::Nothing));
+            self.quick_select_ended(Ended::Nothing);
         }
     }
 
-    /// Enter copy mode, which then does `then`; `wheel` if the wheel entered it.
-    /// A picker still waited for is not wanted now, and a copy nothing reads any
-    /// more is let go before another is made.
-    fn enter_copy_mode(&mut self, then: Option<crate::actions::AppAction>, wheel: bool) {
-        self.pages.forget_wait();
-        self.settle_copy();
-        self.start_copy(then.as_ref(), wheel);
+    /// Enter copy mode, if it is not on; `wheel` if the wheel entered it. A picker
+    /// still waited for is not wanted now, and a copy nothing reads any more is
+    /// let go before another is made.
+    fn enter_copy_mode(&mut self, wheel: bool) {
+        if self.copy.is_none() {
+            self.pages.forget_wait();
+            self.settle_copy();
+        }
+        self.start_copy(wheel);
     }
 
-    /// Start copy mode on the copy there is, or a new one.
-    fn start_copy(&mut self, then: Option<&crate::actions::AppAction>, wheel: bool) {
+    /// Have copy mode on, on the copy there is or a new one: also if it is
+    /// already, as far as is known here. See `Terminal::start_copy`.
+    fn start_copy(&mut self, wheel: bool) {
         let words = self.quick_selects.words.patterns.iter().map(|pattern| pattern.as_str().to_owned()).collect();
-        let start = Start { wheel, padding: self.scroll_padding, words };
-        self.copy = Some(Copy::start(&mut self.terminal, start, then));
+        self.terminal.start_copy(wheel, self.scroll_padding, words);
+        self.copy.get_or_insert_default();
     }
 
     /// Whether anything reads the copy of the pane's rows, or waits for it: copy
@@ -687,7 +700,7 @@ impl PaneController {
     /// mode's.
     pub(super) fn show_search_bar(&mut self, ctx: &egui::Context, rect: egui::Rect) {
         if let Some(copy) = &mut self.copy {
-            copy.show_bar(&mut self.terminal, ctx, rect);
+            self.typed_later.extend(copy.show_bar(&mut self.terminal, ctx, rect));
         }
     }
 
@@ -695,6 +708,9 @@ impl PaneController {
     fn fit_copy(&mut self) {
         if self.terminal.fit_copy() {
             self.pages.resized();
+            if let Some(quick) = &mut self.quick_select {
+                quick.resized();
+            }
         }
     }
 }

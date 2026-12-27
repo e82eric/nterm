@@ -37,9 +37,11 @@ pub enum Copying {
     TakenUp,
 }
 
-/// Copy mode starts.
+/// Copy mode starts, if it is not on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Start {
+    /// The window's number for it: see `Said`.
+    pub number: u32,
     /// The wheel started it: scrolling back down to the end leaves.
     pub wheel: bool,
     /// How many rows it keeps between its cursor and the edge.
@@ -63,20 +65,23 @@ pub enum Search {
 
 /// What the daemon says of a copy, but for how it looks: see `Shown`.
 ///
-/// A key may open what the window has, and has the keys then. It is said by
-/// how many `Input::Typed` came before it since the copy was opened, that one
-/// included. Those after it are for what it opened: the window types them
-/// there, and the daemon takes none for copy mode until `Copying::TakenUp`.
+/// What is typed for copy mode, and each start of it, has a number, the next one
+/// a higher one. A key may open what the window has, which has the keys then: it
+/// is said by its number. Those after it are for what it opened: the window types
+/// them there, and the daemon takes none for copy mode until `Copying::TakenUp`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Said {
-    /// Copy mode has ended, or the rows could not be had, and the copy is gone.
-    Ended,
+    /// Copy mode has ended, or could not start, after what has the number `after`.
+    /// What was typed since is the program's, unless copy mode was started again
+    /// by then: that is on the rows as they are then, and the window goes on as
+    /// if it had not ended. The copy stays until the window closes it.
+    Ended { after: u32 },
     /// The search bar is to be opened.
     Search { typed: u32, backward: bool },
     /// Row `row` is to be split. `rows` has those around it.
     Split { typed: u32, row: u64, rows: Part },
     Hints(Hints),
-    /// They could not be looked for.
+    /// They could not be looked for, or copy mode ended under them.
     NoHints,
 }
 

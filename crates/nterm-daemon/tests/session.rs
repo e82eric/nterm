@@ -2209,12 +2209,13 @@ fn keys(typed: &str) -> impl Iterator<Item = Input> {
             '\x1b' => Key::Escape,
             '\r' => Key::Enter,
             '/' => Key::Slash,
+            '*' => Key::Digit(8),
             _ => Key::Other,
         };
-        let modifiers = Modifiers { shift: typed.is_ascii_uppercase(), ..Modifiers::NONE };
+        let modifiers = Modifiers { shift: typed.is_ascii_uppercase() || typed == '*', ..Modifiers::NONE };
         let mut keys = vec![keys::Event::Key { key, modifiers }];
         keys.extend((!typed.is_control()).then(|| keys::Event::Text(typed.into())));
-        Input::Typed { keys, or: vec![Input::Type(typed.into())] }
+        Input::Typed { number: 0, keys, or: vec![Input::Type(typed.into())] }
     })
 }
 
@@ -2222,6 +2223,8 @@ fn keys(typed: &str) -> impl Iterator<Item = Input> {
 struct Copied {
     ui: Ui,
     pane: PaneId,
+    /// Of what was typed last, or of the start of copy mode after it.
+    number: u32,
     shown: Watched,
 }
 
@@ -2235,7 +2238,7 @@ impl Copied {
         shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
         ui.input(pane, os!("for /l %i in (1,1,100) do @echo line %i\r", "i=1; while [ $i -le 100 ]; do echo line $i; i=$((i+1)); done\r"));
         shown.until(&mut ui, "the last line", |shown| shown.text().contains("\nline 100\n") && shown.text().trim_end().ends_with('>'));
-        Self { ui, pane, shown }
+        Self { ui, pane, number: 0, shown }
     }
 
     fn does(&mut self, what: Copying) {
@@ -2244,11 +2247,22 @@ impl Copied {
 
     fn open(&mut self, number: u32) {
         self.does(Copying::Open { number, size: [80, 24] });
-        self.does(Copying::Start(Start { wheel: false, padding: 0, words: vec![r"\S+".into()] }));
+        self.start(false);
+    }
+
+    fn start(&mut self, wheel: bool) {
+        self.number += 1;
+        self.does(Copying::Start(Start { number: self.number, wheel, padding: 0, words: vec![r"\S+".into()] }));
     }
 
     fn types(&mut self, typed: &str) {
-        keys(typed).for_each(|input| self.ui.done(self.pane, input));
+        for mut input in keys(typed) {
+            self.number += 1;
+            if let Input::Typed { number, .. } = &mut input {
+                *number = self.number;
+            }
+            self.ui.done(self.pane, input);
+        }
     }
 
     /// What is seen of the copy once that is as `wanted`.
@@ -2324,7 +2338,7 @@ fn copy_mode_is_on_a_copy_that_only_the_window_with_it_sees() {
 
     // What is typed after the key that leaves is for the shell.
     one.types("\x1becho af^ter\r");
-    assert_eq!(one.said(), Said::Ended);
+    assert!(matches!(one.said(), Said::Ended { .. }));
     one.shown.until(&mut one.ui, "the shell again", |shown| shown.copy.copy.is_none() && shown.text().contains("\nafter\n"));
     // Another copy has what there is by then, and goes when the window says.
     one.open(2);
@@ -2342,7 +2356,7 @@ fn a_search_in_a_copy_is_picked_from_in_the_bar_that_a_key_opens() {
     one.open(1);
     one.types("gg/6");
     // The bar's, once the window says that it has the keys.
-    assert_eq!(one.said(), Said::Search { typed: 3, backward: false });
+    assert_eq!(one.said(), Said::Search { typed: one.number - 1, backward: false });
     one.does(Copying::Search(Search::Open { backward: false }));
     one.does(Copying::TakenUp);
     one.does(Copying::Search(Search::Query { text: r"line \d5$".into(), regex: true }));
@@ -2397,11 +2411,11 @@ fn a_copy_is_hinted_scrolled_and_split() {
 
     // Copy mode lands on one, and yanks from there to a line that is hinted.
     let target = found.hints[2].range.start;
-    one.does(Copying::Start(Start { wheel: true, padding: 0, words: vec![r"\S+".into()] }));
+    one.start(true);
     one.does(Copying::Land { cell: target, columns: 80 });
     one.types("Yab");
     let found = hints(one.said());
-    assert_eq!((found.typed, found.origin), (Some(1), Some(target)));
+    assert_eq!((found.typed, found.origin), (Some(one.number - 2), Some(target)));
     let to = found.hints.iter().find(|hint| hint.range.start.y == target.y + 2).unwrap().range.start;
     one.does(Copying::TakenUp);
     one.does(Copying::YankTo(to));
@@ -2413,7 +2427,65 @@ fn a_copy_is_hinted_scrolled_and_split() {
     one.does(Copying::Scroll { rows: 1, down: true });
     one.seen("one down", |now| now.top == shown.top + 1);
     one.does(Copying::Scroll { rows: 99, down: true });
-    assert_eq!(one.said(), Said::Ended);
+    assert_eq!(one.said(), Said::Ended { after: one.number });
+    one.ui.shutdown();
+}
+
+/// A window that is far away does much before it hears what came of a key: here
+/// it hears nothing until all is done.
+#[test]
+fn what_a_window_does_before_it_hears_of_a_key_is_done_as_if_it_had() {
+    let session = session("copy-ahead");
+    let mut one = Copied::new(&session);
+    one.open(1);
+    // What was typed after the key that leaves, behind a search that is waited
+    // for, is the shell's.
+    one.does(Copying::Search(Search::Open { backward: false }));
+    one.does(Copying::Search(Search::Query { text: "line".into(), regex: false }));
+    one.does(Copying::Search(Search::Accept));
+    // The first Escape only clears what was found.
+    one.types("\x1b\x1b");
+    let left = one.number;
+    one.types("echo af^ter\r");
+    assert_eq!(one.said(), Said::Ended { after: left });
+    one.shown.until(&mut one.ui, "the shell", |shown| shown.copy.copy.is_none() && shown.text().contains("\nafter\n"));
+
+    // Copy mode that is started again is on the rows as they are by then.
+    one.start(false);
+    one.types("\x1b");
+    let left = one.number;
+    one.types("echo mo^re\r");
+    one.start(false);
+    one.types("gg0");
+    one.does(Copying::Scroll { rows: 0, down: false });
+    assert_eq!(one.said(), Said::Ended { after: left });
+    assert!(left < one.number);
+    let shown = one.seen("copy mode again", |shown| shown.mode.is_some() && shown.top == 0);
+    assert_eq!((shown.number, cursor(&shown)), (1, CellPosition { x: 0, y: 0 }));
+
+    // What a search that is still going on finds does not move the rows that are
+    // hinted, nor does the wheel; the cursor goes there after.
+    let first = one.row("line 1");
+    one.types(&format!("{}G0Y", first + 1));
+    one.does(Copying::CloseHints);
+    one.does(Copying::TakenUp);
+    one.types("*Y");
+    one.does(Copying::Scroll { rows: 50, down: true });
+    one.does(Copying::ScrollLine { down: true });
+    let hints = |said| if let Said::Hints(hints) = said { hints } else { panic!("{said:?}") };
+    one.said();
+    let found = hints(one.said());
+    let shown = one.seen("the hints", |shown| shown.hints == Some(found.number));
+    assert_eq!((shown.top, cursor(&shown)), (found.top, CellPosition { x: 0, y: first }));
+    one.does(Copying::CloseHints);
+    one.does(Copying::TakenUp);
+    one.seen("the next line", |shown| shown.hints.is_none() && cursor(shown).y > first);
+
+    // A window can have no room at all for a moment.
+    one.does(Copying::Resize([0, 0]));
+    one.does(Copying::Resize([80, 24]));
+    one.types("gg");
+    one.seen("the first rows", |shown| shown.top == 0 && cursor(shown).y == 0);
     one.ui.shutdown();
 }
 
@@ -2452,7 +2524,7 @@ fn a_picker_lists_what_a_copy_has_and_its_rows_are_found_in_it_at_another_width(
 
     // The copy is laid out anew meanwhile: "line" and " 99" are two rows of it.
     one.does(Copying::Resize([4, 24]));
-    one.does(Copying::Start(Start { wheel: false, padding: 0, words: Vec::new() }));
+    one.start(false);
     one.does(Copying::Land { cell: CellPosition { x: 5, ..cell }, columns: 80 });
     one.types("yiw");
     assert_eq!(one.copied(), "99");

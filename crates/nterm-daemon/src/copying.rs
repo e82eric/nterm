@@ -5,7 +5,9 @@
 //! the rows, and to have its screen sent: searching a long one or laying it out
 //! anew holds up neither the pane nor another. It takes what the window does in
 //! the order that was done in, so nothing typed before the rows are there is
-//! held back or lost.
+//! held back or lost. It stays until the window lets go of the copy: what the
+//! window did after a key that left copy mode, and before it could know, is done
+//! in the same order, by the program or by copy mode started anew.
 use crate::pictures;
 use crate::server::{Outbox, Shell, State};
 use listing::Copied;
@@ -39,8 +41,9 @@ const SPLIT_AROUND: u64 = 10;
 pub(crate) struct Copy {
     client: u64,
     number: u32,
-    /// Copy mode is on, or will be once the thread comes to it: what is typed
-    /// is for it.
+    /// Copy mode is on, or will be once the thread comes to it, or the thread has
+    /// yet to come to what was typed after it: what is typed is the thread's to
+    /// give to one or the other.
     pub(crate) started: bool,
     told: Sender<Told>,
     /// What is seen of it once there is something, and a number for that.
@@ -69,29 +72,29 @@ impl Copy {
         let link = Link { shell: Arc::downgrade(shell), pane: shell.id, client, outbox: outbox.clone(), number };
         let searched = told.clone();
         let run = move || {
-            let Some(rows) = link.rows(size) else {
-                return link.over(heard, Some("Unable to read the terminal"));
-            };
             let search = SearchService::new(move || drop(searched.send(Told::Searched)));
-            let copy = Kept {
+            let mut copy = Kept {
                 link,
                 heard,
                 waiting: VecDeque::new(),
+                size,
+                left: true,
+                after: 0,
                 patterns: Arc::new(patterns),
                 boundaries: Boundaries::default(),
-                top: rows.rows.len() - u64::from(rows.height),
-                rows: rows.rows,
-                height: rows.height,
-                modes: rows.modes,
+                top: 0,
+                rows: Arc::new(HeldRows::of(1, &[""])),
+                height: 1,
+                modes: Modes::default(),
                 mode: None,
                 hints: None,
                 hinted: 0,
                 search,
                 ticket: None,
-                typed: 0,
                 away: false,
                 turn: 0,
             };
+            copy.read();
             copy.run();
         };
         std::thread::Builder::new().name(format!("pane {} copy", shell.id)).spawn(run)?;
@@ -145,11 +148,14 @@ impl Link {
         (copy.client, copy.number) == (self.client, self.number)
     }
 
-    /// The pane's rows as they are now, the pictures among them to be sent.
-    fn rows(&self, [columns, height]: [u16; 2]) -> Option<Read> {
+    /// The pane's rows as they are now, the pictures among them to be sent. None
+    /// if the copy was let go meanwhile, too.
+    fn rows(&self, size: [u16; 2]) -> Option<Read> {
+        let [columns, height] = size.map(|cells| cells.max(1));
         let shell = self.shell.upgrade()?;
         let (rows, modes) = {
             let state = &mut *shell.state.lock().unwrap();
+            state.copies.iter().find(|copy| self.is(copy))?;
             let (pictures, rows) = state.terminal.rows()?;
             let modes = state.terminal.modes();
             state.gallery(shell.id, self.client, &self.outbox).hold(pictures::of(&pictures), modes.alternate);
@@ -172,33 +178,13 @@ impl Link {
         self.send(Control::Note { pane: Some(self.pane), title: Some(title.into()), message, duration_ms: None, error: true });
     }
 
-    /// The copy is over, for `why` if something went wrong: the program has what
-    /// was typed since, and the window sees it again.
-    fn over(self, heard: Receiver<Told>, why: Option<&str>) {
-        if let Some(why) = why {
-            self.say_error("Copy mode failed", why.into());
-        }
+    /// The program has what was typed.
+    fn done(&self, input: &Input) {
         let Some(shell) = self.shell.upgrade() else { return };
-        let state = &mut *shell.state.lock().unwrap();
-        let Some(at) = state.copies.iter().position(|copy| self.is(copy)) else { return };
-        // Nothing comes after this, and nothing that did is left.
-        state.copies.remove(at);
-        self.say(Said::Ended);
-        for told in heard.try_iter() {
-            match told {
-                Told::Did(input @ Input::Typed { .. }) => {
-                    if let Some(text) = shell.done(state, &input) {
-                        self.send(Control::Copied { pane: self.pane, text });
-                    }
-                }
-                Told::Selected(ask) => {
-                    self.send(Control::Selected { ask, pane: self.pane, text: state.terminal.selected_text() });
-                }
-                Told::AtCursor(ask) => self.send(Control::AtCursor { ask, at: state.terminal.at_cursor() }),
-                _ => {}
-            }
+        let copied = shell.done(&mut shell.state.lock().unwrap(), input);
+        if let Some(text) = copied {
+            self.send(Control::Copied { pane: self.pane, text });
         }
-        left(&shell, state, self.client);
     }
 }
 
@@ -229,6 +215,13 @@ struct Kept {
     heard: Receiver<Told>,
     /// What was heard while a search was waited for.
     waiting: VecDeque<Told>,
+    /// The columns and rows of the pane.
+    size: [u16; 2],
+    /// Nothing is on it: the window sees the shell, and the rows are read again
+    /// before something is.
+    left: bool,
+    /// The number of what was typed last, or of the start of copy mode after it.
+    after: u32,
     patterns: Arc<Patterns>,
     boundaries: Boundaries,
     rows: Arc<HeldRows>,
@@ -243,8 +236,6 @@ struct Kept {
     hinted: u32,
     search: SearchService,
     ticket: Option<SearchTicket>,
-    /// How many `Input::Typed` have come.
-    typed: u32,
     /// A key opened something that the window has the keys for now, and has not
     /// said so yet.
     away: bool,
@@ -287,18 +278,20 @@ struct Hinting {
     number: u32,
 }
 
-/// Copy mode has ended.
-struct Over;
+/// Copy mode has ended, for this if something went wrong.
+struct Over(Option<(&'static str, String)>);
 
 impl Kept {
     fn run(mut self) {
         loop {
-            let next = self.waiting.pop_front().or_else(|| self.heard.try_recv().ok());
+            let next = self.waiting.pop_front().or_else(|| self.heard.try_recv().ok()).or_else(|| self.caught_up());
             let told = match next {
                 Some(told) => told,
                 None => {
                     let pulse = self.pulse();
-                    self.show();
+                    if !self.left {
+                        self.show();
+                    }
                     match pulse.map_or_else(|| self.heard.recv().map_err(RecvTimeoutError::from), |next| self.heard.recv_timeout(next)) {
                         Ok(told) => told,
                         Err(RecvTimeoutError::Timeout) => continue,
@@ -306,8 +299,18 @@ impl Kept {
                     }
                 }
             };
-            let taken = match told {
+            let on_rows = matches!(told, Told::List(_) | Told::Did(Input::Copying(Copying::Start(_) | Copying::Hints { .. })));
+            let hinted = self.hints.is_some();
+            if let Told::Did(Input::Typed { number, .. } | Input::Copying(Copying::Start(Start { number, .. }))) = told {
+                self.after = number;
+            }
+            if self.left && on_rows && !self.read() {
+                continue;
+            }
+            let done = match told {
                 Told::Did(input) => self.did(input),
+                // It would move the view, which its hints are of.
+                Told::Searched if hinted => Ok(()),
                 Told::Searched => self.searched(),
                 Told::Selected(ask) => {
                     self.link.send(Control::Selected { ask, pane: self.link.pane, text: self.selected_text() });
@@ -324,11 +327,58 @@ impl Kept {
                 }
                 Told::Gone => return,
             };
-            if let Err(Over) = taken {
-                let Self { link, heard, .. } = self;
-                return link.over(heard, None);
+            let done = done.and_then(|()| if hinted && self.hints.is_none() { self.searched() } else { Ok(()) });
+            if let Err(Over(why)) = done {
+                self.leave(why);
             }
         }
+    }
+
+    /// Whatever is told next, while nothing is on it. There is nothing: what is
+    /// typed from now on goes to the program without coming by here.
+    fn caught_up(&mut self) -> Option<Told> {
+        let shell = self.link.shell.upgrade().filter(|_| self.left)?;
+        let mut state = shell.state.lock().unwrap();
+        let told = self.heard.try_recv().ok();
+        if told.is_none()
+            && let Some(copy) = state.copies.iter_mut().find(|copy| self.link.is(copy))
+        {
+            copy.started = false;
+        }
+        told
+    }
+
+    /// Copy the pane's rows as they are now. False if that cannot be.
+    fn read(&mut self) -> bool {
+        let Some(read) = self.link.rows(self.size) else {
+            self.leave(Some(("Copy mode failed", "Unable to read the terminal".into())));
+            self.link.say(Said::NoHints);
+            return false;
+        };
+        self.top = read.rows.len() - u64::from(read.height);
+        (self.rows, self.height, self.modes) = (read.rows, read.height, read.modes);
+        self.boundaries.clear();
+        self.left = false;
+        true
+    }
+
+    /// Copy mode is over, for `why` if something went wrong: the window sees the
+    /// program again.
+    fn leave(&mut self, why: Option<(&'static str, String)>) {
+        (self.mode, self.away, self.left) = (None, false, true);
+        if self.hints.take().is_some() {
+            self.link.say(Said::NoHints);
+        }
+        self.cancel();
+        let Some(shell) = self.link.shell.upgrade() else { return };
+        let state = &mut *shell.state.lock().unwrap();
+        let Some(copy) = state.copies.iter_mut().find(|copy| self.link.is(copy)) else { return };
+        copy.shown = None;
+        if let Some((title, why)) = why {
+            self.link.say_error(title, why);
+        }
+        self.link.say(Said::Ended { after: self.after });
+        left(&shell, state, self.link.client);
     }
 
     /// What is seen of it now is to be sent.
@@ -436,22 +486,25 @@ impl Kept {
 
     fn did(&mut self, input: Input) -> Result<(), Over> {
         let what = match input {
-            Input::Typed { keys, .. } => {
-                self.typed += 1;
-                return if self.away { Ok(()) } else { self.keys(&keys) };
+            Input::Typed { .. } if self.mode.is_none() => {
+                self.link.done(&input);
+                return Ok(());
             }
+            Input::Typed { keys, .. } => return if self.away { Ok(()) } else { self.keys(&keys) },
             Input::Copying(what) => what,
             _ => return Ok(()),
         };
         match what {
             // Its pane does these.
             Copying::Open { .. } | Copying::Close => {}
+            // They would move the view, which its hints are of.
+            Copying::Scroll { .. } | Copying::Command { .. } | Copying::ScrollLine { .. } if self.hints.is_some() => {}
             Copying::Resize(size) => return self.resize(size),
             Copying::Scroll { rows, down } => {
                 self.scroll(Scroll::Top(self.top.saturating_add_signed(rows)));
                 let leaves = self.mode.as_ref().is_some_and(|on| on.wheel && on.bar.is_none());
                 if leaves && down && self.top == self.last_top() {
-                    return Err(Over);
+                    return Err(Over(None));
                 }
             }
             Copying::Start(start) => self.start(start),
@@ -480,7 +533,7 @@ impl Kept {
     }
 
     /// Copy mode starts, its cursor where the terminal's is, scrolled into view.
-    fn start(&mut self, Start { wheel, padding, words }: Start) {
+    fn start(&mut self, Start { wheel, padding, words, .. }: Start) {
         if self.mode.is_some() {
             return;
         }
@@ -529,10 +582,7 @@ impl Kept {
         };
         match ask(CopyController::new(&mut on.mode, &document, view)) {
             Ok(update) => self.apply(update),
-            Err(error) => {
-                self.link.say_error("Copy navigation failed", error);
-                Err(Over)
-            }
+            Err(error) => Err(Over(Some(("Copy navigation failed", error)))),
         }
     }
 
@@ -551,10 +601,10 @@ impl Kept {
             match effect {
                 CopyEffect::BeginSearch { forward } => {
                     self.away = true;
-                    self.link.say(Said::Search { typed: self.typed, backward: !forward });
+                    self.link.say(Said::Search { typed: self.after, backward: !forward });
                     return Ok(false);
                 }
-                CopyEffect::Exit => return Err(Over),
+                CopyEffect::Exit => return Err(Over(None)),
                 CopyEffect::CopyText { text, .. } => self.link.send(Control::Copied { pane: self.link.pane, text }),
                 CopyEffect::Search { pattern, forward, count, regex } => {
                     on.query = Some((pattern.clone(), regex, forward));
@@ -576,7 +626,7 @@ impl Kept {
                 CopyEffect::QuickSelect { origin } => {
                     // Linewise yanks hint words: every row with text gets a label.
                     let words = on.words.clone();
-                    self.hint(&words, Purpose::YankLines { origin }, Some(self.typed));
+                    self.hint(&words, Purpose::YankLines { origin }, Some(self.after));
                     if self.hints.is_some() {
                         self.away = true;
                         return Ok(false);
@@ -588,7 +638,7 @@ impl Kept {
                     self.away = true;
                     let row = cursor.y;
                     let rows = self.rows.around(row, SPLIT_AROUND);
-                    self.link.say(Said::Split { typed: self.typed, row, rows });
+                    self.link.say(Said::Split { typed: self.after, row, rows });
                     return Ok(false);
                 }
             }
@@ -606,9 +656,7 @@ impl Kept {
     fn move_to(&mut self, motion: Motion, requested: CellPosition) -> Result<(), Over> {
         let Some(on) = &mut self.mode else { return Ok(()) };
         let Some(actual) = self.rows.resolve(requested, false) else {
-            let why = "This position is no longer available. Exit copy mode and try again.";
-            self.link.say_error("Copy navigation failed", why.into());
-            return Err(Over);
+            return Err(Over(Some(("Copy navigation failed", "This position is no longer available. Exit copy mode and try again.".into()))));
         };
         let rows = &self.rows;
         on.mode.moved_with_rows(motion, actual, |row| rows.row(row));
@@ -864,9 +912,12 @@ impl Kept {
         }));
     }
 
-    /// The text copy mode has selected, if any.
+    /// The text copy mode has selected, if any, or the terminal while that is off.
     fn selected_text(&self) -> String {
-        let Some(on) = &self.mode else { return String::new() };
+        let Some(on) = &self.mode else {
+            let shell = self.link.shell.upgrade();
+            return shell.map(|shell| shell.state.lock().unwrap().terminal.selected_text()).unwrap_or_default();
+        };
         if let Some(text) = on.mode.reflow_selection_text() {
             return text.to_owned();
         }
@@ -893,9 +944,10 @@ impl Kept {
     /// that copy mode has carried along to where their text went, and search and
     /// hint again. The cursor is scrolled into view, which a lower view can leave
     /// it out of, unless something is over copy mode.
-    fn resize(&mut self, [columns, height]: [u16; 2]) -> Result<(), Over> {
-        let (columns, height) = (u32::from(columns), u32::from(height));
-        if (columns, height) == (self.rows.columns(), self.height) {
+    fn resize(&mut self, size: [u16; 2]) -> Result<(), Over> {
+        self.size = size;
+        let [columns, height] = size.map(|cells| u32::from(cells.max(1)));
+        if self.left || (columns, height) == (self.rows.columns(), self.height) {
             return Ok(());
         }
         self.cancel();
@@ -903,7 +955,7 @@ impl Kept {
         let mut cells = vec![CellPosition { x: 0, y: self.top }];
         let anchors = match self.mode.as_ref().map(|on| capture(&on.mode, &before, &mut cells)).transpose() {
             Ok(anchors) => anchors,
-            Err(error) => return self.not_resized(error),
+            Err(error) => return Err(Over(Some(("Snapshot resize failed", error)))),
         };
         if let Some(Hinting { purpose: Purpose::YankLines { origin }, .. }) = &self.hints {
             cells.push(*origin);
@@ -922,7 +974,7 @@ impl Kept {
         let view = self.view();
         let (Some(on), Some(anchors)) = (&mut self.mode, anchors) else { return Ok(()) };
         if let Err(error) = restore(&mut on.mode, anchors, &cells, view, &self.rows) {
-            return self.not_resized(error);
+            return Err(Over(Some(("Snapshot resize failed", error))));
         }
         let query = on.query.clone();
         if let Some(bar) = &mut on.bar {
@@ -937,11 +989,6 @@ impl Kept {
             self.reveal();
         }
         Ok(())
-    }
-
-    fn not_resized(&self, error: String) -> Result<(), Over> {
-        self.link.say_error("Snapshot resize failed", error);
-        Err(Over)
     }
 }
 

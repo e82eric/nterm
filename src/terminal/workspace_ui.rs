@@ -229,13 +229,6 @@ impl std::fmt::Display for WorkspaceAction {
         f.write_str(&self.name())
     }
 }
-/// Whether it comes from the keyboard, as egui says it. What is held is said
-/// before a `Copy`, and goes with it.
-fn is_typed(event: &egui::Event) -> bool {
-    use egui::Event::{Copy, Cut, Ime, Key, ModifiersChanged, Paste, Text};
-    matches!(event, Key { .. } | Text(_) | Paste(_) | Ime(_) | ModifiersChanged(_) | Copy | Cut)
-}
-
 /// Why a number is not given or gone to: it is none a workspace has.
 fn no_such_number() -> String {
     "workspaces are numbered 1 to 9, and 0".into()
@@ -1250,6 +1243,10 @@ impl TerminalView {
         let at = self.workspaces.active_pane();
         self.call_awaiting(gl, &ctx);
         ui.input_mut(|input| drop(input.events.splice(0..0, std::mem::take(&mut self.later_events))));
+        if let Some(pane) = at.and_then(|at| self.workspaces.terminal_mut(at)) {
+            let typed = pane.typed_later();
+            ui.input_mut(|input| drop(input.events.splice(0..0, typed)));
+        }
         // A Lua function may open something, or go elsewhere: what is typed
         // after it was called for is for what is there then.
         let awaits = |pane| self.awaiting.iter().any(|call| call.pane() == pane);
@@ -1267,7 +1264,7 @@ impl TerminalView {
         if awaited {
             let (typed_at, events) = self.meanwhile.get_or_insert((at, Vec::new()));
             if *typed_at == at {
-                ui.input_mut(|input| events.extend(input.events.extract_if(.., |event| is_typed(event))));
+                ui.input_mut(|input| events.extend(input.events.extract_if(.., |event| crate::input::is_typed(event))));
             }
         }
         // A window with no workspace says why, or asks what to show.

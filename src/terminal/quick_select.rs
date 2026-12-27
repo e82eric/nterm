@@ -5,6 +5,7 @@ use super::marks::{Label, Layer, Marks, Paint};
 use super::pane::Ended;
 use super::surface::Terminal;
 use crate::config::quick_selects::{Accept, Definition};
+use crate::input::{is_typed, typed_after};
 use nfm_egui::copy_mode::{CellPosition, CellRange, View};
 use nfm_egui::quick_select::{InputAction, Purpose, QuickSelect as Letters};
 use nterm_session::copying::{Copying, Hints};
@@ -17,6 +18,8 @@ pub(super) struct QuickSelect {
     /// Once the daemon has said what is hinted, and until a page or a resize
     /// has other hints.
     hinted: Option<Hinted>,
+    /// What was typed while it had not.
+    typed: Vec<egui::Event>,
 }
 
 struct Hinted {
@@ -31,17 +34,26 @@ impl QuickSelect {
         terminal.keep();
         let patterns = definition.patterns.iter().map(|pattern| pattern.as_str().to_owned()).collect();
         terminal.copying(Copying::Hints { patterns });
-        Self { definition, hinted: None }
+        Self { definition, hinted: None, typed: Vec::new() }
     }
 
     /// One that a key of copy mode opened, for the daemon to say its hints next.
     pub(super) fn opened(definition: Rc<Definition>) -> Self {
-        Self { definition, hinted: None }
+        Self { definition, hinted: None, typed: Vec::new() }
     }
 
-    /// These are its hints now.
+    /// The pane has another size, and the daemon other hints.
+    pub(super) fn resized(&mut self) {
+        self.hinted = None;
+    }
+
+    /// These are its hints now, unless there are to be others for the size that
+    /// the pane has by now.
     pub(super) fn take(&mut self, terminal: &Terminal, hints: Hints) {
         let [columns, rows] = hints.size;
+        if (columns, rows) != terminal.grid_size() {
+            return;
+        }
         let view = View {
             viewport_top: hints.top,
             total_rows: hints.top + u64::from(rows),
@@ -71,29 +83,38 @@ impl QuickSelect {
     }
 
     /// Run `events`: typing narrows the labels, which are drawn again, and a
-    /// page has the daemon hint the next screen. A chosen label does what it
-    /// does: copies here, or ends with its match, for the pane to paste, land
-    /// on, or hand to a Lua action. None while it stays open.
-    pub(super) fn keys(&mut self, terminal: &mut Terminal, ctx: &egui::Context, events: &[egui::Event]) -> Option<Ended> {
-        // Only Escape, which leaves.
+    /// page has the daemon hint the next screen: what comes after that is run once
+    /// it has. A chosen label does what it does: copies here, or ends with its
+    /// match, for the pane to paste, land on, or hand to a Lua action. None while
+    /// it stays open, or else what was typed after the key that ended it, too.
+    pub(super) fn keys(&mut self, terminal: &mut Terminal, ctx: &egui::Context, events: &[egui::Event]) -> Option<(Ended, Vec<egui::Event>)> {
+        let mut events = [std::mem::take(&mut self.typed).as_slice(), events].concat();
+        // Escape does not wait.
         if self.hinted.is_none() {
-            let escape = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-            return escape.then_some(Ended::Nothing);
+            let escape = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. });
+            if let Some(at) = events.iter().position(escape) {
+                return Some((Ended::Nothing, typed_after(&mut events, at)));
+            }
+            events.retain(is_typed);
+            self.typed = events;
+            return None;
         }
         let mut changed = false;
         for index in 0..events.len() {
             let Some(hinted) = &mut self.hinted else { break };
-            match hinted.letters.input(events, index) {
+            match hinted.letters.input(&events, index) {
                 InputAction::Page(down) => {
                     terminal.copying(Copying::PageHints { down });
                     self.hinted = None;
+                    self.typed = typed_after(&mut events, index);
+                    break;
                 }
                 InputAction::Changed => changed = true,
                 InputAction::None => {}
-                InputAction::Cancel => return Some(Ended::Nothing),
+                InputAction::Cancel => return Some((Ended::Nothing, typed_after(&mut events, index))),
                 InputAction::Select { cell, shifted } => {
                     let accept = accept(&self.definition, hinted.letters.purpose(), shifted);
-                    return Some(hinted.choose(terminal, ctx, cell, accept));
+                    return Some((hinted.choose(terminal, ctx, cell, accept), typed_after(&mut events, index)));
                 }
             }
         }

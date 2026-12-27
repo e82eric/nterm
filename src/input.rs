@@ -1,11 +1,25 @@
 use nterm_session::input::{Act, Action, Button, Input, Key, Mods, MouseAct};
 
+/// Whether it comes from the keyboard, as egui says it. What is held is said
+/// before a `Copy`, and goes with it.
+pub(crate) fn is_typed(event: &egui::Event) -> bool {
+    use egui::Event::{Copy, Cut, Ime, Key, ModifiersChanged, Paste, Text};
+    matches!(event, Key { .. } | Text(_) | Paste(_) | Ime(_) | ModifiersChanged(_) | Copy | Cut)
+}
+
+/// Take what was typed of the pass after the event `at`, which closed what had
+/// the keys: it is for what has them then.
+pub(crate) fn typed_after(events: &mut Vec<egui::Event>, at: usize) -> Vec<egui::Event> {
+    events.extract_if(at + 1.., |event| is_typed(event)).collect()
+}
+
 /// What is done at a pane.
 pub(crate) enum Event {
     /// For its shell.
     Input(Input),
-    /// Typed for copy mode, and made of these.
-    Typed { input: Input, from: Vec<egui::Event> },
+    /// Typed for copy mode: what it is to that and to the shell, as in
+    /// `Input::Typed`, and what it is made of.
+    Typed { keys: Vec<nfm_egui::keys::Event>, or: Vec<Input>, from: Vec<egui::Event> },
     /// With the mouse, so many pixels from the left and the top of the pane.
     Mouse { act: MouseAct, mods: Mods, at: [f32; 2] },
     /// An input method is composing this, or no longer if it is empty.
@@ -157,7 +171,7 @@ pub(crate) fn copying(events: &[egui::Event], ui: &egui::Ui, pane: &At) -> Vec<E
         }
         let keys: Vec<_> = from.iter().filter_map(nfm_egui::keys::typed).collect();
         if !(keys.is_empty() && or.is_empty()) {
-            done.push(Event::Typed { input: Input::Typed { keys, or }, from: from.to_vec() });
+            done.push(Event::Typed { keys, or, from: from.to_vec() });
         }
     }
     done
@@ -496,8 +510,7 @@ mod tests {
                         Event::Input(Input::Paste(text)) => format!("paste {text:?}"),
                         Event::Input(input) => format!("{input:?}"),
                         Event::Composed(text) => format!("composes {text:?}"),
-                        Event::Typed { input: Input::Typed { keys, or }, from } => format!("{} {} {}", from.len(), keys.len(), or.len()),
-                        Event::Typed { .. } => unreachable!(),
+                        Event::Typed { keys, or, from } => format!("{} {} {}", from.len(), keys.len(), or.len()),
                         Event::Mouse { act, mods, at } => {
                             let act = format!("{act:?}");
                             format!("{} {} {at:?}", act.split(' ').next().unwrap(), mods.shift)

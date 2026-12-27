@@ -52,6 +52,20 @@ impl SearchUi {
             let typed = std::mem::take(&mut self.typed);
             ctx.input_mut(|input| drop(input.events.splice(0..0, typed)));
         }
+        // Escape has taken them from it by now.
+        let has_keys = ctx.memory(|memory| memory.has_focus(field) || memory.had_focus_last_frame(field));
+        // What comes with the key that closes it, after that, is not for it.
+        let closes = |event: &egui::Event| {
+            matches!(event, egui::Event::Key { key: egui::Key::Enter | egui::Key::Escape, pressed: true, .. })
+        };
+        let later = if has_keys {
+            ctx.input_mut(|input| {
+                let closed = input.events.iter().position(closes);
+                closed.map_or_else(Vec::new, |at| crate::input::typed_after(&mut input.events, at))
+            })
+        } else {
+            Vec::new()
+        };
 
         egui::Area::new(area)
             // Matches the status chips, which sit 1pt below the bar's center.
@@ -124,7 +138,7 @@ impl SearchUi {
                         }
                     }
 
-                    if response.has_focus() || response.lost_focus() {
+                    if has_keys {
                         if ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::R))
                         {
                             self.regex = !self.regex;
@@ -157,6 +171,7 @@ impl SearchUi {
             navigate,
             close,
             accept,
+            later,
         }
     }
 }
@@ -167,6 +182,8 @@ pub(crate) struct SearchUiAction {
     pub(crate) navigate: Option<bool>,
     pub(crate) close: bool,
     pub(crate) accept: bool,
+    /// What was typed after the key that closed the bar.
+    pub(crate) later: Vec<egui::Event>,
 }
 
 #[cfg(test)]
@@ -187,6 +204,34 @@ mod tests {
                 output.textures_delta.clear();
             }
             assert_eq!(bar.query, "abc");
+        }
+    }
+
+    #[test]
+    fn what_comes_with_the_key_that_closes_the_bar_is_not_for_it() {
+        let text = |text: &str| egui::Event::Text(text.into());
+        let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        // In the pass that opens it, and in a later one.
+        for (key, passes) in [(egui::Key::Enter, 0), (egui::Key::Escape, 0), (egui::Key::Enter, 2), (egui::Key::Escape, 2)] {
+            let ctx = egui::Context::default();
+            let mut bar = SearchUi { active: true, focus_requested: true, ..SearchUi::default() };
+            let mut show = |events: Vec<egui::Event>| {
+                let input = egui::RawInput { events, ..Default::default() };
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 24.0));
+                let mut done = Default::default();
+                let mut output = ctx.run_ui(input, |ui| done = bar.show_bar(ui.ctx(), rect, false, None));
+                output.textures_delta.clear();
+                done
+            };
+            let first = show(vec![text("a")]);
+            assert!(!first.accept && !first.close && first.later.is_empty());
+            for _ in 0..passes {
+                assert!(!show(Vec::new()).close);
+            }
+            let done = show(vec![text("b"), press(key), text("n"), press(egui::Key::J), text("j")]);
+            assert_eq!((done.accept, done.close), (key == egui::Key::Enter, key == egui::Key::Escape));
+            assert_eq!(done.later, [text("n"), press(egui::Key::J), text("j")]);
+            assert!(done.close || bar.query == "ab");
         }
     }
 }

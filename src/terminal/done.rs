@@ -41,7 +41,7 @@ impl Terminal {
                 }
                 self.session.done(&input);
             }
-            Event::Typed { input, from } => self.typed(input, from),
+            Event::Typed { keys, or, from } => self.typed(keys, or, from),
             Event::Composed(text) => {
                 self.watched.live.compose(&text);
                 self.doing.composed = text;
