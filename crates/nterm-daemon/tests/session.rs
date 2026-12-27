@@ -233,6 +233,9 @@ struct Ui {
     run: std::collections::HashMap<PaneId, (nterm_session::layout::Workspace, Vec<PaneInfo>)>,
     /// The pieces of pictures it was sent, none of them answered.
     pieces: std::collections::VecDeque<Piece>,
+    /// What came for those that watch a pane, by their number, until they take
+    /// it.
+    unseen: std::collections::VecDeque<(u32, Vec<u8>)>,
     /// The pixels it was told are gone.
     gone: Vec<u64>,
 }
@@ -280,6 +283,7 @@ impl Ui {
             told: Default::default(),
             run: Default::default(),
             pieces: Default::default(),
+            unseen: Default::default(),
             gone: Vec::new(),
         };
         ui.send(Control::Hello {
@@ -351,6 +355,7 @@ impl Ui {
                 }
             }
             Frame::Picture { bytes, .. } => self.pieces.push_back(Piece::decode(bytes).unwrap()),
+            Frame::Changed { watch, bytes } => self.unseen.push_back((*watch, bytes.clone())),
             Frame::Control(Control::PicturesGone { pixels, .. }) => self.gone.extend(pixels),
             _ => {}
         }
@@ -1916,8 +1921,11 @@ impl Watched {
     /// Take the next change, and say so unless `quiet`.
     fn next(&mut self, ui: &mut Ui, quiet: bool) {
         let watch = self.watch;
-        let Frame::Changed { bytes, .. } = ui.frame(|frame| matches!(frame, Frame::Changed { watch: of, .. } if *of == watch)) else {
-            unreachable!()
+        let bytes = loop {
+            if let Some(at) = ui.unseen.iter().position(|(of, _)| *of == watch) {
+                break ui.unseen.remove(at).unwrap().1;
+            }
+            ui.frame(|frame| matches!(frame, Frame::Changed { .. }));
         };
         self.copy.take(Change::decode(&bytes).unwrap()).unwrap();
         self.changes += 1;
@@ -2056,6 +2064,8 @@ fn the_pictures_of_a_pane_are_sent_once_and_beside_what_it_prints() {
     };
     let both = file("both", show(1, [400, 300], &large) + &show(2, [20, 20], &small));
     let gone = file("gone", "\x1b_Ga=d,d=I,i=1\x1b\\".into());
+    let others: [Vec<u8>; 2] = [(); 2].map(|()| noise(400 * 300 * 3));
+    let [other_one, other_two] = [0, 1].map(|i| file(&format!("other{i}"), show(1, [400, 300], &others[i])));
 
     let mut ui = Ui::connect(&session);
     let mut other = Ui::connect(&session);
@@ -2092,13 +2102,52 @@ fn the_pictures_of_a_pane_are_sent_once_and_beside_what_it_prints() {
     let [first_again, second_again] = [(); 2].map(|()| picture(&mut other, pane).1);
     assert!(first_again == large && second_again == small);
 
+    // It has other pixels, and others again while those are sent: the first go
+    // once the second have been sent, though the third are there by then.
+    let pixels_of = |shown: &Watched| shown.copy.pictures.placed.iter().find(|placed| placed.image == 1).map(|placed| placed.pixels);
+    ui.input(pane, &other_one);
+    shown.until(&mut ui, "other pixels", |shown| pixels_of(shown).is_some_and(|now| now != first.pixels));
+    let second = pixels_of(&shown).unwrap();
+    while ui.pieces.len() < 4 {
+        ui.frame(|frame| matches!(frame, Frame::Picture { .. }));
+    }
+    ui.input(pane, &other_two);
+    shown.until(&mut ui, "others again", |shown| pixels_of(shown).is_some_and(|now| now > second));
+    ui.panes();
+    assert!(ui.gone.is_empty());
+    let (piece, pixels) = picture(&mut ui, pane);
+    assert!(piece.pixels == second && pixels == others[0]);
+    while ui.pieces.is_empty() {
+        ui.frame(|frame| matches!(frame, Frame::Picture { .. }));
+    }
+    assert_eq!(ui.gone, [first.pixels]);
+    let (third, pixels) = picture(&mut ui, pane);
+    assert!(Some(third.pixels) == pixels_of(&shown) && pixels == others[1]);
+    while ui.gone.len() < 2 {
+        ui.frame(|frame| matches!(frame, Frame::Control(Control::PicturesGone { .. })));
+    }
+    assert_eq!(std::mem::take(&mut ui.gone), [first.pixels, second]);
+
     // The one that goes is taken away. Nothing was sent again.
     ui.input(pane, &gone);
     shown.until(&mut ui, "one picture less", |shown| shown.copy.pictures.placed.len() == 1);
     while ui.gone.is_empty() {
         ui.frame(|frame| matches!(frame, Frame::Control(Control::PicturesGone { .. })));
     }
-    assert!(ui.gone == [first.pixels] && ui.pieces.is_empty());
+    assert!(ui.gone == [third.pixels] && ui.pieces.is_empty());
+
+    // So are those of a shell that ends while one is being sent.
+    ui.input(pane, &both);
+    shown.until(&mut ui, "both again", |shown| shown.copy.pictures.placed.len() == 2);
+    while ui.pieces.len() < 4 {
+        ui.frame(|frame| matches!(frame, Frame::Picture { .. }));
+    }
+    ui.gone.clear();
+    ui.input(pane, "exit\r");
+    let last = ui.pieces[0].pixels;
+    while !ui.gone.contains(&last) {
+        ui.frame(|frame| matches!(frame, Frame::Control(Control::PicturesGone { .. })));
+    }
     ui.shutdown();
 }
 

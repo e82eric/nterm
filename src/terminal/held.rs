@@ -2,7 +2,7 @@
 //! go here, and nowhere else.
 use super::Terminal;
 use nfm_egui::copy_mode::{CellPosition, View as CopyView};
-use crate::grid::{Album, Painter, Rows};
+use crate::grid::{Album, Painter, Rows, image_of};
 use crate::terminal::rows::{Held, HeldRows, Marks};
 use std::sync::Arc;
 use std::time::Instant;
@@ -55,11 +55,14 @@ pub(in crate::terminal) enum Scroll {
 }
 
 impl Copied {
-    /// Keep those of its pictures that are in `album`.
+    /// Keep those of its pictures that are in `album`. One that moves may have
+    /// other pixels there by now: the first of those stand for it then.
     fn take_pictures(&mut self, album: &Album) {
         for placed in &self.held.rows.pictures().placed {
-            if let Some(image) = album.get(&placed.pixels).filter(|_| !self.album.contains_key(&placed.pixels)) {
-                Arc::make_mut(&mut self.album).insert(placed.pixels, image.clone());
+            let Some((pixels, image)) = image_of(album, placed) else { continue };
+            let has = image_of(&self.album, placed).map(|(pixels, _)| pixels);
+            if has.is_none() || has != Some(placed.pixels) && pixels == placed.pixels {
+                Arc::make_mut(&mut self.album).insert(pixels, image.clone());
                 self.page = None;
             }
         }

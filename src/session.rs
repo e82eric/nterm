@@ -332,10 +332,48 @@ impl Drop for Watch {
 #[derive(Default)]
 struct Gallery {
     album: Arc<Album>,
-    /// The file of the picture whose pieces come.
-    coming: Vec<u8>,
-    /// Those that all has come of, and that are not in the album yet.
-    unpacking: Vec<u64>,
+    /// The file of the picture whose pieces come, and which pixels.
+    coming: (u64, Vec<u8>),
+    /// Those that all has come of, and that are not in the album yet: a
+    /// picture's number and which pixels.
+    unpacking: Vec<(u32, u64)>,
+    /// Those that the daemon said are gone, and that are still in one of the
+    /// two.
+    gone: Vec<u64>,
+}
+
+impl Gallery {
+    /// These have been unpacked, or could not be.
+    fn unpacked(&mut self, pixels: u64, image: Option<Image>) {
+        self.unpacking.retain(|(_, of)| *of != pixels);
+        if let Some(image) = image {
+            Arc::make_mut(&mut self.album).insert(pixels, Arc::new(image));
+        }
+        self.let_go();
+    }
+
+    /// The daemon says that these are gone.
+    fn went(&mut self, gone: Vec<u64>) {
+        if gone.contains(&self.coming.0) {
+            self.coming = Default::default();
+        }
+        self.gone.extend(gone);
+        self.let_go();
+    }
+
+    /// Let go of what is gone. The newest pixels of a picture stay as long as
+    /// others of it are being unpacked: they are drawn until then.
+    fn let_go(&mut self) {
+        let Self { album, unpacking, gone, .. } = self;
+        let is_newest = |pixels: u64, of: u32| !album.iter().any(|(other, image)| image.number() == of && *other > pixels);
+        let awaits = |pixels: u64, of: u32| unpacking.iter().any(|(image, other)| *image == of && *other > pixels);
+        let stays = |pixels: &u64| album.get(pixels).is_some_and(|image| is_newest(*pixels, image.number()) && awaits(*pixels, image.number()));
+        let goes: Vec<u64> = gone.iter().copied().filter(|pixels| album.contains_key(pixels) && !stays(pixels)).collect();
+        if !goes.is_empty() {
+            Arc::make_mut(album).retain(|pixels, _| !goes.contains(pixels));
+        }
+        gone.retain(|pixels| album.contains_key(pixels) || unpacking.iter().any(|(_, of)| of == pixels));
+    }
 }
 
 /// A piece of a picture of `pane` has come.
@@ -345,25 +383,30 @@ fn piece_came(daemon: &Arc<Daemon>, pane: PaneId, bytes: &[u8]) -> Result<(), St
     let mut galleries = daemon.galleries.lock().unwrap();
     let gallery = galleries.entry(pane).or_default();
     if from == 0 {
-        gallery.coming.clear();
-    } else if from as usize != gallery.coming.len() {
+        gallery.coming = (pixels, Vec::new());
+    } else if (pixels, from as usize) != (gallery.coming.0, gallery.coming.1.len()) {
         return Err("a piece is missing".into());
     }
-    gallery.coming.extend(bytes);
-    if gallery.coming.len() < length as usize {
+    gallery.coming.1.extend(bytes);
+    if gallery.coming.1.len() < length as usize {
         return Ok(());
     }
-    let file = std::mem::take(&mut gallery.coming);
-    gallery.unpacking.push(pixels);
+    let (_, file) = std::mem::take(&mut gallery.coming);
+    gallery.unpacking.push((image, pixels));
     drop(galleries);
     // A large one takes a while, which nothing else that the daemon sends waits
     // for.
-    let daemon = daemon.clone();
-    let unpack = move || match Image::unpack(image, &file) {
-        Ok(image) => daemon.show_picture(pane, pixels, image),
-        Err(error) => crate::error_log::error("session", "A picture cannot be read", &error),
+    let (there, failed) = (daemon.clone(), daemon.clone());
+    let failed = move |error: String| {
+        failed.unpacked(pane, pixels, None);
+        crate::error_log::error("session", "A picture cannot be read", &error);
     };
-    crate::worker::spawn("unpacking a picture", unpack, |error| crate::error_log::error("session", "A picture cannot be read", &error));
+    let fails = failed.clone();
+    let unpack = move || match Image::unpack(image, &file) {
+        Ok(image) => there.unpacked(pane, pixels, Some(image)),
+        Err(error) => fails(error),
+    };
+    crate::worker::spawn("unpacking a picture", unpack, failed);
     Ok(())
 }
 
@@ -1087,14 +1130,11 @@ struct Daemon {
 }
 
 impl Daemon {
-    /// Picture `image` of `pane` is there, unless the daemon has said since
-    /// that it is gone.
-    fn show_picture(&self, pane: PaneId, pixels: u64, image: Image) {
+    /// Pixels of a picture of `pane` have been unpacked, or could not be.
+    fn unpacked(&self, pane: PaneId, pixels: u64, image: Option<Image>) {
         let mut galleries = self.galleries.lock().unwrap();
         let Some(gallery) = galleries.get_mut(&pane) else { return };
-        let Some(at) = gallery.unpacking.iter().position(|of| *of == pixels) else { return };
-        gallery.unpacking.swap_remove(at);
-        Arc::make_mut(&mut gallery.album).insert(pixels, Arc::new(image));
+        gallery.unpacked(pixels, image);
         self.show_album(pane, &gallery.album);
         drop(galleries);
         if let Some(link) = self.pane(pane) {
@@ -1103,11 +1143,10 @@ impl Daemon {
     }
 
     /// These of `pane` are gone.
-    fn drop_pictures(&self, pane: PaneId, gone: &[u64]) {
+    fn drop_pictures(&self, pane: PaneId, gone: Vec<u64>) {
         let mut galleries = self.galleries.lock().unwrap();
         let Some(gallery) = galleries.get_mut(&pane) else { return };
-        gallery.unpacking.retain(|pixels| !gone.contains(pixels));
-        Arc::make_mut(&mut gallery.album).retain(|pixels, _| !gone.contains(pixels));
+        gallery.went(gone);
         self.show_album(pane, &gallery.album);
     }
 
@@ -1739,7 +1778,7 @@ fn read(daemon: &Arc<Daemon>, mut reader: impl io::Read) {
                     crate::error_log::error("session", "A picture cannot be read", &error);
                 }
             }
-            Frame::Control(Control::PicturesGone { pane, pixels }) => daemon.drop_pictures(pane, &pixels),
+            Frame::Control(Control::PicturesGone { pane, pixels }) => daemon.drop_pictures(pane, pixels),
             Frame::Control(Control::Named { pane, title, pwd }) => {
                 if let Some(link) = daemon.pane(pane) {
                     link.wake.named(title, pwd);
@@ -2495,6 +2534,54 @@ fn settings_of(from: &HostSettings) -> TerminalSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture's older pixels stay as long as newer ones are being unpacked,
+    /// in whichever order that ends, and no longer.
+    #[test]
+    fn a_picture_that_changes_is_never_without_pixels() {
+        let image = |number| {
+            let mut file = Vec::new();
+            let mut writer = png::Encoder::new(&mut file, 1, 1).write_header().unwrap();
+            writer.write_image_data(&[9]).unwrap();
+            drop(writer);
+            Some(Image::unpack(number, &file).unwrap())
+        };
+        let has = |gallery: &Gallery| {
+            let mut all: Vec<u64> = gallery.album.keys().copied().collect();
+            all.sort();
+            all
+        };
+        let mut gallery = Gallery { unpacking: vec![(1, 5), (2, 6)], ..Default::default() };
+        gallery.unpacked(5, image(1));
+        gallery.unpacked(6, image(2));
+        // Others of the first have come whole, and then others again.
+        gallery.unpacking.push((1, 7));
+        gallery.went(vec![5]);
+        assert_eq!(has(&gallery), [5, 6]);
+        gallery.unpacking.push((1, 8));
+        gallery.went(vec![7]);
+        gallery.unpacked(7, image(1));
+        assert_eq!(has(&gallery), [6, 7]);
+        gallery.unpacked(8, image(1));
+        assert_eq!(has(&gallery), [6, 8]);
+        // The later are there first.
+        gallery.unpacking.extend([(1, 9), (1, 10)]);
+        gallery.went(vec![8, 9]);
+        gallery.unpacked(10, image(1));
+        gallery.unpacked(9, image(1));
+        assert_eq!(has(&gallery), [6, 10]);
+        // Those that cannot be unpacked are not waited for.
+        gallery.unpacking.push((1, 11));
+        gallery.went(vec![10]);
+        gallery.unpacked(11, None);
+        assert_eq!(has(&gallery), [6]);
+        // A pane has gone, with one coming and one that is being unpacked.
+        gallery.unpacking.push((2, 12));
+        gallery.coming = (13, vec![0; 9]);
+        gallery.went(vec![6, 12, 13]);
+        gallery.unpacked(12, image(2));
+        assert!(gallery.album.is_empty() && gallery.gone.is_empty() && gallery.coming.1.is_empty());
+    }
 
     /// The session and daemon program a test connects to, in place of the
     /// user's own. Setting it also turns the session daemon on.

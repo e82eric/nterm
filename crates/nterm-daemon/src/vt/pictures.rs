@@ -304,6 +304,29 @@ mod tests {
         assert_eq!(terminal.picture(7), None);
     }
 
+    /// Not run with the rest: how long a pane waits while its history is asked
+    /// for its pictures.
+    #[test]
+    #[ignore = "it measures"]
+    fn time_of_all_the_pictures_of_a_history() {
+        for (lines, pictures) in [(100_000, 0), (100_000, 1), (100_000, 100), (100_000, 2000)] {
+            let settings = TerminalSettings { image_storage_limit: Some(1 << 28), scrollback_bytes: Some(1 << 30), ..Default::default() };
+            let mut terminal = Terminal::new(size(160, 45), &settings).unwrap();
+            for line in 0..lines {
+                if pictures > 0 && line % (lines / pictures) == 0 {
+                    show(&mut terminal, &format!("i={}", line * pictures / lines + 1), 20, 40, 1);
+                }
+                let _ = terminal.feed(b"some words of a line that is about as long as most of them are\r\n");
+            }
+            let began = Instant::now();
+            let found = terminal.all_pictures().placed.len();
+            let all = began.elapsed();
+            let began = Instant::now();
+            let bytes = terminal.history().1.len();
+            println!("{lines} lines, {found} pictures: {all:?} of {:?} for all of the history, {bytes} bytes", began.elapsed());
+        }
+    }
+
     /// Also those far up, and those that a program shows with characters.
     #[test]
     fn a_history_has_all_its_pictures() {

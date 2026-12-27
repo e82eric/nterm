@@ -20,8 +20,9 @@ pub(crate) struct Gallery {
     client: u64,
     outbox: Outbox,
     has: Vec<Has>,
-    /// Those of a history it asked for that it has yet to be sent.
+    /// Those of a history it asked for, and whose screen's they are.
     held: Vec<Picture>,
+    held_alternate: bool,
     /// The pixels being sent, which it `has`.
     sending: Option<u64>,
     way: Arc<Way>,
@@ -60,17 +61,20 @@ struct Way {
 }
 
 impl Way {
-    /// Wait until another can go. False if none can any more.
-    fn enter(&self) -> bool {
+    /// Wait until another can go, and send it. False if none can any more: none
+    /// comes after its picture was said to be gone.
+    fn send(&self, outbox: &Outbox, piece: Vec<u8>) -> bool {
         let mut free = self.freed.wait_while(self.free.lock().unwrap(), |free| *free == Some(0)).unwrap();
-        free.as_mut().map(|free| *free -= 1).is_some()
+        let Some(free) = &mut *free else { return false };
+        *free -= 1;
+        outbox.send(piece).is_ok()
     }
 }
 
 impl Gallery {
     pub(crate) fn new(pane: PaneId, client: u64, outbox: Outbox) -> Self {
         let way = Way { free: Mutex::new(Some(AT_ONCE)), freed: Condvar::new() };
-        Self { pane, client, outbox, has: Vec::new(), held: Vec::new(), sending: None, way: Arc::new(way) }
+        Self { pane, client, outbox, has: Vec::new(), held: Vec::new(), held_alternate: false, sending: None, way: Arc::new(way) }
     }
 
     pub(crate) fn of(&self, client: u64) -> bool {
@@ -86,8 +90,8 @@ impl Gallery {
     }
 
     /// It is to have these of a history, seen or not.
-    pub(crate) fn hold(&mut self, pictures: Vec<Picture>) {
-        self.held = pictures;
+    pub(crate) fn hold(&mut self, pictures: Vec<Picture>, alternate: bool) {
+        (self.held, self.held_alternate) = (pictures, alternate);
     }
 
     fn has(&self, pixels: u64) -> bool {
@@ -117,12 +121,17 @@ pub(crate) fn send(shell: &Arc<Shell>, state: &mut State) {
     let State { galleries, watchers, shows, terminal, .. } = state;
     let alternate = terminal.is_alternate();
     for gallery in galleries {
-        // The pixels it had before stay until it has those there are now: they
-        // are drawn until then.
+        // The pixels of a picture stay until others of it have been sent whole:
+        // they are drawn until then. Those need not be what it has now, which
+        // for one that moves may never be.
         let is_gone = |has: &Has| {
-            has.alternate == alternate
-                && gallery.sending != Some(has.picture.pixels)
-                && terminal.picture(has.picture.image).is_none_or(|now| now != has.picture.pixels && gallery.has(now))
+            let newer = |other: &Has| {
+                (other.picture.image, other.alternate) == (has.picture.image, has.alternate)
+                    && other.picture.pixels > has.picture.pixels
+                    && gallery.sending != Some(other.picture.pixels)
+            };
+            gallery.sending != Some(has.picture.pixels)
+                && (gallery.has.iter().any(newer) || has.alternate == alternate && terminal.picture(has.picture.image).is_none())
         };
         let is_gone: Vec<bool> = gallery.has.iter().map(is_gone).collect();
         let mut is_gone = is_gone.into_iter();
@@ -134,18 +143,27 @@ pub(crate) fn send(shell: &Arc<Shell>, state: &mut State) {
         let watches = watchers.iter().any(|watcher| watcher.of(gallery.client));
         let seen: &[Picture] = if watches { shows } else { &[] };
         let lacks = |picture: &&Picture| !gallery.has(picture.pixels) && terminal.picture(picture.image) == Some(picture.pixels);
-        let next = seen.iter().chain(&gallery.held).find(lacks).copied();
+        // One that moves may have other pixels already than in the history.
+        let of_held = |held: &Picture| {
+            let now = Picture { image: held.image, pixels: terminal.picture(held.image)? };
+            let has_none = !gallery.has.iter().any(|has| (has.picture.image, has.alternate) == (now.image, alternate));
+            (has_none || now == *held && !gallery.has(now.pixels)).then_some(now)
+        };
+        let held = || gallery.held.iter().filter(|_| gallery.held_alternate == alternate).find_map(of_held);
+        let next = seen.iter().find(lacks).copied().or_else(held);
         let Some((picture, pixels)) = next.and_then(|next| Some((next, terminal.pixels(next.image)?))) else { continue };
-        let (shell, outbox, way, client) = (shell.clone(), gallery.outbox.clone(), gallery.way.clone(), gallery.client);
+        // The pane may go meanwhile, and wakes this then: see `Gallery::drop`.
+        let (pane, shell, outbox, way, client) = (shell.id, Arc::downgrade(shell), gallery.outbox.clone(), gallery.way.clone(), gallery.client);
         let work = move || {
             let file = pack(&pixels);
             for (bytes, at) in file.chunks(PIECE).zip(0..) {
                 let from = (at * PIECE) as u32;
                 let piece = Piece { image: picture.image, pixels: picture.pixels, length: file.len() as u32, from, bytes: bytes.to_vec() };
-                if !way.enter() || outbox.send(Frame::Picture { pane: shell.id, bytes: piece.encode() }.encode()).is_err() {
+                if !way.send(&outbox, Frame::Picture { pane, bytes: piece.encode() }.encode()) {
                     return;
                 }
             }
+            let Some(shell) = shell.upgrade() else { return };
             let state = &mut *shell.state.lock().unwrap();
             for gallery in state.galleries.iter_mut().filter(|gallery| gallery.of(client)) {
                 gallery.sending = None;

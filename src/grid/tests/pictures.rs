@@ -33,6 +33,16 @@ fn all(placed: &[Placed]) -> Pictures {
     Pictures { cell: [1, 1], placed: placed.to_vec() }
 }
 
+/// A file can say any size, which there is not to be memory for.
+#[test]
+fn a_picture_larger_than_a_terminal_takes_is_not_unpacked() {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, 65535, 65535);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.write_header().unwrap().write_chunk(png::chunk::IDAT, &[]).unwrap();
+    assert_eq!(Picture::unpack(1, &file).err().as_deref(), Some("a picture of 65535x65535"));
+}
+
 fn base64(bytes: &[u8]) -> String {
     const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let group = |bytes: &[u8]| {
@@ -223,6 +233,10 @@ fn a_pane_and_a_copy_of_it_show_the_pictures_that_come() {
         add(&mut album, 2, 8, &picture);
         feeder.show(Arc::new(album.clone()));
         assert!(drawn.recv_timeout(std::time::Duration::from_millis(50)).is_err());
+        // Older pixels of its own stand for them until they are there.
+        add(&mut album, 1, 7, &pixels(2, [200, 120]));
+        feeder.show(Arc::new(album.clone()));
+        let older = next();
         add(&mut album, 1, 9, &picture);
         feeder.show(Arc::new(album.clone()));
         send(&twin, 1, &picture, [4, 3], "z=-1");
@@ -230,6 +244,7 @@ fn a_pane_and_a_copy_of_it_show_the_pictures_that_come() {
         let expected = twin.draw(false, true);
         // The cursor of the screen that was sent is where it was.
         let drawn_now = next();
+        assert!(older.colors() > 1000 && older.differing(&drawn_now).0 > 1000);
         assert!(drawn_now.differing(&expected).0 < 1000 && drawn_now.colors() > 1000);
 
         // A copy has no cursor.

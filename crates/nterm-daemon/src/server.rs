@@ -1970,7 +1970,8 @@ fn converse(
                 let state = &mut *pane.state.lock().unwrap();
                 let (pictures, bytes) = state.terminal.history();
                 let _ = outbox.send(Frame::History { request, bytes }.encode());
-                state.gallery(pane.id, id, outbox).hold(pictures::of(&pictures));
+                let alternate = state.terminal.is_alternate();
+                state.gallery(pane.id, id, outbox).hold(pictures::of(&pictures), alternate);
                 pictures::send(&pane, state);
             }
 

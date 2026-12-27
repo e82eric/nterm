@@ -7,6 +7,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The most pixels a picture has: as many as a terminal takes.
+const LARGEST: u64 = 10_000 * 10_000;
+
 /// A picture's pixels, which are never others.
 pub(crate) struct Image {
     /// Its program's number for it.
@@ -27,6 +30,11 @@ impl Image {
     pub(crate) fn unpack(image: u32, file: &[u8]) -> Result<Self, String> {
         let wrong = |error: png::DecodingError| error.to_string();
         let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info().map_err(wrong)?;
+        // Asked before there is memory for it.
+        let (width, height) = reader.info().size();
+        if u64::from(width) * u64::from(height) > LARGEST {
+            return Err(format!("a picture of {width}x{height}"));
+        }
         let mut pixels = vec![0; reader.output_buffer_size().ok_or("a picture too large")?];
         let info = reader.next_frame(&mut pixels).map_err(wrong)?;
         let rgba = match info.color_type {
@@ -43,19 +51,26 @@ impl Image {
         Ok(Self { image, size, rgba, refused: AtomicBool::new(false) })
     }
 
+    /// Its program's number for it.
+    pub(crate) fn number(&self) -> u32 {
+        self.image
+    }
+
     fn has(&self, [at, size]: [[u32; 2]; 2]) -> bool {
         [0, 1].iter().all(|i| at[*i].checked_add(size[*i]).is_some_and(|end| end <= self.size[*i]))
     }
 }
 
-/// Whether `now` has a picture among `pictures` that `before` had not.
+/// Whether one of `pictures` is drawn with other pixels from `now` than from
+/// `before`.
 pub(crate) fn completes(now: &Album, before: &Album, pictures: &Pictures) -> bool {
-    pictures.placed.iter().any(|placed| now.contains_key(&placed.pixels) && !before.contains_key(&placed.pixels))
+    let drawn = |album, placed| image_of(album, placed).map(|(pixels, _)| pixels);
+    pictures.placed.iter().any(|placed| drawn(now, placed).is_some_and(|now| drawn(before, placed) != Some(now)))
 }
 
 /// The pixels of a picture. Until those that it has now have come, they are the
 /// last there are of it.
-fn image_of<'a>(album: &'a Album, placed: &Placed) -> Option<(u64, &'a Arc<Image>)> {
+pub(crate) fn image_of<'a>(album: &'a Album, placed: &Placed) -> Option<(u64, &'a Arc<Image>)> {
     let now = album.get(&placed.pixels).map(|image| (placed.pixels, image));
     now.or_else(|| {
         let others = album.iter().filter(|(_, image)| image.image == placed.image);
