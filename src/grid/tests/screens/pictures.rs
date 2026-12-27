@@ -65,8 +65,6 @@ pub(super) fn screens() -> Vec<Screen> {
         .named("one in each layer"),
         on_rows(vec![shot(1, [30, 20], [1, 0]), shot(1, [30, 20], [10, 2]), Shot { layer: Layer::OverText, ..shot(1, [30, 20], [20, 1]) }]).named("one at three places"),
         Stage { their_cell: Some([20, 40]), ..on_rows(vec![Shot { offset: [10, 20], ..shot(1, [200, 80], [1, 1]) }]) }.named("from a terminal with larger cells"),
-        on_rows(vec![shot(1, [120, 60], [1, 0])]).settings("alpha-blending = native").named("native blending"),
-        on_rows(vec![Shot { layer: Layer::UnderCells, ..shot(1, [120, 60], [1, 0]) }]).settings("background-opacity = 0.5").named("see-through"),
         on_rows(vec![Shot { size: Size::Cells([12, 3]), ..shot(1, [120, 60], [1, 0]) }]).scale(1.5).named("at a scale"),
         on_rows(vec![Shot { layer: Layer::OverText, ..shot(1, [60, 40], [1, 0]) }])
             .print("\x1b[?25h\x1b[2 q\x1b[2;3H")

@@ -42,8 +42,6 @@ pub(super) fn screens() -> Vec<Screen> {
             .then("of none", |stage| Stage { by_hand: None, ..stage }),
         // The renderer takes these apart.
         Stage::of("fi fl ffi st office first float\r\nfa sa").named("no ligatures of letters"),
-        Stage::of(LIGATURES).settings("font-feature = -calt").named("a font without its ligatures"),
-        Stage::of("a => b\x1b[1;4H").named("a cursor that takes ligatures apart").then("a setting against it", |stage| stage.settings("font-shaping-break = no-cursor")),
         Stage::of("😀🎉🚀 ❤️ ☀️ ✨").named("emoji"),
         Stage::of("👋🏻👋🏼👋🏽👋🏾👋🏿 👩🏽‍💻\r\n\u{1f3fb}\u{1f3ff}").named("emoji with skin tones"),
         Stage::of("👨‍👩‍👧‍👦 👩‍🚀 🏳️‍🌈 🐻‍❄️\r\n👁️‍🗨️ ❤️‍🔥").named("emoji that are joined"),

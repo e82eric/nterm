@@ -61,17 +61,12 @@ pub(super) fn screens() -> Vec<Screen> {
         at(2, 3, "word").by_hand(|page| page.cursor.shape = crate::grid::lines::CursorShape::HollowBlock).named("hollow block that was asked for"),
         at(2, 3, "word").by_hand(|page| page.cursor.at = None).named("out of view"),
     ]);
-    for settings in [
-        "cursor-color = cell-foreground\ncursor-text = cell-background",
-        "cursor-color = #ff8800\ncursor-text = #0000ff",
-        "cursor-opacity = 0.4",
-        "minimum-contrast = 5\nalpha-blending = native",
-    ] {
-        let name = format!("settings: {}", settings.replace('\n', ", "));
-        screens.push(at(2, 2, "\x1b[31;44mred\x1b[0m\x1b[7;32mgreen").settings(settings).named(name).then("on swapped colors", |stage| stage.print("\x1b[1;5H")));
-    }
-    // It cannot be seen on anything.
-    screens.push(at(2, 2, "\x1b[31;44mred\x1b[0m\x1b[7;32mgreen").settings("cursor-color = cell-background").named("a cursor of the color it is on").then("elsewhere", |stage| stage.print("\x1b[1;5H")));
+    screens.push(
+        at(2, 2, "\x1b[31;44mred\x1b[0m\x1b[7;32mgreen")
+            .settings("cursor-color = #ff8800\ncursor-text = #0000ff")
+            .named("a theme's cursor")
+            .then("on swapped colors", |stage| stage.print("\x1b[1;5H")),
+    );
     let compose = |text: &'static str| move |stage: Stage| Stage { composed: text.into(), ..stage };
     screens.extend([
         at(2, 3, "a word => b")

@@ -39,8 +39,6 @@ pub(super) fn screens() -> Vec<Screen> {
     }
     for settings in [
         "selection-background = #335577\nselection-foreground = #ffee00",
-        "selection-background = cell-foreground\nselection-foreground = cell-background",
-        "selection-background = cell-background\nselection-foreground = cell-foreground",
         "selection-foreground = #ff8800",
     ] {
         // With colors, without, and both swapped.

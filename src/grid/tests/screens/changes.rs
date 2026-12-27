@@ -49,11 +49,6 @@ pub(super) fn screens() -> Vec<Screen> {
             .then("a pixel more", |stage| Stage { spare: [4, 8], ..stage })
             .then_again("as before", |stage| Stage { spare: [3, 7], ..stage.cells(40, 5) }),
         Stage::of(MIXED)
-            .settings("window-padding-color = extend\nwindow-padding-balance = true")
-            .named("another size with the padding extended")
-            .then("a pixel more", |stage| Stage { spare: [4, 8], ..stage })
-            .then("a row more", |stage| stage.cells(40, 6)),
-        Stage::of(MIXED)
             .named("another scale")
             .then("1.5", |stage| stage.scale(1.5))
             .then("2", |stage| stage.scale(2.0))

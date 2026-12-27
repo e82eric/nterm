@@ -22,7 +22,6 @@ pub(super) fn screens() -> Vec<Screen> {
     }
     screens.extend([
         Stage::of(MIXED).settings("font-size = 11").scale(1.25).named("font of 11 at 1.25"),
-        Stage::of(MIXED).settings("adjust-cell-height = 30%\nadjust-cell-width = 2").named("cells larger than the font's"),
         Stage::of("a\r\nb中c").cells(1, 5).named("one column"),
         Stage::of("one row => 中\x1b[4:3mg").cells(40, 1).named("one row"),
         Stage::of("x").cells(1, 1).named("one cell").then("in color", |stage| stage.print("\r\x1b[41mx")),

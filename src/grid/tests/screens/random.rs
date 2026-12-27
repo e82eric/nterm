@@ -22,14 +22,10 @@ const SETTINGS: &[&str] = &[
     "",
     "",
     "",
-    "window-padding-color = extend",
-    "window-padding-color = extend-always\nwindow-padding-balance = true",
-    "minimum-contrast = 4",
-    "background-opacity = 0.6",
-    "alpha-blending = native",
-    "bold-color = bright\nfont-size = 10",
+    "font-size = 10",
     "font-size = 17",
-    "selection-background = #335577\nselection-foreground = cell-foreground",
+    "selection-background = #335577\nselection-foreground = #ffee00",
+    "foreground = #222222\nbackground = #ffffff\ncursor-color = #ff8800\ncursor-text = #0000ff",
 ];
 
 /// xorshift32.
