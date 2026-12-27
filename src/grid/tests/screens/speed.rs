@@ -49,7 +49,7 @@ fn measure(kind: &'static Kind) {
             ];
             let name = |what: &str| format!("{} {}x{} ({columns}x{rows} cells), {what}", kind.name, size[0], size[1]);
             let terminal = Terminal::new(&one, &fixture.context, 1.0, None, size);
-            let mut print = |text: &str| {
+            let print = |text: &str| {
                 terminal.write(text.as_bytes());
                 terminal.page()
             };

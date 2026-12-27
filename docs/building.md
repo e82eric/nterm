@@ -120,3 +120,8 @@ several processes at a time. It takes parts of the tests' names, as
 `cargo test` does, and `-Parts` for how many draw at a time. There is no
 scripted check of the windows themselves: open one and try it.
 
+`grid::tests::screens` draws several hundred small screens in two ways and
+compares every pixel. `NTERM_SCREENS=ligature` draws those with that in their
+name or their group's, `NTERM_SCREEN_IMAGES=1` writes their pictures and what
+differs in them to `target/screens`, and `NTERM_RANDOM=0..5000` draws more random
+ones than usual.
