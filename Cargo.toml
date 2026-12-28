@@ -52,6 +52,8 @@ ahash = { version = "0.8", default-features = false, features = ["std", "no-rng"
 nterm-session = { path = "crates/nterm-session" }
 
 [dev-dependencies]
+# The terminal that a pane has, for what the drawing is tested with.
+nterm-daemon = { path = "crates/nterm-daemon" }
 # The checksums of pictures and colors that tests compare with: `png` has it.
 crc32fast = "1.5"
 

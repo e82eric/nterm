@@ -120,8 +120,18 @@ several processes at a time. It takes parts of the tests' names, as
 `cargo test` does, and `-Parts` for how many draw at a time. There is no
 scripted check of the windows themselves: open one and try it.
 
-`grid::tests::screens` draws several hundred small screens as nterm does and
-with Ghostty's renderer, and compares every pixel. `NTERM_SCREENS=ligature` draws those with that in their
-name or their group's, `NTERM_SCREEN_IMAGES=1` writes their pictures and what
-differs in them to `target/screens`, and `NTERM_RANDOM=0..5000` draws more random
-ones than usual.
+`grid::tests::screens` draws several hundred small screens as nterm does, and
+compares every pixel with the pictures in `src/grid/tests/screens/saved`. The
+wanted picture, the drawn one and what differs are written to `target/screens` for
+each that is not the same. `NTERM_SCREENS=ligature` draws those with that in their
+name or their group's, and `NTERM_RANDOM=0..5000` draws more random ones than usual,
+of which only checksums are saved. `NTERM_AGAINST=grid` compares with what
+Ghostty's renderer draws now, as is always done on Linux and macOS and with a
+graphics card: the pictures are of Windows' software adapter and its fonts.
+
+When a look is changed on purpose, save the pictures that nterm draws now, which
+takes several minutes, and look at what has changed in them before you commit them:
+
+```powershell
+$env:NTERM_SAVE_IMAGES = 1; .\test.ps1 grid::tests::screens; $env:NTERM_SAVE_IMAGES = $null
+```

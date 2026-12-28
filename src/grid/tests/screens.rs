@@ -1,7 +1,8 @@
-//! Screens to compare two ways of drawing with, pixel by pixel: `NOW`, the
-//! grid, and `OTHER`, the one in `draw`. Both are given only what changes, as a
-//! pane's is. Each has an app of its own, and with it a font whose glyphs it has loaded
-//! itself: neither draws with what the other asked for.
+//! Screens that `draw` is compared with, pixel by pixel: with the pictures in
+//! `saved`, or with those that Ghostty's grid draws now. What draws is given only
+//! what changes, as a pane's is. Each way of drawing has an app of its own, and with
+//! it a font whose glyphs it has loaded itself: neither draws with what the other
+//! asked for.
 //!
 //! A screen is one or more `Stage`s, drawn one after the other. Each says all
 //! there is to its picture, so that it can also be drawn from nothing. No
@@ -9,11 +10,15 @@
 //!
 //! ```text
 //! NTERM_SCREENS=ligature     those with this in the name of the group or their own
-//! NTERM_SCREEN_IMAGES=1      also write both pictures, and what differs in them,
-//!                            to target/screens
+//! NTERM_SCREEN_IMAGES=1      write every picture to target/screens, and not only
+//!                            those that differ
+//! NTERM_SAVE_IMAGES=1        save the pictures anew: see `saved`
+//! NTERM_AGAINST=grid         compare with the grid, not with what is saved. On
+//!                            another system or with a graphics card it is always so
 //! NTERM_AGAINST=terminal     compare the grid with a terminal that Ghostty draws,
 //!                            or for what no program can bring about with a grid
 //!                            that is made for that one picture
+//! NTERM_DRAWN_BY=grid        have the grid draw what is compared or saved
 //! ```
 use super::*;
 use crate::grid::lines::pictures::{Layer, Pictures, Placed};
@@ -31,6 +36,7 @@ mod links;
 mod padding;
 mod pictures;
 pub(super) mod random;
+mod saved;
 mod sizes;
 mod speed;
 mod styles;
@@ -340,7 +346,22 @@ impl Stage {
             })
     }
 
-    /// A terminal that shows it, but for what `is_said` is about.
+    /// The page of a pane's terminal that shows it, but for the pictures and what is
+    /// changed by hand.
+    fn page(&self, app: &App) -> Page {
+        let cells = app.cells(self.scale);
+        let [cols, rows] = self.cells.map(|cells| cells as u16);
+        let size = nterm_session::protocol::Size { cols, rows, cell_width: cells.cell_width, cell_height: cells.cell_height };
+        let settings = crate::colors::terminal_settings(&crate::grid::Library::theme(app));
+        let mut terminal = nterm_daemon::vt::Terminal::new(size, &settings).unwrap();
+        let _ = terminal.feed(&self.printed);
+        let mut page = terminal.read().expect("what a terminal shows").screen().page;
+        // Which it learns from its shell's terminal, and not from its output.
+        page.cursor.password_input = self.password_input;
+        page
+    }
+
+    /// A terminal that shows it and is drawn, but for what `is_said` is about.
     fn terminal(&self, fixture: &Fixture, app: &App) -> Terminal {
         // Its own size is that of its page.
         let size = Self { pane: None, ..self.clone() }.size(app);
@@ -473,46 +494,61 @@ fn marked(one: &Image, other: &Image) -> Image {
     Image { size: one.size, rgba: one.pixels().zip(other.pixels()).flat_map(pixel).collect() }
 }
 
-fn write_images(name: &str, pictures: [(&str, &Image); 2]) {
+fn write_image(name: &str, what: &str, image: &Image) {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/screens");
     std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{}.{what}.png", in_a_path(name))), image.encode()).unwrap();
+}
+
+/// A name as that of a file.
+fn in_a_path(name: &str) -> String {
     let name: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
-    let write = |what: &str, image: &Image| std::fs::write(folder.join(format!("{name}.{what}.png")), image.encode()).unwrap();
-    let [(_, one), (_, other)] = pictures;
-    pictures.iter().for_each(|(what, image)| write(what, image));
-    if one.size == other.size {
-        write("difference", &marked(one, other));
+    name.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// What is wrong with a picture, which is as the `wanted` one if nothing is. Both
+/// are written if something is, or if every picture is to be.
+fn wrong_with(name: &str, stage: &Stage, app: &App, [(of, wanted), (by, drawn)]: [(&str, &Image); 2]) -> Option<String> {
+    let difference = (wanted.size == drawn.size).then(|| Difference::between(wanted, drawn));
+    if difference != Some(None) || std::env::var_os("NTERM_SCREEN_IMAGES").is_some() {
+        write_image(name, of, wanted);
+        write_image(name, by, drawn);
+        if difference.is_some() {
+            write_image(name, "difference", &marked(wanted, drawn));
+        }
+    }
+    match difference {
+        None => Some(format!("{name}: of {:?} and {:?} pixels", wanted.size, drawn.size)),
+        Some(difference) => difference.map(|difference| format!("{name}: {}", difference.describe(&app.cells(stage.scale)))),
     }
 }
 
-/// Draw `screen` both ways, and give what is wrong with each stage. `each` is
-/// called with the name of every stage and its picture.
-fn compare(fixture: &Fixture, screen: &Screen, ways: [&Kind; 2], mut each: impl FnMut(&str, &Stage, Image)) -> Vec<String> {
-    let images = std::env::var_os("NTERM_SCREEN_IMAGES").is_some();
-    let mut wrong = Vec::new();
+/// Draw `screen` in each of the `ways`. `each` is called with the name of every
+/// stage and its pictures.
+fn draw<const N: usize>(fixture: &Fixture, screen: &Screen, ways: [&Kind; N], mut each: impl FnMut(&str, &Stage, &App, [Image; N])) {
     let mut held = Shows::blank();
     let mut shown: Option<Shows> = None;
+    let has_terminal = ways.iter().any(|way| way.name == TERMINAL.name);
     // The ways are dropped before their apps. A font has the glyphs and the
     // fonts that it looked for as long as something of its app and size is
-    // there: the terminal is for that, as the other way may keep nothing.
-    let mut apps: Option<(String, [Rc<App>; 2])> = None;
-    let mut drawing: Option<((f64, bool), [Box<dyn Way>; 2], Terminal)> = None;
+    // there: the terminal is for that, as the way with one keeps nothing.
+    let mut apps: Option<(String, [Rc<App>; N])> = None;
+    let mut drawing: Option<((f64, bool), [Box<dyn Way>; N], Option<Terminal>)> = None;
     for (what, stage) in &screen.stages {
         let name = if what.is_empty() { screen.name.clone() } else { format!("{}, {what}", screen.name) };
         if apps.as_ref().is_none_or(|(settings, _)| *settings != stage.settings) {
             drawing = None;
-            apps = Some((stage.settings.clone(), [0, 1].map(|_| Rc::new(App::new(&stage.settings)))));
+            apps = Some((stage.settings.clone(), std::array::from_fn(|_| Rc::new(App::new(&stage.settings)))));
         }
         let apps = &apps.as_ref().unwrap().1;
-        let app = &*apps[1];
+        let app = &*apps[N - 1];
         let made = (stage.scale, stage.bare);
         if drawing.as_ref().is_none_or(|(before, ..)| *before != made) {
             drawing = None;
         }
 
         // As a pane has it from its daemon.
-        let terminal = stage.terminal(fixture, app);
-        let mut page = terminal.page();
+        let mut page = stage.page(app);
         assert_eq!([page.columns, page.rows].map(u32::from), stage.cells, "{name}");
         if let Some(change) = &stage.by_hand {
             change(&mut page);
@@ -528,8 +564,10 @@ fn compare(fixture: &Fixture, screen: &Screen, ways: [&Kind; 2], mut each: impl 
         };
         let (_, drawing, _) = drawing.get_or_insert_with(|| {
             changed = (0..held.page.rows).collect();
-            (made, [0, 1].map(|i| (ways[i].make)(fixture, &Made { app: apps[i].clone(), scale: stage.scale, bare: stage.bare })), stage.terminal(fixture, app))
+            let way = |i: usize| (ways[i].make)(fixture, &Made { app: apps[i].clone(), scale: stage.scale, bare: stage.bare });
+            (made, std::array::from_fn(way), has_terminal.then(|| stage.terminal(fixture, app)))
         });
+        let terminal = (has_terminal && stage.is_said()).then(|| stage.terminal(fixture, app));
         let album: Album = stage
             .pictures
             .iter()
@@ -548,27 +586,24 @@ fn compare(fixture: &Fixture, screen: &Screen, ways: [&Kind; 2], mut each: impl 
                 links: &stage.links,
             },
             size: stage.size(app),
-            terminal: stage.is_said().then_some(&terminal),
+            terminal: terminal.as_ref(),
         };
-        let drawn: Vec<Image> = drawing
-            .iter_mut()
-            .zip(ways)
-            .map(|(way, kind)| {
-                way.draw(&given).unwrap_or_else(|error| panic!("{name}, {}: {error}", kind.name));
-                way.read()
-            })
-            .collect();
-        let [one, other] = <[Image; 2]>::try_from(drawn).ok().unwrap();
-        if images {
-            write_images(&name, [(ways[0].name, &one), (ways[1].name, &other)]);
-        }
-        if one.size != other.size {
-            wrong.push(format!("{name}: of {:?} and {:?} pixels", one.size, other.size));
-        } else if let Some(difference) = Difference::between(&one, &other) {
-            wrong.push(format!("{name}: {}", difference.describe(&app.cells(stage.scale))));
-        }
-        each(&name, stage, one);
+        let drawn = std::array::from_fn(|i| {
+            drawing[i].draw(&given).unwrap_or_else(|error| panic!("{name}, {}: {error}", ways[i].name));
+            drawing[i].read()
+        });
+        each(&name, stage, app, drawn);
     }
+}
+
+/// Draw `screen` both ways, and give what is wrong with each stage. `each` is
+/// called with the name of every stage and its picture.
+fn compare(fixture: &Fixture, screen: &Screen, ways: [&Kind; 2], mut each: impl FnMut(&str, &Stage, Image)) -> Vec<String> {
+    let mut wrong = Vec::new();
+    draw(fixture, screen, ways, |name, stage, app, [one, other]| {
+        wrong.extend(wrong_with(name, stage, app, [(ways[0].name, &one), (ways[1].name, &other)]));
+        each(name, stage, one);
+    });
     wrong
 }
 
@@ -581,27 +616,52 @@ fn chosen(group: &str, screen: &Screen) -> bool {
 /// before it, or as none if it is to be as one of them `again`.
 fn check(group: &'static str, screens: fn() -> Vec<Screen>) {
     on_app_thread(move |fixture| {
-        let other = if std::env::var("NTERM_AGAINST").is_ok_and(|other| other == "terminal") { &TERMINAL } else { &OTHER };
+        let against = std::env::var("NTERM_AGAINST").unwrap_or_default();
+        let drawn_by = if std::env::var("NTERM_DRAWN_BY").is_ok_and(|by| by == NOW.name) { &NOW } else { &OTHER };
+        let live = match against.as_str() {
+            "terminal" => Some([&NOW, &TERMINAL]),
+            "grid" => Some([&NOW, &OTHER]),
+            "" => (!saved::are_of(fixture)).then_some([&NOW, &OTHER]),
+            other => panic!("NTERM_AGAINST is grid or terminal, not {other:?}"),
+        };
+        let mut saved = live.is_none().then(|| saved::Pictures::open(fixture, group));
         let mut wrong = Vec::new();
         let (mut count, mut stages) = (0, 0);
         for screen in screens().iter().filter(|screen| chosen(group, screen)) {
             let start = std::time::Instant::now();
             let mut alike = Vec::new();
             let mut seen: Vec<(String, Image)> = Vec::new();
-            wrong.extend(compare(fixture, screen, [&NOW, other], |name, stage, image| {
+            let mut look = |name: &str, stage: &Stage, image| {
                 let before = seen.iter().find(|(_, before)| *before == image).map(|(name, _)| name.clone());
                 if before.is_some() != stage.again && group != "random" {
                     alike.push(format!("{name}: it looks as {before:?}"));
                 }
                 seen.push((name.to_owned(), image));
-            }));
+            };
+            match (live, &mut saved) {
+                (Some(ways), _) => wrong.extend(compare(fixture, screen, ways, look)),
+                (None, saved) => {
+                    let saved = saved.as_mut().unwrap();
+                    draw(fixture, screen, [drawn_by], |name, stage, app, [image]| {
+                        wrong.extend(saved.take(screen, name, stage, app, &image));
+                        look(name, stage, image);
+                    });
+                }
+            }
             wrong.extend(alike);
             count += 1;
             stages += screen.stages.len();
             println!("{group}: {}, {} stages, {:.0} ms", screen.name, screen.stages.len(), start.elapsed().as_secs_f64() * 1000.0);
         }
         println!("{group}: {count} screens, {stages} pictures");
-        assert!(wrong.is_empty(), "{} wrong of {stages} pictures of {group}:\n{}", wrong.len(), wrong.join("\n"));
+        let elsewhere = saved.and_then(|saved| {
+            wrong.extend(saved.close(stages));
+            saved::made_elsewhere(fixture)
+        });
+        match elsewhere.filter(|_| !wrong.is_empty()) {
+            Some(why) => panic!("{} of {stages} pictures of {group} are not as saved. {why}\nThe first: {}", wrong.len(), wrong[0]),
+            None => assert!(wrong.is_empty(), "{} wrong of {stages} pictures of {group}, see target/screens:\n{}", wrong.len(), wrong.join("\n")),
+        }
     });
 }
 
@@ -668,7 +728,7 @@ fn random() {
 /// One part of one pixel's color, by one, on every picture but a screen's first.
 #[test]
 fn a_difference_of_one_pixel_is_found() {
-    struct Off(Kept, bool);
+    struct Off(Ported, bool);
     impl Way for Off {
         fn draw(&mut self, shown: &Shown<'_>) -> Result<(), String> {
             self.0.draw(shown)
@@ -684,12 +744,12 @@ fn a_difference_of_one_pixel_is_found() {
             image
         }
     }
-    const WRONG: Kind = Kind { name: "off", make: |fixture, made| Box::new(Off(Kept::new(&fixture.context, made), false)) };
+    const WRONG: Kind = Kind { name: "off", make: |fixture, made| Box::new(Off(Ported::new(&fixture.context, made), false)) };
     on_app_thread(|fixture| {
-        let screen = || Stage::of("text").named("text").then("more", |stage| stage.print(" more"));
+        let screen = || Stage::of("text").named("one pixel").then("more", |stage| stage.print(" more"));
         let compare = |screen, ways| compare(fixture, &screen, ways, |_, _, _| {});
-        assert_eq!(compare(screen(), [&NOW, &NOW]), [""; 0]);
-        let found = compare(screen(), [&NOW, &WRONG]);
-        assert_eq!(found, ["text, more: 1 pixels differ, by up to 1, from [29, 33] to [29, 33]: the cells from [2, 1] to [2, 1]"]);
+        assert_eq!(compare(screen(), [&OTHER, &OTHER]), [""; 0]);
+        let found = compare(screen(), [&OTHER, &WRONG]);
+        assert_eq!(found, ["one pixel, more: 1 pixels differ, by up to 1, from [29, 33] to [29, 33]: the cells from [2, 1] to [2, 1]"]);
     });
 }

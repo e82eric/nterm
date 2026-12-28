@@ -5,12 +5,15 @@
 //! NTERM_RANDOM=17..18      draw the one of seed 17
 //! NTERM_RANDOM=0..5000     draw more than usual
 //! ```
+//!
+//! Those of `SAVED` have checksums of their pictures, and are all drawn to save them.
 use super::pictures::shot;
 use super::styles::UNDERLINES;
 use super::{Layer, LinkCells, Screen, Shot, Size, Stage};
 use std::fmt::Write as _;
 
 const USUAL: std::ops::Range<u32> = 0..30;
+const SAVED: std::ops::Range<u32> = 0..5000;
 
 const PIECES: &[&str] = &[
     "word", "gypsy", "=> ", "-> x", "===", "!=", "fi", " ", "  ", "中文", "한", "あ゙", "e\u{301}", "Z\u{351}\u{36b}", "😀", "👋🏽", "👩‍🚀", "🇩🇪", "☁\u{fe0f}", "☁",
@@ -236,7 +239,8 @@ fn screen(seed: u32) -> Screen {
 }
 
 pub(super) fn screens() -> Vec<Screen> {
-    let seeds = std::env::var("NTERM_RANDOM").map_or(USUAL, |seeds| {
+    let usual = if std::env::var_os("NTERM_SAVE_IMAGES").is_some() { SAVED } else { USUAL };
+    let seeds = std::env::var("NTERM_RANDOM").map_or(usual, |seeds| {
         let parts = seeds.split_once("..").and_then(|(first, end)| Some(first.parse().ok()?..end.parse().ok()?));
         parts.expect("NTERM_RANDOM is two numbers with .. between them")
     });
