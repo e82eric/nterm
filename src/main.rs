@@ -14,6 +14,8 @@ mod graphics;
 mod grid;
 mod input;
 mod lua_callbacks;
+#[cfg(windows)]
+mod memory;
 mod messages;
 mod native_error;
 mod painter;
@@ -61,6 +63,10 @@ fn run() -> Result<(), native_error::FatalError> {
         .collect::<Result<Vec<_>, _>>()?;
     let (style, pickers, floating_padding, ui_colors, reload_source) =
         config::prepare_with_reload(arguments, &mut issues).fatal("read startup arguments")?;
+    #[cfg(windows)]
+    if let Err(error) = memory::limit() {
+        session::window_log(format_args!("the window's memory has no limit: {error}"));
+    }
     crate::colors::COLORS.configure(ui_colors);
     app::run(style, pickers, floating_padding, issues, reload_source)
 }

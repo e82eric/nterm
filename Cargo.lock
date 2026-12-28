@@ -1395,7 +1395,7 @@ dependencies = [
 [[package]]
 name = "nfm-copy-mode"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "regex",
  "serde",
@@ -1406,7 +1406,7 @@ dependencies = [
 [[package]]
 name = "nfm-egui"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "crossbeam-channel",
  "egui",
@@ -1423,7 +1423,7 @@ dependencies = [
 [[package]]
 name = "nfm-figure"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "image",
  "resvg",
@@ -1433,7 +1433,7 @@ dependencies = [
 [[package]]
 name = "nfm-line-renderer"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "ahash",
  "nfm-lines",
@@ -1443,7 +1443,7 @@ dependencies = [
 [[package]]
 name = "nfm-lines"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "serde",
 ]
@@ -1451,7 +1451,7 @@ dependencies = [
 [[package]]
 name = "nfm-markdown"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "nfm-figure",
  "nfm-lines",
@@ -1464,7 +1464,7 @@ dependencies = [
 [[package]]
 name = "nfm-output"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "nfm-egui",
  "nfm-lines",
@@ -1475,7 +1475,7 @@ dependencies = [
 [[package]]
 name = "nfm-picker-sources"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "chrono",
  "csv",
@@ -1489,12 +1489,12 @@ dependencies = [
 [[package]]
 name = "nfm-preview-command"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 
 [[package]]
 name = "nfm-preview-file"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "image",
  "nfm-egui",
@@ -1505,7 +1505,7 @@ dependencies = [
 [[package]]
 name = "nfm-preview-text"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "nfm-egui",
  "two-face",
@@ -1516,7 +1516,7 @@ dependencies = [
 [[package]]
 name = "nfm_file_system"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "crossbeam-channel",
  "hashbrown 0.17.1",
@@ -1527,7 +1527,7 @@ dependencies = [
 [[package]]
 name = "nfm_search_core"
 version = "0.1.0"
-source = "git+https://github.com/e82eric/npicker?rev=7c42eae215ba4210c73f9257282e6e5ab0d0d75f#7c42eae215ba4210c73f9257282e6e5ab0d0d75f"
+source = "git+https://github.com/e82eric/npicker?rev=73e67afaab8d76a7614b2ca8a836fe11318dc31d#73e67afaab8d76a7614b2ca8a836fe11318dc31d"
 dependencies = [
  "crossbeam-channel",
  "memchr",

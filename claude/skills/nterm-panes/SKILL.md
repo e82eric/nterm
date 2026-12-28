@@ -63,8 +63,7 @@ PAGE
 - The user sees it at the size of the pane, often narrow. Lines are cells of
   the terminal's font: keep a table to three or four narrow columns.
 - A page is 32 MiB with its pictures at most, and its text 4 MiB.
-- An SVG with an `<image>` or a `<pattern>` in it is not drawn, and a `filter`
-  is left out.
+- An SVG with an `<image>` in it is not drawn, and a `filter` is left out.
 
 ## Drawing a diagram
 

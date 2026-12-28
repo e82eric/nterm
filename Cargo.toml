@@ -38,17 +38,17 @@ crossbeam-channel = "0.5"
 serde_json = "1"
 mlua = { version = "0.9.9", features = ["lua54", "vendored", "serialize"] }
 serde = { version = "1", features = ["derive"] }
-nfm_search_core = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f" }
-nfm-picker-sources = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f" }
+nfm_search_core = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d" }
+nfm-picker-sources = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d" }
 # What draws rows of text, and with it all that a terminal shows.
-nfm-line-renderer = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f" }
+nfm-line-renderer = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d" }
 # The pixels of a page's figures.
-nfm-figure = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f" }
-nfm-egui = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f" }
-nfm-preview-file = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f" }
-nfm-preview-command = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f" }
-nfm-output = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f" }
-nfm_file_system = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f" }
+nfm-figure = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d" }
+nfm-egui = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d" }
+nfm-preview-file = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d" }
+nfm-preview-command = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d" }
+nfm-output = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d" }
+nfm_file_system = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d" }
 csv = "1.3"
 # What `app:clipboard` reads: text, files, and pictures, sent on as PNGs.
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
@@ -60,7 +60,7 @@ bincode = "1.3.3"
 ghostty-fonts = { path = "ghostty/rust/ghostty-fonts" }
 
 [dev-dependencies]
-nfm-line-renderer = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f", features = ["inspect"] }
+nfm-line-renderer = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d", features = ["inspect"] }
 # The terminal that a pane has, for what the drawing is tested with.
 nterm-daemon = { path = "crates/nterm-daemon" }
 ghostty-terminal = { path = "ghostty/rust/ghostty-terminal" }
@@ -76,5 +76,5 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # The PNG a program put on the clipboard, taken as it is.
 clipboard-win = "5.4"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Media", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Media", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 

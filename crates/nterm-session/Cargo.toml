@@ -11,9 +11,9 @@ serde_json = "1"
 # How an input is sent, and the rows of a copy.
 bincode = "1.3.3"
 regex = "1.13"
-nfm-lines = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f" }
+nfm-lines = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d" }
 # Copy mode, over the rows of `held`.
-nfm-copy-mode = { git = "https://github.com/e82eric/npicker", rev = "7c42eae215ba4210c73f9257282e6e5ab0d0d75f" }
+nfm-copy-mode = { git = "https://github.com/e82eric/npicker", rev = "73e67afaab8d76a7614b2ca8a836fe11318dc31d" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

@@ -542,11 +542,16 @@ classes and variables that `diagram.md` of the Claude Code plugin's skill shows
 own.
 
 What is too much is not shown, and a line in its place says so. The text of a page is 4 MiB
-at most and an SVG 2 MiB. An SVG is drawn without its filters, such as a shadow. One with a
-pattern or a picture in it is refused, and so is one that would take far more to draw than
-other drawings do, such as one with a hundred transparent groups in each other. A page that
-is over 64 MiB when it is laid out, which a table with one very wide cell can be, ends
-there.
+at most and an SVG 2 MiB. An SVG is drawn without its filters, such as a shadow, and one
+with a picture in it is not drawn. A page that is over 64 MiB when it is laid out, which a
+table with one very wide cell can be, ends there. An SVG can be made that takes far too much
+memory to draw. On Windows nterm's window has a limit of 8 GB, and closes at it. The shells
+go on, and so does the page, which closes the next window too. `nterm-daemon list` says which
+pane it is, and in PowerShell this closes it, here pane 6 of the session `default`:
+
+```powershell
+$env:NTERM_DAEMON = 'default'; $env:NTERM_PANE = 1; nterm-daemon show --close 6
+```
 
 A page is read with [copy mode's keys](copy-mode.md), which are always on in it: `j` and
 `k`, `Ctrl+D` and `Ctrl+U`, `gg` and `G`, `/` to search, `v` and `V` to select, `y` to copy.
