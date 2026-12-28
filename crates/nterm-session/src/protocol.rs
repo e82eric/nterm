@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 64;
+pub const PROTOCOL_VERSION: u32 = 65;
 
 /// More than any frame has: one that says so is damaged.
 pub const MAX_FRAME: usize = 1 << 30;
@@ -79,6 +79,10 @@ pub struct PaneInfo {
     /// rest is as for one that is starting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
+    /// It shows a page in place of a shell: there is no process. Copy mode is
+    /// always on there: see `Control::PageShown`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page: bool,
 }
 
 /// A session and its shells that are running. One none of whose shells
@@ -352,6 +356,14 @@ pub enum Control {
     },
     /// To a program that sent `Split`: `pane` was added.
     SplitAdded { pane: PaneId },
+    /// To a program that sent `Frame::Page`: this is the pane of the page.
+    ///
+    /// A page is markdown that the daemon has laid out for the pane, which it
+    /// shows as a copy of rows is shown: with copy mode on it, for whichever
+    /// window shows the pane. What `copying` says holds, but that nothing leaves
+    /// copy mode: what would, and closing the copy, leaves only a selection and
+    /// a search, and the next copy goes on where the last was.
+    PageShown { pane: PaneId },
     /// From a UI showing picker `picker`: what it says of it. Nothing is
     /// done with it for a picker that has ended, or that another UI shows.
     Picker { picker: u32, said: PickerSaid },
@@ -704,6 +716,11 @@ pub enum Frame {
     /// and answers `Control::FileKept` with the same `request`, or `Error`.
     /// It only writes the file: nothing is run or opened.
     File { request: u32, extension: String, bytes: Vec<u8> },
+    /// The first message of a program running in pane `pane`'s shell that wants a
+    /// page shown beside it, or something done with one, in place of `Hello`: what
+    /// `nterm_daemon::page::Ask` is as bytes. Answered as `Split` is, with
+    /// `PageShown`.
+    Page { pane: PaneId, bytes: Vec<u8> },
 }
 
 /// What the bytes of a preview are.
@@ -736,6 +753,7 @@ const KIND_FILE: u8 = 8;
 const KIND_CHANGED: u8 = 10;
 const KIND_DONE: u8 = 11;
 const KIND_PICTURE: u8 = 12;
+const KIND_PAGE: u8 = 13;
 
 impl Frame {
     /// The frame as it travels, length first.
@@ -756,6 +774,7 @@ impl Frame {
             }
             Self::Changed { watch, bytes } => (KIND_CHANGED, Some(*watch), Vec::new(), bytes),
             Self::Picture { pane, bytes } => (KIND_PICTURE, Some(*pane), Vec::new(), bytes),
+            Self::Page { pane, bytes } => (KIND_PAGE, Some(*pane), Vec::new(), bytes),
             Self::File { request, extension, bytes } => {
                 // The extension's length, the extension, the bytes. One
                 // longer than a byte can say is cut: the daemon refuses it.
@@ -793,6 +812,7 @@ impl Frame {
             KIND_DONE => Ok(Self::Done { pane: id, bytes: bytes.to_vec() }),
             KIND_CHANGED => Ok(Self::Changed { watch: id, bytes: bytes.to_vec() }),
             KIND_PICTURE => Ok(Self::Picture { pane: id, bytes: bytes.to_vec() }),
+            KIND_PAGE => Ok(Self::Page { pane: id, bytes: bytes.to_vec() }),
             KIND_SHELL => Ok(Self::Shell { channel: id, bytes: bytes.to_vec() }),
             KIND_PREVIEWED => {
                 let (request, rest) = bytes.split_first_chunk::<8>().ok_or_else(|| invalid("previewed frame"))?;
@@ -861,6 +881,8 @@ mod tests {
         let runs = Some("claude --resume a".to_owned());
         round_trip(Control::Split { pane: 2, float: false, focus: true, command: runs, cwd: Some(r"C:\a".into()) }.into());
         round_trip(Control::SplitAdded { pane: 6 }.into());
+        round_trip(Frame::Page { pane: 2, bytes: vec![1, 2] });
+        round_trip(Control::PageShown { pane: 6 }.into());
         round_trip(Frame::Previewed { picker: 4, request: u64::MAX - 1, kind: PreviewKind::Image, line: None, bytes: vec![0, 137, 80] });
         round_trip(Frame::Previewed { picker: 4, request: 2, kind: PreviewKind::Ansi, line: Some(70_000), bytes: vec![] });
         round_trip(Frame::File { request: 3, extension: "png".into(), bytes: vec![137, 80, 0, 255] });
@@ -905,6 +927,7 @@ mod tests {
                 pwd: None,
                 starting: false,
                 failed: None,
+                page: false,
             }],
         };
         round_trip(changed.into());

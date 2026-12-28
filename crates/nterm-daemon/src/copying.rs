@@ -8,6 +8,9 @@
 //! held back or lost. It stays until the window lets go of the copy: what the
 //! window did after a key that left copy mode, and before it could know, is done
 //! in the same order, by the program or by copy mode started anew.
+//!
+//! A page is shown this way too, as rows that no program writes: see `Copy::of_page`.
+use crate::page::{self, Source};
 use crate::pictures;
 use crate::server::{Outbox, Shell, State};
 use listing::Copied;
@@ -25,7 +28,8 @@ use nterm_session::held::commands::{self, Boundaries, Commands};
 use nterm_session::input::Input;
 use nterm_session::screen::{Modes, Screen};
 use nterm_session::prompts::Patterns;
-use nterm_session::protocol::{Control, Frame, PaneId};
+use nterm_session::lines::Colors;
+use nterm_session::protocol::{Control, Frame, PaneId, Size};
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Weak};
@@ -46,6 +50,8 @@ pub(crate) struct Copy {
     /// give to one or the other.
     pub(crate) started: bool,
     told: Sender<Told>,
+    /// It is a page: not one client's, and there as long as the pane is.
+    page: bool,
     /// What is seen of it once there is something, and a number for that.
     shown: Option<(u64, Arc<Screen>)>,
 }
@@ -62,43 +68,49 @@ pub(crate) enum Told {
     List(Sender<Copied>),
     /// A search is done.
     Searched,
+    /// For a page: this client has it now, with these patterns.
+    Taken(Box<Link>, Patterns),
+    /// For a page: another in its place.
+    Page(Arc<Source>),
+    /// For a page: the terminal's colors may be others.
+    Colored,
+    /// For a page: the pane is this large.
+    Fits(Size),
     Gone,
 }
 
 impl Copy {
     /// Copy the rows of `shell` for `client`, to be called `number`.
     pub(crate) fn open(shell: &Arc<Shell>, client: u64, outbox: &Outbox, number: u32, size: [u16; 2], patterns: Patterns) -> std::io::Result<Self> {
-        let (told, heard) = channel();
         let link = Link { shell: Arc::downgrade(shell), pane: shell.id, client, outbox: outbox.clone(), number };
-        let searched = told.clone();
-        let run = move || {
-            let search = SearchService::new(move || drop(searched.send(Told::Searched)));
-            let mut copy = Kept {
-                link,
-                heard,
-                waiting: VecDeque::new(),
-                size,
-                left: true,
-                after: 0,
-                patterns: Arc::new(patterns),
-                boundaries: Boundaries::default(),
-                top: Top::default(),
-                rows: Arc::new(HeldRows::of(1, &[""])),
-                height: 1,
-                modes: Modes::default(),
-                mode: None,
-                hints: None,
-                hinted: 0,
-                search,
-                ticket: None,
-                away: false,
-                turn: 0,
-            };
-            copy.read();
-            copy.run();
+        let told = Kept::start(link, size, patterns, Kept::read)?;
+        Ok(Self { client, number, started: false, page: false, told, shown: None })
+    }
+
+    /// The page of `shell`, which is `source`, for a pane this large. Whoever shows the
+    /// pane reads it, and copy mode is on it from the start: a client that opens a copy
+    /// has this one. The pane's lock is held until the pane has it.
+    pub(crate) fn of_page(shell: &Arc<Shell>, source: Source, size: Size) -> std::io::Result<Self> {
+        // To nobody, until a client has it.
+        let link = Link { shell: Arc::downgrade(shell), pane: shell.id, client: 0, outbox: channel().0, number: 0 };
+        let page = Paged { source: Arc::new(source), colors: None, cell: [size.cell_width, size.cell_height] };
+        let begin = move |copy: &mut Kept| {
+            copy.page = Some(page);
+            copy.lay_out()
         };
-        std::thread::Builder::new().name(format!("pane {} copy", shell.id)).spawn(run)?;
-        Ok(Self { client, number, started: false, told, shown: None })
+        let told = Kept::start(link, [size.cols, size.rows], Patterns::none(), begin)?;
+        Ok(Self { client: 0, number: 0, started: true, page: true, told, shown: None })
+    }
+
+    pub(crate) fn is_page(&self) -> bool {
+        self.page
+    }
+
+    /// Whoever had the page, `client` has it now, as its copy `number`.
+    pub(crate) fn take(&mut self, shell: &Arc<Shell>, client: u64, outbox: &Outbox, number: u32, patterns: Patterns) {
+        (self.client, self.number) = (client, number);
+        let link = Link { shell: Arc::downgrade(shell), pane: shell.id, client, outbox: outbox.clone(), number };
+        self.tell(Told::Taken(Box::new(link), patterns));
     }
 
     pub(crate) fn of(&self, client: u64) -> bool {
@@ -127,7 +139,7 @@ impl Drop for Copy {
 }
 
 /// Its thread's way to the pane and to the window.
-struct Link {
+pub(crate) struct Link {
     /// The pane may go meanwhile.
     shell: Weak<Shell>,
     pane: PaneId,
@@ -145,7 +157,7 @@ struct Read {
 
 impl Link {
     fn is(&self, copy: &Copy) -> bool {
-        (copy.client, copy.number) == (self.client, self.number)
+        copy.page || (copy.client, copy.number) == (self.client, self.number)
     }
 
     /// The pane's rows as they are now, the pictures among them to be sent. None
@@ -240,6 +252,16 @@ struct Kept {
     /// said so yet.
     away: bool,
     turn: u64,
+    page: Option<Paged>,
+}
+
+/// A page, as its thread has it.
+struct Paged {
+    source: Arc<Source>,
+    /// Those that it was laid out in, once it was.
+    colors: Option<Colors>,
+    /// The size of a cell in pixels.
+    cell: [u32; 2],
 }
 
 /// Copy mode, once it is on.
@@ -282,6 +304,42 @@ struct Hinting {
 struct Over(Option<(&'static str, String)>);
 
 impl Kept {
+    /// Start the thread of a copy for `size`, with the rows that `begin` gives it.
+    fn start(link: Link, size: [u16; 2], patterns: Patterns, begin: impl FnOnce(&mut Self) -> bool + Send + 'static) -> std::io::Result<Sender<Told>> {
+        let (told, heard) = channel();
+        let searched = told.clone();
+        let name = format!("pane {} copy", link.pane);
+        let run = move || {
+            let search = SearchService::new(move || drop(searched.send(Told::Searched)));
+            let mut copy = Kept {
+                link,
+                heard,
+                waiting: VecDeque::new(),
+                size,
+                left: true,
+                after: 0,
+                patterns: Arc::new(patterns),
+                boundaries: Boundaries::default(),
+                top: Top::default(),
+                rows: Arc::new(HeldRows::of(1, &[""])),
+                height: 1,
+                modes: Modes::default(),
+                mode: None,
+                hints: None,
+                hinted: 0,
+                search,
+                ticket: None,
+                away: false,
+                turn: 0,
+                page: None,
+            };
+            begin(&mut copy);
+            copy.run();
+        };
+        std::thread::Builder::new().name(name).spawn(run)?;
+        Ok(told)
+    }
+
     fn run(mut self) {
         loop {
             let next = self.waiting.pop_front().or_else(|| self.heard.try_recv().ok()).or_else(|| self.caught_up());
@@ -325,6 +383,28 @@ impl Kept {
                     let _ = to.send(Copied { rows: self.rows.clone(), patterns: self.patterns.clone() });
                     Ok(())
                 }
+                Told::Taken(link, patterns) => {
+                    (self.link, self.patterns) = (*link, Arc::new(patterns));
+                    self.open_page();
+                    Ok(())
+                }
+                Told::Page(source) => {
+                    if let Some(page) = &mut self.page {
+                        (page.source, page.colors) = (source, None);
+                    }
+                    self.lay_out();
+                    Ok(())
+                }
+                Told::Colored => {
+                    self.lay_out();
+                    Ok(())
+                }
+                Told::Fits(size) => {
+                    if let Some(page) = &mut self.page {
+                        page.cell = [size.cell_width, size.cell_height];
+                    }
+                    self.resize([size.cols, size.rows])
+                }
                 Told::Gone => return,
             };
             let done = done.and_then(|()| if hinted && self.hints.is_none() { self.searched() } else { Ok(()) });
@@ -362,9 +442,65 @@ impl Kept {
         true
     }
 
+    /// Lay the page out if that is another now. Its reader stays where they are, if there is
+    /// as much to read, and goes on searching.
+    fn lay_out(&mut self) -> bool {
+        let (Some(shell), Some(page)) = (self.link.shell.upgrade(), &mut self.page) else { return false };
+        let (colors, before) = {
+            let mut state = shell.state.lock().unwrap();
+            let Some((_, rows)) = state.terminal.rows() else { return false };
+            (rows.colors().clone(), state.figures.clone())
+        };
+        if page.colors.as_ref() == Some(&colors) {
+            return false;
+        }
+        let (document, figures) = page::made(&page.source, &colors, &before);
+        let rows = HeldRows::laid_out(&document, &colors, self.size[0], page.cell);
+        page.colors = Some(colors);
+        {
+            let state = &mut *shell.state.lock().unwrap();
+            state.figures = figures;
+            pictures::send(&shell, state);
+        }
+        (self.rows, self.height, self.left) = (Arc::new(rows), self.size[1].max(1).into(), false);
+        let was = self.mode.as_mut().map(|on| (on.bar.take(), on.query.take()));
+        self.open_page();
+        let (Some(on), Some((bar, query))) = (&mut self.mode, was) else { return true };
+        (on.bar, on.query) = (bar, query.clone());
+        if let Some(bar) = &mut on.bar {
+            (bar.selected, bar.opened_top) = (None, None);
+            self.search_for_bar();
+        } else if let Some((pattern, regex, _)) = query {
+            self.restart_search(pattern, regex);
+        }
+        true
+    }
+
+    /// Copy mode is on the page anew, where it was, with nothing selected or searched for.
+    fn open_page(&mut self) {
+        let (cursor, padding, words) = match self.mode.take() {
+            Some(on) => (on.mode.cursor, on.mode.scroll_padding(), on.words),
+            None => (CellPosition { x: 0, y: 0 }, 0, Vec::new()),
+        };
+        self.away = false;
+        if self.hints.take().is_some() {
+            self.link.say(Said::NoHints);
+        }
+        self.cancel();
+        self.boundaries.clear();
+        self.scroll(Scroll::Stay);
+        self.begin(CellPosition { y: cursor.y.min(self.rows.len().saturating_sub(1)), ..cursor }, false, padding, words);
+    }
+
     /// Copy mode is over, for `why` if something went wrong: the window sees the
-    /// program again.
+    /// program again. A page is left only by closing its pane, and all else of copy mode is.
     fn leave(&mut self, why: Option<(&'static str, String)>) {
+        if self.page.is_some() {
+            if let Some((title, why)) = why {
+                self.link.say_error(title, why);
+            }
+            return self.open_page();
+        }
         (self.mode, self.away, self.left) = (None, false, true);
         if self.hints.take().is_some() {
             self.link.say(Said::NoHints);
@@ -485,7 +621,10 @@ impl Kept {
         };
         match what {
             // Its pane does these.
-            Copying::Open { .. } | Copying::Close => {}
+            Copying::Open { .. } => {}
+            // Its own size is a page's: see `Told::Fits`.
+            Copying::Resize(_) if self.page.is_some() => {}
+            Copying::Close => return Err(Over(None)),
             // They would move the view, which its hints are of.
             Copying::Scroll { .. } | Copying::Command { .. } | Copying::ScrollLine { .. } if self.hints.is_some() => {}
             Copying::Resize(size) => return self.resize(size),
@@ -496,7 +635,7 @@ impl Kept {
                     return Err(Over(None));
                 }
             }
-            Copying::Start(start) => self.start(start),
+            Copying::Start(start) => self.start_mode(start),
             Copying::Command { forward } => return self.next_command(forward),
             // Moving the cursor only to keep it in view, as Ctrl+Y and Ctrl+E do.
             Copying::ScrollLine { down } => {
@@ -522,17 +661,29 @@ impl Kept {
     }
 
     /// Copy mode starts, its cursor where the terminal's is, scrolled into view.
-    fn start(&mut self, Start { wheel, padding, words, .. }: Start) {
-        if self.mode.is_some() {
-            return;
+    fn start_mode(&mut self, Start { wheel, padding, words, .. }: Start) {
+        match &mut self.mode {
+            None => {
+                self.begin(self.view().cursor, wheel, padding, words);
+                self.reveal();
+            }
+            // A page's was not started by a window, which has these.
+            Some(on) if self.page.is_some() => {
+                on.mode.set_scroll_padding(padding);
+                on.words = words;
+            }
+            Some(_) => {}
         }
+    }
+
+    /// Copy mode is on, its cursor at `cursor`.
+    fn begin(&mut self, cursor: CellPosition, wheel: bool, padding: u32, words: Vec<String>) {
         let mut view = self.view();
-        view.cursor = self.rows.resolve(view.cursor, false).unwrap_or(view.cursor);
+        view.cursor = self.rows.resolve(cursor, false).unwrap_or(cursor);
         let mut mode = commands::copy_mode();
         mode.set_scroll_padding(padding);
         mode.start(self.link.number.into(), view);
         self.mode = Some(On { mode, pulse: 1.0, wheel, words, bar: None, query: None, refresh: None });
-        self.reveal();
     }
 
     /// Scroll copy mode's cursor into view, with the rows around it.
@@ -936,10 +1087,13 @@ impl Kept {
     fn resize(&mut self, size: [u16; 2]) -> Result<(), Over> {
         self.size = size;
         let [columns, height] = size.map(|cells| u32::from(cells.max(1)));
-        if self.left || (columns, height) == (self.rows.columns(), self.height) {
+        let cell = self.page.as_ref().map_or(self.rows.pixels(), |page| page.cell);
+        if self.left || (columns, height, cell) == (self.rows.columns(), self.height, self.rows.pixels()) {
             return Ok(());
         }
         self.cancel();
+        // Whoever turned the wheel on a page has its cursor behind them.
+        let reveals = self.page.is_none() || self.mode.as_ref().is_some_and(|on| self.view().visible().contains(&on.mode.cursor.y));
         let before = self.rows.clone();
         let mut cells = vec![CellPosition { x: 0, y: self.top.row }];
         let anchors = match self.mode.as_ref().map(|on| capture(&on.mode, &before, &mut cells)).transpose() {
@@ -949,7 +1103,10 @@ impl Kept {
         if let Some(Hinting { purpose: Purpose::YankLines { origin }, .. }) = &self.hints {
             cells.push(*origin);
         }
-        let rows = before.resized(columns, self.height as usize, height as usize);
+        let rows = match self.page {
+            Some(_) => before.fitted(columns, cell),
+            None => before.resized(columns, self.height as usize, height as usize),
+        };
         for cell in &mut cells {
             *cell = rows.carried(&before, *cell).expect("a cell of the copy");
         }
@@ -974,7 +1131,7 @@ impl Kept {
         if let Some((pattern, regex, _)) = query {
             self.restart_search(pattern, regex);
         }
-        if self.hints.is_none() {
+        if reveals && self.hints.is_none() {
             self.reveal();
         }
         Ok(())

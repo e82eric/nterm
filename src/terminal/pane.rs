@@ -242,6 +242,10 @@ impl PaneController {
     ) -> PaneInput {
         self.scroll_padding = bindings.cursor_scroll_padding;
         self.quick_selects = bindings.quick_selects.clone();
+        // Copy mode is all that a page has, and is on again once it was left.
+        if self.terminal.is_page() && self.copy.is_none() {
+            self.start_copy(false);
+        }
         let top = self.top();
         let lua = &mut self.pending_callback;
         let ended = self.pages.show(ui, painter_factory, &mut self.terminal, bounds, self.workspace_bounds, bindings, lua);

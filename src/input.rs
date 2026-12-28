@@ -35,6 +35,8 @@ pub(crate) struct At {
     pub(crate) keyboard_blocked: bool,
     /// What is typed is for copy mode.
     pub(crate) copying: bool,
+    /// It shows a page, whose links the mouse opens in copy mode.
+    pub(crate) page: bool,
 }
 
 /// Say before each `Copy` what is held then, which it doesn't say itself. What
@@ -56,7 +58,7 @@ pub(crate) fn say_what_copies(held: &mut egui::Modifiers, events: &mut Vec<egui:
 pub(crate) fn events(events: &[egui::Event], ui: &egui::Ui, pane: &At) -> Vec<Event> {
     let pointer_owned = ui.ctx().egui_wants_pointer_input();
     let keyboard_owned = pane.keyboard_blocked || !pane.copying && ui.ctx().egui_wants_keyboard_input();
-    let mouse_owned = pointer_owned || pane.keyboard_blocked || pane.copying;
+    let mouse_owned = pointer_owned || pane.keyboard_blocked || pane.copying && !pane.page;
     let (modifiers, hovered) = ui.input(|input| (input.modifiers, input.pointer.hover_pos()));
     let mut done = Vec::new();
     let key = |mut key: Key| {
@@ -447,7 +449,7 @@ mod tests {
             say_what_copies(held, &mut events);
             let mut given = Vec::new();
             let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
-                let pane = At { rect: egui::Rect::NOTHING, scale: 1.0, size: [0; 2], keyboard_blocked: false, copying: false };
+                let pane = At { rect: egui::Rect::NOTHING, scale: 1.0, size: [0; 2], keyboard_blocked: false, copying: false, page: false };
                 given = super::events(&events, ui, &pane);
             });
             output.textures_delta.clear();
@@ -494,14 +496,14 @@ mod tests {
             },
         ];
         let ctx = egui::Context::default();
-        let given = |keyboard_blocked, copying| {
+        let given = |keyboard_blocked, copying, page| {
             // In a window that has been drawn, what is not over a widget is the pane's.
             ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
             let mut said = Vec::new();
             let input = egui::RawInput { events: done.clone(), ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
                 let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0));
-                let pane = At { rect, scale: 2.0, size: [200, 200], keyboard_blocked, copying };
+                let pane = At { rect, scale: 2.0, size: [200, 200], keyboard_blocked, copying, page };
                 let events = ui.input(|input| input.events.clone());
                 said = if copying { super::copying(&events, ui, &pane) } else { super::events(&events, ui, &pane) }
                     .into_iter()
@@ -522,7 +524,7 @@ mod tests {
             said
         };
         assert_eq!(
-            given(false, false),
+            given(false, false, false),
             [
                 "Move false [20.0, 40.0]",
                 "Press Some(\"a\")",
@@ -534,11 +536,13 @@ mod tests {
                 "Press Some(\"\u{4f60}\")",
             ]
         );
-        assert_eq!(given(true, false), Vec::<String>::new());
+        assert_eq!(given(true, false, false), Vec::<String>::new());
         // In copy mode, how many events each key is made of, and how many it is to
         // copy mode and to the shell; and nothing with the mouse. Letting go of a
         // key is nothing to copy mode, nor is what is pasted or composed.
-        assert_eq!(given(false, true), ["2 2 1", "1 0 1", "1 0 1", "1 0 1"]);
+        assert_eq!(given(false, true, false), ["2 2 1", "1 0 1", "1 0 1", "1 0 1"]);
+        // On a page the mouse opens links.
+        assert_eq!(given(false, true, true)[..3], ["Move false [20.0, 40.0]", "2 2 1", "Press true [20.0, 40.0]"]);
     }
 
     #[test]

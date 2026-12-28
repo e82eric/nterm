@@ -9,7 +9,7 @@
 use super::lines::{Page, Text};
 use super::TerminalStyle;
 use super::links::link_at;
-use super::{Album, Drawer, LinkCells, Look, Scene};
+use super::{Album, Drawer, Drawings, Image, LinkCells, Look, Scene};
 use crate::graphics::{Context, Frame};
 use crate::terminal::marks::{Labels, Marks};
 use nterm_session::copying::Shown;
@@ -17,6 +17,7 @@ use nterm_session::arrange::Cells;
 use nfm_line_renderer::{Figures, completes};
 use nterm_session::screen::{Change, Modes, Screen};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -27,6 +28,11 @@ const BLINK: Duration = Duration::from_millis(600);
 /// How long a cursor that was made to be seen is left so by what the shell
 /// writes, which makes it so again after that.
 const SEEN: Duration = Duration::from_millis(500);
+/// How large the pixels of a figure are made: one that is drawn larger is drawn from these.
+const WIDEST: f32 = 8192.0;
+const LARGEST: f32 = (32 << 20) as f32;
+/// When there are more than so many pixels of figures, those out of view go.
+const KEPT: usize = 32 << 20;
 
 /// The window's end of it.
 pub(crate) struct Live {
@@ -105,6 +111,8 @@ struct Slot {
     change: Option<(Vec<u8>, Took)>,
     /// The pictures that have come.
     album: Arc<Album>,
+    /// And the figures.
+    drawings: Arc<Drawings>,
     drawn_as: DrawnAs,
     pointed: Option<Pointed>,
     link: Option<Link>,
@@ -137,6 +145,7 @@ impl Shared {
             current: false,
             change: None,
             album: Arc::default(),
+            drawings: Arc::default(),
             drawn_as: DrawnAs { fit: None, focused: false, composed: String::new(), labels: None },
             pointed: None,
             link: None,
@@ -167,9 +176,11 @@ impl Feeder {
         self.0.asked.notify_one();
     }
 
-    /// These are the pictures that have come by now.
-    pub(crate) fn show(&self, album: Arc<Album>) {
-        self.0.slot().album = album;
+    /// These are the pictures and the figures that have come by now.
+    pub(crate) fn show(&self, album: Arc<Album>, drawings: Arc<Drawings>) {
+        let mut slot = self.0.slot();
+        (slot.album, slot.drawings) = (album, drawings);
+        drop(slot);
         self.0.asked.notify_one();
     }
 }
@@ -338,6 +349,10 @@ struct Drawing {
     marked: Vec<u16>,
     /// The pictures it was last drawn with.
     album: Arc<Album>,
+    drawings: Arc<Drawings>,
+    /// The pixels of those, and the size that each was last made at, also if it could not be.
+    figures: Figures,
+    made: HashMap<u64, [u32; 2]>,
     /// The rows that were not drawn as they are now.
     changed: Vec<u16>,
     renderer: Option<Drawer>,
@@ -360,6 +375,9 @@ impl Drawing {
             copy: None,
             marked: Vec::new(),
             album: Arc::default(),
+            drawings: Arc::default(),
+            figures: Figures::default(),
+            made: HashMap::new(),
             changed: Vec::new(),
             renderer: None,
             last: None,
@@ -411,6 +429,34 @@ impl Drawing {
         self.link = Some(Link { at, to: To::Read { text: text_of(page, cells), cells } });
     }
 
+    /// A figure of what is shown that has no pixels at the size it is drawn at.
+    fn unmade(&self) -> Option<(u64, [u32; 2])> {
+        let figures = self.renderer.as_ref()?.figures(&self.screen.page);
+        let sized = figures.into_iter().map(|(number, size)| (number, made_at(size)));
+        sized.filter(|(number, _)| self.drawings.contains_key(number)).find(|(number, size)| self.made.get(number) != Some(size))
+    }
+
+    /// Make its pixels, and have it drawn with them.
+    fn make(&mut self, number: u64, size: [u32; 2]) {
+        self.made.insert(number, size);
+        let Some(figure) = self.drawings.get(&number) else { return };
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| figure.draw(size)))
+            .unwrap_or_else(|panic| Err(crate::native_error::panic_detail(panic.as_ref())))
+            .and_then(|pixels| Image::new(0, size, pixels));
+        let pixels = |size: &[u32; 2]| size[0] as usize * size[1] as usize;
+        if self.made.values().map(pixels).sum::<usize>() > KEPT {
+            let page = &self.screen.page;
+            let is_seen = |number: &u64| page.lines.iter().any(|line| line.form.and_then(|form| form.figure).is_some_and(|figure| figure.number == *number));
+            self.made.retain(|number, _| is_seen(number));
+            self.figures.retain(|number, _| is_seen(number));
+        }
+        match made {
+            Ok(image) => drop(self.figures.insert(number, Arc::new(image))),
+            Err(error) => say("A figure cannot be drawn", &error),
+        }
+        self.last = None;
+    }
+
     /// Whether the cursor blinks, where there is one to be seen.
     fn blinks(&self) -> bool {
         let cursor = &self.screen.page.cursor;
@@ -449,11 +495,18 @@ impl Drawing {
             links: &self.underlined,
         };
         let (pictures, album) = (&self.screen.pictures, &self.album);
-        let figures = &Figures::default();
+        let figures = &self.figures;
         let frame = renderer.draw(&Scene { page, changed: &self.changed, pictures, album, figures, look: &look, size })?;
         self.changed.clear();
         Ok(frame)
     }
+}
+
+/// The size that the pixels of a figure are made at that is drawn as large as `size`.
+fn made_at(size: [u32; 2]) -> [u32; 2] {
+    let [width, height] = size.map(|side| side.max(1) as f32);
+    let shown = (WIDEST / width.max(height)).min((LARGEST / (width * height)).sqrt()).min(1.0);
+    [width, height].map(|side| ((side * shown).round() as u32).max(1))
 }
 
 /// What is marked on a copy's rows: what a quick select does if it is over that.
@@ -520,6 +573,10 @@ fn run(shared: &Shared, wake: &impl Fn()) {
                 shared.slot().link = drawing.link.clone();
                 continue;
             }
+            Next::Make(number, size) => {
+                drawing.make(number, size);
+                continue;
+            }
         };
         if let Some((turn, bytes, took)) = change {
             match Change::decode(&bytes).and_then(|change| drawing.screen.take(change)) {
@@ -566,6 +623,8 @@ enum Next {
     Draw(Option<(u64, Vec<u8>, Took)>, DrawnAs),
     /// The mouse is somewhere else.
     Point(Option<Pointed>),
+    /// There is time to make this figure's pixels, at this size.
+    Make(u64, [u32; 2]),
 }
 
 /// Wait until there is something else to draw and the window has taken what was
@@ -587,6 +646,12 @@ fn next(shared: &Shared, drawing: &mut Drawing) -> Option<Next> {
             }
             drawing.album = slot.album.clone();
         }
+        if !Arc::ptr_eq(&slot.drawings, &drawing.drawings) {
+            drawing.drawings = slot.drawings.clone();
+            let Drawing { drawings, figures, made, .. } = drawing;
+            figures.retain(|number, _| drawings.contains_key(number));
+            made.retain(|number, _| drawings.contains_key(number));
+        }
         if slot.pointed != drawing.pointed && drawing.renderer.is_some() && drawing.changed.is_empty() {
             return Some(Next::Point(slot.pointed));
         }
@@ -602,6 +667,9 @@ fn next(shared: &Shared, drawing: &mut Drawing) -> Option<Next> {
         };
         if can && drawing.has_what_to_draw(&slot.drawn_as) && !drawing.last.as_ref().is_some_and(looks_as) {
             return Some(Next::Draw(None, slot.drawn_as.clone()));
+        }
+        if let Some((number, size)) = drawing.unmade() {
+            return Some(Next::Make(number, size));
         }
         slot = match until.filter(|_| can) {
             Some(until) => {

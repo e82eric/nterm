@@ -21,6 +21,7 @@ mod files;
 pub mod install;
 pub mod list;
 pub mod log;
+pub mod page;
 mod picker;
 mod previewing;
 pub mod relay;

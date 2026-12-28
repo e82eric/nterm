@@ -31,7 +31,7 @@ pub(crate) struct Watcher {
     /// The client's number for this, which may watch a pane more than once.
     number: u32,
     client: u64,
-    /// It is shown the client's copy of the rows while there is one.
+    /// It is shown the client's copy of the rows while there is one. All are shown a page.
     copy: bool,
     outbox: Outbox,
     /// The screen it has once it took all that was sent.
@@ -61,7 +61,7 @@ impl Watcher {
 
     /// What it is shown in place of the terminal's screen, if anything.
     fn copy(&self, copies: &[Copy]) -> Option<(Turn, Arc<Screen>)> {
-        copies.iter().find(|copy| self.copy && copy.of(self.client)).and_then(Copy::shown)
+        copies.iter().find(|copy| copy.is_page() || self.copy && copy.of(self.client)).and_then(Copy::shown)
     }
 
     /// Whether it is one of `client`'s and is shown the terminal's screen.

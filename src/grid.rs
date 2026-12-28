@@ -28,7 +28,12 @@ pub(crate) mod tests;
 
 use crate::graphics::{Context, Frame};
 use crate::painter::{PaintCallback, Shrunk, TerminalPainter};
+use std::collections::HashMap;
 use std::sync::Arc;
+
+/// The figures of a page, by the numbers its lines have for them. Their pixels are made
+/// here, for the size they are drawn at.
+pub(crate) type Drawings = HashMap<u64, Arc<nfm_figure::Figure>>;
 
 /// The frame that is shown, and what paints it. It is the main thread's: a
 /// frame that is replaced is released at once, which is only right once the

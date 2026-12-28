@@ -90,14 +90,14 @@ fn a_pane_and_a_copy_of_it_show_the_pictures_that_come() {
         // One that is on it nowhere, and then its own.
         let mut album = Album::new();
         add(&mut album, 2, 8, &picture);
-        feeder.show(Arc::new(album.clone()));
+        feeder.show(Arc::new(album.clone()), Arc::default());
         assert!(drawn.recv_timeout(std::time::Duration::from_millis(50)).is_err());
         // Older pixels of its own stand for them until they are there.
         add(&mut album, 1, 7, &pixels(2, [200, 120]));
-        feeder.show(Arc::new(album.clone()));
+        feeder.show(Arc::new(album.clone()), Arc::default());
         let older = next();
         add(&mut album, 1, 9, &picture);
-        feeder.show(Arc::new(album.clone()));
+        feeder.show(Arc::new(album.clone()), Arc::default());
         let drawn_now = next();
         assert!(older.colors() > 1000 && older.differing(&drawn_now).0 > 1000);
         assert_eq!(drawn_now.differing(&terminal.draw_with(false, true, &pictures, &album)), (0, None));
@@ -111,7 +111,7 @@ fn a_pane_and_a_copy_of_it_show_the_pictures_that_come() {
         let page = lines::Page { colors: Some(colors), ..rows.page(0, 24) };
         let copy = Screen { page, pictures: rows.pictures_from(0, 24), ..Screen::blank() };
         let feeder = live.feeder();
-        feeder.show(Arc::new(album));
+        feeder.show(Arc::new(album), Arc::default());
         feeder.feed(copy.since(None).unwrap().encode(), Box::new(|| {}));
         assert_eq!(next().differing(&expected), (0, None));
         drop(live);

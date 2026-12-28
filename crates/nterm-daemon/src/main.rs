@@ -14,6 +14,10 @@
 //! is another: a pane beside the one it is run in, running the command.
 //! See `nterm_session::split`.
 //!
+//! `nterm-daemon show PATH|- [--markdown] [--float] [--title TEXT] [--replace PANE]`
+//! shows markdown in a pane beside the one it is run in, and
+//! `nterm-daemon show --close PANE` closes that. See `nterm_daemon::page`.
+//!
 //! `nterm-daemon install [claude [--remove]]` has Claude Code load the
 //! plugin installed with the daemon, or says whether it does. See
 //! `nterm_daemon::install`.
@@ -37,6 +41,9 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("split") {
         split(std::env::args().skip(2).collect());
+    }
+    if std::env::args().nth(1).as_deref() == Some("show") {
+        show(std::env::args().skip(2).collect());
     }
     if std::env::args().nth(1).as_deref() == Some("list") {
         list(std::env::args().skip(2).collect());
@@ -173,6 +180,80 @@ fn split(args: Vec<String>) -> ! {
     }
 }
 
+/// `show PATH|- [--markdown] [--float] [--title TEXT] [--replace PANE]`: the markdown
+/// file `PATH`, or with `-` what is read from the input, in a pane beside the one this
+/// was run in, or in the place of what page `PANE` shows. A file is markdown by its name,
+/// or with `--markdown`. The pictures in it are found from its folder, or for the input
+/// from the folder this was run in, and those it goes without are said on standard error.
+/// Prints the page's pane, which `--replace` takes, and `show --close PANE`. Exits 1,
+/// saying why, when it is not done.
+fn show(args: Vec<String>) -> ! {
+    use nterm_daemon::page::{self, Ask, Source};
+    use nterm_session::shell;
+    use std::path::{Path, PathBuf};
+    let (mut path, mut float, mut title, mut replace, mut close, mut markdown) = (None, false, None, None, None, false);
+    let mut args = args.into_iter();
+    let pane = |value: Option<String>| value.and_then(|value| value.parse::<u32>().ok()).unwrap_or_else(|| usage());
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--markdown" => markdown = true,
+            "--float" => float = true,
+            "--title" => title = Some(args.next().unwrap_or_else(|| usage())),
+            "--replace" => replace = Some(pane(args.next())),
+            "--close" => close = Some(pane(args.next())),
+            _ if arg.starts_with("--") || path.is_some() => usage(),
+            _ => path = Some(PathBuf::from(arg)),
+        }
+    }
+    let read = |path: PathBuf| {
+        let read = if path == Path::new("-") {
+            Source::read(std::io::stdin().lock(), Path::new(""))
+        } else {
+            let kind = path.extension().and_then(|kind| kind.to_str()).unwrap_or("").to_ascii_lowercase();
+            if !markdown && kind != "md" && kind != "markdown" {
+                return Err(format!("{} is not called .md: with --markdown it is shown as markdown", path.display()));
+            }
+            let file = std::fs::File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            Source::read(file, path.parent().unwrap_or(Path::new("")))
+        };
+        let (source, without) = read?;
+        for picture in without {
+            eprintln!("nterm-daemon show: without a picture: {picture}");
+        }
+        Ok(source)
+    };
+    let done = (|| {
+        let session = std::env::var(shell::DAEMON_VARIABLE).ok().filter(|session| !session.is_empty());
+        let here = std::env::var(shell::PANE_VARIABLE).ok().and_then(|pane| pane.parse().ok());
+        let (Some(session), Some(here)) = (session, here) else {
+            return Err("not running in an nterm pane whose shell a session daemon runs (NTERM_DAEMON is not set)".to_owned());
+        };
+        let ask = match (close, path) {
+            (Some(page), None) if !float && !markdown && title.is_none() && replace.is_none() => Ask::Close { page },
+            (None, Some(path)) if !(float && replace.is_some()) => {
+                let source = read(path)?;
+                let title = title.or_else(|| source.title()).unwrap_or_else(|| "Markdown".into());
+                match replace {
+                    Some(page) => Ask::Replace { page, title, source },
+                    None => Ask::Show { float, title, source },
+                }
+            }
+            _ => usage(),
+        };
+        page::ask(&session, here, &ask)
+    })();
+    match done {
+        Ok(pane) => {
+            println!("{pane}");
+            std::process::exit(0);
+        }
+        Err(error) => {
+            eprintln!("nterm-daemon show: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// `list [--session NAME] [--json]`: the workspaces the daemon keeps and
 /// the panes of each, for the daemon that runs this shell, or `default`
 /// outside a pane, or the one named. With `--json`, all that the daemon
@@ -212,6 +293,8 @@ fn usage() -> ! {
          nterm-daemon --relay [--session NAME]\n       \
          nterm-daemon clipboard paste [--lf]\n       \
          nterm-daemon split [--float] [--focus] [--cwd DIR] [-- COMMAND ARG...]\n       \
+         nterm-daemon show PATH|- [--markdown] [--float] [--title TEXT] [--replace PANE]\n       \
+         nterm-daemon show --close PANE\n       \
          nterm-daemon install [claude [--remove]]\n       \
          nterm-daemon list [--session NAME] [--json]\n       \
          nterm-daemon --version"

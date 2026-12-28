@@ -164,6 +164,23 @@ A scrollback picker runs in the daemon as its other pickers do, on the copy
 one come the rows around it. Each has its range in the copy, which the window gives
 back for copy mode to land there.
 
+## A page in place of a shell
+
+A pane can show markdown and have no shell (`crates/nterm-daemon/src/page.rs`). The program
+that asks for it reads the files, and the daemon keeps them. `nfm-markdown` makes a document
+of lines and a list of figures of it, in the theme's colors, and the pane is a held copy of
+that document, which copy mode is always on in. So it is read, searched, resized and sent as
+a terminal's copy is, and miniatures are sent the same rows. A theme of other colors or
+another page makes the document anew, and the reader stays at the line where they were.
+
+A figure is an `nfm_figure::Figure`: an SVG with the page's colors written into it, or a
+picture's file. It is sent once to each window, in pieces as a terminal's picture is, with
+the number that its line has. Its height in rows comes from its own size, the width of the
+pane and the size of a cell, so no window has to be asked. The window makes its pixels on
+the pane's thread, at the size it is drawn at, once what is new has been drawn without it.
+An SVG is parsed with nothing that could load a file or an address, and it cannot be nested
+deeper than is safe to walk.
+
 ## Drawing previews and pages
 
 A picker's preview and an `Output` page are drawn as terminals are, each on

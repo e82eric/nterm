@@ -3,6 +3,7 @@
 use crate::grid::Theme;
 use egui::Color32;
 use nterm_session::protocol::TerminalSettings;
+use nterm_session::shades;
 use serde::Deserialize;
 use std::sync::RwLock;
 
@@ -135,70 +136,44 @@ fn unpack([red, green, blue]: [u8; 3]) -> Color32 {
     Color32::from_rgb(red, green, blue)
 }
 
+fn pack(color: Color32) -> shades::Rgb {
+    [color.r(), color.g(), color.b()]
+}
+
 pub(crate) fn blend(a: Color32, b: Color32, amount: f32) -> Color32 {
-    let mix = |a: u8, b: u8| (f32::from(a) * (1.0 - amount) + f32::from(b) * amount).round() as u8;
-    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+    unpack(shades::blend(pack(a), pack(b), amount))
 }
 
-fn luminance(color: Color32) -> f32 {
-    let channel = |v: u8| {
-        let v = f32::from(v) / 255.0;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
-}
-
+#[cfg(test)]
 pub(crate) fn contrast(a: Color32, b: Color32) -> f32 {
-    let a = luminance(a);
-    let b = luminance(b);
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    shades::contrast(pack(a), pack(b))
 }
 
 fn readable(color: Color32, background: Color32) -> Color32 {
-    if contrast(color, background) >= 4.5 {
-        return color;
-    }
-    let target = if contrast(Color32::WHITE, background) > contrast(Color32::BLACK, background) {
-        Color32::WHITE
-    } else {
-        Color32::BLACK
-    };
-    for step in 1..=20 {
-        let candidate = blend(color, target, step as f32 / 20.0);
-        if contrast(candidate, background) >= 4.5 {
-            return candidate;
-        }
-    }
-    target
+    unpack(shades::readable(pack(color), pack(background)))
 }
 
 impl UiPalette {
     pub(crate) fn from_theme(theme: &Theme) -> Self {
-        let palette = |index: usize| unpack(theme.colors.palette[index]);
-        let background = unpack(theme.colors.background);
-        let text = unpack(theme.colors.foreground);
-        let panel_background = blend(background, text, 0.06);
-        let search_match_background = blend(background, palette(3), 0.30);
+        let shades = shades::Shades::of(&theme.colors);
+        let [background, text] = [shades.background, shades.text].map(unpack);
+        let search_match_background = blend(background, unpack(theme.colors.palette[3]), 0.30);
         let selection_background = theme.selection_background.map_or_else(|| blend(background, text, 0.25), unpack);
         let selection_text = theme.selection_foreground.map_or_else(|| readable(text, selection_background), unpack);
         let cursor_line_background = blend(background, text, 0.60);
         Self {
             background,
             text,
-            panel_background,
+            panel_background: unpack(shades.panel),
             selection_background,
             selection_text,
-            muted_text: readable(blend(background, text, 0.60), panel_background),
-            border: blend(background, text, 0.20),
-            accent: readable(palette(6), panel_background),
-            success: readable(palette(2), panel_background),
-            warning: readable(palette(3), panel_background),
-            error: readable(palette(1), panel_background),
-            match_highlight: readable(palette(3), panel_background),
+            muted_text: unpack(shades.muted),
+            border: unpack(shades.border),
+            accent: unpack(shades.accent),
+            success: unpack(shades.success),
+            warning: unpack(shades.warning),
+            error: unpack(shades.error),
+            match_highlight: unpack(shades.warning),
             picker_match_highlight: None,
             copy_cursor_background: None,
             search_match_background,

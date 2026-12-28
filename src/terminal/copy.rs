@@ -95,6 +95,7 @@ impl Copy {
             Some(Selects::Characters) => "VISUAL",
             Some(Selects::Lines) => "V-LINE",
             Some(Selects::Block) => "V-BLOCK",
+            None if terminal.is_page() => "MARKDOWN",
             None => "COPY",
         };
         let cursor = mode.map(|mode| format!("{}:{}", mode.cursor.y.saturating_add(1), mode.cursor.x.saturating_add(1)));

@@ -91,6 +91,10 @@ impl Terminal {
             }
             MouseAct::Wheel { .. } => act,
         };
+        // There is no program that it could be for.
+        if self.is_page() {
+            return;
+        }
         let picture = Picture { size: self.size, edges: shows.edges };
         self.session.done(&Input::Mouse(Mouse { act, mods, at, picture }));
     }
@@ -118,10 +122,11 @@ impl Terminal {
     /// this pass; not the keys if `keyboard_blocked`. The wheel scrolls its copy
     /// instead if there is one, and `copying` the keys are for copy mode on that.
     pub(in crate::terminal) fn forward(&mut self, ui: &egui::Ui, rect: egui::Rect, keyboard_blocked: bool, copying: bool) {
-        let pane = At { rect, scale: self.scale, size: self.size, keyboard_blocked, copying };
+        let pane = At { rect, scale: self.scale, size: self.size, keyboard_blocked, copying, page: self.is_page() };
         let events = ui.input(|input| input.events.clone());
         let events = if copying { crate::input::copying(&events, ui, &pane) } else { crate::input::events(&events, ui, &pane) };
-        self.point(ui, rect, keyboard_blocked || copying);
+        // A page has no other mode to open one in.
+        self.point(ui, rect, keyboard_blocked || copying && !self.is_page());
         self.done(events);
         self.compose_at(ui, rect, keyboard_blocked || copying);
     }
@@ -129,7 +134,7 @@ impl Terminal {
     /// Give the shell, or copy mode, what was typed in `events`, which came
     /// before a shortcut of the window's.
     pub(in crate::terminal) fn typed_before(&mut self, events: &[egui::Event], ui: &egui::Ui, copying: bool) {
-        let pane = At { rect: egui::Rect::NOTHING, scale: self.scale, size: self.size, keyboard_blocked: false, copying };
+        let pane = At { rect: egui::Rect::NOTHING, scale: self.scale, size: self.size, keyboard_blocked: false, copying, page: self.is_page() };
         let events = if copying { crate::input::copying(events, ui, &pane) } else { crate::input::events(events, ui, &pane) };
         self.done(events);
     }
@@ -193,6 +198,11 @@ impl Terminal {
                 file.filter(|file| file.exists()).map_or(text, |file| file.to_string_lossy().into_owned())
             }
         };
+        // Its text can be anyone's, and what a file is opened with could be the file.
+        if self.is_page() && !is_address(&link) {
+            self.show_error("The link was not opened", format!("A page opens web and mail addresses only: {link}"));
+            return;
+        }
         let mut command = if cfg!(windows) {
             let mut command = std::process::Command::new("rundll32");
             command.arg("url.dll,FileProtocolHandler");
@@ -268,8 +278,22 @@ impl super::Wake {
     }
 }
 
+/// Whether `link` is of the web or of mail.
+fn is_address(link: &str) -> bool {
+    let scheme = link.split_once(':').map_or("", |(scheme, _)| scheme);
+    ["http", "https", "mailto"].iter().any(|known| scheme.eq_ignore_ascii_case(known))
+}
+
 /// Whether a click with `mods` held opens a link: with Ctrl alone, and with
 /// Shift too where a program is told of clicks without it.
 fn opens_links(mods: Mods, told: bool) -> bool {
     mods.ctrl && !mods.alt && mods.shift == told
+}
+
+#[cfg(test)]
+#[test]
+fn a_page_opens_addresses_and_no_files() {
+    let is = |links: &[&str], wanted| links.iter().all(|link| is_address(link) == wanted);
+    assert!(is(&["https://example.com/a", "HTTP://example.com", "mailto:a@example.com"], true));
+    assert!(is(&["file:///C:/a.exe", r"C:\a.exe", "a/b.md", "ms-settings:x", "", "https"], false));
 }

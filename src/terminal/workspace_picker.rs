@@ -329,6 +329,7 @@ pub(super) mod tests {
             pwd: None,
             starting: false,
             failed: None,
+            page: false,
         }
     }
 

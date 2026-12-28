@@ -165,3 +165,55 @@ fn headings_of_two_sizes_keep_their_letters_as_one_goes_out_of_view() {
         }
     });
 }
+
+/// A figure comes beside the page, and its pixels are made for each size it is drawn at.
+#[test]
+fn a_live_page_shows_its_figures_at_the_size_they_have() {
+    use crate::grid::live::{Fit, Live};
+    use nterm_session::screen::Screen;
+    use std::{rc::Rc, sync::mpsc, time::Duration};
+    on_app_thread(|fixture| {
+        let app = Rc::new(App::new(""));
+        let (ready, frames) = mpsc::channel();
+        let live = Live::new(app.clone(), &fixture.context, move || ready.send(()).unwrap()).unwrap();
+        let mut shown = crate::grid::Picture::new(&fixture.context);
+        // What is there in the end. It is drawn once without a figure's pixels, and with them.
+        let mut last = || {
+            let mut any = false;
+            while frames.recv_timeout(Duration::from_millis(if any { 500 } else { 20_000 })).is_ok() {
+                live.take().into_iter().for_each(|frame| shown.show(frame));
+                any = true;
+            }
+            let (size, rgba) = shown.read().expect("a picture");
+            Image { size, rgba }
+        };
+        let cell = app.fits(1.0).unwrap().cell;
+        live.fit(Fit::Size(app.size(1.0, 20, 8)), 1.0);
+        let _ = last();
+        let svg = r#"<svg viewBox="0 0 20 10"><rect width="10" height="10" fill="lime"/></svg>"#;
+        let figure = nfm_figure::Figure::svg(svg, &Default::default()).unwrap();
+        let page = |width: u32| {
+            let form = Form { height: 400, figure: Some(Figure { number: 7, column: 0, size: [width, 400], frame: None }), ..Form::default() };
+            page(&app, fixture, [20, 8], vec![line("", Some(form)), line("under it", None)])
+        };
+        let feeder = live.feeder();
+        feeder.show(Arc::default(), Arc::new([(7, Arc::new(figure)), (8, Arc::new(nfm_figure::Figure::svg("<svg width='9' height='9'/>", &Default::default()).unwrap()))].into()));
+        let mut screen = Screen::blank();
+        for width in [1000, 1600] {
+            let next = Screen { page: page(width), ..Screen::blank() };
+            feeder.feed(next.since(Some(&screen)).unwrap().encode(), Box::new(|| {}));
+            screen = next;
+            let image = last();
+            let lime = image.pixels().filter(|pixel| pixel[..3] == [0, 255, 0]).count() as u32;
+            let half = width / 200 * cell[0] * 4 * cell[1];
+            assert!(lime.abs_diff(half) <= 4 * cell[1], "{lime} of {half}");
+        }
+        // One that has gone is drawn no more.
+        feeder.show(Arc::default(), Arc::default());
+        let next = Screen { page: page(1200), ..Screen::blank() };
+        feeder.feed(next.since(Some(&screen)).unwrap().encode(), Box::new(|| {}));
+        assert_eq!(last().pixels().filter(|pixel| pixel[..3] == [0, 255, 0]).count(), 0);
+        drop(live);
+        app.threads.finish();
+    });
+}

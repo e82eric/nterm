@@ -346,9 +346,11 @@ impl Change {
     }
 }
 
-/// A part of a picture, which is sent as the file of one: a PNG.
+/// A part of a picture, which is sent as the file of one: a PNG. That of a page's figure
+/// is an `nfm_figure::Figure`, whose pixels its window makes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Piece {
+    pub figure: bool,
     pub image: u32,
     /// As in `Placed`.
     pub pixels: u64,

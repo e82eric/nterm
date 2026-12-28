@@ -125,6 +125,8 @@ pub(super) struct Terminal {
     doing: Doing,
     /// What that takes: let go of after it.
     style: Rc<TerminalStyle>,
+    /// It shows a page, and no shell.
+    page: bool,
     toasts: crate::toast::Toasts,
 }
 
@@ -166,6 +168,7 @@ impl Terminal {
             doing: Doing::default(),
             style: style.clone(),
             toasts: crate::toast::Toasts::default(),
+            page: shell.info.page,
         })
     }
 
@@ -193,6 +196,11 @@ impl Terminal {
     /// The window's context, which a frame is asked of.
     pub(super) fn context(&self) -> &egui::Context {
         &self.wake.context
+    }
+
+    /// Whether it shows a page in place of a shell, with copy mode always on.
+    pub(super) fn is_page(&self) -> bool {
+        self.page
     }
 
     /// The shell's link to its session daemon.

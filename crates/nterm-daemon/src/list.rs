@@ -109,6 +109,8 @@ fn line(info: &PaneInfo, place: &str, focused: bool) -> String {
     let mut parts = vec![format!("{mark}{:>4}", info.pane)];
     parts.push(match info.exited {
         Some(code) => format!("exited {code}"),
+        // It has none: what it runs says that it is one.
+        None if info.page => "page".into(),
         None => format!("pid {}", info.pid),
     });
     parts.push(format!("{}x{}", info.size.cols, info.size.rows));
@@ -152,9 +154,12 @@ mod tests {
             pwd: Some("kitty-shell-cwd://host/E:/src/a b".into()),
             starting: false,
             failed: None,
+            page: false,
         };
         assert_eq!(line(&shell, "", true), "*   3  pid 77  80x24  (shell)  in E:/src/a b  \"vim\"");
         let ended = PaneInfo { exited: Some(1), command: "cmd.exe /c x".into(), pwd: None, title: None, ..shell };
+        let page = PaneInfo { pid: 0, exited: None, command: "markdown".into(), title: Some("How".into()), page: true, ..ended.clone() };
+        assert_eq!(line(&page, "", false), "    3  page  80x24  markdown  \"How\"");
         assert_eq!(line(&ended, "float", false), "    3  exited 1  80x24  cmd.exe /c x  (float)");
         assert_eq!((folder("file://host/home/me"), folder(r"C:\a"), folder("x://host")), ("/home/me", r"C:\a", ""));
     }

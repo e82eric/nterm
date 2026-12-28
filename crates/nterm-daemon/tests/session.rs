@@ -5685,3 +5685,116 @@ fn a_program_in_a_shell_has_a_pane_added_beside_its_own() {
 fn one_of(panes: &[PaneInfo]) -> PaneInfo {
     one(panes).unwrap_or_else(|| panic!("not one pane: {panes:?}"))
 }
+
+/// The next figure sent, and its number.
+fn figure(ui: &mut Ui, pane: PaneId) -> (u64, nfm_figure::Figure) {
+    use bincode::Options;
+    let mut bytes = Vec::new();
+    loop {
+        while ui.pieces.is_empty() {
+            ui.frame(|frame| matches!(frame, Frame::Picture { .. }));
+        }
+        let piece = ui.pieces.pop_front().unwrap();
+        ui.send(Control::PieceTaken { pane });
+        assert!(piece.figure);
+        bytes.extend(&piece.bytes);
+        if bytes.len() == piece.length as usize {
+            return (piece.pixels, nterm_session::form().deserialize(&bytes).unwrap());
+        }
+    }
+}
+
+/// A program shows a page beside its pane: it is read with copy mode's keys, which nothing
+/// leaves, by whichever window shows it, and miniatures show it as it is.
+#[test]
+fn a_program_in_a_shell_shows_a_page_beside_its_own_pane() {
+    use nterm_daemon::page::{self, Ask, Source};
+    let session = session("page");
+    let mut ui = Ui::connect(&session);
+    let (a, _) = ui.workspace("w", size(100, 40));
+    let svg = |width: u32| format!("```svg\n<svg viewBox=\"0 0 {width} 40\"><rect width=\"9\" height=\"9\"/></svg>\n```\n\n");
+    let lines: String = (1..=100).map(|line| format!("Line {line}.\n\n")).collect();
+    let source = |head: &str, widths: &[u32]| Source {
+        text: format!("# {head}\n\nSome `code` in it.\n\n{}{lines}", widths.iter().map(|width| svg(*width)).collect::<String>()),
+        ..Source::default()
+    };
+    let show = |float, title: &str, source| Ask::Show { float, title: title.into(), source };
+    let refused = page::ask(&session, a + 100, &show(false, "x", source("x", &[]))).unwrap_err();
+    assert!(refused.contains("no pane"), "{refused}");
+    let pane = page::ask(&session, a, &show(false, "How it\x1b works", source("How", &[80, 90]))).expect("a page");
+    let told = |ui: &mut Ui, wanted: &dyn Fn(&PaneInfo) -> bool| {
+        let told = ui.control(|c| matches!(c, Control::LayoutChanged { panes, .. } if panes.iter().any(wanted)));
+        let Control::LayoutChanged { layout, panes, .. } = told else { unreachable!() };
+        (layout, panes.into_iter().find(|info| wanted(info)).unwrap())
+    };
+    let (layout, info) = told(&mut ui, &|info| info.pane == pane && !info.starting);
+    assert!((info.page, info.pid) == (true, 0), "{info:?}");
+    assert_eq!((info.title.as_deref(), info.command.as_str()), (Some("How it works"), "markdown"));
+    assert_eq!((layout.tiled.arranged.panes.clone(), layout.tiled.arranged.focused), (vec![a, pane], Some(a)));
+    let listed = nterm_daemon::list::text(&nterm_daemon::list::ask(&session).unwrap());
+    assert!(listed.contains("  page  ") && listed.contains("markdown  "), "{listed}");
+
+    // It is there for one that only looks before a window reads it.
+    ui.send(Control::Ready { pane });
+    let mut small = Watched::new(&mut ui, pane, MINIATURE);
+    small.until(&mut ui, "the page", |small| small.text().contains("Line 1.\n"));
+    let of_figures = |page: &nterm_session::lines::Page| page.lines.iter().filter_map(|line| Some(line.form?.figure?.number)).collect::<Vec<_>>();
+    let sent = [figure(&mut ui, pane), figure(&mut ui, pane)];
+    assert_eq!(of_figures(&small.copy.page), sent.each_ref().map(|(number, _)| *number));
+    assert_eq!(sent.each_ref().map(|(_, figure)| figure.size[0]), [80.0, 90.0]);
+
+    let mut one = Copied { number: 0, shown: Watched::new(&mut ui, pane, 1), ui, pane };
+    one.does(Copying::Open { number: 1, size: [80, 24] });
+    one.start(false);
+    one.seen("the window's copy", |shown| shown.number == 1 && shown.top == 0);
+    one.types("/");
+    one.does(Copying::Search(Search::Open { backward: false }));
+    one.does(Copying::Search(Search::Query { text: "Line 50".into(), regex: false }));
+    one.does(Copying::Search(Search::Accept));
+    one.does(Copying::TakenUp);
+    let row = |shown: &Shown| shown.mode.as_ref().unwrap().cursor.y;
+    let at = one.seen("line 50", |shown| shown.mode.as_ref().is_some_and(|mode| mode.found.is_none() && mode.cursor.y > 90));
+    one.types("vj");
+    one.seen("a selection", |shown| shown.mode.as_ref().is_some_and(|mode| mode.selects.is_some()));
+    // What would leave copy mode leaves the selection, and then nothing.
+    one.types("\x1b\x1bq");
+    let still = one.seen("no selection", |shown| shown.mode.as_ref().is_some_and(|mode| mode.selects.is_none()));
+    assert_eq!(row(&still), row(&at) + 1);
+    small.until(&mut one.ui, "what is read", |small| small.text().contains("Line 50.\n"));
+
+    // Larger, and then another page: both where the reader was. What is there still is not
+    // sent again, and what is not is gone.
+    one.ui.resize(a, size(150, 50));
+    one.shown.until(&mut one.ui, "another size", |shown| shown.copy.page.columns > small.copy.page.columns && shown.text().contains("Line 50.\n"));
+    assert_eq!(page::ask(&session, a, &Ask::Replace { page: pane, title: "Another".into(), source: source("Why", &[90, 70]) }), Ok(pane));
+    let (number, seventy) = figure(&mut one.ui, pane);
+    assert_eq!(seventy.size[0], 70.0);
+    assert!(sent.iter().all(|(sent, _)| *sent != number));
+    one.shown.until(&mut one.ui, "the reader's place", |shown| shown.text().contains("Line 50.\n"));
+    while one.ui.gone.is_empty() {
+        one.ui.frame(|frame| matches!(frame, Frame::Control(Control::PicturesGone { .. })));
+    }
+    assert_eq!(one.ui.gone, [sent[0].0]);
+    let title = |ui: &mut Ui| ui.panes().into_iter().find(|info| info.pane == pane).unwrap().title;
+    assert_eq!(title(&mut one.ui).as_deref(), Some("Another"));
+    // A window that comes to it later finds it there too.
+    one.does(Copying::Close);
+    one.does(Copying::Open { number: 2, size: [80, 24] });
+    one.start(false);
+    one.seen("the place in another copy", |shown| shown.number == 2 && row(shown) == row(&still));
+    one.types("gg");
+    one.shown.until(&mut one.ui, "the top", |shown| of_figures(&shown.copy.page) == [sent[1].0, number]);
+
+    // Only a page is closed as one.
+    assert!(page::ask(&session, a, &Ask::Close { page: a }).unwrap_err().contains("no page"));
+    assert_eq!(page::ask(&session, a, &Ask::Close { page: pane }), Ok(pane));
+    one.ui.until_gone(pane);
+    // Or by its window, as any pane is.
+    let float = page::ask(&session, a, &show(true, "x", source("x", &[]))).expect("a float");
+    let (layout, _) = told(&mut one.ui, &|info| info.pane == float && !info.starting);
+    assert_eq!(layout.floats[0].arranged.panes, [float]);
+    one.ui.send(Control::LayoutChange { request: 901, session: "w".into(), change: nterm_session::layout::Change::Close { pane: float }, window: 0 });
+    one.ui.control(|c| matches!(c, Control::Exited { pane, .. } if *pane == float));
+    assert_eq!(one.ui.panes().iter().map(|info| info.pane).collect::<Vec<_>>(), [a]);
+    one.ui.shutdown();
+}

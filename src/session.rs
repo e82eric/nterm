@@ -14,12 +14,13 @@
 //! each of them.
 
 use crate::grid::live::Feeder;
-use crate::grid::{Album, Image};
+use crate::grid::{Album, Drawings, Image};
 use crate::terminal::Wake;
 use crossbeam_channel::{Receiver, Sender};
 use nfm_egui::copy_mode::CellRange;
 use nfm_egui::fed::{Asked, Found, Page, Row, Rows};
 use nterm_session::screen::Piece;
+use bincode::Options as _;
 use nterm_session::{
     copying::Said,
     DEFAULT_SESSION, GHOSTTY_REVISION,
@@ -313,7 +314,8 @@ impl Watch {
     fn start(daemon: &Arc<Daemon>, pane: PaneId, copy: bool, feeder: Feeder) -> Self {
         let number = daemon.next_request.fetch_add(1, Ordering::Relaxed);
         let galleries = daemon.galleries.lock().unwrap();
-        feeder.show(galleries.get(&pane).map(|gallery| gallery.album.clone()).unwrap_or_default());
+        let (album, figures) = galleries.get(&pane).map(|gallery| (gallery.album.clone(), gallery.figures.clone())).unwrap_or_default();
+        feeder.show(album, figures);
         daemon.watching.lock().unwrap().insert(number, (pane, feeder));
         drop(galleries);
         daemon.control(Control::Watch { pane, watch: number, copy });
@@ -332,6 +334,8 @@ impl Drop for Watch {
 #[derive(Default)]
 struct Gallery {
     album: Arc<Album>,
+    /// The figures of a page, by their numbers.
+    figures: Arc<Drawings>,
     /// The file of the picture whose pieces come, and which pixels.
     coming: (u64, Vec<u8>),
     /// Those that all has come of, and that are not in the album yet: a
@@ -357,6 +361,9 @@ impl Gallery {
         if gone.contains(&self.coming.0) {
             self.coming = Default::default();
         }
+        if gone.iter().any(|number| self.figures.contains_key(number)) {
+            Arc::make_mut(&mut self.figures).retain(|number, _| !gone.contains(number));
+        }
         self.gone.extend(gone);
         self.let_go();
     }
@@ -379,7 +386,7 @@ impl Gallery {
 /// A piece of a picture of `pane` has come.
 fn piece_came(daemon: &Arc<Daemon>, pane: PaneId, bytes: &[u8]) -> Result<(), String> {
     daemon.control(Control::PieceTaken { pane });
-    let Piece { image, pixels, length, from, bytes } = Piece::decode(bytes)?;
+    let Piece { figure, image, pixels, length, from, bytes } = Piece::decode(bytes)?;
     let mut galleries = daemon.galleries.lock().unwrap();
     let gallery = galleries.entry(pane).or_default();
     if from == 0 {
@@ -392,6 +399,13 @@ fn piece_came(daemon: &Arc<Daemon>, pane: PaneId, bytes: &[u8]) -> Result<(), St
         return Ok(());
     }
     let (_, file) = std::mem::take(&mut gallery.coming);
+    // Whoever draws it makes its pixels.
+    if figure {
+        let figure = nterm_session::form().deserialize(&file).map_err(|error| error.to_string())?;
+        Arc::make_mut(&mut gallery.figures).insert(pixels, Arc::new(figure));
+        daemon.show_pictures(pane, gallery);
+        return Ok(());
+    }
     gallery.unpacking.push((image, pixels));
     drop(galleries);
     // A large one takes a while, which nothing else that the daemon sends waits
@@ -1129,7 +1143,7 @@ impl Daemon {
         let mut galleries = self.galleries.lock().unwrap();
         let Some(gallery) = galleries.get_mut(&pane) else { return };
         gallery.unpacked(pixels, image);
-        self.show_album(pane, &gallery.album);
+        self.show_pictures(pane, gallery);
         drop(galleries);
         if let Some(link) = self.pane(pane) {
             link.wake_pane();
@@ -1141,12 +1155,12 @@ impl Daemon {
         let mut galleries = self.galleries.lock().unwrap();
         let Some(gallery) = galleries.get_mut(&pane) else { return };
         gallery.went(gone);
-        self.show_album(pane, &gallery.album);
+        self.show_pictures(pane, gallery);
     }
 
-    fn show_album(&self, pane: PaneId, album: &Arc<Album>) {
+    fn show_pictures(&self, pane: PaneId, gallery: &Gallery) {
         for (_, feeder) in self.watching.lock().unwrap().values().filter(|(of, _)| *of == pane) {
-            feeder.show(album.clone());
+            feeder.show(gallery.album.clone(), gallery.figures.clone());
         }
     }
 

@@ -4,7 +4,7 @@ use crate::grid::cells::rgb;
 use egui::Color32;
 use nfm_egui::copy_mode::{CellPosition, CellRange};
 use nterm_session::copying::{Mark, Shown};
-use nterm_session::lines::{CELL, Color, Colors, Form, Line, Page, Span, Style, Styles, Text, Underline, push};
+use nterm_session::lines::{CELL, Color, Colors, Line, Page, Span, Style, Styles, Text, Underline, push};
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Marks {
@@ -94,14 +94,18 @@ impl Marks {
         page.lines.resize(page.rows.into(), Line::default());
         for (line, on) in page.lines.iter_mut().zip(on.chunks(page.columns.into())) {
             if let Some(first) = on.iter().find(|on| **on != On::Nothing) {
+                if let Some(figure) = line.form.as_mut().and_then(|form| form.figure.as_mut()) {
+                    // It has no text to be behind.
+                    if let On::Layer(at) = first {
+                        let color = self.layers[usize::from(*at)].paint.background;
+                        figure.frame = Some([color.r(), color.g(), color.b()]);
+                    }
+                    continue;
+                }
                 let form = line.form.unwrap_or_default();
                 // There are fewer of larger ones.
                 let cells = (on.len() * CELL as usize / usize::from(form.size)).max(1);
                 line.spans = self.marked(&line.spans, &on[..cells], colors, &mut styles);
-                if let (Some(Form { figure: Some(figure), .. }), On::Layer(at)) = (&mut line.form, first) {
-                    let color = self.layers[usize::from(*at)].paint.background;
-                    figure.frame = Some([color.r(), color.g(), color.b()]);
-                }
             }
         }
         page.styles = styles.list;
@@ -230,7 +234,7 @@ impl Paint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nterm_session::lines::Figure;
+    use nterm_session::lines::{Figure, Form};
 
     /// A page need not be a held copy's: this one has links, a character of
     /// several codepoints, a cell left free, and fewer rows than it is high.
@@ -294,6 +298,7 @@ mod tests {
         let range = CellRange { start: CellPosition { x: 0, y: 4 }, end: CellPosition { x: 6, y: 5 } };
         Marks { layers: vec![Layer { ranges: vec![range], paint }], labels: Vec::new() }.put_on(&mut page, 4);
         assert_eq!(page.lines[0].spans.iter().map(|span| span.text.cells()).sum::<usize>(), 3);
+        assert!(page.lines[1].spans.is_empty());
         assert_eq!(page.lines[1].form.unwrap().figure, Some(Figure { frame: Some([9, 0, 0]), ..figure }));
         assert_eq!(page.check(), Ok(()));
     }

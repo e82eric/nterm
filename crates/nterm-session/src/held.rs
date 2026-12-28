@@ -422,6 +422,11 @@ impl HeldRows {
         self.columns
     }
 
+    /// The size of a cell in pixels, where that is known: for the lines of a page.
+    pub fn pixels(&self) -> [u32; 2] {
+        self.cell
+    }
+
     fn line(&self, line: u32) -> &Line {
         // Those of rows added at the end are not there.
         self.lines.lines.get(line as usize).unwrap_or(&EMPTY)

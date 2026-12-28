@@ -1,4 +1,4 @@
-//! The pixels of the pictures in a pane, sent to each client that shows it, or
+//! The pixels of the pictures in a pane, and the figures of a page, sent to each client that shows it, or
 //! has a copy of its rows: once, as long as the pane or the copy has them.
 //!
 //! They go beside the changes of the screen, a few pieces on their way at a
@@ -6,6 +6,8 @@
 //! printed in the meantime waits for a piece at the most.
 use crate::server::{Outbox, Shell, State};
 use crate::vt::Pixels;
+use bincode::Options as _;
+use nterm_session::form;
 use nterm_session::lines::pictures::Pictures;
 use nterm_session::screen::Piece;
 use nterm_session::protocol::{Control, Frame, PaneId};
@@ -106,6 +108,35 @@ impl Gallery {
             let _ = self.outbox.send(Frame::Control(Control::PicturesGone { pane: self.pane, pixels }).encode());
         }
     }
+
+    /// Send it `has`, whose file `pack` makes, on a thread of its own.
+    fn give(&mut self, shell: &Arc<Shell>, has: Has, figure: bool, pack: impl FnOnce() -> Vec<u8> + Send + 'static) {
+        let Picture { image, pixels } = has.picture;
+        // The pane may go meanwhile, and wakes this then: see `Gallery::drop`.
+        let (pane, shell, outbox, way, client) = (self.pane, Arc::downgrade(shell), self.outbox.clone(), self.way.clone(), self.client);
+        let work = move || {
+            let file = pack();
+            for (bytes, at) in file.chunks(PIECE).zip(0..) {
+                let from = (at * PIECE) as u32;
+                let piece = Piece { figure, image, pixels, length: file.len() as u32, from, bytes: bytes.to_vec() };
+                if !way.send(&outbox, Frame::Picture { pane, bytes: piece.encode() }.encode()) {
+                    return;
+                }
+            }
+            let Some(shell) = shell.upgrade() else { return };
+            let state = &mut *shell.state.lock().unwrap();
+            for gallery in state.galleries.iter_mut().filter(|gallery| gallery.of(client)) {
+                gallery.sending = None;
+            }
+            send(&shell, state);
+        };
+        if let Err(error) = std::thread::Builder::new().name(format!("pane {pane} picture")).spawn(work) {
+            crate::log::log(format_args!("pane {pane}: a picture is not sent: {error}"));
+            return;
+        }
+        self.sending = Some(pixels);
+        self.has.push(has);
+    }
 }
 
 impl Drop for Gallery {
@@ -120,6 +151,9 @@ impl Drop for Gallery {
 /// Send each client what it lacks of what it sees, one picture at a time, and
 /// tell it what is gone.
 pub(crate) fn send(shell: &Arc<Shell>, state: &mut State) {
+    if shell.is_page() {
+        return send_figures(shell, state);
+    }
     let State { galleries, watchers, copies, shows, terminal, .. } = state;
     let alternate = terminal.is_alternate();
     for gallery in galleries {
@@ -155,30 +189,24 @@ pub(crate) fn send(shell: &Arc<Shell>, state: &mut State) {
         let held = || gallery.held.iter().filter(|_| gallery.held_alternate == alternate).find_map(of_held);
         let next = seen.iter().find(lacks).copied().or_else(held);
         let Some((picture, pixels)) = next.and_then(|next| Some((next, terminal.pixels(next.image)?))) else { continue };
-        // The pane may go meanwhile, and wakes this then: see `Gallery::drop`.
-        let (pane, shell, outbox, way, client) = (shell.id, Arc::downgrade(shell), gallery.outbox.clone(), gallery.way.clone(), gallery.client);
-        let work = move || {
-            let file = pack(&pixels);
-            for (bytes, at) in file.chunks(PIECE).zip(0..) {
-                let from = (at * PIECE) as u32;
-                let piece = Piece { image: picture.image, pixels: picture.pixels, length: file.len() as u32, from, bytes: bytes.to_vec() };
-                if !way.send(&outbox, Frame::Picture { pane, bytes: piece.encode() }.encode()) {
-                    return;
-                }
-            }
-            let Some(shell) = shell.upgrade() else { return };
-            let state = &mut *shell.state.lock().unwrap();
-            for gallery in state.galleries.iter_mut().filter(|gallery| gallery.of(client)) {
-                gallery.sending = None;
-            }
-            send(&shell, state);
-        };
-        if let Err(error) = std::thread::Builder::new().name(format!("pane {} picture", gallery.pane)).spawn(work) {
-            crate::log::log(format_args!("pane {}: a picture is not sent: {error}", gallery.pane));
+        gallery.give(shell, Has { picture, alternate }, false, move || pack(&pixels));
+    }
+}
+
+/// As `send`, of a page's figures: a client has each as long as the page.
+fn send_figures(shell: &Arc<Shell>, state: &mut State) {
+    let State { galleries, figures, .. } = state;
+    for gallery in galleries {
+        let sending = gallery.sending;
+        let is_gone = |has: &mut Has| sending != Some(has.picture.pixels) && !figures.iter().any(|(number, _)| *number == has.picture.pixels);
+        let gone: Vec<Has> = gallery.has.extract_if(.., is_gone).collect();
+        gallery.tell_gone(&gone);
+        if gallery.sending.is_some() {
             continue;
         }
-        gallery.sending = Some(picture.pixels);
-        gallery.has.push(Has { picture, alternate });
+        let Some((number, figure)) = figures.iter().find(|(number, _)| !gallery.has(*number)).cloned() else { continue };
+        let has = Has { picture: Picture { image: 0, pixels: number }, alternate: false };
+        gallery.give(shell, has, true, move || form().serialize(&*figure).expect("a figure serializes"));
     }
 }
 

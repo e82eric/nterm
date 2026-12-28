@@ -17,6 +17,7 @@ use crate::{
     conpty,
     copying::{self, Copy, Told},
     log::{log, trace},
+    page::{Ask, Source},
     picker::{Opening, Pickers, Showing},
     pictures::{self, Gallery},
     vt::Terminal,
@@ -253,14 +254,17 @@ impl Pane {
             pwd: self.cwd.clone(),
             starting: failed.is_none(),
             failed,
+            page: false,
         }
     }
 }
 
-/// The shell of a pane, as it runs.
+/// The shell of a pane, as it runs. Or a page in place of one: it has the terminal for its
+/// colors, its size and what it is called, and nothing writes there.
 pub(crate) struct Shell {
     pub(crate) id: PaneId,
-    process: conpty::Process,
+    /// None for a page.
+    process: Option<conpty::Process>,
     /// Bytes for the shell: the UI's input and the terminal's replies, in the
     /// order they were queued.
     input: Sender<Vec<u8>>,
@@ -283,7 +287,9 @@ pub(crate) struct State {
     /// The pictures of the screen last sent, and what each client has of them.
     pub(crate) shows: Vec<pictures::Picture>,
     pub(crate) galleries: Vec<Gallery>,
-    /// The copies of its rows that clients have, one each.
+    /// Those of a page.
+    pub(crate) figures: crate::page::Figures,
+    /// The copies of its rows that clients have, one each. Or, if it is a page, that alone.
     pub(crate) copies: Vec<Copy>,
     exited: Option<u32>,
     /// The shell's output has ended. That it has before the shell did is
@@ -292,6 +298,10 @@ pub(crate) struct State {
 }
 
 impl Shell {
+    pub(crate) fn is_page(&self) -> bool {
+        self.process.is_none()
+    }
+
     /// Change its state, and have what follows from that sent.
     fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
         let result = change(&mut self.state.lock().unwrap());
@@ -315,7 +325,9 @@ impl Shell {
 
     /// `client` has a copy of its rows no more.
     fn close_copy(self: &Arc<Self>, state: &mut State, client: u64) {
-        if let Some(at) = state.copies.iter().position(|copy| copy.of(client)) {
+        if let Some(page) = state.copies.iter_mut().find(|copy| copy.is_page() && copy.of(client)) {
+            page.tell(Told::Did(Input::Copying(Copying::Close)));
+        } else if let Some(at) = state.copies.iter().position(|copy| copy.of(client)) {
             state.copies.remove(at);
             copying::left(self, state, client);
         }
@@ -336,18 +348,35 @@ impl Shell {
             title: state.terminal.title(),
             pwd: state.terminal.pwd(),
             pane: self.id,
-            pid: self.process.pid,
-            creation_time: self.process.creation_time,
+            pid: self.process.as_ref().map_or(0, |process| process.pid),
+            creation_time: self.process.as_ref().map_or(0, |process| process.creation_time),
             command: command.to_owned(),
             size: state.size,
             exited: state.exited,
             starting: false,
             failed: None,
+            page: self.is_page(),
         }
     }
 }
 
 impl State {
+    fn new(terminal: Terminal, console: Option<conpty::Console>, size: Size) -> Self {
+        Self {
+            terminal,
+            console,
+            size,
+            taken: None,
+            watchers: Vec::new(),
+            shows: Vec::new(),
+            galleries: Vec::new(),
+            figures: Vec::new(),
+            copies: Vec::new(),
+            exited: None,
+            silent: false,
+        }
+    }
+
     /// Send a frame to the UI that shows the pane. One that cannot be sent
     /// to has gone, and no longer shows it.
     pub(crate) fn send(&mut self, frame: Vec<u8>) {
@@ -380,6 +409,9 @@ impl State {
         let grid_changed = (size.cols, size.rows) != (self.size.cols, self.size.rows);
         self.size = size;
         let replies = self.terminal.resize(size);
+        for page in self.copies.iter_mut().filter(|copy| copy.is_page()) {
+            page.tell(Told::Fits(size));
+        }
         if !replies.is_empty() {
             let _ = pane.input.send(replies);
         }
@@ -683,25 +715,45 @@ impl Session {
     /// is ended, and nobody is told. Why its shell did not start, if it
     /// did not.
     fn start_shell(self: &Arc<Self>, pane: PaneId) -> Result<(), String> {
+        self.start_with(pane, |starting, size| {
+            let folder = self.starts_in(starting.client, starting.cwd, starting.beside)?;
+            // What its shell's end waits for: see `start`. Let go once the
+            // window has been told the shell runs, or nobody is to be.
+            let (shell, told) = self.start(pane, starting.command, folder, size())?;
+            Ok((shell, Some(told)))
+        })
+    }
+
+    /// As `start_shell`, for pane `pane` that `source` is to be shown in, called `title`.
+    fn start_page(self: &Arc<Self>, pane: PaneId, source: Source, title: &str) -> Result<(), String> {
+        self.start_with(pane, |starting, size| {
+            let folder = starting.beside.and_then(|beside| self.shell(beside)?.state.lock().unwrap().terminal.pwd());
+            Ok((self.page(pane, source, title, folder, size())?, None))
+        })
+    }
+
+    /// See `start_shell`. `start` has the pane as it was asked for, and what says how large
+    /// it is once that is needed.
+    fn start_with(
+        self: &Arc<Self>,
+        pane: PaneId,
+        start: impl FnOnce(Pane, &dyn Fn() -> Size) -> Result<(Arc<Shell>, Option<Sender<()>>), String>,
+    ) -> Result<(), String> {
         let asked = {
             let sessions = self.sessions.lock().unwrap();
             sessions.values().find_map(|saved| saved.panes.get(&pane)).cloned()
         };
         // Closed before its shell was started: there is none to start.
         let Some(starting) = asked.filter(|pane| matches!(pane.phase, Phase::Starting)) else { return Ok(()) };
-        let started = self.starts_in(starting.client, starting.cwd.clone(), starting.beside).and_then(|folder| {
-            // Where its workspace is shown now, if it is: it may have
-            // been laid out again since the pane was asked for.
-            let size = {
-                let sessions = self.sessions.lock().unwrap();
-                holding(&sessions, pane).and_then(|name| sessions[name].size_of(pane))
-            };
-            self.start(pane, starting.command.clone(), folder, size.unwrap_or(starting.size))
-        });
-        // What its shell's end waits for: see `start`. Let go once the
-        // window has been told the shell runs, or nobody is to be.
-        let (started, _told) = match started {
-            Ok((shell, told)) => (Ok(shell), Some(told)),
+        // Where its workspace is shown now, if it is: it may have
+        // been laid out again since the pane was asked for.
+        let asked = starting.size;
+        let size = || {
+            let sessions = self.sessions.lock().unwrap();
+            holding(&sessions, pane).and_then(|name| sessions[name].size_of(pane)).unwrap_or(asked)
+        };
+        let (started, _told) = match start(starting, &size) {
+            Ok((shell, told)) => (Ok(shell), told),
             Err(error) => (Err(error), None),
         };
         let mut sessions = self.sessions.lock().unwrap();
@@ -713,7 +765,7 @@ impl Session {
             drop(sessions);
             if let Ok(shell) = &started {
                 log(format_args!("pane {pane}: it was closed while its shell was started, which is ended"));
-                shell.process.terminate();
+                self.finish(shell);
             }
             return Ok(());
         };
@@ -997,6 +1049,11 @@ impl Session {
         let state = &mut *shell.state.lock().unwrap();
         let copy = state.copies.iter_mut().find(|copy| copy.of(client));
         match input {
+            Input::Copying(Copying::Open { number, .. }) if shell.is_page() => {
+                if let Some(page) = state.copies.first_mut() {
+                    page.take(&shell, client, outbox, number, patterns.expect("those for it"));
+                }
+            }
             Input::Copying(Copying::Open { number, size }) => {
                 shell.close_copy(state, client);
                 match Copy::open(&shell, client, outbox, number, size, patterns.expect("those for it")) {
@@ -1036,7 +1093,7 @@ impl Session {
         cwd: Option<String>,
     ) -> Result<PaneId, String> {
         let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
-        self.add_beside(client, beside, true, |_| Ok(change))
+        self.add_beside(client, beside, true, |_| Ok(change), |added| self.start_shell(added))
     }
 
     /// Add a pane to the workspace pane `beside` is in, for a picker over
@@ -1053,21 +1110,18 @@ impl Session {
         cwd: Option<String>,
         focus: bool,
     ) -> Result<PaneId, String> {
-        self.add_beside(client, beside, false, |layout| {
-            let group = std::iter::once(&layout.tiled)
-                .chain(&layout.floats)
-                .find(|group| group.arranged.panes.contains(&beside))
-                .ok_or("the pane is among no panes of its workspace")?;
-            Ok(nterm_session::layout::Change::AddPane {
-                // With none it runs what a new pane of the window's does.
-                command: command.unwrap_or_default(),
-                cwd,
-                beside: Some(beside),
-                group: group.id,
-                after: Some(beside),
-                focus,
-            })
-        })
+        self.add_beside(client, beside, false, |layout| after(layout, beside, command, cwd, focus), |added| self.start_shell(added))
+    }
+
+    /// Add a page beside pane `beside`, for a program in its shell: after it, without focus,
+    /// or a float.
+    fn add_page_beside(self: &Arc<Self>, beside: PaneId, float: bool, source: Source, title: &str) -> Result<PaneId, String> {
+        let command = Some("markdown".to_owned());
+        let change = |layout: &nterm_session::layout::Workspace| match float {
+            true => Ok(nterm_session::layout::Change::AddFloat { command, cwd: None, beside: Some(beside) }),
+            false => after(layout, beside, command, None, false),
+        };
+        self.add_beside(None, beside, float, change, |added| self.start_page(added, source, title))
     }
 
     /// Make the change `change` gives for the workspace pane `beside` is
@@ -1079,6 +1133,7 @@ impl Session {
         beside: PaneId,
         float: bool,
         change: impl FnOnce(&nterm_session::layout::Workspace) -> Result<nterm_session::layout::Change, String>,
+        start: impl FnOnce(PaneId) -> Result<(), String>,
     ) -> Result<PaneId, String> {
         let what = if float { "float" } else { "pane" };
         // For the window that shows the pane's workspace, which the
@@ -1112,7 +1167,7 @@ impl Session {
         // that is told, which no window did: the pane does not stay to
         // say so, as one a window asked for does, and goes as one whose
         // shell ended does.
-        self.start_shell(added).inspect_err(|error| {
+        start(added).inspect_err(|error| {
             log(format_args!("workspace {name}: the shell of the {what} was not started: {error}"));
             self.left(added);
         })?;
@@ -1166,7 +1221,7 @@ impl Session {
             && let Some(pane) = self.shell(pane)
         {
             log(format_args!("pane {}: the program that asked for its float has gone", pane.id));
-            pane.process.terminate();
+            self.finish(&pane);
         }
     }
 
@@ -1259,7 +1314,55 @@ impl Session {
         // ends is sent to no UI, and no program in it is shown a picker.
         // A shell that has ended already is ended again to no effect.
         pane.state.lock().unwrap().taken = None;
-        pane.process.terminate();
+        self.finish(&pane);
+    }
+
+    /// End `shell`: what is to be done when it has is done then.
+    fn finish(&self, shell: &Shell) {
+        match &shell.process {
+            Some(process) => process.terminate(),
+            // Nothing waits for the end of a page.
+            None => self.ended(shell, 0),
+        }
+    }
+
+    /// The shell of `pane` has ended with `code`.
+    fn ended(&self, pane: &Shell, code: u32) {
+        pane.change(|state| state.exited = Some(code));
+        self.float_ended(pane.id, code);
+        self.end_channels(|_, channel| channel.pane == pane.id, true);
+        self.pickers.end_where(|of, _| of == Some(pane.id), true);
+        self.pickers.forget(pane.id);
+        self.broadcast(Control::Exited { pane: pane.id, code });
+        // It goes from its workspace, unless closing it took it
+        // from there already: no UI has to ask.
+        self.left(pane.id);
+        self.over_none.lock().unwrap().remove(&pane.id);
+        self.sessions_changed();
+    }
+
+    /// The page `source` for pane `id`, called `title`, in the folder that the shell it is
+    /// beside is in. See `start_page`.
+    fn page(&self, id: PaneId, source: Source, title: &str, folder: Option<String>, size: Size) -> Result<Arc<Shell>, String> {
+        if size.cols == 0 || size.rows == 0 {
+            return Err("a pane needs a size".into());
+        }
+        let mut terminal = Terminal::new(size, &self.settings.lock().unwrap())?;
+        if let Some(folder) = folder {
+            let _ = terminal.feed(format!("\x1b]7;{folder}\x07").as_bytes());
+        }
+        call(&mut terminal, title);
+        let shell = Arc::new(Shell { id, process: None, input: mpsc::channel().0, state: Mutex::new(State::new(terminal, None, size)), changed: Condvar::new() });
+        let failed = |error: io::Error| error.to_string();
+        {
+            let mut state = shell.state.lock().unwrap();
+            let page = Copy::of_page(&shell, source, size).map_err(failed)?;
+            state.copies.push(page);
+        }
+        let shows = shell.clone();
+        std::thread::Builder::new().name(format!("pane {id} screen")).spawn(move || watch::run(&shows)).map_err(failed)?;
+        log(format_args!("pane {id}: a page, {}x{}", size.cols, size.rows));
+        Ok(shell)
     }
 
     /// Start the shell of pane `id`, at the size it is shown at. It is
@@ -1316,25 +1419,14 @@ impl Session {
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
         let pane = Arc::new(Shell {
             id,
-            process,
+            process: Some(process),
             input: input_tx,
-            state: Mutex::new(State {
-                terminal,
-                console: Some(console),
-                size,
-                taken: None,
-                watchers: Vec::new(),
-                shows: Vec::new(),
-                galleries: Vec::new(),
-                copies: Vec::new(),
-                exited: None,
-                silent: false,
-            }),
+            state: Mutex::new(State::new(terminal, Some(console), size)),
             changed: Condvar::new(),
         });
         log(format_args!(
             "pane {id}: pid {} {}x{} {:?}",
-            pane.process.pid, size.cols, size.rows, command
+            pane.process.as_ref().map_or(0, |process| process.pid), size.cols, size.rows, command
         ));
         // Which process its pseudoconsole is, so that one that goes on its
         // own can be told from the others, in this log and in the system's.
@@ -1434,7 +1526,7 @@ impl Session {
         thread("wait")
             .spawn(move || {
                 let pane = waiting;
-                let code = pane.process.wait();
+                let code = pane.process.as_ref().map_or(0, |process| process.wait());
                 // Until its window has been told that it runs, or it is
                 // nobody's: the other end is let go then, and nothing is
                 // ever sent.
@@ -1448,22 +1540,12 @@ impl Session {
                 };
                 drop(console);
                 let _ = reader.join();
-                pane.change(|state| state.exited = Some(code));
-                session.float_ended(pane.id, code);
                 log(format_args!(
                     "pane {}: exited with {code}{}",
                     pane.id,
                     if silent { ", after its output had ended" } else { "" }
                 ));
-                session.end_channels(|_, channel| channel.pane == pane.id, true);
-                session.pickers.end_where(|of, _| of == Some(pane.id), true);
-                session.pickers.forget(pane.id);
-                session.broadcast(Control::Exited { pane: pane.id, code });
-                // It goes from its workspace, unless closing it took it
-                // from there already: no UI has to ask.
-                session.left(pane.id);
-                session.over_none.lock().unwrap().remove(&pane.id);
-                session.sessions_changed();
+                session.ended(&pane, code);
             })
             .map_err(|error| error.to_string())?;
         Ok((pane, told))
@@ -1472,7 +1554,9 @@ impl Session {
     fn shutdown(&self) -> ! {
         log(format_args!("shutdown requested"));
         for pane in self.shells() {
-            pane.process.terminate();
+            if let Some(process) = &pane.process {
+                process.terminate();
+            }
         }
         std::process::exit(0);
     }
@@ -1488,6 +1572,35 @@ fn exited(program: &Outbox, request_id: &serde_json::Value, code: Option<u32>) {
 
 fn unsound(name: &str, space: &nterm_session::layout::Space) -> String {
     format!("workspace {name:?} cannot be shown in {space:?}: no terminal has such a size")
+}
+
+/// Have `terminal` called `title`.
+fn call(terminal: &mut Terminal, title: &str) {
+    let title: String = title.chars().filter(|c| !c.is_control()).collect();
+    let _ = terminal.feed(format!("\x1b]2;{title}\x07").as_bytes());
+}
+
+/// The change that adds a pane after pane `beside`: see `Session::add_pane_beside`.
+fn after(
+    layout: &nterm_session::layout::Workspace,
+    beside: PaneId,
+    command: Option<String>,
+    cwd: Option<String>,
+    focus: bool,
+) -> Result<nterm_session::layout::Change, String> {
+    let group = std::iter::once(&layout.tiled)
+        .chain(&layout.floats)
+        .find(|group| group.arranged.panes.contains(&beside))
+        .ok_or("the pane is among no panes of its workspace")?;
+    Ok(nterm_session::layout::Change::AddPane {
+        // With none it runs what a new pane of the window's does.
+        command: command.unwrap_or_default(),
+        cwd,
+        beside: Some(beside),
+        group: group.id,
+        after: Some(beside),
+        focus,
+    })
 }
 
 /// The name of the session that has pane `pane`, if one has.
@@ -1703,7 +1816,7 @@ fn serve(session: &Arc<Session>, connection: Connection) {
         pane.state.lock().unwrap().taken.take_if(|(client, _)| *client == id);
         pane.unwatch(|watcher| watcher.of(id));
         let mut state = pane.state.lock().unwrap();
-        state.copies.retain(|copy| !copy.of(id));
+        state.copies.retain(|copy| copy.is_page() || !copy.of(id));
         state.galleries.retain(|gallery| !gallery.of(id));
     }
     // After it has left every pane, so no program finds it there.
@@ -1751,6 +1864,9 @@ fn converse(
     }
     if let Frame::Control(Control::Split { pane, float, focus, command, cwd }) = first {
         return split(session, connection, pane, nterm_session::split::Split { float, focus, command, cwd }, outbox);
+    }
+    if let Frame::Page { pane, bytes } = first {
+        return page(session, connection, pane, &bytes, outbox);
     }
     let Frame::Control(Control::Hello { protocol, ghostty, command, directory }) = first else {
         fail(None, "expected hello".into());
@@ -1838,7 +1954,8 @@ fn converse(
             }
             Frame::Changed { .. }
             | Frame::Previewed { .. }
-            | Frame::Picture { .. } => continue,
+            | Frame::Picture { .. }
+            | Frame::Page { .. } => continue,
         };
         if let Control::Picker { picker, said } = &control {
             session.pickers.from_ui(id, *picker, said);
@@ -1910,7 +2027,12 @@ fn converse(
             Control::Settings { settings } => {
                 *session.settings.lock().unwrap() = settings.clone();
                 for pane in session.shells() {
-                    let refused = pane.change(|state| state.terminal.apply(&settings));
+                    let refused = pane.change(|state| {
+                        for page in state.copies.iter_mut().filter(|copy| copy.is_page()) {
+                            page.tell(Told::Colored);
+                        }
+                        state.terminal.apply(&settings)
+                    });
                     if !refused.is_empty() {
                         log(format_args!("pane {}: settings refused: {refused:?}", pane.id));
                     }
@@ -2125,6 +2247,40 @@ fn split(
         Ok(pane) => Control::SplitAdded { pane },
         Err(message) => {
             log(format_args!("program {} in pane {pane_id} is refused a pane beside it: {message}", connection.peer_pid()));
+            Control::Error { request: None, message, session: None, window: None }
+        }
+    };
+    let _ = outbox.send(Frame::Control(answer).encode());
+    Ok(())
+}
+
+/// A program in a pane's shell that wants a page shown: see `Frame::Page`. As `split`.
+fn page(session: &Arc<Session>, connection: &Connection, pane_id: PaneId, bytes: &[u8], outbox: &Outbox) -> io::Result<()> {
+    let of = |page: PaneId| session.shell(page).filter(|shell| shell.is_page()).ok_or_else(|| format!("pane {page} shows no page"));
+    let done = Ask::decode(bytes).and_then(|ask| match ask {
+        Ask::Show { .. } if session.shell(pane_id).is_none() => Err(format!("no pane {pane_id}")),
+        Ask::Show { float, title, source } => session.add_page_beside(pane_id, float, source, &title),
+        Ask::Replace { page, title, source } => of(page).map(|shell| {
+            log(format_args!("pane {page}: a program in pane {pane_id} gives it another page"));
+            shell.change(|state| {
+                call(&mut state.terminal, &title);
+                if let Some(copy) = state.copies.first_mut() {
+                    copy.tell(Told::Page(Arc::new(source)));
+                }
+            });
+            session.sessions_changed();
+            page
+        }),
+        Ask::Close { page } => of(page).map(|shell| {
+            log(format_args!("pane {page}: a program in pane {pane_id} closes it"));
+            session.finish(&shell);
+            page
+        }),
+    });
+    let answer = match done {
+        Ok(pane) => Control::PageShown { pane },
+        Err(message) => {
+            log(format_args!("program {} in pane {pane_id} is refused a page: {message}", connection.peer_pid()));
             Control::Error { request: None, message, session: None, window: None }
         }
     };

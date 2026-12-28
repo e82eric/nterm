@@ -19,6 +19,7 @@ pub mod pipe;
 pub mod prompts;
 pub mod relay;
 pub mod screen;
+pub mod shades;
 pub mod shell;
 pub mod split;
 

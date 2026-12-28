@@ -511,6 +511,43 @@ end
 
 Copying still goes by OSC 52, which the window takes from any program.
 
+## A page beside a program's
+
+A program in a shell may ask for a pane that shows markdown in place of a shell:
+an explanation, a plan, notes, with tables, code and diagrams.
+
+```
+nterm-daemon show NOTES.md [--float] [--title TEXT]     a pane after the asking one, or a float
+nterm-daemon show - [--float] [--title TEXT]            the markdown read from the program's input
+nterm-daemon show NOTES.md --replace PANE               another page in a pane that shows one
+nterm-daemon show --close PANE                          close one
+```
+
+It prints the number of the pane, which `--replace` and `--close` take. The shell is
+told the daemon's program as `NTERM_DAEMON_PROGRAM`, for when `nterm-daemon` is not on its
+`PATH`. A file that is not called `.md` or `.markdown` is shown with `--markdown`. The title
+is the first heading without `--title`. The pane is the workspace's as any other is: it
+is closed with the same key, shown small where panes are, and there when the workspace is
+attached again. A split does not take the focus from the shell that asked; a float does.
+Try it with `docs/page-demo.md`.
+
+nterm draws the page in the terminal's font and colors. A fence of `svg` is a diagram,
+drawn where it is and no wider than the pane. A picture is an SVG, PNG, JPEG, GIF or WebP
+of the machine the program runs on, by its path from the file's folder. The daemon is given
+the pictures that the page names and no other file, 32 MiB with the page at most, and the
+command says which it did not find. Nothing in a page runs, and neither a page nor an SVG in
+it reaches the network; an SVG loads no files either. An SVG has the theme's colors by the
+classes and variables that `diagram.md` of the Claude Code plugin's skill shows
+(`share/nterm/claude/skills/nterm-panes`), and one that uses none of them is drawn in its
+own.
+
+A page is read with [copy mode's keys](copy-mode.md), which are always on in it: `j` and
+`k`, `Ctrl+D` and `Ctrl+U`, `gg` and `G`, `/` to search, `v` and `V` to select, `y` to copy.
+Escape ends a selection or a search and never leaves the page. Ctrl and a click open an
+address of the web or of mail that is written in it, as nterm does after a link's text, and
+no other. A diagram is one line for the cursor, has a frame when it is selected, and is copied as an empty line. The page is laid
+out again when the pane is resized or the theme is another, with the same text in view.
+
 ## A pane beside a program's
 
 A program in a shell may ask for another pane beside its own, running a
