@@ -1,21 +1,24 @@
 //! Styled rows drawn in the terminals' font, with no terminal behind them.
 //!
-//! See `lines` for the rows, `cells` for the rows of a page of npicker's, and
-//! `draw` for what draws them. `Live` draws what a shell shows, and `Painter` a page
+//! See `lines` for the rows, `cells` for the rows of a page of npicker's, and the crate
+//! `nfm-line-renderer` for what draws them, which `fonts` and `style` give the terminals'
+//! font and colors to. `Live` draws what a shell shows, and `Painter` a page
 //! of npicker's, a preview or an output page, on a thread of its own: see
 //! `thread`. It also draws the rows of a terminal in a daemon small, for a
-//! miniature. `tests` compares what `draw` draws with pictures that are saved.
+//! miniature. `tests` compares what is drawn with pictures that are saved.
 pub(crate) mod cells;
-mod draw;
+mod fonts;
+mod links;
 pub(crate) mod live;
 mod page;
 mod pictures;
 mod style;
 mod thread;
-pub(crate) use draw::{Sheets, Theme};
+pub(crate) use nfm_line_renderer::{Album, Image, Theme};
+use nfm_line_renderer::{Drawer, LinkCells, Look, Scene, Sheet};
 pub(crate) use nterm_session::lines;
 pub(crate) use page::{Painter, PainterFactory};
-pub(crate) use pictures::{Album, Image, image_of};
+pub(crate) use pictures::unpack;
 pub(crate) use style::TerminalStyle;
 #[cfg(test)]
 pub(crate) use page::{WAIT, spent};
@@ -85,31 +88,5 @@ impl Drop for Picture {
     fn drop(&mut self) {
         // A callback that has yet to run may still hold the painter.
         self.clear();
-    }
-}
-
-/// Cells of a row that are underlined as a link is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct LinkCells {
-    pub(crate) y: u16,
-    pub(crate) first: u16,
-    pub(crate) last: u16,
-}
-
-/// How a page is drawn, other than what it shows.
-struct Look<'a> {
-    /// For the cursor: hollow without focus, and gone for half of a blink.
-    focused: bool,
-    blink_visible: bool,
-    /// Text that an input method is composing, which is drawn at the cursor.
-    composed: &'a str,
-    /// What is underlined as a link under the mouse is.
-    links: &'a [LinkCells],
-}
-
-impl Look<'_> {
-    /// With nothing composed and nothing pointed at.
-    fn plain(focused: bool, blink_visible: bool) -> Self {
-        Self { focused, blink_visible, composed: "", links: &[] }
     }
 }

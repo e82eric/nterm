@@ -9,7 +9,7 @@ pub mod copying;
 pub mod held;
 pub mod input;
 pub mod layout;
-pub mod lines;
+pub use nfm_lines as lines;
 pub mod log;
 pub mod protocol;
 
@@ -18,6 +18,7 @@ mod identity;
 pub mod pipe;
 pub mod prompts;
 pub mod relay;
+pub mod screen;
 pub mod shell;
 pub mod split;
 

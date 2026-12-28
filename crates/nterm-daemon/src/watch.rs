@@ -11,7 +11,7 @@
 use crate::copying::Copy;
 use crate::pictures;
 use crate::server::{Outbox, Shell, State};
-use nterm_session::lines::screen::Screen;
+use nterm_session::screen::Screen;
 use nterm_session::protocol::{Control, Frame, PaneId};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

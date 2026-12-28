@@ -17,9 +17,9 @@ use nterm_session::input::{Action, Input, Key, Mods};
 use nterm_session::lines::{
     self,
     pictures::Pictures,
-    screen::{Modes, Screen},
 };
 use nterm_session::protocol::{AtCursor, Size, TerminalSettings};
+use nterm_session::screen::{Modes, More, Screen};
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
@@ -158,7 +158,7 @@ impl Shown {
     }
 
     pub fn screen(self) -> Screen {
-        Screen { page: rows::page(&self.rows), pictures: self.pictures, modes: self.modes, copy: None }
+        Screen { page: rows::page(&self.rows), pictures: self.pictures, more: More { modes: self.modes, copy: None } }
     }
 }
 
@@ -682,7 +682,8 @@ fn report(size: Size) -> SizeReport {
 mod tests {
     use super::*;
     use nterm_session::input::{Act, Button, Mouse, MouseAct, Picture};
-    use nterm_session::lines::{Page, screen::Change};
+    use nterm_session::lines::Page;
+    use nterm_session::screen::Change;
 
     const GHOSTTY_KEY_A: i32 = 20;
     const OPT_DEFAULT_CURSOR_BLINK: i32 = 24;
@@ -1215,7 +1216,7 @@ mod tests {
         assert_eq!(terminal.selected_text(), "words here\nand");
         assert_ne!(terminal.turn(), turn);
         assert_eq!(&terminal.marks()[..3], [Some([5, 79]), Some([0, 2]), None]);
-        assert!(terminal.read().unwrap().screen().modes.selected);
+        assert!(terminal.read().unwrap().screen().more.modes.selected);
 
         let block = Mods { ctrl: true, alt: true, ..PLAIN };
         // Not a second click where the last drag began.
@@ -1241,7 +1242,7 @@ mod tests {
         // The right button copies and unselects.
         let done = terminal.done(&at([0, 0], press(Button::Right), PLAIN));
         assert_eq!(done, Done { bytes: Vec::new(), copied: Some("words here\nand".into()) });
-        assert!(!terminal.read().unwrap().screen().modes.selected);
+        assert!(!terminal.read().unwrap().screen().more.modes.selected);
         assert_eq!(terminal.done(&at([0, 0], press(Button::Right), PLAIN)), Done::default());
 
         // Beside a screen that a program has made narrower than the pane, or
@@ -1259,7 +1260,7 @@ mod tests {
     fn a_program_that_asks_is_told_of_the_mouse_and_shift_selects_all_the_same() {
         let mut terminal = terminal();
         let _ = terminal.feed(b"some words\x1b[?1000h\x1b[?1006h");
-        assert!(terminal.read().unwrap().screen().modes.mouse);
+        assert!(terminal.read().unwrap().screen().more.modes.mouse);
         assert_eq!(terminal.drag([5, 0], [7, 0], PLAIN), "\x1b[<0;6;1M\x1b[<0;8;1m");
         assert_eq!(terminal.drag([5, 0], [7, 0], SHIFT), "");
         assert_eq!(terminal.selected_text(), "wor");

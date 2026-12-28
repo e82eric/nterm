@@ -1,9 +1,8 @@
 //! What draws pages, and the threads that it is on. `screens` has the pictures that are
 //! saved. What else is compared is compared with a `Terminal`: the same rows, drawn from
 //! nothing and at once.
-use super::draw::{Drawer, Scene};
 use super::style::Fits;
-use super::{Album, LinkCells, Look, Picture, TerminalStyle, lines};
+use super::{Album, Drawer, LinkCells, Look, Picture, Scene, TerminalStyle, lines};
 use crate::gpu::SharedGpu;
 use crate::graphics::{Context, Frame};
 use lines::pictures::Pictures;
@@ -37,7 +36,7 @@ pub(crate) fn on_app_thread(test: impl FnOnce(&Fixture) + Send + 'static) {
             .stack_size(8 << 20)
             .spawn(move || {
                 let gpu = SharedGpu::software().unwrap();
-                let context = Context::readable(&gpu);
+                let context = gpu.readable_context();
                 let fixture = Fixture { gpu, context };
                 for job in jobs {
                     job(&fixture);
@@ -88,8 +87,8 @@ impl App {
         [columns * cell[0] + 2 * edge[0] + 3, rows * cell[1] + 2 * edge[1] + 7]
     }
 
-    fn drawer(&self, context: &Context, scale: f64, bare: bool) -> Result<Drawer, String> {
-        if bare { Drawer::bare(self, context, scale as f32) } else { Drawer::terminal(self, context, scale as f32) }
+    fn drawer_of(&self, context: &Context, scale: f64, bare: bool) -> Result<Drawer, String> {
+        if bare { self.bare_drawer(context, scale as f32) } else { self.drawer(context, scale as f32) }
     }
 
     /// One as the daemon makes for a pane.
@@ -125,7 +124,7 @@ impl Terminal {
         let [columns, rows] = [0, 1].map(|axis| (size[axis] - 2 * edge[axis]) / cell[axis]);
         Self {
             vt: RefCell::new(app.terminal(scale, [columns, rows])),
-            drawer: RefCell::new(app.drawer(context, scale, bare).unwrap()),
+            drawer: RefCell::new(app.drawer_of(context, scale, bare).unwrap()),
             context: context.clone(),
             size,
         }
@@ -255,7 +254,7 @@ fn a_drawer_gives_back_all_it_had_on_the_gpu() {
             terminal.page()
         };
         let before = fixture.context.usage();
-        let new = || app.drawer(&fixture.context, 1.0, false).unwrap();
+        let new = || app.drawer_of(&fixture.context, 1.0, false).unwrap();
         for _ in 0..50 {
             let mut drawer = new();
             drop(drawer.show(page.clone(), size).unwrap());

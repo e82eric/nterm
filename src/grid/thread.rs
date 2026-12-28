@@ -6,8 +6,7 @@
 //! closed. Nothing waits for one that is closed: it ends once it has drawn
 //! what it is drawing.
 use super::page::Asked;
-use super::draw::Drawer;
-use super::cells;
+use super::{Drawer, cells};
 use crate::graphics::Frame;
 use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};

@@ -1,6 +1,6 @@
 //! Pictures among the rows of a page, as they come.
 use super::*;
-use crate::grid::Image as Picture;
+use crate::grid::unpack;
 use crate::grid::lines::pictures::{Layer, Placed};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ pub(super) fn pixels(kind: u32, size: [u32; 2]) -> Image {
 
 /// They come as the file of picture `image`.
 fn add(album: &mut Album, image: u32, number: u64, pixels: &Image) {
-    album.insert(number, Arc::new(Picture::unpack(image, &pixels.encode()).unwrap()));
+    album.insert(number, Arc::new(unpack(image, &pixels.encode()).unwrap()));
 }
 
 /// All of picture `image`, as large as it is.
@@ -31,7 +31,7 @@ fn a_picture_larger_than_a_terminal_takes_is_not_unpacked() {
     let mut encoder = png::Encoder::new(&mut file, 65535, 65535);
     encoder.set_color(png::ColorType::Rgba);
     encoder.write_header().unwrap().write_chunk(png::chunk::IDAT, &[]).unwrap();
-    assert_eq!(Picture::unpack(1, &file).err().as_deref(), Some("a picture of 65535x65535"));
+    assert_eq!(unpack(1, &file).err().as_deref(), Some("a picture of 65535x65535"));
 }
 
 /// wgpu draws nothing at all in a window that has such a texture.
@@ -61,7 +61,7 @@ fn a_picture_larger_than_the_gpu_takes_is_left_out() {
 #[test]
 fn a_pane_and_a_copy_of_it_show_the_pictures_that_come() {
     use crate::grid::live::{Fit, Live};
-    use crate::grid::lines::screen::Screen;
+    use nterm_session::screen::Screen;
     use crate::terminal::HeldRows;
     use std::sync::mpsc;
     on_app_thread(|fixture| {

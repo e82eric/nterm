@@ -72,7 +72,7 @@ fn a_first_draw_with_fonts_to_find() {
         let mut drawers = Vec::new();
         for what in ["first draw", "again"] {
             // One that has none of its rows, with the font as the one before left it.
-            let mut drawer = app.drawer(&fixture.context, 1.0, false).unwrap();
+            let mut drawer = app.drawer_of(&fixture.context, 1.0, false).unwrap();
             settle(fixture);
             let time = timed(|| drop(drawer.show(page.clone(), size).unwrap()));
             println!("240x60 with 6000 Chinese characters and 900 emoji, {what}: {:.2} ms", time.as_secs_f64() * 1000.0);

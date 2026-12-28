@@ -1,6 +1,6 @@
 //! What in a page's text is a link that nobody says is one: an address, or the
 //! path of a file.
-use crate::grid::lines::{Page, Text};
+use super::lines::{Page, Text};
 use onig::{MatchParam, Regex, Region, SearchOptions};
 use std::sync::LazyLock;
 

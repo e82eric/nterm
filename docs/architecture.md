@@ -8,8 +8,7 @@ The Rust source is divided by responsibility: `app.rs` owns the native window
 and event loop, `terminal.rs` handles pane layout, `terminal/pane.rs`
 coordinates one of them, `terminal/surface.rs` shows its shell's terminal,
 `grid.rs` draws rows of cells, `session.rs` talks to the session
-daemon, `painter.rs` composites their frames into egui, `gpu.rs` and
-`gpu/context.rs` own the shared device, `gpu/cells.rs` is what rows are drawn with on it,
+daemon, `painter.rs` composites their frames into egui, `gpu.rs` owns the shared device,
 `picker.rs` and its `picker/` support modules implement the fuzzy picker,
 `input.rs` translates egui input, and `search.rs` owns search state and
 matching. `presentation.rs` owns presentation pacing and detects changes to
@@ -22,12 +21,15 @@ Windows also share one egui context, font atlas, and GPU device. Each window
 has its own swapchain, while input, focus, DPI, and presentation timing remain
 per window.
 
-Terminals and pages are drawn by nterm itself (`src/grid/draw.rs`): it builds what
-is drawn for each row that changed, and draws all rows with wgpu
-(`src/gpu/cells.rs`). The submodule's crate `ghostty-fonts` finds the fonts, shapes text and draws
-the glyphs into a texture, which all that draw with one font share
-(`src/grid/draw/fonts.rs`, `sheet.rs`). The font's settings and the theme are nterm's own
-(`src/grid/style.rs`). The daemon's terminals are of the crate `ghostty-terminal`.
+Terminals and pages are drawn by two crates of npicker's, which know nothing of
+terminals, windows or egui. `nfm-lines` has what is drawn: rows of styled text, their
+colors, the cursor and the pictures among them, and how a screen of them is sent. The
+session and the daemon use it too. `nfm-line-renderer` builds what is drawn for each row
+that changed, and draws all rows with wgpu into a texture. It asks a `Fonts` for the glyphs:
+nterm's is Ghostty's (`src/grid/fonts.rs`), of the submodule's crate `ghostty-fonts`, which
+finds the fonts, shapes text and draws the glyphs into a texture that all who draw with one
+font share. The font's settings and the theme are nterm's own (`src/grid/style.rs`), and so
+are the threads that draw. The daemon's terminals are of the crate `ghostty-terminal`.
 
 A pane's painter owns the current frame, whose texture returns to the pool of what
 drew it when the next frame replaces it.
@@ -44,8 +46,8 @@ fences and returns old textures without running egui or swapping buffers.
 
 The session daemon has the only terminal of a pane. A window that shows the pane
 watches it, and so does one that shows a miniature of it. The daemon sends each
-watcher the whole screen once (`crates/nterm-session/src/lines.rs`), then only
-what is another (`lines/screen.rs`): rows, where rows moved to, the cursor, the
+watcher the whole screen once (a `Page` of `nfm-lines`), then only
+what is another (`screen` in it, and `crates/nterm-session/src/screen.rs`): rows, where rows moved to, the cursor, the
 colors, the modes the window goes by, and where pictures are. It sends the next
 change once the watcher has said that it took the last one, and makes it from the
 screen as it is then: screens in between are skipped, and nothing queues up
@@ -136,7 +138,7 @@ the search bar says, the patterns of a quick select
 (`crates/nterm-session/src/copying.rs`). It is done in that order, also what came
 before the rows were read. The rows in view, with the marks on them, go to the
 window as its screen of the pane, by the same changes as a live one
-(`lines/screen.rs`), and are drawn as that is. The window makes marks of what the
+(`crates/nterm-session/src/screen.rs`), and are drawn as that is. The window makes marks of what the
 daemon says is marked, in its own colors (`src/terminal/marks.rs`), and draws quick
 select's labels, which it also lets the user type.
 

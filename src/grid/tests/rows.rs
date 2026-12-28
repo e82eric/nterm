@@ -7,7 +7,7 @@ use std::rc::Rc;
 #[test]
 fn a_watched_pane_is_drawn_as_its_terminal_is() {
     use crate::grid::live::{Fit, Live, Took};
-    use nterm_session::lines::screen::Screen;
+    use nterm_session::screen::Screen;
     use std::sync::mpsc;
     let colors = "background = #102030\nforeground = #ddeeff\npalette = 1=#ff8800\ncursor-color = #00ff88";
     on_app_thread(move |fixture| {
@@ -95,7 +95,7 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
 fn a_held_copy_is_drawn_as_its_terminal_is() {
     use crate::grid::live::{Fit, Live};
     use crate::terminal::HeldRows;
-    use nterm_session::lines::screen::Screen;
+    use nterm_session::screen::Screen;
     use std::sync::mpsc;
     on_app_thread(move |fixture| {
         let app = Rc::new(App::new(""));
@@ -136,7 +136,7 @@ fn a_held_copy_is_drawn_as_its_terminal_is() {
 #[test]
 fn a_link_is_found_and_underlined_under_the_mouse_and_composed_text_is_at_the_cursor() {
     use crate::grid::live::{Fit, Link, Live, Pointed, To};
-    use nterm_session::lines::screen::Screen;
+    use nterm_session::screen::Screen;
     use std::sync::mpsc;
     on_app_thread(|fixture| {
         let app = Rc::new(App::new(""));

@@ -14,8 +14,8 @@
 //! ```
 use super::*;
 use crate::grid::lines::pictures::{Layer, Pictures, Placed};
-use crate::grid::lines::screen::Screen as Shows;
-use crate::grid::Image as Pixels;
+use nterm_session::screen::Screen as Shows;
+use crate::grid::unpack;
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -318,20 +318,20 @@ fn draw(fixture: &Fixture, screen: &Screen, mut each: impl FnMut(&str, &Stage, &
             (held, shown) = (Shows::blank(), None);
             vec![0]
         } else {
-            let now = Shows { page, pictures: stage.placed(app), modes: Default::default(), copy: None };
+            let now = Shows { page, pictures: stage.placed(app), more: Default::default() };
             let change = now.since(shown.as_ref());
             shown = Some(now);
             change.map_or_else(Vec::new, |change| held.take(change).unwrap())
         };
         let (_, drawer) = drawing.get_or_insert_with(|| {
             changed = (0..held.page.rows).collect();
-            (made, app.drawer(&fixture.context, stage.scale, stage.bare).unwrap())
+            (made, app.drawer_of(&fixture.context, stage.scale, stage.bare).unwrap())
         });
         let album: Album = stage
             .pictures
             .iter()
             .filter_map(|shot| shot.there().map(|there| (shot.number, there)))
-            .map(|(number, (pixels, image))| (pixels, Arc::new(Pixels::unpack(number, &image.encode()).unwrap())))
+            .map(|(number, (pixels, image))| (pixels, Arc::new(unpack(number, &image.encode()).unwrap())))
             .collect();
         let look = Look { focused: stage.focused, blink_visible: stage.blink_visible, composed: &stage.composed, links: &stage.links };
         let scene = Scene { page: &held.page, changed: &changed, pictures: &held.pictures, album: &album, look: &look, size: stage.size(app) };

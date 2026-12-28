@@ -1,13 +1,12 @@
 //! The process-wide wgpu device. egui and every terminal renderer use the
 //! same device and queue, so terminal frames are ordinary textures that egui
 //! samples directly: there is no cross-device or cross-API sharing.
-pub(crate) mod cells;
-pub(crate) mod context;
-
 use egui_wgpu::wgpu;
 
-/// Bytes of immediate data the terminal compositor uses (see painter.rs).
+/// Bytes of immediate data the terminal compositor uses (see painter.rs), which is more
+/// than those that rows are drawn with.
 pub(crate) const IMMEDIATE_SIZE: u32 = 48;
+const _: () = assert!(nfm_line_renderer::IMMEDIATE_SIZE <= IMMEDIATE_SIZE);
 
 /// The size of the blocks small textures and buffers share. See
 /// `memory_hints` below.
@@ -21,6 +20,10 @@ pub(crate) struct SharedGpu {
     /// Serializes queue submissions with surface configuration and
     /// presentation. Resource creation and writes need no lock.
     pub submission: std::sync::Arc<std::sync::Mutex<()>>,
+}
+
+fn report(what: &str, why: &str) {
+    crate::error_log::error("pane", what, why);
 }
 
 impl SharedGpu {
@@ -113,6 +116,17 @@ impl SharedGpu {
             queue,
             submission: Default::default(),
         })
+    }
+
+    /// What draws rows on it.
+    pub(crate) fn context(&self) -> nfm_line_renderer::Context {
+        nfm_line_renderer::Context::new(self.device.clone(), self.queue.clone(), self.submission.clone(), report)
+    }
+
+    /// One whose frames can be read back.
+    #[cfg(test)]
+    pub(crate) fn readable_context(&self) -> nfm_line_renderer::Context {
+        nfm_line_renderer::Context::readable(self.device.clone(), self.queue.clone(), self.submission.clone(), report)
     }
 
     /// Prefer a hardware adapter, falling back to a software one (WARP on

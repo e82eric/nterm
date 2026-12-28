@@ -402,7 +402,7 @@ fn piece_came(daemon: &Arc<Daemon>, pane: PaneId, bytes: &[u8]) -> Result<(), St
         crate::error_log::error("session", "A picture cannot be read", &error);
     };
     let fails = failed.clone();
-    let unpack = move || match Image::unpack(image, &file) {
+    let unpack = move || match crate::grid::unpack(image, &file) {
         Ok(image) => there.unpacked(pane, pixels, Some(image)),
         Err(error) => fails(error),
     };
@@ -2457,7 +2457,7 @@ mod tests {
             let mut writer = png::Encoder::new(&mut file, 1, 1).write_header().unwrap();
             writer.write_image_data(&[9]).unwrap();
             drop(writer);
-            Some(Image::unpack(number, &file).unwrap())
+            Some(crate::grid::unpack(number, &file).unwrap())
         };
         let has = |gallery: &Gallery| {
             let mut all: Vec<u64> = gallery.album.keys().copied().collect();

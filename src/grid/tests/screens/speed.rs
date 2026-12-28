@@ -83,7 +83,7 @@ impl Written {
 
 /// A drawer that has drawn nothing, for a pane.
 fn new(fixture: &Fixture, app: &App) -> Drawer {
-    app.drawer(&fixture.context, 1.0, false).unwrap()
+    app.drawer_of(&fixture.context, 1.0, false).unwrap()
 }
 
 fn show(drawer: &mut Drawer, page: &Page, changed: &[u16], size: [u32; 2]) {

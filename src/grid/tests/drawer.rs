@@ -1,7 +1,9 @@
 //! What `Drawer` does that no picture of `screens` shows.
 use super::screens::random::{Dice, addresses};
 use super::*;
-use crate::grid::draw::{self, link_at};
+use crate::grid::fonts::Ghostty;
+use crate::grid::links::link_at;
+use nfm_line_renderer as draw;
 
 /// At every cell of texts made of what links are, and of what ends them. The number is
 /// a checksum of what Ghostty found in them.
@@ -61,7 +63,7 @@ fn another_font_size_is_seen_while_the_old_one_is_drawn() {
             let scene = Scene { page: &page, changed: &[0, 1, 2], pictures: &pictures, album: &album, look: &Look::plain(true, true), size };
             Image::of(&fixture.context, drawer.draw(&scene).unwrap())
         };
-        let new = |app: &App| app.drawer(&fixture.context, 1.0, false).unwrap();
+        let new = |app: &App| app.drawer_of(&fixture.context, 1.0, false).unwrap();
         let app = App::new(small);
         let mut old = new(&app);
         let before = draw(&mut old, &app);
@@ -79,7 +81,7 @@ fn another_font_size_is_seen_while_the_old_one_is_drawn() {
 fn what_cannot_be_drawn_is_an_error() {
     on_app_thread(|fixture| {
         let app = App::new("");
-        let mut drawer = app.drawer(&fixture.context, 1.0, true).unwrap();
+        let mut drawer = app.drawer_of(&fixture.context, 1.0, true).unwrap();
         let size = app.size(1.0, 10, 3);
         let page = Terminal::new(&app, &fixture.context, 1.0, size).page();
         let mut draws = |page: &Page, size| {
@@ -136,10 +138,10 @@ fn many_threads_draw_with_one_sheet() {
                 })
                 .collect()
         };
-        let alone: Vec<Vec<Image>> = pages.iter().map(|pages| draw(&mut App::new("").drawer(&fixture.context, 1.0, false).unwrap(), pages)).collect();
+        let alone: Vec<Vec<Image>> = pages.iter().map(|pages| draw(&mut App::new("").drawer_of(&fixture.context, 1.0, false).unwrap(), pages)).collect();
         for _ in 0..5 {
             let app = App::new("");
-            let mut drawers: Vec<_> = pages.iter().map(|_| app.drawer(&fixture.context, 1.0, false).unwrap()).collect();
+            let mut drawers: Vec<_> = pages.iter().map(|_| app.drawer_of(&fixture.context, 1.0, false).unwrap()).collect();
             let start = std::sync::Barrier::new(pages.len());
             let together: Vec<Vec<Image>> = std::thread::scope(|scope| {
                 let threads: Vec<_> = drawers
@@ -166,7 +168,7 @@ fn many_threads_draw_with_one_sheet() {
 
 /// Ghostty's, but it panics whenever it is asked for a `!` until it is told to
 /// answer.
-struct Panics(ghostty_fonts::Fonts, std::sync::Arc<std::sync::atomic::AtomicBool>);
+struct Panics(Ghostty, std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 impl draw::Fonts for Panics {
     fn cell(&self) -> [u32; 2] {
@@ -183,11 +185,11 @@ impl draw::Fonts for Panics {
         draw::Fonts::width(&self.0, character)
     }
 
-    fn find(&self, character: char) -> Option<draw::FontGlyph> {
+    fn find(&self, character: char) -> Option<draw::Glyph> {
         draw::Fonts::find(&self.0, character)
     }
 
-    fn place(&self, glyph: draw::FontGlyph, fit: draw::Fit) -> Result<draw::Placed, String> {
+    fn place(&self, glyph: draw::Glyph, fit: draw::Fit) -> Result<draw::Placed, String> {
         draw::Fonts::place(&self.0, glyph, fit)
     }
 
@@ -205,14 +207,14 @@ impl draw::Fonts for Panics {
 #[test]
 fn a_pane_whose_drawing_panicked_is_drawn_again() {
     use crate::grid::live::{Fit, Live};
-    use nterm_session::lines::screen::Screen;
+    use nterm_session::screen::Screen;
     use std::sync::{Arc, mpsc};
     on_app_thread(|fixture| {
         let app = std::rc::Rc::new(App::new(""));
         let answers = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let fonts = Panics(app.open(1.0).unwrap(), answers.clone());
+        let fonts = Panics(Ghostty(app.open(1.0).unwrap()), answers.clone());
         let sheet = Arc::new(draw::Sheet::new(Box::new(fonts), &fixture.context));
-        app.sheets.put(&app, 1.0, &sheet);
+        app.put(1.0, &sheet);
         let size = app.size(1.0, 40, 5);
         let pane = || {
             let (ready, pictures) = mpsc::channel();

@@ -1,11 +1,13 @@
 //! How every terminal is drawn: its font, the space that is kept clear around its cells,
 //! and its colors. There is one for all windows, with what those that draw by it share.
-use super::{Sheets, Theme, Threads};
+use super::fonts::Ghostty;
+use super::{Drawer, Sheet, Theme, Threads};
 use crate::config::{ReloadedConfig, StyleSettings, issue};
+use crate::graphics::Context;
 use ghostty_fonts::Fonts;
 use nterm_session::{arrange::Cells, protocol::TerminalSettings};
 use std::cell::{Cell, RefCell};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 pub(crate) struct TerminalStyle {
     font: RefCell<Font>,
@@ -18,7 +20,8 @@ pub(crate) struct TerminalStyle {
     /// What `fits` has found, by the scale it found it for: the same until the font is
     /// another. Windows are not all at one scale, and each asks every frame.
     fits: RefCell<Vec<(f32, Fits)>>,
-    pub(super) sheets: Sheets,
+    /// What draws in the font now, or still does in one from before.
+    sheets: RefCell<Vec<(Of, Weak<Sheet>)>>,
     pub(crate) threads: Threads,
 }
 
@@ -36,6 +39,9 @@ impl Font {
         Fonts::open(&families, self.size, scale.into()).map_err(|error| error.to_string())
     }
 }
+
+/// What a sheet has its font for: the `TerminalStyle::settings` and the scale.
+type Of = (u64, f32);
 
 /// What a terminal is laid out with at some scale, in pixels.
 #[derive(Clone, Copy, Debug, Default)]
@@ -85,6 +91,38 @@ impl TerminalStyle {
     /// The font as it is now, at `scale` pixels to a point.
     pub(super) fn open(&self, scale: f32) -> Result<Fonts, String> {
         self.font.borrow().open(scale)
+    }
+
+    /// What draws as a pane is drawn, at `scale` pixels to a point.
+    pub(super) fn drawer(&self, context: &Context, scale: f32) -> Result<Drawer, String> {
+        let sheet = self.sheet(context, scale)?;
+        // Asked now, the font is there and is not loaded for it alone.
+        let edge = self.fits(scale).ok_or("the font has no cells")?.edge;
+        Ok(Drawer::new(context, sheet, self.theme(), edge))
+    }
+
+    /// For a page in a place of its own, with nothing around its cells.
+    pub(super) fn bare_drawer(&self, context: &Context, scale: f32) -> Result<Drawer, String> {
+        Ok(Drawer::new(context, self.sheet(context, scale)?, self.theme(), [0, 0]))
+    }
+
+    /// The font that there is now, for all that draw in it at `scale`.
+    fn sheet(&self, context: &Context, scale: f32) -> Result<Arc<Sheet>, String> {
+        let now = (self.settings(), scale);
+        let mut sheets = self.sheets.borrow_mut();
+        sheets.retain(|(_, sheet)| sheet.strong_count() > 0);
+        if let Some(sheet) = sheets.iter().find(|(of, _)| *of == now).and_then(|(_, sheet)| sheet.upgrade()) {
+            return Ok(sheet);
+        }
+        let sheet = Arc::new(Sheet::new(Box::new(Ghostty(self.open(scale)?)), context));
+        sheets.push((now, Arc::downgrade(&sheet)));
+        Ok(sheet)
+    }
+
+    /// Have all that draw do so with `sheet`, for as long as it is there.
+    #[cfg(test)]
+    pub(super) fn put(&self, scale: f32, sheet: &Arc<Sheet>) {
+        self.sheets.borrow_mut().push(((self.settings(), scale), Arc::downgrade(sheet)));
     }
 
     /// The font or its bold one, for text of egui's that is drawn to match it. None

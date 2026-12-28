@@ -9,7 +9,6 @@
 //! is woken once there is another.
 use super::live::Live;
 use super::thread::{Drawing, Job};
-use super::draw::Drawer;
 use super::{Picture, TerminalStyle};
 use crate::graphics::Context;
 use nfm_egui::GridPage;
@@ -158,7 +157,7 @@ impl Painter {
         let made = (asked.scale, asked.settings);
         let renderer = match state.made {
             Some(with) if with == made => None,
-            _ => Some(Drawer::bare(&self.style, &self.context, asked.scale)?),
+            _ => Some(self.style.bare_drawer(&self.context, asked.scale)?),
         };
         state.made = Some(made);
         state.turn += 1;
