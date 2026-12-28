@@ -68,7 +68,7 @@ pub(crate) fn on_app_thread(test: impl FnOnce(&Fixture) + Send + 'static) {
             .spawn(move || {
                 let mut args = [c"nterm-test".as_ptr().cast_mut()];
                 assert_eq!(unsafe { ghostty_init_utf8(1, args.as_mut_ptr()) }, 0);
-                let gpu = SharedGpu::new().unwrap();
+                let gpu = SharedGpu::software().unwrap();
                 let context = Context::readable(&gpu);
                 let fixture = Fixture { gpu, context };
                 for job in jobs {

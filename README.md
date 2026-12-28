@@ -517,7 +517,7 @@ also in the command palette, whether or not it has a key.
 ## Rendering
 
 nterm embeds Ghostty's terminal emulation in a Rust and egui shell and renders
-with wgpu, using Direct3D 12 by default on Windows and Vulkan on Linux. Ghostty and egui
+with wgpu, using Direct3D 12 by default on Windows and Vulkan on Linux. Panes and egui
 share one GPU device, so finished terminal frames are textures that egui draws
 directly, without a copy. Set `WGPU_BACKEND` (for example `vulkan`) to choose
 another backend. Without a hardware adapter, as in a virtual machine, it falls

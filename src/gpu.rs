@@ -39,11 +39,22 @@ impl SharedGpu {
     }
 
     pub fn new() -> Result<Self, String> {
+        Self::with(Self::adapter)
+    }
+
+    /// One that draws in software where there is such an adapter, whatever else there
+    /// is: pictures are the same with it on every machine.
+    #[cfg(test)]
+    pub(crate) fn software() -> Result<Self, String> {
+        Self::with(|instance| Self::request(instance, true).or_else(|_| Self::adapter(instance)))
+    }
+
+    fn with(adapter: impl FnOnce(&wgpu::Instance) -> Result<wgpu::Adapter, String>) -> Result<Self, String> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = Self::backends();
         descriptor.flags = wgpu::InstanceFlags::from_build_config().with_env();
         let instance = wgpu::Instance::new(descriptor);
-        let adapter = Self::adapter(&instance)?;
+        let adapter = adapter(&instance)?;
         let info = adapter.get_info();
         if info.device_type == wgpu::DeviceType::Cpu {
             crate::error_log::warning(
@@ -64,7 +75,7 @@ impl SharedGpu {
             ));
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("Ghostty shared device"),
+            label: Some("Shared device"),
             required_features: wgpu::Features::IMMEDIATES,
             required_limits: wgpu::Limits {
                 // Large windows need the adapter's full texture size.
@@ -107,16 +118,15 @@ impl SharedGpu {
     /// Prefer a hardware adapter, falling back to a software one (WARP on
     /// Windows) where there is none, such as in a virtual machine.
     fn adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, String> {
-        let request = |fallback| {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference:
-                    wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower),
-                force_fallback_adapter: fallback,
-                ..Default::default()
-            }))
-        };
-        request(false)
-            .or_else(|_| request(true))
-            .map_err(|error| format!("select a graphics adapter: {error}"))
+        Self::request(instance, false).or_else(|_| Self::request(instance, true))
+    }
+
+    fn request(instance: &wgpu::Instance, software: bool) -> Result<wgpu::Adapter, String> {
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower),
+            force_fallback_adapter: software,
+            ..Default::default()
+        }))
+        .map_err(|error| format!("select a graphics adapter: {error}"))
     }
 }
