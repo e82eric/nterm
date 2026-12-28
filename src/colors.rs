@@ -1,5 +1,6 @@
 //! Shared semantic colors for app chrome and UI-owned terminal decorations.
 //! ANSI-colored terminal/preview content keeps its own colors.
+use crate::grid::Theme;
 use egui::Color32;
 use nterm_session::protocol::TerminalSettings;
 use serde::Deserialize;
@@ -119,55 +120,19 @@ impl UiOverrides {
     }
 }
 
-/// Colors copied from Ghostty after configuration finalization.
-#[repr(C)]
-pub(crate) struct ThemeColors {
-    pub background: u32,
-    pub foreground: u32,
-    pub selection_background: u32,
-    pub selection_foreground: u32,
-    pub cursor: u32,
-    pub cursor_text: u32,
-    /// Of the last four, those there are.
-    pub flags: u32,
-    pub palette: [u32; 256],
-}
-
-impl ThemeColors {
-    /// What panes are drawn with.
-    pub(crate) fn theme(&self) -> crate::grid::Theme {
-        let of = |flag: u32, rgb: u32| (self.flags & flag != 0).then(|| parts(rgb));
-        crate::grid::Theme {
-            colors: nterm_session::lines::Colors {
-                foreground: parts(self.foreground),
-                background: parts(self.background),
-                palette: self.palette.map(parts),
-            },
-            cursor: of(4, self.cursor),
-            cursor_text: of(8, self.cursor_text),
-            selection_foreground: of(2, self.selection_foreground),
-            selection_background: of(1, self.selection_background),
-        }
-    }
-
-    /// What a terminal is told of them.
-    pub(crate) fn settings(&self) -> TerminalSettings {
-        TerminalSettings {
-            foreground: Some(parts(self.foreground)),
-            background: Some(parts(self.background)),
-            cursor: (self.flags & 4 != 0).then(|| parts(self.cursor)),
-            palette: self.palette.map(parts).to_vec(),
-            scrollback_bytes: None,
-        }
+/// What a terminal is told of a theme.
+pub(crate) fn terminal_settings(theme: &Theme) -> TerminalSettings {
+    TerminalSettings {
+        foreground: Some(theme.colors.foreground),
+        background: Some(theme.colors.background),
+        cursor: theme.cursor,
+        palette: theme.colors.palette.to_vec(),
+        scrollback_bytes: None,
     }
 }
 
-fn parts(rgb: u32) -> [u8; 3] {
-    [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]
-}
-
-fn unpack(rgb: u32) -> Color32 {
-    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+fn unpack([red, green, blue]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(red, green, blue)
 }
 
 pub(crate) fn blend(a: Color32, b: Color32, amount: f32) -> Color32 {
@@ -212,21 +177,14 @@ fn readable(color: Color32, background: Color32) -> Color32 {
 }
 
 impl UiPalette {
-    pub(crate) fn from_theme(theme: &ThemeColors) -> Self {
-        let background = unpack(theme.background);
-        let text = unpack(theme.foreground);
+    pub(crate) fn from_theme(theme: &Theme) -> Self {
+        let palette = |index: usize| unpack(theme.colors.palette[index]);
+        let background = unpack(theme.colors.background);
+        let text = unpack(theme.colors.foreground);
         let panel_background = blend(background, text, 0.06);
-        let search_match_background = blend(background, unpack(theme.palette[3]), 0.30);
-        let selection_background = if theme.flags & 1 != 0 {
-            unpack(theme.selection_background)
-        } else {
-            blend(background, text, 0.25)
-        };
-        let selection_text = if theme.flags & 2 != 0 {
-            unpack(theme.selection_foreground)
-        } else {
-            readable(text, selection_background)
-        };
+        let search_match_background = blend(background, palette(3), 0.30);
+        let selection_background = theme.selection_background.map_or_else(|| blend(background, text, 0.25), unpack);
+        let selection_text = theme.selection_foreground.map_or_else(|| readable(text, selection_background), unpack);
         let cursor_line_background = blend(background, text, 0.60);
         Self {
             background,
@@ -236,11 +194,11 @@ impl UiPalette {
             selection_text,
             muted_text: readable(blend(background, text, 0.60), panel_background),
             border: blend(background, text, 0.20),
-            accent: readable(unpack(theme.palette[6]), panel_background),
-            success: readable(unpack(theme.palette[2]), panel_background),
-            warning: readable(unpack(theme.palette[3]), panel_background),
-            error: readable(unpack(theme.palette[1]), panel_background),
-            match_highlight: readable(unpack(theme.palette[3]), panel_background),
+            accent: readable(palette(6), panel_background),
+            success: readable(palette(2), panel_background),
+            warning: readable(palette(3), panel_background),
+            error: readable(palette(1), panel_background),
+            match_highlight: readable(palette(3), panel_background),
             picker_match_highlight: None,
             copy_cursor_background: None,
             search_match_background,
@@ -374,7 +332,7 @@ impl ColorManager {
             .unwrap_or_else(|error| error.into_inner()) = overrides;
     }
 
-    pub(crate) fn apply_theme(&self, ctx: &egui::Context, theme: &ThemeColors, name: Option<&str>) {
+    pub(crate) fn apply_theme(&self, ctx: &egui::Context, theme: &Theme, name: Option<&str>) {
         *self.base.write().unwrap_or_else(|error| error.into_inner()) =
             (UiPalette::from_theme(theme), name.map(str::to_owned));
         let overrides = self
@@ -468,7 +426,7 @@ mod tests {
     #[test]
     fn secondary_search_colors_are_independent_of_picker_selection() {
         let mut theme = theme(0x282828, 0xebdbb2);
-        theme.palette[3] = 0xfabd2f;
+        theme.colors.palette[3] = [0xfa, 0xbd, 0x2f];
         let base = UiPalette::from_theme(&theme);
         assert!(contrast(base.search_match_text, base.search_match_background) >= 4.5);
         let overrides = ColorOverrides {
@@ -588,17 +546,14 @@ mod tests {
         );
     }
 
-    fn theme(background: u32, foreground: u32) -> ThemeColors {
-        ThemeColors {
-            background,
-            foreground,
-            selection_background: 0x345678,
-            selection_foreground: 0xfedcba,
-            cursor: 0,
-            cursor_text: 0,
-            flags: 3,
-            palette: [background; 256],
-        }
+    fn theme(background: u32, foreground: u32) -> Theme {
+        let parts = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+        let colors = nterm_session::lines::Colors {
+            foreground: parts(foreground),
+            background: parts(background),
+            palette: [parts(background); 256],
+        };
+        Theme { colors, selection_background: Some(parts(0x345678)), selection_foreground: Some(parts(0xfedcba)), ..crate::themes::NONE }
     }
 
     #[test]
@@ -633,7 +588,7 @@ mod tests {
             let palette = *manager.palette.read().unwrap();
             assert_eq!(rgb(palette.accent), accent);
             assert_eq!(rgb(palette.warning), 0xabcdef);
-            assert_eq!(rgb(palette.background), theme.background);
+            assert_eq!(rgb(palette.background), 0x282828);
         }
         manager.apply_theme(&context, &theme, Some("Gruvbox Dark"));
         manager.reload(&context, ColorOverrides::default());
@@ -646,10 +601,10 @@ mod tests {
     fn theme_colors_are_inherited_and_overrides_win() {
         let t = theme(0x102030, 0xf0e0d0);
         let derived = UiPalette::from_theme(&t);
-        assert_eq!(rgb(derived.background), t.background);
-        assert_eq!(rgb(derived.text), t.foreground);
-        assert_eq!(rgb(derived.selection_background), t.selection_background);
-        assert_eq!(rgb(derived.selection_text), t.selection_foreground);
+        assert_eq!(rgb(derived.background), 0x102030);
+        assert_eq!(rgb(derived.text), 0xf0e0d0);
+        assert_eq!(rgb(derived.selection_background), 0x345678);
+        assert_eq!(rgb(derived.selection_text), 0xfedcba);
         let overrides: UiOverrides =
             serde_json::from_str(r##"{"accent":"#123456","text":"abcdef"}"##).unwrap();
         let p = overrides.apply(derived);
@@ -661,8 +616,7 @@ mod tests {
     #[test]
     fn derived_colors_are_readable_for_light_and_dark_themes() {
         for (background, foreground) in [(0x000000, 0xffffff), (0xffffff, 0x000000)] {
-            let mut t = theme(background, foreground);
-            t.flags = 0;
+            let t = Theme { selection_background: None, selection_foreground: None, ..theme(background, foreground) };
             let p = UiPalette::from_theme(&t);
             for color in [
                 p.accent,

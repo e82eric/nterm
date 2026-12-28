@@ -23,7 +23,7 @@ unsafe extern "C" {
         len: *mut usize,
     ) -> *const u8;
     fn ghostty_rows_twin_resize(twin: *mut Raw, columns: u16, rows: u16, cells: *mut CellPosition, count: usize) -> bool;
-    fn ghostty_rows_free(rows: *const native::Rows);
+    fn ghostty_twin_rows_free(rows: *const native::Rows);
 }
 
 /// Ghostty's terminal.
@@ -64,7 +64,7 @@ impl Twin {
     fn held(&self, columns: u16) -> HeldRows {
         let read = |first| {
             let rows = unsafe { ghostty_rows_twin_rows(self.0, first, lines::history_step(columns)) };
-            let rows = unsafe { native::Taken::new(rows, ghostty_rows_free) }?;
+            let rows = unsafe { native::Taken::new(rows, ghostty_twin_rows_free) }?;
             Some((rows.count(), rows))
         };
         HeldRows::unpack(&lines::encode_history(&Default::default(), read, native::Taken::page).unwrap()).unwrap()
@@ -72,7 +72,7 @@ impl Twin {
 
     /// Up to `count` of its rows from `first` on, as they are.
     fn page(&self, first: u64, count: u16) -> lines::Page {
-        unsafe { native::take(ghostty_rows_twin_rows(self.0, first, count), ghostty_rows_free) }.unwrap()
+        unsafe { native::take(ghostty_rows_twin_rows(self.0, first, count), ghostty_twin_rows_free) }.unwrap()
     }
 
     fn row(&self, y: u64) -> TwinRow {

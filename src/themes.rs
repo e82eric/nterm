@@ -1,29 +1,122 @@
-use std::ffi::{CStr, c_char, c_void};
-use std::path::PathBuf;
+//! The themes there are, and the one that is asked for.
+use crate::grid::Theme;
+use std::path::{Path, PathBuf};
 
-extern "C" fn collect_directory(userdata: *mut c_void, path: *const c_char) {
-    crate::native_error::ffi_boundary("read native theme directories", || {
-        if path.is_null() {
-            return;
-        }
-        let paths = unsafe { &mut *userdata.cast::<Vec<PathBuf>>() };
-        paths.push(PathBuf::from(
-            unsafe { CStr::from_ptr(path) }.to_string_lossy().as_ref(),
-        ));
-    });
+mod read;
+pub(crate) use read::NONE;
+#[cfg(test)]
+pub(crate) use read::tests::WRITTEN;
+
+/// The user's own themes, and those that nterm comes with. One in both is the
+/// user's.
+fn directories() -> Vec<PathBuf> {
+    [settings().map(|settings| settings.join("ghostty").join("themes")), shipped()].into_iter().flatten().collect()
+}
+
+/// Where the settings of the user's programs are.
+fn settings() -> Option<PathBuf> {
+    let configured = std::env::var_os("XDG_CONFIG_HOME");
+    let configured = if cfg!(windows) { configured.or_else(|| std::env::var_os("LOCALAPPDATA")) } else { configured };
+    match configured.filter(|folder| !folder.is_empty()) {
+        Some(folder) => Some(folder.into()),
+        None => Some(std::env::home_dir()?.join(".config")),
+    }
+}
+
+/// `share` is beside the folder that the program is in, or further up.
+fn shipped() -> Option<PathBuf> {
+    if let Some(resources) = std::env::var_os("GHOSTTY_RESOURCES_DIR").filter(|folder| !folder.is_empty()) {
+        return Some(Path::new(&resources).join("themes"));
+    }
+    let program = std::env::current_exe().ok()?;
+    program.ancestors().skip(1).map(|folder| folder.join("share").join("ghostty").join("themes")).find(|themes| themes.is_dir())
 }
 
 pub(crate) fn installed_themes() -> Result<Vec<String>, String> {
-    let mut paths = Vec::<PathBuf>::new();
-    if !unsafe {
-        crate::ghostty_ffi::ghostty_config_theme_directories(
-            (&mut paths as *mut Vec<PathBuf>).cast(),
-            collect_directory,
-        )
-    } {
-        return Err("Unable to discover Ghostty theme directories".into());
+    names_in_directories(&directories())
+}
+
+/// The theme that `asked` stands for: its name, and its colors. What is wrong with
+/// it is said for each thing, and what is right of it is there all the same.
+pub(crate) struct Loaded {
+    pub(crate) name: String,
+    pub(crate) theme: Theme,
+    pub(crate) wrong: Vec<String>,
+}
+
+/// `asked` is the name of a theme, the whole path of a file, or as Ghostty has it
+/// `light:one,dark:other`, of which it is always the light one: nterm does not go by
+/// what the system prefers.
+pub(crate) fn load(asked: &str) -> Loaded {
+    load_from(asked, &directories())
+}
+
+pub(crate) fn load_from(asked: &str, directories: &[PathBuf]) -> Loaded {
+    let Some(name) = light(asked) else {
+        return Loaded { name: asked.into(), theme: NONE, wrong: vec![format!("theme: invalid value \"{asked}\"")] };
+    };
+    let (theme, wrong) = match find(&name, directories) {
+        Ok((path, text)) => {
+            let (theme, wrong) = read::read(&text);
+            (theme, wrong.into_iter().map(|(line, wrong)| format!("{}:{line}:{wrong}", path.display())).collect())
+        }
+        Err(error) => (NONE, vec![error]),
+    };
+    Loaded { name, theme, wrong }
+}
+
+fn light(asked: &str) -> Option<String> {
+    let drive = cfg!(windows) && asked.find(':') == Some(1);
+    if !asked.contains([',', '=']) && (drive || !asked.contains(':')) {
+        return Some(asked.trim().into());
     }
-    names_in_directories(&paths)
+    let mut both = [None; 2];
+    for part in asked.split(',') {
+        let (key, name) = part.split_once(':')?;
+        let name = name.trim();
+        let name = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')).unwrap_or(name);
+        both[["light", "dark"].iter().position(|of| *of == key.trim())?] = Some(name);
+    }
+    both[1].and(both[0]).map(Into::into)
+}
+
+/// The file of that theme, and what is in it.
+fn find(name: &str, directories: &[PathBuf]) -> Result<(PathBuf, String), String> {
+    let path = match name.strip_prefix("~/").and_then(|rest| Some(std::env::home_dir()?.join(rest))) {
+        Some(path) if !cfg!(windows) => path,
+        _ => name.into(),
+    };
+    if path.has_root() {
+        return match read_file(&path) {
+            Ok(Some(text)) => Ok((path, text)),
+            Ok(None) => Err(format!("failed to load theme from the path \"{}\"", path.display())),
+            Err(error) => Err(format!("failed to load theme from the path \"{}\": {error}", path.display())),
+        };
+    }
+    if path.file_name() != Some(name.as_ref()) {
+        return Err(format!("theme \"{name}\" cannot include path separators unless it is an absolute path"));
+    }
+    let mut tried = String::new();
+    for path in directories.iter().map(|directory| directory.join(name)) {
+        match read_file(&path) {
+            Ok(Some(text)) => return Ok((path, text)),
+            Ok(None) => tried += &format!(", tried path \"{}\"", path.display()),
+            Err(error) => return Err(format!("failed to load theme \"{name}\" from the file \"{}\": {error}", path.display())),
+        }
+    }
+    Err(format!("theme \"{name}\" not found{tried}"))
+}
+
+/// None if there is no such file.
+fn read_file(path: &Path) -> Result<Option<String>, String> {
+    if path.is_dir() {
+        return Err("it is a directory".into());
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn names_in_directories(paths: &[PathBuf]) -> Result<Vec<String>, String> {
@@ -88,8 +181,70 @@ pub(crate) fn picker_options(names: Vec<String>) -> crate::picker::config::Optio
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The themes of the library as it is built.
+    pub(crate) fn shipped() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("out/share/ghostty/themes")
+    }
+
+    /// The name of each theme, behind a checksum of the colors that Ghostty gave it
+    /// before nterm read them itself. `NTERM_SAVE_THEMES` makes the file again, for
+    /// other themes: with what nterm reads.
+    #[test]
+    fn the_themes_have_the_colors_that_ghostty_gave_them() {
+        use std::fmt::Write as _;
+        let sum = |theme: &Theme| {
+            let mut sum = crc32fast::Hasher::new();
+            let colors = &theme.colors;
+            [colors.foreground, colors.background].iter().chain(&colors.palette).for_each(|color| sum.update(color));
+            for color in [theme.cursor, theme.cursor_text, theme.selection_foreground, theme.selection_background] {
+                sum.update(color.as_ref().map_or(&[], |color| color.as_slice()));
+                sum.update(&[u8::from(color.is_some())]);
+            }
+            sum.finalize()
+        };
+        let mut now = String::new();
+        for name in names_in_directories(&[shipped()]).unwrap() {
+            let theme = load_from(&name, &[shipped()]).theme;
+            writeln!(now, "{:08x} {name}", sum(&theme)).unwrap();
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/themes/checksums.txt");
+        if std::env::var_os("NTERM_SAVE_THEMES").is_some() {
+            std::fs::write(&path, &now).unwrap();
+        }
+        let saved = std::fs::read_to_string(path).unwrap().replace('\r', "");
+        let differ: Vec<_> = now.lines().filter(|line| !saved.lines().any(|other| other == *line)).collect();
+        assert!(differ.is_empty(), "{} themes have other colors, or are not in checksums.txt: {differ:?}", differ.len());
+        assert_eq!(now.lines().count(), saved.lines().count(), "a theme of checksums.txt is gone");
+    }
+
+    #[test]
+    fn a_theme_is_the_users_own_before_the_one_that_nterm_comes_with() {
+        let root = std::env::temp_dir().join(format!("nterm-theme-{}", std::process::id()));
+        let [own, shipped] = ["own", "shipped"].map(|name| root.join(name));
+        for (folder, name, text) in [(&own, "Both", "background = #010203"), (&shipped, "Both", ""), (&shipped, "One", "background = #040506\nforeground = red wine")] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join(name), text).unwrap();
+        }
+        let load = |name: &str| load_from(name, &[own.clone(), root.join("missing"), shipped.clone()]);
+        let both = load("Both");
+        assert_eq!((both.theme.colors.background, both.wrong), ([1, 2, 3], vec![]));
+        let one = load("One");
+        assert_eq!((one.theme.colors.background, one.theme.colors.foreground), ([4, 5, 6], NONE.colors.foreground));
+        assert_eq!(one.wrong, [format!("{}:2:foreground: invalid value \"red wine\"", shipped.join("One").display())]);
+        let missing = load("Other");
+        assert_eq!((missing.name.as_str(), missing.theme), ("Other", NONE));
+        let [first, second] = [own.join("Other"), shipped.join("Other")];
+        assert!(missing.wrong[0].starts_with(&format!("theme \"Other\" not found, tried path \"{}\"", first.display())));
+        assert!(missing.wrong[0].ends_with(&format!("tried path \"{}\"", second.display())));
+        assert!(load("own/Both").wrong[0].contains("cannot include path separators"));
+        assert_eq!(load(own.join("Both").to_str().unwrap()).theme.colors.background, [1, 2, 3]);
+        assert!(load(own.to_str().unwrap()).wrong[0].contains("it is a directory"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn clicking_theme_row_returns_apply_action() {
         fn text_position(shape: &egui::epaint::Shape) -> Option<egui::Pos2> {

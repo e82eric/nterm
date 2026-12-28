@@ -1113,24 +1113,16 @@ mod tests {
 
     #[test]
     fn yank_pulse_stands_out_from_the_selection_and_fades() {
-        use crate::colors::{ThemeColors, UiPalette, contrast};
+        use crate::colors::{UiPalette, contrast};
         let theme = |background, foreground, selection_background| {
-            UiPalette::from_theme(&ThemeColors {
-                background,
-                foreground,
-                selection_background,
-                selection_foreground: 0,
-                cursor: 0,
-                cursor_text: 0,
-                flags: 1,
-                palette: [0; 256],
-            })
+            let colors = nterm_session::lines::Colors { foreground, background, palette: [[0; 3]; 256] };
+            UiPalette::from_theme(&crate::grid::Theme { colors, selection_background: Some(selection_background), ..crate::themes::NONE })
         };
         // Dark, light, and light with a white selection.
         for palette in [
-            theme(0x1e1e1e, 0xd4d4d4, 0x264f78),
-            theme(0xffffff, 0x333333, 0xadd6ff),
-            theme(0xffffff, 0x333333, 0xffffff),
+            theme([0x1e; 3], [0xd4; 3], [0x26, 0x4f, 0x78]),
+            theme([0xff; 3], [0x33; 3], [0xad, 0xd6, 0xff]),
+            theme([0xff; 3], [0x33; 3], [0xff; 3]),
         ] {
             let stand_out = |color| contrast(color, palette.background);
             let peak = yank_pulse_background(&palette, 1.0);

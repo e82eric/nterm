@@ -14,9 +14,8 @@
 // and the fonts. No terminal is in it: those are the session daemon's.
 typedef struct {
     ghostty_app_t app;
-    // The configuration as loaded, before a theme was folded in.
+    // The configuration as loaded, before it was finalized.
     ghostty_config_t base_config;
-    void *userdata;
 } NtermApp;
 
 #ifdef _WIN32
@@ -86,48 +85,6 @@ void nterm_window_detach(void *window) {
 }
 
 extern void nterm_config_issue(void *userdata, const char *message);
-typedef struct {
-    uint32_t background, foreground, selection_background, selection_foreground, cursor, cursor_text;
-    // Of the last four, those there are.
-    uint32_t flags;
-    uint32_t palette[256];
-} NtermThemeColors;
-extern void nterm_theme_colors(void *userdata, const NtermThemeColors *colors, const char *name, size_t name_len);
-
-static uint32_t pack_color(ghostty_config_color_s color) {
-    return ((uint32_t)color.r << 16) | ((uint32_t)color.g << 8) | color.b;
-}
-
-static void report_theme_colors(ghostty_config_t config, void *userdata) {
-    NtermThemeColors colors = {0};
-    ghostty_config_color_s color;
-    ghostty_config_palette_s palette;
-    if (!ghostty_config_get(config, &color, "background", strlen("background"))) return;
-    colors.background = pack_color(color);
-    if (!ghostty_config_get(config, &color, "foreground", strlen("foreground"))) return;
-    colors.foreground = pack_color(color);
-    if (!ghostty_config_get(config, &palette, "palette", strlen("palette"))) return;
-    for (size_t i = 0; i < 256; ++i) colors.palette[i] = pack_color(palette.colors[i]);
-    if (ghostty_config_get(config, &color, "selection-background", strlen("selection-background"))) {
-        colors.selection_background = pack_color(color);
-        colors.flags |= 1;
-    }
-    if (ghostty_config_get(config, &color, "selection-foreground", strlen("selection-foreground"))) {
-        colors.selection_foreground = pack_color(color);
-        colors.flags |= 2;
-    }
-    if (ghostty_config_get(config, &color, "cursor-color", strlen("cursor-color"))) {
-        colors.cursor = pack_color(color);
-        colors.flags |= 4;
-    }
-    if (ghostty_config_get(config, &color, "cursor-text", strlen("cursor-text"))) {
-        colors.cursor_text = pack_color(color);
-        colors.flags |= 8;
-    }
-    ghostty_config_theme_name_s name = {0};
-    ghostty_config_get(config, &name, "theme", strlen("theme"));
-    nterm_theme_colors(userdata, &colors, name.ptr, name.len);
-}
 
 // What the application has to be given for its surfaces, of which there are
 // none: nothing calls these.
@@ -190,8 +147,7 @@ static void startup_error(char *buffer, size_t capacity, const char *stage, cons
 
 // Starts the library, configures it by the arguments, which are all it goes by,
 // and makes the application.
-// `userdata` is given the theme's colours and each configuration issue,
-// here and whenever the settings change.
+// `userdata` is given each configuration issue, and nothing once this returns.
 NtermApp *nterm_app_create(
     size_t argc,
     char **argv,
@@ -212,14 +168,13 @@ NtermApp *nterm_app_create(
         return NULL;
     }
     ghostty_config_load_cli_args(config);
-    // Retain inputs before theme finalization adds theme values to replay.
+    // Retain the inputs for another font.
     ghostty_config_t base_config = ghostty_config_clone(config);
     if (!base_config) {
         startup_error(error_buffer, error_capacity, "clone the terminal configuration", NULL);
         ghostty_config_free(config); return NULL;
     }
     ghostty_config_finalize(config);
-    report_theme_colors(config, userdata);
     for (uint32_t i = 0; i < ghostty_config_diagnostics_count(config); ++i) {
         ghostty_diagnostic_s diagnostic = ghostty_config_get_diagnostic(config, i);
         nterm_config_issue(userdata, diagnostic.message);
@@ -246,7 +201,6 @@ NtermApp *nterm_app_create(
         ghostty_config_free(base_config); free(app); return NULL;
     }
     app->base_config = base_config;
-    app->userdata = userdata;
     return app;
 }
 
@@ -257,30 +211,28 @@ void nterm_app_destroy(NtermApp *app) {
     free(app);
 }
 
-// A null `name` keeps the theme; a null `family` and a zero `size` keep the
-// font.
-bool nterm_app_apply_settings(NtermApp *app, const char *name, const char *family, float size, char *error, size_t capacity) {
+// Has another font. A null `family` and a zero `size` keep those there are.
+bool nterm_app_set_font(NtermApp *app, const char *family, float size, char *error, size_t capacity) {
     if (!app || !app->base_config) return false;
     ghostty_clear_error();
     ghostty_config_t candidate = ghostty_config_clone(app->base_config);
     if (!candidate) {
-        snprintf(error, capacity, "Unable to allocate theme configuration");
+        snprintf(error, capacity, "Unable to allocate the font configuration");
         return false;
     }
-    bool loaded = (!name || ghostty_config_set_theme(candidate, name)) && ghostty_config_set_font(candidate, family, size);
-    // Keep the unfinalized inputs for later theme/font updates.
+    bool loaded = ghostty_config_set_font(candidate, family, size);
+    // Keep the unfinalized inputs for later font updates.
     ghostty_config_t inputs = loaded ? ghostty_config_clone(candidate) : NULL;
     if (loaded && !inputs) loaded = false;
     if (loaded) ghostty_config_finalize(candidate);
     uint32_t count = ghostty_config_diagnostics_count(candidate);
     if (!loaded || count) {
-        snprintf(error, capacity, "%s", count ? ghostty_config_get_diagnostic(candidate, 0).message : "Unable to load theme configuration");
+        snprintf(error, capacity, "%s", count ? ghostty_config_get_diagnostic(candidate, 0).message : "Unable to load the font configuration");
         ghostty_config_free(candidate);
         if (inputs) ghostty_config_free(inputs);
         return false;
     }
     ghostty_app_update_config(app->app, candidate);
-    report_theme_colors(candidate, app->userdata);
     ghostty_config_free(app->base_config);
     app->base_config = inputs;
     ghostty_config_free(candidate);

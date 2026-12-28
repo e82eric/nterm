@@ -7,7 +7,7 @@ use super::{LinkCells, Look, Picture, Renderer, Sheets, Theme, lines, native};
 use crate::gpu::SharedGpu;
 use crate::graphics::Context;
 use crate::ghostty_ffi::{GpuFrame, native_error};
-use lines::{Color, CursorShape, Page, Text};
+use lines::{Color, Colors, CursorShape, Page, Text};
 use std::ffi::{CString, c_char, c_void};
 use std::sync::{Mutex, OnceLock, mpsc};
 
@@ -18,6 +18,7 @@ mod pictures;
 pub(crate) mod pages;
 mod rows;
 mod screens;
+mod themes;
 mod timing;
 
 #[repr(C)]
@@ -57,7 +58,7 @@ unsafe extern "C" {
     fn ghostty_grid_twin_draw(twin: *mut Twin, focused: bool, blink_visible: bool) -> bool;
     fn ghostty_grid_twin_take_frame(twin: *mut Twin, frame: *mut GpuFrame) -> bool;
     fn ghostty_grid_twin_rows(twin: *mut Twin) -> *const lines::native::Rows;
-    fn ghostty_rows_free(rows: *const lines::native::Rows);
+    fn ghostty_twin_rows_free(rows: *const lines::native::Rows);
 }
 
 /// Draws one page at a time, and keeps the frame last drawn. Drop it before the
@@ -144,7 +145,7 @@ unsafe fn theme_of(config: Config) -> Theme {
     }
     let color = |key| read(config, key, [0u8; 3]);
     Theme {
-        colors: lines::Colors {
+        colors: Colors {
             foreground: color("foreground").unwrap(),
             background: color("background").unwrap(),
             palette: read(config, "palette", [[0u8; 3]; 256]).unwrap(),
@@ -158,6 +159,14 @@ unsafe fn theme_of(config: Config) -> Theme {
 
 /// The configuration that a test's `settings` come to.
 fn with_config<T>(settings: &str, with: impl FnOnce(Config) -> T) -> T {
+    with_any_config(settings, |config| {
+        assert_eq!(unsafe { ghostty_config_diagnostics_count(config) }, 0, "{settings}");
+        with(config)
+    })
+}
+
+/// As `with_config`, whatever is wrong with them.
+fn with_any_config<T>(settings: &str, with: impl FnOnce(Config) -> T) -> T {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let name = format!("nterm-grid-{}-{}.conf", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let path = std::env::temp_dir().join(name);
@@ -167,7 +176,6 @@ fn with_config<T>(settings: &str, with: impl FnOnce(Config) -> T) -> T {
         let config = ghostty_config_new();
         ghostty_config_load_file(config, c_path.as_ptr());
         ghostty_config_finalize(config);
-        assert_eq!(ghostty_config_diagnostics_count(config), 0, "{settings}");
         let result = with(config);
         ghostty_config_free(config);
         result
@@ -304,7 +312,7 @@ impl Terminal {
     }
 
     pub(crate) fn page(&self) -> Page {
-        unsafe { lines::native::take(ghostty_grid_twin_rows(self.raw), ghostty_rows_free) }.expect("the rows of a twin")
+        unsafe { lines::native::take(ghostty_grid_twin_rows(self.raw), ghostty_twin_rows_free) }.expect("the rows of a twin")
     }
 
     pub(crate) fn draw(&self, focused: bool, blink_visible: bool) -> Image {

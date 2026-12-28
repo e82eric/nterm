@@ -28,6 +28,7 @@ pub(super) use sheet::Sheet;
 use std::sync::Arc;
 
 /// The colors of a page that says none, and those that no page says.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Theme {
     pub(crate) colors: Colors,
     /// The foreground if there is none.

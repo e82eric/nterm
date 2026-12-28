@@ -1,18 +1,21 @@
 //! The one ghostty application of the process.
 //!
-//! It holds the configuration and the fonts, and every window holds the same
+//! It holds the fonts and the theme, and every window holds the same
 //! one. No terminal is in it: those are the session daemon's.
 
 use crate::ghostty_ffi;
 use crate::native_error::FatalError;
 use nterm_session::protocol::TerminalSettings;
 use std::ffi::{CString, c_char, c_void};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub(crate) struct GhosttyApp {
     raw: *mut ghostty_ffi::App,
-    /// What the native callbacks are given. Boxed so that it does not move.
-    state: Box<State>,
+    /// The UI every window draws with: a theme's colours are set on it.
+    context: egui::Context,
+    /// What there was to say of the configuration as it loaded.
+    issues: std::cell::RefCell<Vec<String>>,
+    theme: std::cell::RefCell<Arc<crate::grid::Theme>>,
     /// The arguments, which ghostty reads its configuration from
     /// and keeps pointers into.
     _args: Vec<CString>,
@@ -31,33 +34,30 @@ pub(crate) struct GhosttyApp {
 /// than there are windows at scales of their own.
 const SCALES_KEPT: usize = 16;
 
-struct State {
-    /// The UI every window draws with: a theme's colours are set on it.
-    context: egui::Context,
-    config_issues: Mutex<Vec<String>>,
-    /// What a terminal is told of the theme.
-    colors: Mutex<TerminalSettings>,
-    /// What panes are drawn with of it. None before it is loaded.
-    theme: Mutex<Option<Arc<crate::grid::Theme>>>,
-}
+/// The argument that names the theme, which is nterm's to read.
+const THEME: &[u8] = b"--theme=";
 
 impl GhosttyApp {
     /// `ctx` is the UI all windows share, which is told the theme's
     /// colours as the configuration loads and whenever they change.
     pub(crate) fn new(ctx: &egui::Context, args: Vec<CString>) -> Result<Self, FatalError> {
-        let state = Box::new(State {
-            context: ctx.clone(),
-            config_issues: Mutex::default(),
-            colors: Mutex::default(),
-            theme: Mutex::default(),
-        });
+        let (themes, args): (Vec<CString>, Vec<CString>) = args.into_iter().partition(|arg| arg.as_bytes().starts_with(THEME));
+        let mut issues = Vec::new();
+        // The last is the one, as with the other settings.
+        let asked = themes.last().map(|theme| theme.to_string_lossy()).filter(|theme| theme.len() > THEME.len());
+        let theme = asked.map(|theme| crate::themes::load(&theme[THEME.len()..]));
+        if let Some(theme) = &theme {
+            issues.extend(theme.wrong.iter().map(|wrong| issue(wrong)));
+        }
+        let (name, theme) = theme.map_or((None, crate::themes::NONE), |loaded| (Some(loaded.name), loaded.theme));
+        crate::colors::COLORS.apply_theme(ctx, &theme, name.as_deref());
         let mut argv: Vec<*mut c_char> = args.iter().map(|arg| arg.as_ptr().cast_mut()).collect();
         let mut error = [0 as c_char; 2048];
         let raw = unsafe {
             ghostty_ffi::nterm_app_create(
                 argv.len(),
                 argv.as_mut_ptr(),
-                std::ptr::from_ref::<State>(&state).cast_mut().cast(),
+                (&raw mut issues).cast(),
                 error.as_mut_ptr(),
                 error.len(),
             )
@@ -68,7 +68,9 @@ impl GhosttyApp {
         }
         Ok(Self {
             raw,
-            state,
+            context: ctx.clone(),
+            issues: issues.into(),
+            theme: std::cell::RefCell::new(theme.into()),
             _args: args,
             _argv: argv,
             fits: Default::default(),
@@ -120,7 +122,7 @@ impl GhosttyApp {
 
     /// How a terminal of the app's is configured.
     pub(super) fn terminal_settings(&self) -> TerminalSettings {
-        self.state.colors.lock().unwrap().clone()
+        crate::colors::terminal_settings(&self.theme.borrow())
     }
 
     /// The configured font, or its bold one, for text drawn to match it. None
@@ -133,7 +135,7 @@ impl GhosttyApp {
 
     /// The configuration's issues found while it loaded, once.
     pub(crate) fn take_config_issues(&self) -> Vec<String> {
-        std::mem::take(&mut *self.state.config_issues.lock().unwrap())
+        self.issues.take()
     }
 
     pub(crate) fn apply_theme(&self, name: &str) -> Result<(), String> {
@@ -151,10 +153,22 @@ impl GhosttyApp {
     /// A theme of `None` keeps the theme; a family of `None` and a size of
     /// zero keep the font.
     fn apply(&self, theme: Option<&str>, family: Option<&str>, size: f32) -> Result<(), String> {
-        let theme = theme
-            .map(CString::new)
-            .transpose()
-            .map_err(|_| "Theme contains NUL")?;
+        let theme = theme.map(crate::themes::load);
+        if let Some(wrong) = theme.as_ref().and_then(|theme| theme.wrong.first()) {
+            return Err(wrong.clone());
+        }
+        if family.is_some() || size != 0.0 {
+            self.set_font(family, size)?;
+        }
+        if let Some(loaded) = theme {
+            crate::colors::COLORS.apply_theme(&self.context, &loaded.theme, Some(&loaded.name));
+            self.theme.replace(loaded.theme.into());
+        }
+        self.settings.set(self.settings.get() + 1);
+        Ok(())
+    }
+
+    fn set_font(&self, family: Option<&str>, size: f32) -> Result<(), String> {
         let family = family
             .map(CString::new)
             .transpose()
@@ -162,11 +176,9 @@ impl GhosttyApp {
         let mut error = [0u8; 4096];
         // A font of another size has cells of another.
         self.fits.borrow_mut().clear();
-        self.settings.set(self.settings.get() + 1);
         if unsafe {
-            ghostty_ffi::nterm_app_apply_settings(
+            ghostty_ffi::nterm_app_set_font(
                 self.raw,
-                theme.as_ref().map_or(std::ptr::null(), |value| value.as_ptr()),
                 family.as_ref().map_or(std::ptr::null(), |value| value.as_ptr()),
                 size,
                 error.as_mut_ptr().cast(),
@@ -201,7 +213,7 @@ impl crate::grid::Library for GhosttyApp {
     }
 
     fn theme(&self) -> Arc<crate::grid::Theme> {
-        self.state.theme.lock().unwrap().clone().expect("the colors that were loaded as the app was made")
+        self.theme.borrow().clone()
     }
 
     fn sheets(&self) -> &crate::grid::Sheets {
@@ -220,46 +232,17 @@ impl Drop for GhosttyApp {
     }
 }
 
-fn state<'a>(userdata: *mut c_void) -> &'a State {
-    unsafe { &*userdata.cast::<State>() }
-}
-
-fn text(value: *const c_char) -> String {
-    unsafe { std::ffi::CStr::from_ptr(value) }
-        .to_string_lossy()
-        .into_owned()
+fn issue(message: &str) -> String {
+    format!("Configuration issue. Invalid settings were ignored.\nFix the configuration and restart the app.\n\n{message}")
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn nterm_config_issue(userdata: *mut c_void, message: *const c_char) {
+extern "C" fn nterm_config_issue(issues: *mut c_void, message: *const c_char) {
     crate::native_error::ffi_boundary("handle native callback nterm_config_issue", || {
         if message.is_null() {
             return;
         }
-        let message = text(message);
-        state(userdata).config_issues.lock().unwrap().push(format!("Configuration issue. Invalid settings were ignored.\nFix the configuration and restart the app.\n\n{message}"));
-    });
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn nterm_theme_colors(
-    userdata: *mut c_void,
-    colors: *const crate::colors::ThemeColors,
-    name: *const u8,
-    name_len: usize,
-) {
-    crate::native_error::ffi_boundary("handle native callback nterm_theme_colors", || {
-        if colors.is_null() {
-            return;
-        }
-        let name = if name.is_null() {
-            None
-        } else {
-            std::str::from_utf8(unsafe { std::slice::from_raw_parts(name, name_len) }).ok()
-        };
-        let (state, colors) = (state(userdata), unsafe { &*colors });
-        *state.colors.lock().unwrap() = colors.settings();
-        *state.theme.lock().unwrap() = Some(Arc::new(colors.theme()));
-        crate::colors::COLORS.apply_theme(&state.context, colors, name);
+        let message = unsafe { std::ffi::CStr::from_ptr(message) }.to_string_lossy();
+        unsafe { &mut *issues.cast::<Vec<String>>() }.push(issue(&message));
     });
 }

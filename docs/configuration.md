@@ -249,6 +249,23 @@ Lua UI overrides continue to take precedence. To save a choice, set `colors.them
 Lua. You can also bind the
 `OpenThemePicker` action, or `builtin_picker = "themes"`, in `keys`.
 
+A theme is a file that sets colors as Ghostty's configuration does:
+
+```ini
+background = #282828
+foreground = ebdbb2
+cursor-color = orange
+cursor-text = #282828
+selection-background = #504945
+selection-foreground = #ebdbb2
+palette = 1=#cc241d
+```
+
+Your own go into `ghostty\themes` in `%LOCALAPPDATA%`, or `ghostty/themes` in
+`$XDG_CONFIG_HOME` or `~/.config`. One there takes the place of an installed one with the same name.
+`colors.theme` and `--theme` also take the whole path of a file. nterm reads these
+colors alone, and leaves out anything else that is in a theme.
+
 Both open the built-in `themes` picker, which defaults to Cursor placement with
 score sorting. Change its placement through `builtin_pickers`:
 

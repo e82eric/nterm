@@ -12,19 +12,14 @@ unsafe extern "C" {
     pub(crate) fn nterm_app_cells(app: *mut App, scale: f64, result: *mut AppCells) -> bool;
     pub(crate) fn nterm_app_library(app: *mut App) -> crate::grid::App;
     pub(crate) fn ghostty_app_host_read_font(app: crate::grid::App, scale: f64, bold: bool, result: *mut FontData) -> bool;
-    pub(crate) fn nterm_app_apply_settings(
+    pub(crate) fn nterm_app_set_font(
         app: *mut App,
-        name: *const c_char,
         family: *const c_char,
         size: f32,
         error: *mut c_char,
         capacity: usize,
     ) -> bool;
     fn ghostty_last_error() -> *const c_char;
-    pub(crate) fn ghostty_config_theme_directories(
-        userdata: *mut c_void,
-        callback: extern "C" fn(*mut c_void, *const c_char),
-    ) -> bool;
 }
 
 /// The shim's `NtermApp`: the one ghostty application.

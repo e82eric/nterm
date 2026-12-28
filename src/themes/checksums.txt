@@ -1,0 +1,819 @@
+f6d44891 0x96f
+646ae2ba 12-bit Rainbow
+8560e7de 13th Floor
+12ea3125 3024 Day
+e9bf744a 3024 Night
+b7f9f081 5150 Mode
+07bc98c9 Aardvark Blue
+e33fa4da Aardvark Ink
+c2d0d1cf Abandoned
+0d405a65 Abernathy
+a284235d Acid Lime
+a6eb4c43 Adobe Moon
+67da0cf5 Adventure
+e88dcf38 Adventure Time
+fcace685 Adwaita
+733cd09b Adwaita Dark
+2d97e5e1 After Hours
+9adcafa8 Afterglow
+010ee2c5 Afterimage
+e42eef8c Agave Dusk
+f54f027b Aizen Dark
+d2220747 Aizen Light
+41353dbb Alabaster
+a68c741a Alien Blood
+29c77df9 Amber CRT Retro
+a5042c79 Analyzed Dark
+d6123ecb Analyzed Light
+e647c178 Andromeda
+061bbd89 Apple Classic
+205dbfbc Apple System Colors
+4532ffc6 Apple System Colors Light
+4655cfba Arcoiris
+879c1c57 Ardoise
+4bb9db3c Argonaut
+edac8cf0 Arizona Monsoon
+e4c56cce Arthur
+0114a0e6 Atelier Sulphurpool
+98dc3704 Atlas Ragnarok
+add81cec Atom
+a7dc54c0 Atom One Dark
+0a239ef9 Atom One Light
+6884056a Aubade
+bbd4ff5f Aura
+b8ea5320 Aura Dark
+04287282 Aurora
+0a38b109 Aurora Drift
+20bc50a3 Autumn After Dark
+bb5f3308 Ayu
+a78fe10a Ayu Light
+886deff9 Ayu Mirage
+120c36a4 Aztec Sunset
+f610a80d Banana Blueberry
+6999dabb Barrel Cactus
+26a7ac3d base16-icy
+3e539bb8 Batman
+a6122802 Belafonte Day
+8a925cf2 Belafonte Night
+9cb6ff01 Belfry
+83d4548f Birds Of Paradise
+10401d92 Black Box Recorder
+1b79d29f Black Cat
+5387fe9c Black Metal
+9018b6ed Black Metal (Bathory)
+ec1ec5fe Black Metal (Burzum)
+68e0c170 Black Metal (Dark Funeral)
+a4a10f56 Black Metal (Gorgoroth)
+85c0a584 Black Metal (Immortal)
+4aed808b Black Metal (Khold)
+ae0c08f9 Black Metal (Marduk)
+aa0eb3d1 Black Metal (Mayhem)
+8eeca2c1 Black Metal (Nile)
+df7af0de Black Metal (Venom)
+5580ad5a Blazer
+9ad1c731 Blood Moon
+666f33fd Blue Berry Pie
+1843e3ac Blue Dolphin
+49708be2 Blue Matrix
+ab358177 Blueprint
+6572b9b6 Bluloco Dark
+e2839196 Bluloco Light
+51c144a0 Bone Yard
+48bdbdd7 Borland
+2fe9dc53 Box
+fc8a33b4 branch
+bb6dc3a8 Breadog
+28cc11d0 Breeze
+c20e713d Bright Lights
+8df59fc9 Broadcast
+36656bc2 Brogrammer
+bf4d1b87 Builtin Dark
+4e8ecdce Builtin Light
+74302282 Builtin Pastel Dark
+3225f729 Builtin Tango Dark
+6696f6d7 Builtin Tango Light
+898d8952 C64
+648bba72 Cactus Bloom
+9fefd5c3 Calamity
+8b2dc096 Caliche
+530204be Callie
+187d8068 Callie Light
+970290cc Candlelight
+31d63596 Candy Corn
+8e12d247 Canyon Shadow
+66f23eee Canyon Walnut
+75d27de4 Carbon Paper
+e274dd40 Carbonfox
+b809b8c1 Cassette Tape
+0ac7a1ea Catppuccin Frappe
+268cccba Catppuccin Latte
+6677ae53 Catppuccin Macchiato
+c3f54367 Catppuccin Mocha
+8b7f16b2 Catthode
+60d9d158 CGA
+17c66bc6 Chalk
+af4d4a91 Chalkboard
+694a9a1b Challenger Deep
+af0cb224 Charcoal
+64ab9e8b Chester
+4d2960a1 Cholla
+faa8c217 Ciapre
+2b22da6b Citrus Ink
+aa3e5549 Citruszest
+311a4ce5 Claude
+13bc49b9 Claude Dark
+b569f229 Claude Light
+ff5ee4f1 Clear Dark
+924b9585 Clear Light
+c14ac98a Clockwork Gold
+d2e08fb7 CLRS
+3bbdd8af Clu
+b6063bba Cobalt Neon
+f9ee9b9e Cobalt Next
+fac3f9c7 Cobalt Next Dark
+90febed6 Cobalt Next Minimal
+b8d44253 Cobalt2
+94be3b3c Cobweb
+9cb7efb9 Coffee Theme
+260b53c1 Cold Storage
+e2ada667 Cool Night
+f3f0c6ee Copper Canyon
+2e5e9c22 Count Terminal
+37b8e642 Crayon Pony Fish
+d7b6f811 CRT Afterglow
+57338566 CRT Amber
+2f563822 Crypt Keeper
+ed74fa53 Crystal Ball
+76ac4dd0 Cursed VHS
+1c908b2d Cursor Dark
+6cb7d78e Cursor Light
+cab5c10d Cutie Pro
+84049596 Cyberdyne
+30e19469 Cyberpunk
+b683aca9 Cyberpunk Scarlet Protocol
+35df597b cyberpunk-icy
+85957288 Dalton Dark
+df103f09 Dark 2026
+7e30d597 Dark Modern
+b1d0ea0f Dark Pastel
+ee9f6c5e Dark+
+e0bf8ccc Darkermatrix
+6a889424 Darkmatrix
+4103a339 Darkside
+b5b34989 datum (dark)
+954b86a5 datum (light)
+18f33e4d Dawnfox
+651e6b03 Daybreak
+a9a153d9 Daybreaker
+55653e76 Dayfox
+e68e5b9e Dead Letter Office
+d75bcabd Deep
+16f0500c Deep Current
+26f6dfca Desert
+d36e7e89 Desert Bloom
+0a0f0874 Desert Moon
+20b27937 Desert Morning
+4b7da945 Desert Rose
+183128fd Desert Thunder
+ef497131 Detroit After Dark
+a0af1b36 Detuned
+4f290138 Diary of a Lunatic
+0cb966cd Dimidium
+e4cebeed Dimmed Monokai
+f454772c Django
+ddaab920 Django Reborn Again
+2e03eaae Django Smooth
+97ea33d9 Dogxi Misty
+e7276c0d Doom One
+055fc67c Doom Peacock
+8a775927 Dot Gov
+27c87a90 Dracula
+8a325a7e Dracula+
+07023022 Dracula+ High Contrast
+67674e19 Dream Onward
+121a9357 Driftwood
+9bfc3494 Duckbones
+dc46aca3 Duotone Dark
+7a9de885 Duskfox
+b0633b03 Earl Grey
+f89fcd4f Earthsong
+ac2f9ea8 Eclipse
+890601e8 Ectoplasm
+0475292c Eight Hundred
+27e3c1db Electric Voodoo
+a70439d7 Electron Highlighter
+7110b313 Electron Highlighter Day
+89d2ad20 Elegant
+2af12f2a Elemental
+08890eab Elementary
+68d67ebd Embark
+0c43b74c Ember
+4a8e6d9e Ember Peak
+38379482 Emberglass
+7fb8e9fc Embers Dark
+869594de Emerald Synth
+0c4ef0d1 ENCOM
+9d4a9866 Espresso
+09271972 Espresso Libre
+5ec0702f Eventide
+bcf5c222 Everblush
+274acb00 Everforest Dark Hard
+a18abdee Everforest Dark Med
+4cdb77e9 Everforest Dark Soft
+9c1b0463 Everforest Light Hard
+1301ba02 Everforest Light Med
+3b94b23a Everforest Light Soft
+d7942b12 Evergreen
+69d47f0e EVH FrankenTone
+feba8386 eyesclosed
+56428d93 Fahrenheit
+fef31137 Fairyfloss
+8d36c684 Farmhouse Dark
+fc464aaf Farmhouse Light
+09cc2644 Fideloper
+d52f20d1 Firefly Traditional
+82446f99 Firefox Dev
+12e69a25 Firewatch
+e0f8d753 Fish Tank
+954f1a51 Flat
+281be7ef Flatland
+12f8de23 Flexoki Dark
+2e6e7b87 Flexoki Light
+f188222b Floraverse
+74283efe Forest Blue
+7fff95b4 Forge Ember
+ce68c410 Forged in Steel
+5539eecc Framer
+d65d4239 Front End Delight
+4c41d6bf Frostbyte
+69b0e10c Frostline
+3bea1b30 Fun Forrest
+64b46fe4 Galaxy
+b1701530 Galizur
+53d36647 Ghost Circuit
+4be008d0 Ghostty Default Style Dark
+2decda3b Gilded-Forest-Dark
+cc498069 GitHub
+ae1a8e0b GitHub Dark
+ada04a97 GitHub Dark Colorblind
+39456ee0 GitHub Dark Default
+936d3cd9 GitHub Dark Dimmed
+d83dd783 GitHub Dark High Contrast
+093b3d50 GitHub Light Colorblind
+cbc8797f GitHub Light Default
+2f8e42a0 GitHub Light High Contrast
+575a6cb9 GitLab Dark
+30f908d0 GitLab Dark Grey
+ec4a08a2 GitLab Light
+95fbe13f Glacier
+4a412f97 Gleam
+b3f590c1 Gleam Classic
+e44a2762 Golden Mischief
+945d0e31 Golden Retriever Cream
+12fa8ec9 Golden Retriever Honey
+8720ff56 Golden Retriever Red
+77ab7f99 Grape
+51dccd77 Graphite
+d2754bff Grass
+0f1b24b6 Graveyard Shift
+088e4771 Great Pumpkin
+f73c2197 Green Phosphor CRT
+7cf723ec Green Screen
+14df8b15 Grey Green
+7260493b Grok Day
+e041d53f Grok Night
+9e35c7da Gruber Darker
+e5432609 Gruvbox Dark
+5e6b0df9 Gruvbox Dark Hard
+fb80e7ad Gruvbox Light
+8440440d Gruvbox Light Hard
+fda2a11b Gruvbox Material
+888f7b25 Gruvbox Material Dark
+b5f1610b Gruvbox Material Light
+94e7ccfc Guezwhoz
+7f567846 Hacktober
+2fab2a17 Hardcore
+e81234c8 Harper
+6fdab238 Harvest Moon
+ac0da8ed Haunted House
+df53ceed Havn Daggry
+0cbae0b9 Havn Skumring
+445fc2b3 HaX0R Blue
+8c776bba HaX0R Gr33N
+d25c5b76 HaX0R R3D
+a736fa72 hazyland
+33c2ff06 Heeler
+de2bf679 Hellfire
+8b7e4085 High Desert Snow
+e6400104 High Voltage Highway
+9c615b7d Highway
+5925b001 Hipster Green
+bc99f357 Hivacruz
+dd265b2c HN After Dark
+54551fa3 HN Classic
+8b799ec0 Hocus Pocus
+59e3ee97 Homebrew
+e4039ddc Hopscotch
+45c1dbfc Hopscotch.256
+c7ea25bd Horizon
+f5a3781a Horizon Bright
+5cd6e6c3 Horizons
+2fad9510 Hot Dog Stand
+2fe41e68 Hot Dog Stand (Mustard)
+7b629634 Hurtado
+85380008 Hybrid
+1575a855 Hyper
+e63ba31d Hysterical Frequency
+584f6e6b IBM 5153 CGA
+778ae3d4 IBM 5153 CGA (Black)
+394c8a85 IC Green PPL
+f542f4c9 IC Orange PPL
+227e17da Iceberg Dark
+9708672d Iceberg Light
+3fa43f15 Icy Glacier
+5c90022e Idea
+0cd98386 Idle Toes
+bdec63d0 iglass Dark
+23a14526 iglass Light
+c819b56c IR Black
+0806b6ad IRIX Console
+7b44d7e8 IRIX Terminal
+16e43591 Isocon Dark
+b4b5ed49 Isocon Light
+f985bfe0 iTerm2 Dark Background
+875de3d2 iTerm2 Default
+b81fa0c3 iTerm2 Light Background
+2fb6bf16 iTerm2 Pastel Dark Background
+f52dfd1f iTerm2 Smoooooth
+6fc6b75a iTerm2 Solarized Dark
+e602f2d7 iTerm2 Solarized Light
+73554d37 iTerm2 Tango Dark
+8edbcfa1 iTerm2 Tango Light
+8c2b1941 Jack O' Lantern
+c464eea1 Jackie Brown
+2b9cc0b9 Japanesque
+cfe33b09 Jellybeans
+f93fd39e JetBrains Darcula
+50dfe587 JetBrains Islands Dark
+4da78843 JetCalm Light
+4ec3f58a Jubi
+92a3dfef Jump Start
+f8c0c859 Jute Espresso
+7dc2c20e Kanagawa Dragon
+c41fa097 Kanagawa Lotus
+23212808 Kanagawa Wave
+157502c3 Kanagawabones
+47314add Kanso Ink
+bd416ddf Kanso Mist
+5b2a6982 Kanso Pearl
+65297529 Kanso Zen
+9c68dcc6 Karasu Night
+e8bc4867 Karasu Snow
+6111f005 Karma Dark
+b097abef Karma Dark Dimmed
+20da9436 Karma Dark HC
+359adc3e Karma Light
+17ceb16e Karma Light Dimmed
+ec43b7a0 Karma Light HC
+66f8d8e6 Kashmir Nights
+cd72f748 Keys Ocean Sunset
+973e9021 Keys Ocean Sunset HC
+cf26e4e3 Kibble
+8b5c86dc Kitty Default
+eb35213c Kitty Low Contrast
+e469bf40 Klein Void
+5444d6f0 Kolorit
+6165d815 Konsolas
+463ba413 Kurokula
+00b7dea6 Kwyjibo
+eb03bcce Lab Fox
+f8f97284 Laser
+0b51ff1f Last Broadcast
+549d9f96 Later This Evening
+c59db24d Lavandula
+76d40a71 Lemon Graphite
+61c6cc95 Letterpress
+95cde7a0 Light 2026
+c65d4125 Light Owl
+a4a351b4 Liquid Carbon
+239479f4 Liquid Carbon Transparent
+e96fc603 Lit Cell
+f9f85b8c Lit Cell Light
+ef7be7de London Bonfire Night
+52ee5701 London Columbia Road
+a8a339d7 London Embankment Dusk
+afdb2372 London Soho Night
+18f7b99f Lovelace
+35bd947f Lunar Dust
+397f89d5 Madman's Diary
+2a05778d Man Page
+f4e6827b Maple Jute
+eb97a279 Mariana
+bfa72ad7 Matcha Zen
+8d0f8a63 Material
+3cb44d62 Material Dark
+49360ba3 Material Darker
+5bd126c5 Material Design Colors
+8b94fab0 Material Ocean
+922865aa Mathias
+6dede16b Matrix
+30c6d272 Matte Black
+3fea9dc6 Medallion
+57303492 Melange Dark
+94a7e536 Melange Light
+3172f988 Mellifluous
+b23beb33 Mellow
+640f76b9 Mesa Blue
+8c1e5d98 Mesa Twilight
+286873ce Mesila One
+8f1a5dee Miami Heat
+b22654e1 Miasma
+858e43e0 Midnight Arcade
+1e0729d5 Midnight In Mojave
+c3325786 Midnight Rambler
+48de27d2 Mindcrime
+48d92a89 Mirage
+10337431 Misterioso
+2051e648 Modus Operandi
+39b74012 Modus Operandi Deuteranopia
+367a44c7 Modus Operandi Tinted
+df604ccf Modus Operandi Tritanopia
+96e4c5bd Modus Vivendi
+e621c040 Modus Vivendi Deuteranopia
+feab07df Modus Vivendi Tinted
+ba9c2a6a Modus Vivendi Tritanopia
+99646cc0 Molokai
+c60e521c Molten Core
+24dab702 Mona Lisa
+b6ec6ca8 Monokai Classic
+134ba070 Monokai Pro
+25f0f951 Monokai Pro Light
+19278fb0 Monokai Pro Light Sun
+9d193f70 Monokai Pro Machine
+0d40942f Monokai Pro Octagon
+63a9e0b8 Monokai Pro Ristretto
+38642b1d Monokai Pro Spectrum
+8e13775e Monokai Remastered
+7221b203 Monokai Soda
+45fb9eb3 Monokai SublimeText
+e80671b8 Monokai Vivid
+bb5601d0 Monospace Dark
+40f1b755 Monospace Light
+fa0d03f6 Monsoon Mesa
+2abebd60 Monster Mash
+e2b33e77 Moonfly
+244c886b Moonwalk
+919d3300 Motel Vacancy
+411d55a1 Moving Signals
+5f8be544 N0Tch2K
+9683f7d3 Nachtschicht
+07825188 Nebula Drift
+e7202b76 Neobones Dark
+4cec721c Neobones Light
+bfb1a963 Neon
+ad2defe3 Neon Analog
+39664d09 Neon Purple
+13efe434 Neopolitan
+aa6ca2aa Neutron
+009b80aa Night Lion V1
+bc5d20c5 Night Lion V2
+016f1dec Night Owl
+d87532de Night Owlish Light
+73f11314 Night Pharmacy
+040cade6 Nightfall
+9ca8763c Nightfox
+f08ca339 Niji
+515b2992 No Clown Fiesta
+2c676487 No Clown Fiesta Light
+459b65e2 Noctis
+68a2b75e Noctis Azureus
+d2c1be1a Noctis Bordo
+236170d8 Noctis Hibernus
+931cf24d Noctis Lilac
+cbec4fa9 Noctis Lux
+1ddb7d8d Noctis Minimus
+fb9e7aff Noctis Obscuro
+256a8f53 Noctis Sereno
+90b810f7 Noctis Uva
+31542cc9 Noctis Viola
+2958e1a0 Nocturnal Winter
+2b3252e8 Nord
+948ccd98 Nord Light
+a0e5db1a Nord Wave
+9191e4d5 Nordfox
+c28205ab Northstar
+9779fb4e Novel
+50ba3a83 novmbr
+27f1b42c Numbers Station
+e789b9c4 Nvim Dark
+95cb8330 Nvim Light
+8d78712b Obsidian
+5501877a Obsurdian
+c13138cf Ocean
+dc348954 Oceanic Material
+c24ca6e5 Oceanic Next
+35eb1214 Ocotillo
+46dc8755 Ollie
+08fe5384 One Dark Two
+6fce45ea One Double Dark
+3b30428c One Double Light
+b7edb255 One Half Dark
+259c88c7 One Half Light
+b26b61d3 Onenord
+35cd76f8 Onenord Light
+202947d5 Opaline
+9e52b860 Operator Mono Dark
+46fa93f1 Outrun Electric
+a2494b56 Overnight Slumber
+ef3eb780 owl
+5de7af6f Oxblood
+8bd20ae1 Oxide
+64ebdbb9 Oxocarbon
+15f4a599 Ozz's Blizzard
+f98f59af Painted Desert
+372595ee Pale Night Hc
+6fe67b69 Pandora
+c0ab64ed Paper Tiger
+7a47cc54 Paraiso Dark
+fad57983 Paranoid Circuit
+1cee140d Parchment
+8731ce32 Patina
+2b1dd1ac Patina Dark
+241e24d4 Patina Dark Soft
+512e4ade Patina Lichen
+c193cc45 Patina Light
+197ea91a Patina Moss
+7181dc62 Patina Stellar
+75e65497 Paul Millr
+785c5597 Pencil Dark
+6950f6d2 Pencil Light
+8633c2b3 Peppermint
+3ac2b852 Petrified
+021243a3 Phala Green Dark
+0a28bf42 Pharaoh's Voltage
+fc8fbfe1 Piatto Light
+6e5407a4 Pierre Dark
+b5c18a04 Pierre Light
+511394de Pissed Off Pancakes
+b4d608ce Pnevma
+e1a3dca1 Poimandres
+bebb175a Poimandres Darker
+fbafe8a9 Poimandres Storm
+a491d7dd Poimandres White
+2009f257 Poison Apple
+160d642f Poltergeist
+af669939 Popping And Locking
+b3dd361d Porcelain
+b0b76639 Possessed Toaster
+b994ca85 Powershell
+09ceab13 Prickly Pear
+9dad8048 Primary
+fa082a4d Prince of Barkness
+d908616c Prince of Darkness
+68306ab4 Prism
+2899dde3 Prismatica
+1ca3e2fa Pro
+b353e352 Pro Light
+d30a44b1 Pueblo Night
+e43ed5f4 Pumpkin Patch
+dc5738c8 Pumpkin Spice
+56ba077d Puppet's Master
+cdcb0a68 Purple Portal
+48f3aff5 Purple Rain
+f2f72269 Purplepeter
+77e51981 Pyrokai
+864b9a9a Pyrokai Light
+ae646c40 RadicalReborn
+d3ebeeaa Rapture
+ffc85d21 Raycast Dark
+07f440c7 Raycast Light
+f4224863 Rebecca
+e1dfbaef Red Alert
+bc5f6104 Red Planet
+2df0385d Red Rock
+b6539417 Red Sands
+0a25e9ce Redacted
+e20f1e9a Relaxed
+0d734c75 Retro
+2c672d91 Retro Legends
+280c3f35 Rhoads Concord
+23be424b Rhoads Insipired
+c2692ff3 Rhoads Legacy
+2b9b6e2c Rhoads LP
+c4d76799 Rhoads RR Black
+1508d1ee Rhoads Tribute
+47ca27fa Ride the Current
+4abcc092 Rippedcasts
+dc8ff7e7 Rose Pine
+b592234b Rose Pine Dawn
+32f442d5 Rose Pine Moon
+ad3dad12 Rouge 2
+9e903b6a Royal
+29deb341 Royal Rhapsody
+fbdb91dd Ryuuko
+928a52d2 Safety Glass
+30fd9009 Saguaro
+c8052b8c Sakura
+576c88f2 Salem
+5dc4596c Sandstone Classic
+392063d4 Sandstone Ink
+2f2d41d9 Sandstone Warm
+f7386b70 Sauber
+f5eb8bb5 Scabos Sand
+5753ae58 Scarlet Protocol
+7fd701c2 Sea Shells
+ae2330d5 Seafoam Pastel
+020c99de Seance
+61506c67 Sedona
+26141cfd SeedFlip Abyss
+ac103f37 SeedFlip Amethyst
+fb569546 SeedFlip Canopy
+34d3d7e7 SeedFlip Carbon
+e105a10d SeedFlip Coral
+5b020555 SeedFlip Ember
+d3882557 SeedFlip Glacier
+b85758bf SeedFlip Inkwell
+eef65c4c SeedFlip Ivory
+d7bfd327 SeedFlip Nightfall
+a89b776f SeedFlip Phosphor
+d9713e1e SeedFlip Pulse
+a2e352dd SeedFlip Ultraviolet
+d7d43057 SeedFlip Voltage
+6521dd2d SeedFlip Wavelength
+598aaecf Selenized Black
+f80130c3 Selenized Dark
+cb0906bb Selenized Light
+736e50f3 Seoulbones Dark
+9b3938fa Seoulbones Light
+7477b7fd Sequoia Monochrome Dark
+1800837a Sequoia Monochrome Light
+93888c77 Sequoia Moonlight Dark
+d99aa6d1 Sequoia Moonlight Light
+1d03e26e Sequoia Retro Dark
+c7a7fafd Sequoia Retro Light
+458c3cce Serendipity Midnight
+a3a97bf4 Serendipity Morning
+0b46162c Serendipity Sunset
+b6462d2b Seti
+e498b184 Shades Of Purple
+75e3263b Shaman
+4c883351 Shokunin
+69a4a374 Sierra Gold
+888deb1f Signal Ghost
+23346627 Silent Empire
+dac30da3 SilkCircuit Dawn
+2f9bfa12 SilkCircuit Glow
+b8e9294b SilkCircuit Neon
+503d6617 SilkCircuit Soft
+b7cf0aa3 SilkCircuit Vibrant
+b95c42d3 Slate
+c1daebd5 Sleepy Hollow
+0969ee18 SLOMP
+db0a4073 Smoke on the Terminal
+b17cd95c Smyck
+5dbec573 Snazzy
+858f7bdc Snazzy Soft
+71d44e3d Soft Server
+c9bcf349 Solar Flare
+0bafbe75 Solarized Darcula
+6b143266 Solarized Dark Higher Contrast
+c4676f9f Solarized Dark Patched
+38ea3f73 Solarized Osaka Night
+f6f66e4b Sonokai
+f513b91c Sonoran Dusk
+fab2e594 Spacedust
+34f82909 Spacegray
+8743d105 Spacegray Bright
+20d8687a Spacegray Eighties
+895cc81f Spacegray Eighties Dull
+05c51a06 Spiderman
+3f814efa Spring
+4c0f74ff Springfield Resident
+f163a661 Springfield Resident Hight Contrast
+d4c46c82 Square
+df9b5e2c Squintless
+51ff5228 Squirrelsong Dark
+de10ee96 Srcery
+ff6de43c Stairway Skies
+62080111 Stardust Voltage
+6a938b94 Starlight
+c22c2110 Static Memory
+0ba67998 Sublette
+7888e04e Subliminal
+f000852a Sugarplum
+6372f805 Sumi Linen
+cde52503 Sumi Phosphor
+951d8984 Sun Bleached
+b8a895d8 Sundried
+9cbaa26c Sunset Copper Relay
+3bff3960 Sunset Drive
+dcdf7f4d Sunset Strip
+e7f2d6b4 Sweet Emotion
+d05ae42b Symfonic
+9a406a26 Syncopation
+a5f7731b Synthwave
+a9930faf Synthwave Alpha
+b49b24e1 Synthwave Everything
+06ad4284 Tailwind Dark
+f682a73c Tailwind Light
+0f657d89 Tango Adapted
+ce0477d7 Tango Half Adapted
+0945ab7d Tearout
+a93a2820 Teerb
+7d97f619 Terafox
+c3ebee1d Terminal Basic
+1aafe402 Terminal Basic Dark
+f31ed4df Terminal Green 1999
+8fa2f26e Thayer Bright
+5479e14c The Fog
+a9ab02be The Hulk
+43846f81 Thermal Receipt
+c3558cdf Thirteen
+8cb8b55a Tinacious Design Dark
+f03debb2 Tinacious Design Light
+e0b9731d Token Dark
+7a55ee01 Token Light
+5cd3be00 TokyoNight
+c38a47fc TokyoNight Day
+cea2f203 TokyoNight Moon
+38ea3f73 TokyoNight Night
+4a0e8352 TokyoNight Storm
+7e3ec30e Tomorrow
+6d643a8e Tomorrow Night
+8dd38df2 Tomorrow Night Blue
+ea62d1bc Tomorrow Night Bright
+cbda2a68 Tomorrow Night Burns
+ce291b67 Tomorrow Night Eighties
+9370748f Toy Chest
+4a36b7b7 traffic
+f084d188 Trapped in Amber
+2a80ec5f Treehouse
+84399ad4 Trick or Treat
+20b4731f Tumbling Stones
+3a8c72b3 Turquoise Trail
+7c4b6127 Twilight
+f5e7e60a Ubuntu
+7e60d2b5 Ultra Dark
+96b23172 Ultra Violent
+181f5d69 Unalive 'Em All
+6775f4c4 Undead
+df4a221a Under The Sea
+c691457e Unikitty
+9ea2f57a urban
+f28aa05a Urple
+9b5bbd85 Vacuum Tube
+814aba2e Vague
+1949ac48 Vaporwave Sunset
+13d5ef70 Vaughn
+d29be685 Velvet Court
+46c564dc Vercel
+78b6bf77 Verdigris
+906c23e3 Vesper
+b38ed6ae Vibrant Ink
+8a19780b Vimbones
+bf3ed311 Violet Dark
+d0c69152 Violet Light
+c3d62f61 Violite
+fc871028 Warm Burnout Dark
+a6f535d2 Warm Burnout Light
+122c0cf2 Warm Neon
+d58fe334 Wez
+6707044b Whimsy
+1c36ea78 White Sands
+63ecfd74 Wild Cherry
+c78eb0f5 Willow Grove
+47db27d4 Wilmersdorf
+9ddc0e9b Witches' Brew
+9d09c245 Witching Hour
+4928ddee Wombat
+d7602874 Wryan
+56ed77af X
+873cbaff X Berlin
+7d34a123 X Bogota
+91810aea X Helsinki
+7f9d6778 X Lahabana
+adf140fa X London
+bdeb84a3 X Madrid
+498c1c4e X Miami
+f7351146 X Oslo
+869608e9 X Paris
+2c95e4d3 X Praha
+1d4deaae X Tokio
+6b32de7c Xcode Dark
+8102c26c Xcode Dark hc
+253c0019 Xcode Light
+b5eb2a66 Xcode Light hc
+45d9eda7 Xcode WWDC
+291e6873 Y2K Chrome
+1fe64f66 Yngwie's Strat
+b66cc54d Zacess Cream
+d4831764 Zacess Dark
+ffee00cd Zacess Light
+9ed58149 Zacess Yellow on Black
+659c2381 Zenbones
+dc1bc733 Zenbones Dark
+659c2381 Zenbones Light
+a056ecc5 Zenburn
+d32f4bf4 Zenburned
+21fc141b Zenwritten Dark
+ddc90516 Zenwritten Light

@@ -1446,6 +1446,7 @@ dependencies = [
  "arboard",
  "cc",
  "clipboard-win",
+ "crc32fast",
  "crossbeam-channel",
  "csv",
  "egui",
