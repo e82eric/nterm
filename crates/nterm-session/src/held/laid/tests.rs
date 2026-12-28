@@ -115,3 +115,22 @@ fn the_cells_after_a_line_are_filled() {
     assert_eq!(drawn(&page.lines[0]), "let x;....");
     assert!(page.lines[0].spans.iter().all(|span| span.style == 1));
 }
+
+#[test]
+fn a_part_has_the_rows_after_a_figure_too() {
+    let figure = Paragraph { figure: Some(Drawing { number: 7, size: [200.0, 900.0] }), ..Paragraph::default() };
+    let held = laid(vec![paragraph("one"), figure, paragraph("two"), paragraph("three")], 40);
+    let part = held.around(2, 1).rows().unwrap();
+    assert_eq!(rows(&part), ["", "two", "three"]);
+}
+
+#[test]
+fn a_page_without_text_has_a_row() {
+    for page in [laid(Vec::new(), 10), laid(vec![paragraph("")], 10)] {
+        for page in [page.rewrapped(5), page.resized(7, 3, 4), page] {
+            let view = page.view(Top::default(), 4);
+            assert_eq!((page.len(), view.visible(), view.last_top()), (1, 0..1, Top::default()));
+            assert_eq!(page.heights(), Some(&Heights::new([100])));
+        }
+    }
+}

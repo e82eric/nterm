@@ -143,3 +143,25 @@ fn a_page_that_starts_in_a_figure_is_the_rest_of_it() {
         assert!(blue > 0 && framed.at([7 * cell[0], 2 * cell[1]]) == [250, 0, 0], "{blue}");
     });
 }
+
+#[test]
+fn headings_of_two_sizes_keep_their_letters_as_one_goes_out_of_view() {
+    on_app_thread(|fixture| {
+        let app = App::new("");
+        let heading = |size: u16| line(&format!("A Title of {size}, g"), Some(Form { height: size.into(), size, ..Form::default() }));
+        let page = |lines| page(&app, fixture, [40, 6], lines);
+        let pages = [
+            page(vec![heading(150), heading(120), line("text", None)]),
+            page(vec![heading(120), line("text", None)]),
+            page(vec![heading(150), heading(120), line("text", None)]),
+            page(vec![line("text", None), heading(120), heading(150)]),
+        ];
+        let size = cells(&app, 1.0, [40, 6]);
+        let drawer = || app.drawer_of(&fixture.context, 1.0, true).unwrap();
+        let mut one = drawer();
+        for (turn, page) in pages.iter().enumerate() {
+            let image = drawn(fixture, &mut one, page, size, [0; 4]);
+            assert_eq!(image.differing(&drawn(fixture, &mut drawer(), page, size, [0; 4])), (0, None), "{turn}");
+        }
+    });
+}

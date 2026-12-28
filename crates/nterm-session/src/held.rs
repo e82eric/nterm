@@ -360,9 +360,12 @@ impl HeldRows {
                 .flat_map(|(line, number)| line.starts(columns).map(move |cell| Place { line: number, cell }))
                 .collect()
         };
-        starts.truncate(starts.iter().rposition(|start| !self.line(start.line).is_blank()).map_or(0, |last| last + 1));
-        let heights = self.heights.as_ref().map(|_| Arc::new(self.heights_of(&starts, columns, cell)));
-        Self { lines: self.lines.clone(), columns, starts, heights, cell }
+        // A page without text has a row all the same.
+        let least = usize::from(self.heights.is_some());
+        starts.truncate(starts.iter().rposition(|start| !self.line(start.line).is_blank()).map_or(least, |last| last + 1));
+        let mut rows = Self { lines: self.lines.clone(), columns, starts, heights: None, cell };
+        rows.heights = self.heights.as_ref().map(|_| Arc::new(rows.measured()));
+        rows
     }
 
     /// With `blank` blank rows after the last, or as many as make `least` rows

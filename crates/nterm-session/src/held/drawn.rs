@@ -6,6 +6,7 @@ use crate::lines::{Colors, Cursor, Line, Page, Prompt, Span, Styles, Text, push}
 use bincode::Options;
 use nfm_copy_mode::copy_mode::{Top, View};
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 /// Some rows of a held copy, to be sent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,7 +42,8 @@ impl HeldRows {
     pub fn part(&self, first: u64, count: u32) -> Part {
         let line = |start: Option<&Place>| start.map_or(0, |start| start.line);
         let lines = [line(self.starts.get(first as usize)), line(self.starts.last()) + 1];
-        Part { first, lines, page: self.page(first, count), colors: self.lines.colors.clone() }
+        let rows = first..first + u64::from(count);
+        Part { first, lines, page: self.page_of(rows, count, 0), colors: self.lines.colors.clone() }
     }
 
     /// The `count` rows on both sides of row `y`, as far as there are so many.
@@ -53,9 +55,14 @@ impl HeldRows {
     /// The `height` rows from `top` on.
     pub fn page(&self, top: impl Into<Top>, height: u32) -> Page {
         let top = top.into();
-        let mut styles = Styles::default();
         // Of a page there may be fewer in view, as none of them is lower than a cell.
         let rows = if self.heights().is_some() { self.view(top, height).visible() } else { top.row..top.row + u64::from(height) };
+        self.page_of(rows, height, top.into)
+    }
+
+    /// These rows as a page that is so many cells high, with so many of them over its top.
+    fn page_of(&self, rows: Range<u64>, height: u32, above: u32) -> Page {
+        let mut styles = Styles::default();
         let lines = rows
             .map(|y| self.shown(y).map_or_else(Line::default, |row| self.drawn(&row, &mut styles)))
             .collect();
@@ -63,7 +70,7 @@ impl HeldRows {
             columns: self.columns as u16,
             rows: height as u16,
             lines,
-            above: top.into,
+            above,
             styles: styles.list,
             links: Vec::new(),
             colors: Some(self.lines.colors.clone()),

@@ -140,8 +140,8 @@ the pane do not see, and the daemon reads the rows from the terminal then.
 `HeldRows::laid_out` makes them from a document of lines that are not alike
 (`nfm_lines::document`), whose rows end between words and have heights. Copy mode is the
 same for both: its `View` starts at a row and so many cells into it, and `Heights` says how
-high each row is. The wheel and the motions by half a page go by cells, and `j` and `k` by
-rows, of which a figure is one.
+high each row is. The wheel goes by cells and `j` and `k` by rows, of which a figure is
+one. A motion by a page or half of one goes as many cells down, to the row that is there.
 
 A thread for each copy (`crates/nterm-daemon/src/copying.rs`) runs copy mode on it.
 The window sends what is done and not what it means: keys, turns of the wheel, what

@@ -145,8 +145,12 @@ impl HeldRows {
             };
             Line { layout: Some(Box::new(layout)), ..line(&paragraph.spans) }
         });
+        let mut lines: Vec<Line> = lines.collect();
+        if lines.is_empty() {
+            lines.push(Line::default());
+        }
         let lines = Lines {
-            lines: lines.collect(),
+            lines,
             styles,
             colors: colors.clone(),
             cursor: Place { line: 0, cell: 0 },
@@ -154,8 +158,7 @@ impl HeldRows {
             pictured: Vec::new(),
         };
         let none = Self { lines: Arc::new(lines), columns: 0, starts: Vec::new(), heights: Some(Arc::default()), cell };
-        let laid = none.fitted(columns.max(1).into(), cell);
-        if laid.starts.is_empty() { laid.ending(1, 0) } else { laid }
+        none.fitted(columns.max(1).into(), cell)
     }
 
     /// How high its rows are, if they are not all a cell.
@@ -163,16 +166,10 @@ impl HeldRows {
         self.heights.as_deref()
     }
 
-    /// The heights of the rows that start there, `columns` wide.
-    pub(super) fn heights_of(&self, starts: &[Place], columns: u32, cell: [u32; 2]) -> Heights {
-        let next = starts.iter().skip(1).map(Some).chain([None]);
-        Heights::new(starts.iter().zip(next).map(|(start, next)| {
-            let line = self.line(start.line);
-            let next = next.filter(|next| next.line == start.line);
-            let indent = if start.cell > 0 { line.hang(columns) } else { 0 };
-            let row = Row { line, from: start.cell, to: next.map_or(line.cells, |next| next.cell), wraps: next.is_some(), indent };
-            row.form(columns, cell).unwrap_or_default().height
-        }))
+    /// What `heights` is to be, of the lines of a page.
+    pub(super) fn measured(&self) -> Heights {
+        let form = |y| self.shown(y).and_then(|row| row.form(self.columns, self.cell)).unwrap_or_default();
+        Heights::new((0..self.len()).map(|y| form(y).height))
     }
 }
 
