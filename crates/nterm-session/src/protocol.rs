@@ -7,13 +7,14 @@
 //! does not know. What a pane shows and what is done there travel in frame
 //! kinds of their own.
 
+use nfm_copy_mode::copy_mode::CellRange;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped when a frame kind or a required field changes meaning.
-pub const PROTOCOL_VERSION: u32 = 61;
+pub const PROTOCOL_VERSION: u32 = 63;
 
-/// The rows of a very long history are the largest frame.
+/// More than any frame has: one that says so is damaged.
 pub const MAX_FRAME: usize = 1 << 30;
 
 pub type PaneId = u32;
@@ -136,6 +137,12 @@ pub struct AtCursor {
     /// row and the 255 above it: the last is the cursor's row when that is
     /// not blank.
     pub recent: Vec<String>,
+    /// The line at the cursor of copy mode, if the asker has it on there, and
+    /// the part of it before the cursor.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copy_line: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copy_line_before: String,
 }
 
 /// One row a picker shows.
@@ -145,6 +152,24 @@ pub struct PickerRow {
     pub index: u64,
     /// What the row shows, and what its matches are found in.
     pub text: String,
+    /// The cells it has in the copy that it is of: see
+    /// `Control::CopyPickerAsk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<CellRange>,
+}
+
+/// What a picker lists of a copy of a pane's rows, the newest first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CopyLists {
+    /// What matches this is a row, but with `prompts` each command typed at a
+    /// prompt is one.
+    pub regex: String,
+    pub prompts: bool,
+    /// Only the newest of those with the same text.
+    pub unique: bool,
+    /// What matches the query is listed as it is in the source, and not the best
+    /// match first.
+    pub source_order: bool,
 }
 
 /// What a UI says of a picker it shows.
@@ -221,7 +246,10 @@ pub enum Control {
     /// it took the last, with `Took`, and what the pane showed in between is not
     /// sent. The pane is not resized, and the asker need not be what shows it.
     /// Nothing is answered when there is no such pane.
-    Watch { pane: PaneId, watch: u32 },
+    ///
+    /// With `copy` it is the asker's own copy of the pane's rows that is sent,
+    /// while it has one: see `copying`.
+    Watch { pane: PaneId, watch: u32, copy: bool },
     /// `Frame::Changed` was taken, and the next can be sent.
     Took { pane: PaneId, watch: u32 },
     /// A `Frame::Picture` came, and another can be sent.
@@ -235,9 +263,6 @@ pub enum Control {
     /// What is selected at the pane, which the asker shows, as text, once all
     /// was done that it sent before. Answered `Selected`.
     SelectedAsk { ask: u32, pane: PaneId },
-    /// Ask for every row of the pane's terminal, those of its history first,
-    /// in `Frame::History`.
-    History { request: u32, pane: PaneId },
     /// End every shell of session `session`, and so the session, if
     /// nothing shows it. It is the daemon that knows whether anything
     /// does: one a window has taken since the asker last heard is left as
@@ -342,6 +367,11 @@ pub enum Control {
         #[serde(default)]
         params: std::collections::BTreeMap<String, String>,
     },
+    /// From a UI: run a picker of what the copy `copy` has, which the UI has of
+    /// the rows of `pane` (see `copying`), as the copy is laid out now. It is
+    /// answered as `PickerAsk` is, and what shows for a row is the rows around
+    /// it: `PreviewKind::Rows`. What is done with a row is the UI's to know.
+    CopyPickerAsk { ask: u64, pane: PaneId, copy: u32, lists: CopyLists },
     /// From a UI: show again the picker last shown over `pane`, which the
     /// UI shows, with the rows it had and what was typed. The daemon keeps
     /// the last picker of rows that ended over a pane with all its rows
@@ -416,6 +446,9 @@ pub enum Control {
         pwd: Option<String>,
     },
     Selected { ask: u32, pane: PaneId, text: String },
+    /// To the UI that has a copy of the pane's rows: something of the one with
+    /// this number.
+    Copying { pane: PaneId, copy: u32, said: crate::copying::Said },
     /// To the UI that shows the pane: text for its clipboard, copied at the pane
     /// by its user, or by a program that writes there (OSC 52).
     Copied { pane: PaneId, text: String },
@@ -423,11 +456,6 @@ pub enum Control {
     /// Every session, to every UI: once after `Welcome`, and again whenever
     /// one changes.
     Sessions { sessions: Vec<SessionInfo> },
-    /// The patterns of the prompts of the daemon's machine, as its user lists
-    /// them in its `nterm-daemon.lua`: to every UI, once after `Sessions`,
-    /// and again whenever the file changes. None when it lists none, or
-    /// cannot be read.
-    Prompts { patterns: Vec<String> },
     /// The daemon changed session `session`: this is how it was laid out
     /// after `changes` changes of the daemon's, to how it is laid out,
     /// who shows it, or what a pane of it has of its shell.
@@ -658,14 +686,11 @@ pub enum Frame {
     /// which the daemon passes on unread. A program's frames carry channel
     /// 0; the daemon knows a program by its connection.
     Shell { channel: u32, bytes: Vec<u8> },
-    /// Every row of a terminal as it is at one moment, answering
-    /// `Control::History`: `lines::encode_history` gave the bytes.
-    History { request: u32, bytes: Vec<u8> },
     /// What is different in what a pane shows, for `Control::Watch` with this
     /// `watch`: `lines::screen::Change::encode` gave the bytes.
     Changed { watch: u32, bytes: Vec<u8> },
-    /// A part of a picture that the pane shows, or had when its history was
-    /// asked for: `lines::pictures::Piece::encode` gave the bytes. Each is
+    /// A part of a picture that the pane shows, or that a copy of its rows has:
+    /// `lines::pictures::Piece::encode` gave the bytes. Each is
     /// answered with `Control::PieceTaken`, and a few are on their way at a time.
     Picture { pane: PaneId, bytes: Vec<u8> },
     /// To a UI: what shows for the row it asked of with `request`, where
@@ -688,21 +713,23 @@ pub enum PreviewKind {
     Ansi,
     /// A picture, as the file of one: a PNG, a JPEG.
     Image,
+    /// Rows of a copy: `held::Part::encode` gave them.
+    Rows,
 }
 impl PreviewKind {
     fn byte(self) -> u8 {
         match self {
             Self::Ansi => 1,
             Self::Image => 2,
+            Self::Rows => 3,
         }
     }
     fn of(byte: u8) -> Option<Self> {
-        [Self::Ansi, Self::Image].into_iter().find(|kind| kind.byte() == byte)
+        [Self::Ansi, Self::Image, Self::Rows].into_iter().find(|kind| kind.byte() == byte)
     }
 }
 
 const KIND_CONTROL: u8 = 0;
-const KIND_HISTORY: u8 = 4;
 const KIND_SHELL: u8 = 5;
 const KIND_PREVIEWED: u8 = 7;
 const KIND_FILE: u8 = 8;
@@ -727,7 +754,6 @@ impl Frame {
                 let head = [request.to_le_bytes().as_slice(), &[kind.byte()], &line].concat();
                 (KIND_PREVIEWED, Some(*picker), head, bytes)
             }
-            Self::History { request, bytes } => (KIND_HISTORY, Some(*request), Vec::new(), bytes),
             Self::Changed { watch, bytes } => (KIND_CHANGED, Some(*watch), Vec::new(), bytes),
             Self::Picture { pane, bytes } => (KIND_PICTURE, Some(*pane), Vec::new(), bytes),
             Self::File { request, extension, bytes } => {
@@ -765,7 +791,6 @@ impl Frame {
         let id = u32::from_le_bytes(*id);
         match kind {
             KIND_DONE => Ok(Self::Done { pane: id, bytes: bytes.to_vec() }),
-            KIND_HISTORY => Ok(Self::History { request: id, bytes: bytes.to_vec() }),
             KIND_CHANGED => Ok(Self::Changed { watch: id, bytes: bytes.to_vec() }),
             KIND_PICTURE => Ok(Self::Picture { pane: id, bytes: bytes.to_vec() }),
             KIND_SHELL => Ok(Self::Shell { channel: id, bytes: bytes.to_vec() }),
@@ -836,7 +861,6 @@ mod tests {
         let runs = Some("claude --resume a".to_owned());
         round_trip(Control::Split { pane: 2, float: false, focus: true, command: runs, cwd: Some(r"C:\a".into()) }.into());
         round_trip(Control::SplitAdded { pane: 6 }.into());
-        round_trip(Frame::History { request: 9, bytes: vec![255; 300] });
         round_trip(Frame::Previewed { picker: 4, request: u64::MAX - 1, kind: PreviewKind::Image, line: None, bytes: vec![0, 137, 80] });
         round_trip(Frame::Previewed { picker: 4, request: 2, kind: PreviewKind::Ansi, line: Some(70_000), bytes: vec![] });
         round_trip(Frame::File { request: 3, extension: "png".into(), bytes: vec![137, 80, 0, 255] });
@@ -846,11 +870,9 @@ mod tests {
         round_trip(Control::Picker { picker: 4, said: PickerSaid::Close { refused: None, row: None } }.into());
         round_trip(Control::AtCursorAsk { ask: 7, pane: 2 }.into());
         let recent = vec!["$ ls".into(), "a  b".into(), "$ git st".into()];
-        let at = AtCursor { line: "$ git st".into(), before: "$ git".into(), column: 5, recent };
+        let at = AtCursor { line: "$ git st".into(), before: "$ git".into(), column: 5, recent, copy_line: "one two".into(), copy_line_before: "one".into() };
         round_trip(Control::AtCursor { ask: 7, at }.into());
         round_trip(Control::AtCursorRefused { ask: 7, message: "no pane 2".into() }.into());
-        round_trip(Control::Prompts { patterns: vec![r"^PS [^>]*>\s*".into()] }.into());
-        round_trip(Control::Prompts { patterns: vec![] }.into());
         round_trip(
             Control::Hello {
                 protocol: PROTOCOL_VERSION,

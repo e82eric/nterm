@@ -1,6 +1,8 @@
 //! What is done at a pane, sent to the daemon as it was done: the daemon's
 //! terminal makes of it what the shell's program asked to be told.
+use crate::copying::Copying;
 use bincode::Options as _;
+use nfm_copy_mode::keys;
 use serde::{Deserialize, Serialize};
 
 /// One thing that was done. They are taken up in the order they were sent in.
@@ -17,6 +19,12 @@ pub enum Input {
     Mouse(Mouse),
     /// What is typed goes to it from now on, or no longer.
     Focus(bool),
+    /// What is typed while the window's copy of the rows has copy mode on: what
+    /// that is to copy mode, and what it is to the program, if anything. It is
+    /// for the program if copy mode has ended by then. For its number see
+    /// `copying::Said`.
+    Typed { number: u32, keys: Vec<keys::Event>, or: Vec<Input> },
+    Copying(Copying),
 }
 
 /// A key, or text that no key is known for.

@@ -38,11 +38,10 @@ pub(super) struct Around<'a> {
     pub(super) cwd: Option<String>,
     /// The row a page shown at the cursor goes by.
     pub(super) cursor_row: Option<u32>,
-    /// Whether its holder has a terminal, which a scrollback picker reads.
+    /// Whether its holder has a terminal, which a scrollback picker lists.
     pub(super) over_pane: bool,
-    /// The copy held of that terminal now.
-    pub(super) held: Option<super::Held>,
-    pub(super) prompts: &'a crate::config::prompts::Patterns,
+    /// That was asked of the terminal's session daemon, for such a picker.
+    pub(super) asked: Option<crate::picker::Asked>,
 }
 
 impl<F> Default for Stack<F> {
@@ -120,7 +119,7 @@ impl<F> Stack<F> {
     }
 
     /// The page showing takes its keys and draws, in `bounds`. What it
-    /// answered, if it did, with the terminal snapshot it read: the pages
+    /// answered, if it did, with the terminal's copy that it lists: the pages
     /// are as they were, for the holder to say what becomes of them. See
     /// `leave`.
     pub(super) fn show(
@@ -131,7 +130,7 @@ impl<F> Stack<F> {
         bounds: egui::Rect,
         workspace_bounds: Option<egui::Rect>,
         bindings: &crate::picker::config::Bindings,
-    ) -> Option<(Action, Option<u64>)> {
+    ) -> Option<(Action, Option<super::CopyAt>)> {
         let page = self.top_mut()?;
         page.draw_with(painter_factory);
         if let Some(typography) = typography {
@@ -142,9 +141,9 @@ impl<F> Stack<F> {
             picker.set_cursor_scroll_padding(bindings.cursor_scroll_padding);
         }
         let action = page.show_scoped(ctx, bounds, workspace_bounds, true)?;
-        let generation = page.generation();
+        let copy = page.copy();
         ctx.request_repaint();
-        Some((action, generation))
+        Some((action, copy))
     }
 
     /// The page showing, drawn behind what has the keys.
@@ -217,10 +216,9 @@ impl<F: Default> Stack<F> {
                 let cursor_row = around.cursor_row.filter(|_| options.position == Position::Cursor);
                 let previous = if replaces { self.back().and_then(Page::into_picker) } else { None };
                 let mut picker = crate::picker::Picker::start_replacing(
-                    around.held,
+                    around.asked,
                     around.ctx.clone(),
                     options,
-                    around.prompts,
                     previous,
                 );
                 picker.cursor_row = cursor_row;
@@ -373,8 +371,7 @@ mod tests {
     fn a_page_that_needs_a_pane_says_so_where_there_is_none() {
         use crate::picker::config::{Options, PageOptions, Source};
         let ctx = egui::Context::default();
-        let patterns = crate::config::prompts::Patterns::none();
-        let around = || Around { ctx: &ctx, cwd: None, cursor_row: None, over_pane: false, held: None, prompts: &patterns };
+        let around = || Around { ctx: &ctx, cwd: None, cursor_row: None, over_pane: false, asked: None };
         let mut stack = Stack::<()>::default();
         let daemon = Options { source: Source::Daemon("Files".into()), ..Options::default() };
         let why = stack.open(PageOptions::Picker(daemon), PickerOpen::Direct, around()).unwrap_err();

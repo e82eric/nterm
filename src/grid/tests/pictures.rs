@@ -2,7 +2,7 @@
 //! in a terminal with the Kitty graphics protocol.
 use super::*;
 use crate::grid::lines::pictures::{Layer, Pictures, Placed};
-use crate::grid::{Album, Image as Picture, Rows};
+use crate::grid::{Album, Image as Picture};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -246,20 +246,17 @@ fn a_pane_and_a_copy_of_it_show_the_pictures_that_come() {
         assert!(older.colors() > 1000 && older.differing(&drawn_now).0 > 1000);
         assert!(drawn_now.differing(&expected).0 < 1000 && drawn_now.colors() > 1000);
 
-        // A copy has no cursor.
+        // The rows of a copy, which has no cursor.
         let mut page = page;
-        let rows = HeldRows::new(&page.colors.take().unwrap(), pictures, std::iter::once(Ok(page))).unwrap();
-        let painter = crate::grid::Painter::new(app.clone(), &fixture.context);
-        let rows = Rows { page: rows.page(0, 24), pictures: rows.pictures_from(0, 24), album: Arc::new(album) };
-        painter.ask_rows(&ctx, Arc::new(rows), size, 1.0);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !painter.take_rows(&ctx) {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        let (size, rgba) = painter.read_frame().unwrap();
-        assert_eq!(Image { size, rgba }.differing(&expected), (0, None));
-        drop((live, painter));
+        let colors = page.colors.take().unwrap();
+        let rows = HeldRows::new(&colors, pictures, std::iter::once(Ok(page))).unwrap();
+        let page = lines::Page { colors: Some(colors), ..rows.page(0, 24) };
+        let copy = Screen { page, pictures: rows.pictures_from(0, 24), ..Screen::blank() };
+        let feeder = live.feeder();
+        feeder.show(Arc::new(album));
+        feeder.feed(copy.since(None).unwrap().encode(), Box::new(|| {}));
+        assert_eq!(next().differing(&expected), (0, None));
+        drop(live);
         crate::grid::Library::threads(&*app).finish();
     });
 }

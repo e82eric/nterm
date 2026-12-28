@@ -1,8 +1,6 @@
 //! The rows of a terminal that is elsewhere, drawn small.
 use super::*;
-use crate::grid::{Painter, Rows};
 use std::rc::Rc;
-use std::sync::Arc;
 
 /// The rows of every case, which the daemon's own test compares its terminal's
 /// with. `NTERM_SAVE_ROWS` makes them again.
@@ -113,55 +111,45 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
     });
 }
 
-/// As the terminal itself draws them, but for its cursor; and in the pane
-/// from when it is there until it is left.
+/// As the terminal itself draws them, but for its cursor.
 #[test]
 fn a_held_copy_is_drawn_as_its_terminal_is() {
-    use crate::terminal::rows::HeldRows;
+    use crate::grid::live::{Fit, Live};
+    use crate::terminal::HeldRows;
+    use nterm_session::lines::screen::Screen;
+    use std::sync::mpsc;
     on_app_thread(move |fixture| {
         let app = Rc::new(App::new(""));
-        let ctx = egui::Context::default();
-        let painter = Painter::new(app.clone(), &fixture.context);
-        let size = app.size(1.0, 80, 24);
-        let ask = |twin: &Terminal| {
-            let mut page = twin.page();
-            let rows = HeldRows::new(&page.colors.take().unwrap(), Default::default(), std::iter::once(Ok(page))).unwrap();
-            let rows = Rows { page: rows.page(0, 24), pictures: Default::default(), album: Default::default() };
-            painter.ask_rows(&ctx, Arc::new(rows), size, 1.0);
+        let (ready, pictures) = mpsc::channel();
+        let live = Live::new(app.clone(), &fixture.context, &egui::Context::default(), move || ready.send(()).unwrap()).unwrap();
+        let mut picture = crate::grid::Picture::new(&fixture.context);
+        let mut next = || {
+            pictures.recv_timeout(std::time::Duration::from_secs(20)).expect("a picture");
+            picture.show(live.take().expect("the picture"));
+            let (size, rgba) = picture.read().unwrap();
+            Image { size, rgba }
         };
-        let mut last = None;
+        let size = app.size(1.0, 80, 24);
+        live.fit(Fit::Size(size), 1.0);
+        let _ = next();
+        let feeder = live.feeder();
+        let mut sent: Option<Screen> = None;
         for (name, bytes) in CASES {
             let twin = Terminal::new(&app, &fixture.context, 1.0, None, size);
             twin.write(bytes);
             // It is out of the way of the text, which is shaped apart around it.
             twin.write(b"\x1b[?25l\x1b[24;80H");
-            // The one before stands until this one is there.
-            ask(&twin);
-            assert!(last.is_none() || painter.take_rows(&ctx), "{name}");
-            painter.settle();
-            assert!(painter.take_rows(&ctx), "{name}");
-            let (size, rgba) = painter.read_frame().unwrap();
-            let (count, first) = Image { size, rgba }.differing(&twin.draw(false, true));
+            let mut page = twin.page();
+            let colors = page.colors.take().unwrap();
+            let rows = HeldRows::new(&colors, Default::default(), std::iter::once(Ok(page))).unwrap();
+            let screen = Screen { page: Page { colors: Some(colors), ..rows.page(0, 24) }, ..Screen::blank() };
+            feeder.feed(screen.since(sent.as_ref()).expect("another screen").encode(), Box::new(|| {}));
+            sent = Some(screen);
+            let (count, first) = next().differing(&twin.draw(false, true));
             assert_eq!(count, 0, "{name}: the first at {first:?}");
-            let callback = painter.callback();
-            assert!(last.replace(callback.clone()).is_none_or(|last| !Arc::ptr_eq(&last, &callback)));
         }
-        // One that is left is not shown again, nor what was being drawn. What
-        // was in the window stays there until others are.
-        painter.leave();
-        assert!(!painter.take_rows(&ctx) && painter.read_frame().is_some());
-        let twin = Terminal::new(&app, &fixture.context, 1.0, None, size);
-        twin.write(b"other");
-        ask(&twin);
-        painter.leave();
-        assert!(!painter.take_rows(&ctx));
-        // Of those asked for one after the other, the last is shown.
-        for text in ["1", "2", "3"] {
-            twin.write(text.as_bytes());
-            ask(&twin);
-        }
-        painter.settle();
-        assert!(painter.take_rows(&ctx) && painter.is_shown());
+        drop(live);
+        crate::grid::Library::threads(&*app).finish();
     });
 }
 

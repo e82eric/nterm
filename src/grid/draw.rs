@@ -132,14 +132,16 @@ impl Drawer {
         self.edge
     }
 
-    /// Draw `page`, by who does not know what of it is another than of the one
-    /// before.
-    pub(super) fn show(&mut self, page: Page, pictures: &Pictures, album: &Album, look: &Look<'_>, size: [u32; 2]) -> Result<Frame, String> {
+    /// Draw `page`, which has no pictures, by who does not know what of it is another
+    /// than of the one before.
+    pub(super) fn show(&mut self, page: Page, size: [u32; 2]) -> Result<Frame, String> {
         let shown = self.shown.take().filter(|shown| (shown.columns, shown.rows) == (page.columns, page.rows));
         let changed: Vec<u16> = (0..page.rows)
             .filter(|y| shown.as_ref().is_none_or(|shown| !page.draws_as(shown, usize::from(*y))))
             .collect();
-        let frame = self.draw(&Scene { page: &page, changed: &changed, pictures, album, look, size })?;
+        let (pictures, album) = Default::default();
+        let look = Look::plain(true, true);
+        let frame = self.draw(&Scene { page: &page, changed: &changed, pictures: &pictures, album: &album, look: &look, size })?;
         self.shown = Some(page);
         Ok(frame)
     }

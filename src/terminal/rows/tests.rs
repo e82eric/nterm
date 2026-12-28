@@ -1,6 +1,10 @@
 //! What these rows say is compared with what Ghostty says of a terminal of its
 //! own that it reads and rewraps.
 use super::*;
+use nfm_egui::copy_mode::{CellPosition, CellRange, TextRow};
+use nterm_session::lines::{Prompt, Text};
+use nterm_session::prompts::Patterns;
+use std::iter::repeat_n;
 use crate::terminal::marks::{Label, Layer, Marks, Paint};
 use nfm_egui::search_service::SearchDocument;
 use crate::grid::tests::on_app_thread;
@@ -62,12 +66,15 @@ impl Twin {
 
     /// Read as the session daemon reads its own.
     fn held(&self, columns: u16) -> HeldRows {
-        let read = |first| {
-            let rows = unsafe { ghostty_rows_twin_rows(self.0, first, lines::history_step(columns)) };
-            let rows = unsafe { native::Taken::new(rows, ghostty_twin_rows_free) }?;
-            Some((rows.count(), rows))
-        };
-        HeldRows::unpack(&lines::encode_history(&Default::default(), read, native::Taken::page).unwrap()).unwrap()
+        let mut first = 0;
+        let pages = std::iter::from_fn(|| {
+            let page = self.page(first, lines::history_step(columns));
+            first += u64::from(page.rows);
+            (page.rows > 0).then_some(Ok(page))
+        });
+        let mut pages = pages.peekable();
+        let colors = pages.peek().unwrap().as_ref().unwrap().colors.clone().unwrap();
+        HeldRows::new(&colors, Default::default(), pages).unwrap()
     }
 
     /// Up to `count` of its rows from `first` on, as they are.
@@ -248,10 +255,10 @@ fn same(twin: &Twin, rows: &HeldRows, rewrapped: bool, numbers: &mut Numbers, ca
         assert!(blank.iter().all(|byte| *byte == b' ') && cells.starts_with(&ours.columns), "{case}, row {y}");
         assert_eq!((&ours.text, &ours.columns), (&theirs.text.text, &theirs.text.columns), "{case}, row {y}");
         assert_eq!(ours.wraps_to_next, theirs.text.wraps_to_next, "{case}, row {y}");
-        let styles: Vec<_> = rows.styles(y).iter().flat_map(|run| run.columns.clone().map(|_| run.style)).collect();
+        let styles: Vec<_> = styles(rows, y).iter().flat_map(|run| run.columns.clone().map(|_| run.style)).collect();
         assert_eq!(styles.len(), theirs.cells.len());
         for (x, (ours, (text, style))) in (0..).zip(styles.iter().zip(&theirs.cells)) {
-            assert!(*ours == resolved(style, &rows.lines.colors) || free(y, x as usize), "{case}, row {y}, cell {x}");
+            assert!(*ours == resolved(style, rows.colors()) || free(y, x as usize), "{case}, row {y}, cell {x}");
             let moved = |right| match (text.as_str(), right) {
                 ("…", true) if x + 1 < columns => x + 1,
                 ("…", _) => x - 1,
@@ -350,7 +357,7 @@ fn a_cell_is_marked_by_the_first_layer_that_covers_it() {
         // own has its colors the other way around.
         let colors_of = |layer| look(vec![layer], vec![]).1[3..6].to_vec();
         assert_eq!(colors_of(layer(None, 3, false, &[(0, 7)])), [(none, rgb(3)), (red, rgb(3)), (blue, rgb(3))]);
-        let palette = |index: u8| Color::Rgb(rows.lines.colors.palette[usize::from(index)]);
+        let palette = |index: u8| Color::Rgb(rows.colors().palette[usize::from(index)]);
         assert_eq!(colors_of(layer(None, 3, true, &[(0, 7)])), [(none, rgb(3)), (palette(4), red), (palette(1), blue)]);
         // Labels have their own colors over any layer, and leave the other
         // half of a wide character blank.
@@ -403,7 +410,7 @@ fn pictures_are_in_the_rows_that_show_them() {
     let mut rows = HeldRows::of(10, &["0123456789abcdef", "", "end"]);
     let placed = vec![one(1, [3, 1]), one(2, [12, 3]), one(3, [-1, -1])];
     let pictures = Pictures { cell: [10, 20], placed };
-    let (colors, page) = (rows.lines.colors.clone(), lines::Page { colors: None, ..rows.page(0, 4) });
+    let (colors, page) = (rows.colors().clone(), lines::Page { colors: None, ..rows.page(0, 4) });
     rows = HeldRows::new(&colors, pictures, std::iter::once(Ok(page))).unwrap();
     let seen = |rows: &HeldRows, top, height| -> Vec<(u64, [i32; 2])> {
         rows.pictures_from(top, height).placed.iter().map(|placed| (placed.pixels, placed.cell)).collect()
@@ -413,34 +420,4 @@ fn pictures_are_in_the_rows_that_show_them() {
     assert_eq!(seen(&rows, 2, 1), [(1, [3, -1])]);
     assert_eq!(seen(&rows, 1, 1), [(1, [3, 0])]);
     assert_eq!(seen(&rows, 3, 1), [(2, [12, 0])]);
-}
-
-impl HeldRows {
-    /// Lines of narrow characters, wrapped at `columns`.
-    pub(crate) fn of(columns: u16, lines: &[&str]) -> Self {
-        let colors = Colors { foreground: [255; 3], background: [0; 3], palette: [[0; 3]; 256] };
-        let page = lines::Page {
-            columns: u16::MAX,
-            rows: lines.len() as u16,
-            lines: (lines.iter())
-                .map(|line| lines::Line {
-                    spans: vec![lines::Span { style: 0, link: 0, text: Text::Narrow((*line).into()) }],
-                    ..lines::Line::default()
-                })
-                .collect(),
-            styles: Vec::new(),
-            links: Vec::new(),
-            colors: None,
-            cursor: lines::Cursor {
-                at: None,
-                shape: lines::CursorShape::Block,
-                visible: true,
-                blinking: false,
-                password_input: false,
-                color: None,
-            },
-        };
-        let cells: usize = lines.iter().map(|line| line.len().div_ceil(usize::from(columns)).max(1)).sum();
-        Self::new(&colors, Default::default(), std::iter::once(Ok(page))).unwrap().rewrapped(columns.into()).ending(0, cells)
-    }
 }

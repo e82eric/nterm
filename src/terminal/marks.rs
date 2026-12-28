@@ -1,11 +1,12 @@
 //! What is marked on rows that are drawn: the cursor of copy mode, what is
 //! selected or found, and the labels of a quick select.
-use crate::grid::cells::{push, rgb};
+use crate::grid::cells::rgb;
 use egui::Color32;
 use nfm_egui::copy_mode::{CellPosition, CellRange};
-use nterm_session::lines::{Color, Colors, Line, Page, Span, Style, Styles, Text, Underline};
+use nterm_session::copying::{Mark, Shown};
+use nterm_session::lines::{Color, Colors, Line, Page, Span, Style, Styles, Text, Underline, push};
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Marks {
     /// A cell has the colors of the first that covers it. A wide character
     /// has those of its first half.
@@ -13,7 +14,7 @@ pub(crate) struct Marks {
     pub(crate) labels: Vec<Label>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Layer {
     pub(crate) ranges: Vec<CellRange>,
     pub(crate) paint: Paint,
@@ -31,7 +32,7 @@ pub(crate) struct Paint {
 }
 
 /// A character in place of the one in a cell, whatever layers cover that.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Label {
     pub(crate) cell: CellPosition,
     pub(crate) letter: char,
@@ -46,7 +47,44 @@ enum On {
     Label(u16),
 }
 
+/// The marks of a quick select, for the screen that has the hints it is of: see
+/// `Shown::hints`.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Labels {
+    pub(crate) copy: u32,
+    pub(crate) hints: u32,
+    pub(crate) marks: Marks,
+}
+
 impl Marks {
+    /// What `shown` says is marked, in the theme's colors.
+    pub(crate) fn of(shown: &Shown) -> Self {
+        let palette = crate::colors::palette();
+        let paint = |foreground, background| Paint { foreground: Some(foreground), background, inverts: false };
+        let layers = shown.marks.iter().map(|(mark, ranges)| Layer {
+            ranges: ranges.clone(),
+            paint: match mark {
+                Mark::Yanked(strength) => yank_paint(*strength),
+                Mark::Cursor => paint(palette.background, palette.copy_cursor_background.unwrap_or(palette.accent)),
+                Mark::Selected => selection_paint(),
+                Mark::Picked => paint(palette.background, palette.match_highlight),
+                Mark::Found => paint(palette.search_match_text, palette.search_match_background),
+            },
+        });
+        Self { layers: layers.collect(), labels: Vec::new() }
+    }
+
+    /// Which rows of a page of `height` rows from `top` on have something on
+    /// them.
+    pub(crate) fn rows(&self, top: u64, height: u16) -> impl Iterator<Item = u16> {
+        let labels = self.labels.iter().map(|label| label.cell.y..=label.cell.y);
+        let ranges = self.layers.iter().flat_map(|layer| &layer.ranges).map(|range| range.start.y..=range.end.y);
+        ranges.chain(labels).flat_map(move |rows| {
+            let last = (*rows.end()).min(top + u64::from(height) - 1);
+            ((*rows.start()).max(top)..=last).map(move |y| (y - top) as u16)
+        })
+    }
+
     /// Mark `page`, which has its colors, and whose first row is the one that
     /// the marks call `top`. The labels are all in it.
     pub(crate) fn put_on(&self, page: &mut Page, top: u64) {
@@ -137,6 +175,24 @@ impl Marks {
     }
 }
 
+fn selection_paint() -> Paint {
+    Paint { foreground: None, background: crate::colors::palette().selection_background, inverts: true }
+}
+
+/// The yank pulse background at `strength`, from the terminal background up to
+/// the selection color pushed toward the text color: lighter on dark themes and
+/// darker on light ones, so it always stands out from the selection.
+fn yank_pulse_background(palette: &crate::colors::UiPalette, strength: f32) -> Color32 {
+    let peak = crate::colors::blend(palette.selection_background, palette.text, 0.30);
+    crate::colors::blend(palette.background, peak, strength)
+}
+
+/// Only the background changes, so the copied text keeps its colors, but for
+/// cells with one of their own, as in the selection.
+fn yank_paint(strength: f32) -> Paint {
+    Paint { background: yank_pulse_background(&crate::colors::palette(), strength), ..selection_paint() }
+}
+
 impl Paint {
     /// `style`, marked. The colors it is not given are its own, as they are
     /// seen: an inverse cell's have changed places.
@@ -207,5 +263,26 @@ mod tests {
         ];
         assert_eq!(page.lines[1], Line { spans: expected, ..line });
         assert_eq!(page.lines[2].spans, [span(0, 0, Text::Blank(5)), span(3, 0, Text::Blank(1))]);
+    }
+
+    #[test]
+    fn yank_pulse_stands_out_from_the_selection_and_fades() {
+        use crate::colors::{UiPalette, contrast};
+        let theme = |background, foreground, selection_background| {
+            let colors = Colors { foreground, background, palette: [[0; 3]; 256] };
+            UiPalette::from_theme(&crate::grid::Theme { colors, selection_background: Some(selection_background), ..crate::themes::NONE })
+        };
+        // Dark, light, and light with a white selection.
+        for palette in [
+            theme([0x1e; 3], [0xd4; 3], [0x26, 0x4f, 0x78]),
+            theme([0xff; 3], [0x33; 3], [0xad, 0xd6, 0xff]),
+            theme([0xff; 3], [0x33; 3], [0xff; 3]),
+        ] {
+            let stand_out = |color| contrast(color, palette.background);
+            let peak = yank_pulse_background(&palette, 1.0);
+            assert!(stand_out(peak) > stand_out(palette.selection_background));
+            let faded = yank_pulse_background(&palette, nfm_egui::copy_mode::YANK_PULSE[4]);
+            assert!(stand_out(faded) < stand_out(peak));
+        }
     }
 }

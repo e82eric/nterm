@@ -15,6 +15,7 @@
 
 use crate::{
     conpty,
+    copying::{self, Copy, Told},
     log::{log, trace},
     picker::{Opening, Pickers, Showing},
     pictures::{self, Gallery},
@@ -22,9 +23,11 @@ use crate::{
     watch::{self, Watcher},
 };
 use nterm_session::{
+    copying::Copying,
     input::Input,
     GHOSTTY_REVISION,
     pipe::{Connection, Listener},
+    prompts::Patterns,
     shell::{DAEMON_VARIABLE, PANE_VARIABLE, PIPE_VARIABLE, PROGRAM_VARIABLE, SHARE_VARIABLE},
     protocol::{
         Control, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, SessionInfo, Size, TerminalSettings,
@@ -98,8 +101,9 @@ struct Session {
     over_none: Mutex<std::collections::HashSet<PaneId>>,
     /// The pickers the daemon is running for programs in shells.
     pickers: Pickers,
-    /// What the UIs were last told of the machine's prompts: see
-    /// `tell_prompts`. Held while a UI that joins is told of them.
+    /// The machine's prompts as last read, for the copies of panes: see
+    /// `read_prompts`. Held while a UI that joins is told why they could not
+    /// be.
     prompts: Mutex<crate::configured::Prompts>,
 }
 
@@ -279,6 +283,8 @@ pub(crate) struct State {
     /// The pictures of the screen last sent, and what each client has of them.
     pub(crate) shows: Vec<pictures::Picture>,
     pub(crate) galleries: Vec<Gallery>,
+    /// The copies of its rows that clients have, one each.
+    pub(crate) copies: Vec<Copy>,
     exited: Option<u32>,
     /// The shell's output has ended. That it has before the shell did is
     /// what is left when the pseudoconsole goes on its own.
@@ -291,6 +297,28 @@ impl Shell {
         let result = change(&mut self.state.lock().unwrap());
         self.changed.notify_all();
         result
+    }
+
+    /// Do at it what a user did there, and write its program what that is to it.
+    /// What was copied, if it copies.
+    pub(crate) fn done(&self, state: &mut State, input: &Input) -> Option<String> {
+        let turn = state.terminal.turn();
+        let done = state.terminal.done(input);
+        if !done.bytes.is_empty() {
+            let _ = self.input.send(done.bytes);
+        }
+        if state.terminal.turn() != turn {
+            self.changed.notify_all();
+        }
+        done.copied
+    }
+
+    /// `client` has a copy of its rows no more.
+    fn close_copy(self: &Arc<Self>, state: &mut State, client: u64) {
+        if let Some(at) = state.copies.iter().position(|copy| copy.of(client)) {
+            state.copies.remove(at);
+            copying::left(self, state, client);
+        }
     }
 
     /// The watchers that `which` picks watch it no more.
@@ -327,12 +355,17 @@ impl State {
     }
 
     /// What `client` has of the pictures of the pane, which is this one's.
-    fn gallery(&mut self, pane: PaneId, client: u64, outbox: &Outbox) -> &mut Gallery {
+    pub(crate) fn gallery(&mut self, pane: PaneId, client: u64, outbox: &Outbox) -> &mut Gallery {
         let at = self.galleries.iter().position(|gallery| gallery.of(client)).unwrap_or(self.galleries.len());
         if at == self.galleries.len() {
             self.galleries.push(Gallery::new(pane, client, outbox.clone()));
         }
         &mut self.galleries[at]
+    }
+
+    /// The copy of its rows that `client` has copy mode on, if it has one.
+    fn started_copy(&mut self, client: u64) -> Option<&mut Copy> {
+        self.copies.iter_mut().find(|copy| copy.of(client) && copy.started)
     }
 
     pub(crate) fn has_ended(&self) -> bool {
@@ -391,24 +424,20 @@ impl Session {
         }
     }
 
-    /// Tells the UIs of the machine's prompts when they, or why its file
-    /// could not be read, are not what the UIs were last told. Only the
-    /// thread that tells of the sessions calls this, so a slow file holds
-    /// up no UI that connects: see `serve`. A file saved again with the
-    /// same error is not told of again.
-    fn tell_prompts(&self) {
+    /// Reads the machine's prompts again, and tells the UIs why its file
+    /// could not be read when that is another reason. Only the thread that
+    /// tells of the sessions calls this, so a slow file holds up no UI that
+    /// connects: see `serve`. A file saved again with the same error is not
+    /// told of again.
+    fn read_prompts(&self) {
         let prompts = self.pickers.prompts();
-        let mut told = self.prompts.lock().unwrap();
-        if *told == prompts {
-            return;
-        }
-        let frames = prompt_frames(&prompts);
-        for outbox in self.clients.lock().unwrap().values() {
-            for frame in &frames {
-                let _ = outbox.send(frame.clone());
+        let mut last = self.prompts.lock().unwrap();
+        if let Some(note) = prompts_note(&prompts).filter(|_| *last != prompts) {
+            for outbox in self.clients.lock().unwrap().values() {
+                let _ = outbox.send(note.clone());
             }
         }
-        *told = prompts;
+        *last = prompts;
     }
 
     /// The sessions may have changed, or where one is shown: the shells
@@ -533,7 +562,9 @@ impl Session {
     /// the pane's shell had under way with it is over.
     fn release(&self, client: u64, pane_id: PaneId) {
         if let Some(pane) = self.shell(pane_id) {
-            pane.state.lock().unwrap().taken.take_if(|(shows, _)| *shows == client);
+            let state = &mut *pane.state.lock().unwrap();
+            state.taken.take_if(|(shows, _)| *shows == client);
+            pane.close_copy(state, client);
         }
         // After it has left the pane, so no program finds it there.
         self.end_channels(|_, c| c.pane == pane_id && c.ui == client, false);
@@ -951,20 +982,43 @@ impl Session {
         }
     }
 
-    /// Do at `pane` what a user did there, and write its shell what that is to
-    /// it. What was copied, if it copies.
+    /// Do at `pane` what a user did there: see `Shell::done`.
     fn do_at(&self, pane: PaneId, input: &Input) -> Option<String> {
         let pane = self.shell(pane)?;
-        let mut state = pane.state.lock().unwrap();
-        let turn = state.terminal.turn();
-        let done = state.terminal.done(input);
-        if !done.bytes.is_empty() {
-            let _ = pane.input.send(done.bytes);
+        pane.done(&mut pane.state.lock().unwrap(), input)
+    }
+
+    /// `client`, which shows `pane`, did `input` there. While it has copy mode on,
+    /// what is typed is for that.
+    fn client_did(&self, client: u64, outbox: &Outbox, pane: PaneId, input: Input) {
+        let Some(shell) = self.shell(pane) else { return };
+        let patterns = matches!(input, Input::Copying(Copying::Open { .. })).then(|| self.prompts.lock().unwrap().patterns.clone());
+        let patterns = patterns.map(|patterns| Patterns::compile(&patterns).unwrap_or_else(|_| Patterns::none()));
+        let state = &mut *shell.state.lock().unwrap();
+        let copy = state.copies.iter_mut().find(|copy| copy.of(client));
+        match input {
+            Input::Copying(Copying::Open { number, size }) => {
+                shell.close_copy(state, client);
+                match Copy::open(&shell, client, outbox, number, size, patterns.expect("those for it")) {
+                    Ok(copy) => state.copies.push(copy),
+                    Err(error) => log(format_args!("pane {pane}: no thread for a copy of its rows: {error}")),
+                }
+            }
+            Input::Copying(Copying::Close) => shell.close_copy(state, client),
+            Input::Copying(_) => {
+                if let Some(copy) = copy {
+                    copy.tell(Told::Did(input));
+                }
+            }
+            Input::Typed { .. } if copy.as_ref().is_some_and(|copy| copy.started) => {
+                copy.expect("it has one").tell(Told::Did(input));
+            }
+            input => {
+                if let Some(text) = shell.done(state, &input) {
+                    let _ = outbox.send(Frame::Control(Control::Copied { pane, text }).encode());
+                }
+            }
         }
-        if state.terminal.turn() != turn {
-            pane.changed.notify_all();
-        }
-        done.copied
     }
 
     /// Add a float to the workspace pane `beside` is in, and tell the
@@ -1272,6 +1326,7 @@ impl Session {
                 watchers: Vec::new(),
                 shows: Vec::new(),
                 galleries: Vec::new(),
+                copies: Vec::new(),
                 exited: None,
                 silent: false,
             }),
@@ -1567,7 +1622,7 @@ pub fn run(options: Options) -> io::Result<()> {
                     told = frame;
                 }
                 // The machine's file may have changed what its prompts are.
-                session.tell_prompts();
+                session.read_prompts();
             }
         })?;
     }
@@ -1589,16 +1644,11 @@ pub fn run(options: Options) -> io::Result<()> {
     }
 }
 
-/// What a UI is told of the machine's prompts: the patterns, and with them
-/// why the file could not be read, if it could not.
-fn prompt_frames(prompts: &crate::configured::Prompts) -> Vec<Vec<u8>> {
-    let mut frames = vec![Frame::Control(Control::Prompts { patterns: prompts.patterns.clone() }).encode()];
-    if let Some(message) = &prompts.error {
-        let title = Some(crate::configured::FILE.to_owned());
-        let note = Control::Note { pane: None, title, message: message.clone(), duration_ms: None, error: true };
-        frames.push(Frame::Control(note).encode());
-    }
-    frames
+/// What a UI is told if the file with the machine's prompts could not be read.
+fn prompts_note(prompts: &crate::configured::Prompts) -> Option<Vec<u8>> {
+    let message = prompts.error.clone()?;
+    let title = Some(crate::configured::FILE.to_owned());
+    Some(Frame::Control(Control::Note { pane: None, title, message, duration_ms: None, error: true }).encode())
 }
 
 fn serve(session: &Arc<Session>, connection: Connection) {
@@ -1652,7 +1702,9 @@ fn serve(session: &Arc<Session>, connection: Connection) {
     for pane in session.shells() {
         pane.state.lock().unwrap().taken.take_if(|(client, _)| *client == id);
         pane.unwatch(|watcher| watcher.of(id));
-        pane.state.lock().unwrap().galleries.retain(|gallery| !gallery.of(id));
+        let mut state = pane.state.lock().unwrap();
+        state.copies.retain(|copy| !copy.of(id));
+        state.galleries.retain(|gallery| !gallery.of(id));
     }
     // After it has left every pane, so no program finds it there.
     session.end_channels(|_, channel| channel.ui == id, false);
@@ -1724,17 +1776,17 @@ fn converse(
     ));
     session.defaults.lock().unwrap().insert(id, (command, directory));
     // A UI starts from what there is, and hears of changes from then on:
-    // the sessions, and then the machine's prompts as last read, which it
-    // reads after them. The file is not read here: a daemon's first UI is
-    // told of none, and then of the file's within a second. Under
-    // `prompts`, so a reading told of meanwhile comes after these, once.
-    let told = session.prompts.lock().unwrap();
+    // the sessions, and why the machine's prompts could not be read when
+    // they last were. The file is not read here: a daemon's first UI is told
+    // of it within a second. Under `prompts`, so a reading told of meanwhile
+    // comes after this, once.
+    let prompts = session.prompts.lock().unwrap();
     session.clients.lock().unwrap().insert(id, outbox.clone());
     send(Control::Sessions { sessions: session.sessions() });
-    for frame in prompt_frames(&told) {
-        let _ = outbox.send(frame);
+    if let Some(note) = prompts_note(&prompts) {
+        let _ = outbox.send(note);
     }
-    drop(told);
+    drop(prompts);
 
     loop {
         let frame = match Frame::read(&mut reader) {
@@ -1746,11 +1798,7 @@ fn converse(
             Frame::Done { pane, bytes } => {
                 if session.shown_by(pane) == Some(id) {
                     match Input::decode(&bytes) {
-                        Ok(input) => {
-                            if let Some(text) = session.do_at(pane, &input) {
-                                send(Control::Copied { pane, text });
-                            }
-                        }
+                        Ok(input) => session.client_did(id, outbox, pane, input),
                         Err(error) => log(format_args!("pane {pane}: what client {id} did there cannot be read: {error}")),
                     }
                 }
@@ -1790,11 +1838,7 @@ fn converse(
             }
             Frame::Changed { .. }
             | Frame::Previewed { .. }
-            | Frame::Picture { .. }
-            | Frame::History { .. } => continue,
-        };
-        let missing = |request: Option<u32>, pane: PaneId| {
-            fail(request, format!("no pane {pane}"));
+            | Frame::Picture { .. } => continue,
         };
         if let Control::Picker { picker, said } = &control {
             session.pickers.from_ui(id, *picker, said);
@@ -1807,17 +1851,27 @@ fn converse(
         // What is at a pane's cursor, read now, after the input the UI sent
         // before asking has been passed on: what the shell has not echoed of
         // it yet is not on the screen.
+        // Copy mode's, if the UI has that on there, says its copy.
         if let Control::SelectedAsk { ask, pane } = control {
             let of = session.shell(pane).filter(|_| session.shown_by(pane) == Some(id));
-            let text = of.map(|of| of.state.lock().unwrap().terminal.selected_text()).unwrap_or_default();
+            let mut state = of.as_ref().map(|of| of.state.lock().unwrap());
+            if let Some(copy) = state.as_mut().and_then(|state| state.started_copy(id)) {
+                copy.tell(Told::Selected(ask));
+                continue;
+            }
+            let text = state.map(|mut state| state.terminal.selected_text()).unwrap_or_default();
             send(Control::Selected { ask, pane, text });
             continue;
         }
         if let Control::AtCursorAsk { ask, pane } = control {
-            send(match session.shell(pane) {
-                Some(of) => {
-                    Control::AtCursor { ask, at: of.state.lock().unwrap().terminal.at_cursor() }
-                }
+            let of = session.shell(pane);
+            let mut state = of.as_ref().map(|of| of.state.lock().unwrap());
+            if let Some(copy) = state.as_mut().and_then(|state| state.started_copy(id)) {
+                copy.tell(Told::AtCursor(ask));
+                continue;
+            }
+            send(match state {
+                Some(mut state) => Control::AtCursor { ask, at: state.terminal.at_cursor() },
                 None => Control::AtCursorRefused { ask, message: format!("the session daemon has no pane {pane}") },
             });
             continue;
@@ -1827,6 +1881,17 @@ fn converse(
                 pane.state.lock().unwrap().taken.as_ref().is_some_and(|(shown, _)| *shown == id)
             });
             session.pickers.resumed(id, outbox, *ask, *pane, shows);
+            continue;
+        }
+        if let Control::CopyPickerAsk { ask, pane, copy, lists } = control {
+            let copied = session.shell(pane).and_then(|of| {
+                let state = &mut *of.state.lock().unwrap();
+                let copy = state.copies.iter_mut().find(|has| has.of(id) && has.is(copy))?;
+                let (to, copied) = std::sync::mpsc::channel();
+                copy.tell(Told::List(to));
+                Some(copied)
+            });
+            session.pickers.of_copy(id, outbox, ask, pane, lists, copied);
             continue;
         }
         if let Control::PickerAsk { ask, pane, picker, params } = &control {
@@ -1878,11 +1943,11 @@ fn converse(
             }
             // Asked by one that shows the pane, or that only looks. A pane that
             // has gone is not an error to either.
-            Control::Watch { pane, watch } => {
+            Control::Watch { pane, watch, copy } => {
                 if let Some(pane) = session.shell(pane) {
                     pane.change(|state| {
                         state.gallery(pane.id, id, outbox);
-                        state.watchers.push(Watcher::new(id, watch, outbox.clone()));
+                        state.watchers.push(Watcher::new(id, watch, copy, outbox.clone()));
                         state.terminal.watch(true);
                     });
                 }
@@ -1961,20 +2026,6 @@ fn converse(
                     None => log(format_args!("workspace {name}: window {window} of client {id} says where it is shown, and does not show it")),
                 }
             }
-            Control::History { request, pane: pane_id } => {
-                let Some(pane) = session.shell(pane_id) else {
-                    missing(Some(request), pane_id);
-                    continue;
-                };
-                // The pane's output waits while its rows are read, and no longer.
-                let state = &mut *pane.state.lock().unwrap();
-                let (pictures, bytes) = state.terminal.history();
-                let _ = outbox.send(Frame::History { request, bytes }.encode());
-                let alternate = state.terminal.is_alternate();
-                state.gallery(pane.id, id, outbox).hold(pictures::of(&pictures), alternate);
-                pictures::send(&pane, state);
-            }
-
             Control::EndSession { request, session: name, window } => {
                 if let Err(message) = session.end(id, &name) {
                     log(format_args!("workspace {name}: window {window} of client {id} asks to end it: {message}"));

@@ -6,9 +6,9 @@
 //! closed. Nothing waits for one that is closed: it ends once it has drawn
 //! what it is drawing, and hands its `Drawer` to `Threads`, which drops it on the
 //! app's thread.
-use super::page::{Asked, Source};
+use super::page::Asked;
 use super::draw::Drawer;
-use super::{Look, cells};
+use super::cells;
 use crate::painter::Frame;
 use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -145,12 +145,10 @@ impl Drawing {
     }
 
     /// Draw `job` next, and with `renderer` from it on if there is one. The two
-    /// go together: an earlier page is never drawn with a later one's. `wake`
-    /// if nothing asks for the answer before the window is woken for it.
-    pub(super) fn ask(&self, job: Job, renderer: Option<Drawer>, wake: bool) {
+    /// go together: an earlier page is never drawn with a later one's.
+    pub(super) fn ask(&self, job: Job, renderer: Option<Drawer>) {
         let mut slot = self.shared.slot();
         slot.next = Some(job);
-        slot.wake |= wake;
         let unused = renderer.and_then(|renderer| slot.renderer.replace(renderer));
         drop(slot);
         self.shared.asked.notify_one();
@@ -282,11 +280,7 @@ fn draw(shared: &Shared, renderer: &mut Drawer, job: &Job) -> Result<Frame, Stri
     #[cfg(test)]
     shared.test.fails()?;
     let _ = shared;
-    let size = job.asked.size;
-    match &job.asked.source {
-        Source::Page(page) => renderer.show(cells::rows(page), &Default::default(), &Default::default(), &Look::plain(true, true), size),
-        Source::Rows(rows) => renderer.show(rows.page.clone(), &rows.pictures, &rows.album, &Look::plain(false, true), size),
-    }
+    renderer.show(cells::rows(&job.asked.page), job.asked.size)
 }
 
 /// What a test has the thread do, and hears of it.

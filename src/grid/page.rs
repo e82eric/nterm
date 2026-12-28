@@ -1,6 +1,5 @@
 //! Draws one of npicker's pages as terminals are drawn, as the page's host: see
-//! `nfm_egui::PagePainter`. And small, the rows a terminal elsewhere shows: see
-//! `Painter::small`.
+//! `nfm_egui::PagePainter`.
 //!
 //! npicker asks for the page every pass. One that is as it was is neither
 //! made into rows nor drawn again, and is painted by the same callback, by
@@ -8,13 +7,11 @@
 //! thread of the page's own (`thread`). It mostly has it in the same pass,
 //! which waits for it a little. If not, the last frame shows on, and the window
 //! is woken once there is another.
-use super::lines::{self, pictures::Pictures};
 use super::live::Live;
 use super::thread::{Drawing, Job, Threads};
 use super::draw::Drawer;
-use super::{Album, App, Picture, Sheets, Theme};
+use super::{App, Picture, Sheets, Theme};
 use crate::graphics::Context;
-use crate::painter::{PaintCallback, Shrunk};
 use nfm_egui::GridPage;
 use nterm_session::arrange::Cells;
 use std::cell::RefCell;
@@ -114,26 +111,10 @@ struct State {
     said: String,
 }
 
-/// What there is to draw.
-#[derive(Clone)]
-pub(super) enum Source {
-    /// A page of npicker's, in a place of its own.
-    Page(Arc<GridPage>),
-    /// What a terminal elsewhere shows, as a pane without focus draws it.
-    Rows(Arc<Rows>),
-}
-
-/// Rows of a terminal's, with colors, and the pictures among them.
-pub(crate) struct Rows {
-    pub(crate) page: lines::Page,
-    pub(crate) pictures: Pictures,
-    pub(crate) album: Arc<Album>,
-}
-
 /// A page, and what else its looks depend on.
 #[derive(Clone)]
 pub(super) struct Asked {
-    pub(super) source: Source,
+    pub(super) page: Arc<GridPage>,
     /// In pixels.
     pub(super) size: [u32; 2],
     scale: f32,
@@ -143,16 +124,11 @@ pub(super) struct Asked {
 impl Asked {
     /// Whether it is drawn as `other` is.
     fn looks_as(&self, other: &Self) -> bool {
+        let (page, theirs) = (&self.page, &other.page);
         (self.size, self.scale, self.settings) == (other.size, other.scale, other.settings)
-            && match (&self.source, &other.source) {
-                (Source::Page(page), Source::Page(other)) => {
-                    (page.columns, page.rows, page.cell) == (other.columns, other.rows, other.cell)
-                        && (page.background, page.foreground) == (other.background, other.foreground)
-                        && page.cells == other.cells
-                }
-                (Source::Rows(rows), Source::Rows(other)) => Arc::ptr_eq(rows, other),
-                _ => false,
-            }
+            && (page.columns, page.rows, page.cell) == (theirs.columns, theirs.rows, theirs.cell)
+            && (page.background, page.foreground) == (theirs.background, theirs.foreground)
+            && page.cells == theirs.cells
     }
 }
 
@@ -190,9 +166,9 @@ impl Painter {
         Some(egui::vec2(cells.cell_width as f32, cells.cell_height as f32) / scale)
     }
 
-    /// Ask the thread for a page. It wakes the window for it if `wake`, and
-    /// otherwise once `take` has found that it is not there.
-    fn ask(&self, state: &mut State, ctx: &egui::Context, asked: Asked, wake: bool) -> Result<(), String> {
+    /// Ask the thread for a page. It wakes the window for it once `take` has
+    /// found that it is not there.
+    fn ask(&self, state: &mut State, ctx: &egui::Context, asked: Asked) -> Result<(), String> {
         self.context.fits(asked.size)?;
         let drawing = match &mut state.drawing {
             Some(drawing) => drawing,
@@ -200,15 +176,14 @@ impl Painter {
         };
         // It has the font and the settings that there were when it was made.
         let made = (asked.scale, asked.settings);
-        let renderer = match asked.source {
-            _ if state.made == Some(made) => None,
-            Source::Page(_) => Some(Drawer::bare(&*self.library, &self.context, asked.scale)?),
-            Source::Rows(_) => Some(Drawer::terminal(&*self.library, &self.context, asked.scale)?),
+        let renderer = match state.made {
+            Some(with) if with == made => None,
+            _ => Some(Drawer::bare(&*self.library, &self.context, asked.scale)?),
         };
         state.made = Some(made);
         state.turn += 1;
         state.waits = true;
-        drawing.ask(Job { turn: state.turn, asked }, renderer, wake);
+        drawing.ask(Job { turn: state.turn, asked }, renderer);
         Ok(())
     }
 
@@ -226,9 +201,7 @@ impl Painter {
             }
             if let Some(drawn) = answer.drawn {
                 state.picture.show(drawn.frame);
-                if let Source::Page(page) = &drawn.asked.source {
-                    state.picture.set_fill(page.background);
-                }
+                state.picture.set_fill(drawn.asked.page.background);
                 state.waits = drawn.turn < state.turn;
                 state.shown = Some(drawn.asked);
                 state.failed = false;
@@ -242,7 +215,7 @@ impl Painter {
             // another renderer.
             self.say(state, &error);
             let asked = state.asked.clone().expect("it waits for a page");
-            self.ask(state, ctx, asked, false)?;
+            self.ask(state, ctx, asked)?;
             waits_for_it = waits;
         }
         Ok(())
@@ -270,7 +243,7 @@ impl Painter {
                 state.forget();
             } else {
                 asks = true;
-                result = self.ask(state, ctx, now, false);
+                result = self.ask(state, ctx, now);
             }
         }
         if let Err(error) = result.and_then(|()| self.take(state, ctx, asks, waits)) {
@@ -283,64 +256,6 @@ impl Painter {
         state.forget();
         state.picture.clear();
         (state.shown, state.failed) = (None, true);
-    }
-
-    /// Have `rows` drawn, which a pane is to show in place of its terminal and
-    /// at its size, unless they are what was last asked for. Nothing waits for
-    /// them: the window is woken once there is a frame, which `take_rows` takes.
-    pub(crate) fn ask_rows(&self, ctx: &egui::Context, rows: Arc<Rows>, size: [u32; 2], scale: f32) {
-        let state = &mut *self.state.borrow_mut();
-        let now = Asked { source: Source::Rows(rows), size, scale, settings: self.library.settings() };
-        if state.asked.as_ref().is_some_and(|asked| asked.looks_as(&now)) {
-            return;
-        }
-        state.asked = Some(now.clone());
-        if let Err(error) = self.ask(state, ctx, now, true) {
-            self.failed(state, &error);
-        }
-    }
-
-    /// Have `callback` paint the newest frame there is of such rows. Whether
-    /// there is one.
-    pub(crate) fn take_rows(&self, ctx: &egui::Context) -> bool {
-        let state = &mut *self.state.borrow_mut();
-        if let Err(error) = self.take(state, ctx, false, false) {
-            self.failed(state, &error);
-        }
-        state.shown.is_some()
-    }
-
-    /// Whether `callback` paints a frame of such rows.
-    pub(crate) fn shows_rows(&self) -> bool {
-        self.state.borrow().shown.is_some()
-    }
-
-    /// Whether rows are being drawn that were asked for.
-    pub(crate) fn awaits_rows(&self) -> bool {
-        self.state.borrow().waits
-    }
-
-    /// The rows are not shown any more, nor any that are being drawn. The frame
-    /// stays until there is one of others: the window may have yet to draw it.
-    pub(crate) fn leave(&self) {
-        let state = &mut *self.state.borrow_mut();
-        state.forget();
-        (state.asked, state.shown) = (None, None);
-    }
-
-    /// What paints the frame last taken.
-    pub(crate) fn callback(&self) -> PaintCallback {
-        self.state.borrow().picture.callback()
-    }
-
-    /// As `callback`, in a miniature of the pane, which is painted as well.
-    pub(crate) fn also_small(&self, pane: Shrunk) -> PaintCallback {
-        crate::painter::miniature(self.state.borrow().picture.painter.clone(), pane)
-    }
-
-    /// As `TerminalPainter::set_corner_radius`.
-    pub(crate) fn set_corner_radius(&self, radius: f32) {
-        self.state.borrow().picture.painter.lock().set_corner_radius(radius);
     }
 
     /// Log `error` unless it was the last one that was.
@@ -381,7 +296,7 @@ impl nfm_egui::PagePainter for Painter {
         let state = &mut *self.state.borrow_mut();
         let background = page.background;
         let size = page.size;
-        let now = Asked { source: Source::Page(page), size, scale: ctx.pixels_per_point(), settings: self.library.settings() };
+        let now = Asked { page, size, scale: ctx.pixels_per_point(), settings: self.library.settings() };
         self.update(state, ctx, now, true);
         if state.failed {
             return None;
@@ -393,14 +308,6 @@ impl nfm_egui::PagePainter for Painter {
         }
         let callback = state.picture.callback();
         Some(egui::PaintCallback { rect, callback }.into())
-    }
-}
-
-#[cfg(test)]
-impl Asked {
-    fn page(&self) -> Arc<GridPage> {
-        let Source::Page(page) = &self.source else { panic!("a page of npicker's") };
-        page.clone()
     }
 }
 
@@ -457,12 +364,12 @@ impl Painter {
 
     /// The page last asked for.
     pub(crate) fn page(&self) -> Option<Arc<GridPage>> {
-        self.state.borrow().asked.as_ref().map(Asked::page)
+        self.state.borrow().asked.as_ref().map(|asked| asked.page.clone())
     }
 
     /// The page that the frame painted now was made from.
     pub(crate) fn shown(&self) -> Option<Arc<GridPage>> {
-        self.state.borrow().shown.as_ref().map(Asked::page)
+        self.state.borrow().shown.as_ref().map(|asked| asked.page.clone())
     }
 
     /// The error last logged.

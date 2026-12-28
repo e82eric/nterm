@@ -322,8 +322,8 @@ mod tests {
             let found = terminal.all_pictures().placed.len();
             let all = began.elapsed();
             let began = Instant::now();
-            let bytes = terminal.history().1.len();
-            println!("{lines} lines, {found} pictures: {all:?} of {:?} for all of the history, {bytes} bytes", began.elapsed());
+            let rows = terminal.rows().unwrap().1.len();
+            println!("{lines} lines, {found} pictures: {all:?} of {:?} for all {rows} rows", began.elapsed());
         }
     }
 
@@ -338,8 +338,7 @@ mod tests {
         let _ = terminal.feed("\x1b[38;5;2m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\x1b[m\r\n".as_bytes());
         let _ = terminal.feed(&b"line\r\n".repeat(5000));
         show(&mut terminal, "i=3,C=1", 10, 20, 3);
-        let (all, bytes) = terminal.history();
-        assert_eq!(nterm_session::lines::decode_history(&bytes).unwrap().1, all);
+        let (all, _) = terminal.rows().unwrap();
         let at: Vec<_> = all.placed.iter().map(|placed| (placed.image, placed.cell)).collect();
         assert_eq!(at, [(2, [0, 5003]), (1, [0, 3]), (3, [0, 10004])]);
         // It shows what it did.

@@ -1,21 +1,20 @@
 //! The terminal a pane shows: the shell's link to the session daemon, whose
-//! terminal it is, how it is drawn, the held copy of it, and the toasts said
+//! terminal it is, how it is drawn, the daemon's copy of it, and the toasts said
 //! over it. Nothing here knows what is shown over the terminal.
-#[path = "held.rs"]
-mod held;
-pub(super) use held::WAIT_SHOWN;
-use held::Holding;
-pub(super) use held::Scroll;
+#[path = "kept.rs"]
+mod kept;
+use kept::Kept;
+pub(crate) use kept::CopyAt;
+pub(super) use kept::WAIT_SHOWN;
 #[path = "done.rs"]
 mod done;
 use done::Doing;
 
 use crate::app::UserEvent;
 use crate::ghostty_ffi;
-use nfm_egui::copy_mode::{CellPosition, TextRow};
 use crate::graphics as glow;
 use crate::grid::live::{Fit, Live};
-use crate::grid::{Painter, PainterFactory};
+use crate::grid::PainterFactory;
 use crate::input::Event;
 use crate::painter::TerminalPainter;
 use crate::terminal::ghostty_app::GhosttyApp;
@@ -26,7 +25,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Instant;
 
 /// The pane's window, and what is told it of the pane from other threads.
 pub(crate) struct Wake {
@@ -122,21 +120,13 @@ pub(super) struct Terminal {
     size: [u32; 2],
     scale: f32,
     focused: bool,
-    /// The held copy of the terminal: see `Holding`.
-    holding: Holding,
+    /// The copy that the daemon keeps of its rows, while something is on that.
+    kept: Option<Kept>,
     /// How many there have been.
-    copies: u64,
-    /// What draws it, from the first time on, and until it is gone.
-    copy_painter: Option<Painter>,
-    /// How far the wheel has been turned over it that is less than a row.
-    unscrolled: f64,
+    copies: u32,
     doing: Doing,
-    /// Since when a held copy is gone whose picture stays until there is one of
-    /// what the shell shows now.
-    left: Option<Instant>,
     /// What that takes: let go of after it.
     app: Rc<GhosttyApp>,
-    gpu: glow::Context,
     toasts: crate::toast::Toasts,
 }
 
@@ -173,22 +163,17 @@ impl Terminal {
             size: [0, 0],
             scale: 0.0,
             focused: false,
-            holding: Holding::Live,
+            kept: None,
             copies: 0,
-            copy_painter: None,
-            unscrolled: 0.0,
             doing: Doing::default(),
-            left: None,
             app: app.clone(),
-            gpu: gl.clone(),
             toasts: crate::toast::Toasts::default(),
         })
     }
 
-    /// Before the window draws a frame: let go of what drew a held copy that is
-    /// gone, and stop watching the shell if the frame before did not show it.
+    /// Before the window draws a frame: stop watching the shell if the frame
+    /// before did not show it.
     pub(super) fn before_frame(&mut self) {
-        self.drop_painter();
         if !self.watched.seen.take() {
             self.watched.watch.take();
         }
@@ -207,18 +192,6 @@ impl Terminal {
         });
     }
 
-    /// Row `row` of the held copy `generation`.
-    pub(super) fn row(&self, generation: u64, row: u64) -> Option<TextRow> {
-        self.rows(generation)?.row(row)
-    }
-
-    /// `cell` of the held copy `generation`, moved off the second half of a
-    /// wide character: to its first cell, or to the one after it if
-    /// `snap_right`.
-    pub(super) fn resolve(&self, generation: u64, cell: CellPosition, snap_right: bool) -> Option<CellPosition> {
-        self.rows(generation)?.resolve(cell, snap_right)
-    }
-
     /// The window's context, which a frame is asked of.
     pub(super) fn context(&self) -> &egui::Context {
         &self.wake.context
@@ -232,7 +205,6 @@ impl Terminal {
     /// Let go of its pictures, and have what its daemon tells of it go nowhere.
     pub(super) fn destroy(&mut self) {
         self.painter.lock().destroy();
-        self.copy_painter = None;
         self.watched.watch.take();
         self.session.detach();
     }
@@ -278,12 +250,6 @@ impl Terminal {
 
     /// Take the terminal's newest frame. Whether there was one to show.
     pub(super) fn acquire_frame(&mut self) -> bool {
-        // Nothing is seen of a terminal that its held copy covers. Its newest
-        // frame waits, and says nothing of those after it: it is taken for the
-        // first frame of the window without the copy.
-        if self.covered() {
-            return false;
-        }
         // Clear before taking the mailbox so a concurrent publication cannot
         // lose its notification. The callback always draws the current frame.
         self.wake
@@ -303,20 +269,15 @@ impl Terminal {
     /// A callback that draws `pane`, with what the terminal shows in it,
     /// fitted to a smaller rectangle. `laid_out` if it is on the screen too.
     pub(super) fn miniature(&self, pane: crate::painter::Shrunk, laid_out: bool) -> crate::painter::PaintCallback {
-        match self.held_painter() {
-            Some(painter) => painter.also_small(pane),
-            None => {
-                self.see();
-                // One that is not on the screen is as large as its shell is.
-                if !laid_out {
-                    let scale = self.context().pixels_per_point();
-                    if let Some(cells) = self.app.cells(scale, 0.0) {
-                        self.watched.live.fit(Fit::Cells(cells), scale);
-                    }
-                }
-                crate::painter::miniature(Arc::clone(&self.painter), pane)
+        self.see();
+        // One that is not on the screen is as large as its shell is.
+        if !laid_out {
+            let scale = self.context().pixels_per_point();
+            if let Some(cells) = self.app.cells(scale, 0.0) {
+                self.watched.live.fit(Fit::Cells(cells), scale);
             }
         }
+        crate::painter::miniature(Arc::clone(&self.painter), pane)
     }
 
     /// Where this terminal's shell runs.
@@ -340,9 +301,6 @@ impl Terminal {
 
     pub(super) fn set_corner_radius(&self, radius: f32) {
         self.painter.lock().set_corner_radius(radius);
-        if let Some(painter) = &self.copy_painter {
-            painter.set_corner_radius(radius);
-        }
     }
 
     pub(super) fn title(&self) -> String {
@@ -353,16 +311,10 @@ impl Terminal {
         self.wake.pwd.lock().unwrap().clone()
     }
 
-    /// What draws the held copy, or else the terminal: it does until there is
-    /// a picture of the copy, and again once that is gone. The terminal is not
-    /// watched behind the copy, so the copy's picture stays then until there is
-    /// one of the terminal as it is.
+    /// What draws what is shown of it: its shell's screen, or its copy's.
     pub(super) fn paint_callback(&self) -> crate::painter::PaintCallback {
-        if let Some(painter) = self.held_painter() {
-            return painter.callback();
-        }
         self.see();
-        self.left_painter().map_or_else(|| self.paint_callback.clone(), Painter::callback)
+        self.paint_callback.clone()
     }
 
     /// The terminal's font, or its bold one, for text drawn to match it.

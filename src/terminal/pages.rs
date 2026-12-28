@@ -5,15 +5,14 @@
 use super::pane::{Ended, PendingCallback};
 pub(super) use super::stack::PickerOpen;
 use super::stack::{Around, Stack};
-use super::rows::Held;
 use super::surface::Terminal;
 use crate::grid::PainterFactory;
 use crate::picker::{Action, Page};
 
 /// The open picker and the pages beneath it: pickers whose action showed
 /// another on top with `app:push_picker`. The stack is as the window's own
-/// is (`Stack`); what is here is what a terminal adds to it: its held
-/// copy, its font, and what its session daemon runs or says.
+/// is (`Stack`); what is here is what a terminal adds to it: the copy of its
+/// rows, its font, and what its session daemon runs or says.
 pub(super) struct Pages {
     stack: Stack,
     font: crate::picker::font::PickerFont,
@@ -33,8 +32,6 @@ pub(super) struct Here {
     /// The row a picker shown at the cursor goes by: copy mode's cursor's,
     /// or the terminal's.
     pub(super) cursor_row: Option<u32>,
-    /// The line at copy mode's cursor, and the part of it before the cursor.
-    pub(super) copy_line: (String, String),
     pub(super) search: bool,
     pub(super) quick_select: bool,
 }
@@ -104,10 +101,6 @@ struct AskedAtCursor {
     entry: crate::picker::config::PickerEntry,
     params: Option<std::collections::BTreeMap<String, String>>,
     open: PickerOpen,
-    /// What is at copy mode's cursor, the window's own, read when it was
-    /// asked for: copy mode may have ended by the time the answer comes.
-    copy_line: String,
-    copy_line_before_cursor: String,
 }
 
 impl Pages {
@@ -153,34 +146,16 @@ impl Pages {
         self.pending = None;
     }
 
-    /// Whether a page reads the held copy of the terminal, or waits for it.
+    /// Whether a page lists the copy of the terminal's rows.
     pub(super) fn reads_copy(&self) -> bool {
-        self.stack.iter().any(Page::reads_copy)
+        self.stack.iter().any(|page| page.copy().is_some())
     }
 
-    /// The pickers that wait for the held copy ask the terminal for it, and
-    /// are given it once it has it, or why it could not be had. Nothing
-    /// while it is still asked for.
-    fn ask_copy(&mut self, terminal: &mut Terminal) {
-        if !self.stack.iter().any(|page| page.waits_for_copy()) {
-            return;
-        }
-        let Some(generation) = terminal.read_held() else {
-            return;
-        };
-        let copy = generation.and_then(|_| {
-            terminal.held_copy().cloned().ok_or_else(|| "Unable to read the scrollback snapshot".to_owned())
-        });
+    /// The pane has another size: every page of its copy is told, not only the
+    /// one showing.
+    pub(super) fn resized(&mut self) {
         for picker in self.stack.iter_mut().filter_map(Page::picker_mut) {
-            picker.give(copy.clone());
-        }
-    }
-
-    /// The held copy was laid out again, as `held`: every page that reads it
-    /// is told, not only the one showing.
-    pub(super) fn reflowed(&mut self, held: &Held) {
-        for picker in self.stack.iter_mut().filter_map(Page::picker_mut) {
-            picker.reflowed(held);
+            picker.resized();
         }
     }
 
@@ -195,8 +170,7 @@ impl Pages {
     /// The picker showing, over the pane in `bounds`, takes its keys and
     /// draws. A Lua action it runs goes to `lua`, the pane's, while the
     /// pickers stay. What they end with once a result or Escape has closed
-    /// them all. Those that wait for the held copy ask for it first, as
-    /// they do when shown behind: see `ask_copy`.
+    /// them all.
     pub(super) fn show(
         &mut self,
         ui: &egui::Ui,
@@ -207,12 +181,11 @@ impl Pages {
         bindings: &crate::picker::config::Bindings,
         lua: &mut Option<PendingCallback>,
     ) -> Option<Ended> {
-        self.ask_copy(terminal);
         let typography = self.typography(ui.ctx(), terminal);
-        let (action, generation) = self.stack.show(ui.ctx(), painter_factory, Some(typography), bounds, workspace_bounds, bindings)?;
+        let (action, copy) = self.stack.show(ui.ctx(), painter_factory, Some(typography), bounds, workspace_bounds, bindings)?;
         let action = match action {
             Action::Custom(action) => {
-                *lua = Some(PendingCallback { action, generation });
+                *lua = Some(PendingCallback { action, copy });
                 return None;
             }
             other => other,
@@ -224,8 +197,8 @@ impl Pages {
         }
         Some(match action {
             Action::Execute(action) | Action::Stay { action, .. } => Ended::App(action),
-            Action::Navigate(target) => match generation {
-                Some(generation) => Ended::Land(generation, target),
+            Action::Navigate(target) => match copy {
+                Some(copy) => Ended::Land(copy, target),
                 None => Ended::Nothing,
             },
             Action::SendInput(text) => Ended::Text(text),
@@ -244,7 +217,6 @@ impl Pages {
         bounds: egui::Rect,
         workspace_bounds: Option<egui::Rect>,
     ) {
-        self.ask_copy(terminal);
         let typography = self.typography(ctx, terminal);
         self.stack.show_background(ctx, painter_factory, Some(typography), bounds, workspace_bounds);
     }
@@ -282,11 +254,10 @@ impl Pages {
         // A definition that is a function of what is at the cursor: the
         // session daemon says what is, and the picker opens when it has.
         // The window goes on meanwhile, and keys typed go to the shell.
-        let (copy_line, copy_line_before_cursor) = here.copy_line.clone();
         match terminal.session().ask_at_cursor() {
             Ok(ask) => {
                 let params = request_params;
-                let waits = Waits::AtCursor(AskedAtCursor { entry, params, open, copy_line, copy_line_before_cursor });
+                let waits = Waits::AtCursor(AskedAtCursor { entry, params, open });
                 self.pending = Some(Pending { ask, overlays: self.overlays(here), waits });
                 true
             }
@@ -364,9 +335,8 @@ impl Pages {
             // Whether it opens with its preview showing, as `preview_visible`
             // says of any picker.
             params.entry("preview".into()).or_insert_with(|| options.preview_visible.to_string());
-            // What is at this window's own cursor over what it copies from,
-            // which the daemon cannot see. The shell's cursor and what it
-            // printed are the daemon's to read.
+            // What was at copy mode's cursor when it was asked for: copy mode may
+            // have ended since.
             if !context.copy_line.is_empty() {
                 params.entry("copy_line".into()).or_insert_with(|| context.copy_line.clone());
                 params
@@ -395,10 +365,10 @@ impl Pages {
     }
 
     /// Open a page this window runs, over the pane: with the shell's
-    /// directory, and over the held copy of the terminal if one is held. A
-    /// scrollback picker reads it, and asks for it now, and as it shows,
-    /// until it has it: see `ask_copy`. False, and why is said, if it
-    /// could not open.
+    /// directory. A scrollback picker lists the copy of the terminal's rows,
+    /// which its session daemon is asked for here, and has them once that says it
+    /// runs the picker: see `request`. False, and why is said, if it could not
+    /// open.
     fn open_here(
         &mut self,
         terminal: &mut Terminal,
@@ -406,14 +376,19 @@ impl Pages {
         open: PickerOpen,
         here: &Here,
     ) -> bool {
-        let prompts = terminal.session().prompts();
+        let asked = match &page {
+            crate::picker::config::PageOptions::Picker(options) => options.lists_copy().map(|lists| {
+                let copy = terminal.keep();
+                crate::picker::Asked { copy, ask: terminal.session().ask_copy_picker(copy.number, lists).map_err(Into::into) }
+            }),
+            _ => None,
+        };
         let around = Around {
             ctx: terminal.context(),
             cwd: terminal.pwd(),
             cursor_row: here.cursor_row,
             over_pane: true,
-            held: terminal.held_copy().cloned(),
-            prompts: &prompts,
+            asked,
         };
         if let Err(error) = self.stack.open(page, open, around) {
             terminal.show_error("Could not open picker", error);
@@ -421,8 +396,12 @@ impl Pages {
         }
         // Whatever the pane still waited for is not wanted now.
         self.pending = None;
-        self.ask_copy(terminal);
         true
+    }
+
+    /// The picker of the pane's copy that waits for the answer to `ask`.
+    fn lister(&mut self, ask: u64) -> Option<&mut crate::picker::Picker> {
+        self.stack.iter_mut().filter_map(Page::picker_mut).find(|picker| picker.awaits(ask))
     }
 
     /// Take what the session daemon said of a picker: one it shows, what is
@@ -452,6 +431,13 @@ impl Pages {
                 match refuses(interactive, self.overlays(here), Overlays::default()) {
                     None => self.show_fed(ctx, shown, None, None, true, here, bindings),
                     refused => shown.close(refused.map(Into::into)),
+                }
+            }
+            // One that lists the pane's copy, whose page is there already, if
+            // that has not gone since.
+            Event::Shown(shown) if shown.asked.is_some_and(|ask| self.lister(ask).is_some()) => {
+                if let Some(picker) = shown.asked.and_then(|ask| self.lister(ask)) {
+                    picker.opened(shown);
                 }
             }
             // The picker this pane asked the daemon for is open. It goes
@@ -511,14 +497,17 @@ impl Pages {
                         cursor_column: u32::from(at.column),
                         recent_lines: at.recent,
                         cwd: terminal.pwd(),
-                        copy_line: asked.copy_line,
-                        copy_line_before_cursor: asked.copy_line_before_cursor,
+                        copy_line: at.copy_line,
+                        copy_line_before_cursor: at.copy_line_before,
                     };
                     self.open_with_context(terminal, asked.entry, asked.params, asked.open, &context, here);
                     ctx.request_repaint();
                 }
             }
             Event::Refused { ask, message } => {
+                if let Some(picker) = self.lister(ask) {
+                    return picker.refused(ask, &message);
+                }
                 if let Some(pending) = self.pending.take_if(|pending| pending.ask == ask) {
                     if matches!(pending.waits, Waits::Resume) {
                         terminal.show_error("Could not show the last picker again", message);
@@ -534,7 +523,7 @@ impl Pages {
                 }
             }
             // The pane's own.
-            Event::Note(_) | Event::History { .. } => {}
+            Event::Note(_) | Event::Copying { .. } => {}
         }
     }
 

@@ -70,16 +70,19 @@ use nfm_search_core::{
     },
 };
 use crate::previewing::PaneStep;
-use nterm_session::protocol::{Control, Frame, PaneId, PickerBinding, PickerPrompt, PickerRow, PickerSaid, PreviewKind};
+use crate::copying::listing::Copied;
+use nfm_copy_mode::copy_mode::CellRange;
+use nterm_session::held::HeldRows;
+use nterm_session::protocol::{Control, CopyLists, Frame, PaneId, PickerBinding, PickerPrompt, PickerRow, PickerSaid, PreviewKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
-        mpsc::Sender,
+        mpsc::{Receiver, Sender},
     },
 };
 
@@ -257,11 +260,17 @@ enum Lists {
     /// Nothing: the picker asks for a line of text, and what is typed is
     /// what is chosen.
     Typed(PickerPrompt),
+    /// What a copy of a pane's rows has, which the copy says.
+    Copied { copied: Receiver<Copied>, lists: CopyLists, regex: regex::Regex },
 }
 
 
 /// The most of a file that is sent as its preview.
 const MOST_PREVIEW: usize = 256 * 1024;
+/// The rows of a copy on each side of the selected one that are.
+const PREVIEWED_ROWS: u64 = 250;
+/// How many rows of a copy are found before any show.
+const FIRST_ROWS: u32 = 128;
 /// The most entries of a folder that are.
 const MOST_LISTED: usize = 1000;
 /// The most of a picture that is: one larger is not sent.
@@ -633,6 +642,9 @@ type Lines = StreamingItemSnapshotWithPayload<()>;
 /// Rows of columns: see `Lists::Table`.
 type Table = nfm_picker_sources::structured::StructuredStreamingSnapshot;
 
+/// What a copy of a pane's rows has, each with its cells there.
+type Copies = StreamingItemSnapshotWithPayload<CellRange>;
+
 /// What a picker lists so far, as it is searched.
 enum Listed {
     /// What a walk has found: the folders the walk was given, which are
@@ -641,6 +653,16 @@ enum Listed {
     Lines(Arc<Lines>),
     /// Lines split into columns, which show lined up under their names.
     Table(Arc<Table>),
+    Copied(Arc<Copies>),
+}
+impl Listed {
+    /// The cells of a row, of a copy.
+    fn range(&self, index: usize) -> Option<CellRange> {
+        match self {
+            Self::Copied(items) => Some(*items.payload(index)),
+            _ => None,
+        }
+    }
 }
 impl ItemsSource for Listed {
     type Item = String;
@@ -649,6 +671,7 @@ impl ItemsSource for Listed {
             Self::Files(found) => found.version(),
             Self::Lines(lines) => lines.version(),
             Self::Table(table) => table.version(),
+            Self::Copied(items) => items.version(),
         }
     }
     fn len(&self) -> usize {
@@ -656,6 +679,7 @@ impl ItemsSource for Listed {
             Self::Files(found) => found.len(),
             Self::Lines(lines) => lines.len(),
             Self::Table(table) => table.len(),
+            Self::Copied(items) => items.len(),
         }
     }
     fn is_empty(&self) -> bool {
@@ -671,6 +695,7 @@ impl ItemsSource for Listed {
             Self::Files(found) => found.get_string(index, stack_buffer, heap_buffer),
             Self::Lines(lines) => lines.get_string(index, stack_buffer, heap_buffer),
             Self::Table(table) => table.get_string(index, stack_buffer, heap_buffer),
+            Self::Copied(items) => items.get_string(index, stack_buffer, heap_buffer),
         }
     }
     fn get_string_lossy(&self, node_index: usize, out: &mut Vec<u8>) -> String {
@@ -678,6 +703,7 @@ impl ItemsSource for Listed {
             Self::Files(found) => found.get_string_lossy(node_index, out),
             Self::Lines(lines) => lines.get_string_lossy(node_index, out),
             Self::Table(table) => table.get_string_lossy(node_index, out),
+            Self::Copied(items) => items.get_string_lossy(node_index, out),
         }
     }
     /// What a row is: the whole path of a file, and for a line what it
@@ -689,6 +715,9 @@ impl ItemsSource for Listed {
                 (node_index < lines.len()).then(|| lines.get_string_lossy(node_index, &mut Vec::new()))
             }
             Self::Table(table) => (node_index < table.len()).then(|| table.value(node_index)),
+            Self::Copied(items) => {
+                (node_index < items.len()).then(|| items.get_string_lossy(node_index, &mut Vec::new()))
+            }
         }
     }
     // A table's rows show lined up under its columns' names, and it reads
@@ -710,6 +739,7 @@ impl ItemsSource for Listed {
             Self::Files(found) => found.effective_query(input),
             Self::Lines(lines) => lines.effective_query(input),
             Self::Table(table) => table.effective_query(input),
+            Self::Copied(items) => items.effective_query(input),
         }
     }
     fn create_search_plan(&self, query: &str) -> Box<dyn SearchPlan + '_> {
@@ -717,6 +747,7 @@ impl ItemsSource for Listed {
             Self::Files(found) => found.create_search_plan(query),
             Self::Lines(lines) => lines.create_search_plan(query),
             Self::Table(table) => table.create_search_plan(query),
+            Self::Copied(items) => items.create_search_plan(query),
         }
     }
 }
@@ -726,6 +757,7 @@ enum Found {
     Walk(Arc<FileSystemSearchStore>),
     Lines(Arc<SnapshotStore<Lines>>),
     Table(Arc<SnapshotStore<Table>>),
+    Copied(Arc<SnapshotStore<Copies>>),
 }
 impl SearchSnapshotProvider<Listed> for Found {
     fn snapshot(&self) -> Option<Arc<Listed>> {
@@ -733,6 +765,7 @@ impl SearchSnapshotProvider<Listed> for Found {
             Self::Walk(store) => Listed::Files(SearchSnapshotProvider::snapshot(&**store)?),
             Self::Lines(store) => Listed::Lines(SearchSnapshotProvider::snapshot(&**store)?),
             Self::Table(store) => Listed::Table(SearchSnapshotProvider::snapshot(&**store)?),
+            Self::Copied(store) => Listed::Copied(SearchSnapshotProvider::snapshot(&**store)?),
         }))
     }
     fn snapshot_version(&self) -> u64 {
@@ -740,6 +773,7 @@ impl SearchSnapshotProvider<Listed> for Found {
             Self::Walk(store) => SearchSnapshotProvider::snapshot_version(&**store),
             Self::Lines(store) => SearchSnapshotProvider::snapshot_version(&**store),
             Self::Table(store) => SearchSnapshotProvider::snapshot_version(&**store),
+            Self::Copied(store) => SearchSnapshotProvider::snapshot_version(&**store),
         }
     }
     fn is_done(&self) -> bool {
@@ -747,6 +781,7 @@ impl SearchSnapshotProvider<Listed> for Found {
             Self::Walk(store) => SearchSnapshotProvider::is_done(&**store),
             Self::Lines(store) => SearchSnapshotProvider::is_done(&**store),
             Self::Table(store) => SearchSnapshotProvider::is_done(&**store),
+            Self::Copied(store) => SearchSnapshotProvider::is_done(&**store),
         }
     }
     fn subscribe_updates(&self, wake: crossbeam_channel::Sender<()>) -> bool {
@@ -754,6 +789,7 @@ impl SearchSnapshotProvider<Listed> for Found {
             Self::Walk(store) => store.subscribe_updates(wake),
             Self::Lines(store) => store.subscribe_updates(wake),
             Self::Table(store) => store.subscribe_updates(wake),
+            Self::Copied(store) => store.subscribe_updates(wake),
         }
     }
     fn skipped_items(&self) -> usize {
@@ -761,6 +797,7 @@ impl SearchSnapshotProvider<Listed> for Found {
             Self::Walk(store) => store.skipped_items(),
             Self::Lines(store) => store.skipped_items(),
             Self::Table(store) => store.skipped_items(),
+            Self::Copied(store) => store.skipped_items(),
         }
     }
 }
@@ -841,6 +878,9 @@ enum Source {
     Table { store: Arc<SnapshotStore<Table>>, cancelled: Arc<AtomicBool>, whole: StreamValues },
     /// What the program gives.
     Given(Arc<Feed>),
+    /// What a copy of a pane's rows has, and its rows once the copy has said
+    /// them.
+    Copied { store: Arc<SnapshotStore<Copies>>, rows: Arc<OnceLock<Arc<HeldRows>>>, cancelled: Arc<AtomicBool> },
 }
 /// The rows a program has given.
 struct Given {
@@ -996,6 +1036,7 @@ impl Source {
                 Fed::Table(store) => Found::Table(store.clone()),
             },
             Self::Table { store, .. } => Found::Table(store.clone()),
+            Self::Copied { store, .. } => Found::Copied(store.clone()),
         }
     }
     fn skipped(&self) -> usize {
@@ -1024,7 +1065,7 @@ impl Source {
             if counted == 0 { 0 } else { count.saturating_mul(bytes / counted + EACH) }
         });
         let kept = match self {
-            Self::Walk { .. } => 0,
+            Self::Walk { .. } | Self::Copied { .. } => 0,
             Self::Read { whole, .. } | Self::Table { whole, .. } => {
                 whole.lock().unwrap().values().map(|line| line.len() + EACH).sum()
             }
@@ -1045,7 +1086,9 @@ impl Source {
     fn stop(&self) {
         match self {
             Self::Walk { scan, .. } => scan.cancel(),
-            Self::Read { cancelled, .. } | Self::Table { cancelled, .. } => cancelled.store(true, Ordering::Release),
+            Self::Read { cancelled, .. } | Self::Table { cancelled, .. } | Self::Copied { cancelled, .. } => {
+                cancelled.store(true, Ordering::Release)
+            }
             Self::Given(feed) => {
                 feed.given.lock().unwrap().adding = None;
                 if let Some(stopped) = &feed.producing {
@@ -1054,10 +1097,15 @@ impl Source {
             }
         }
     }
-    /// Whether a function of the machine's file gave its rows: such a
-    /// picker is not kept, so that the function is run each time.
-    fn produced(&self) -> bool {
-        matches!(self, Self::Given(feed) if feed.producing.is_some())
+    /// Whether its rows are for the one time: a function of the machine's file
+    /// gave them, which is run each time, or they are of a copy, which goes. Such
+    /// a picker is not kept.
+    fn passes(&self) -> bool {
+        match self {
+            Self::Given(feed) => feed.producing.is_some(),
+            Self::Copied { .. } => true,
+            _ => false,
+        }
     }
 }
 
@@ -1505,6 +1553,7 @@ impl Pickers {
             Lists::Produced { by, .. } => format!("of what a function of {} gives", by.file.display()),
             Lists::Typed(_) => "of no rows, asking for text".to_owned(),
             Lists::Fixed(rows) => format!("of {} rows", rows.len()),
+            Lists::Copied { .. } => "of a copy of the rows".to_owned(),
         };
         let over = pane.map(|pane| format!("pane {pane}")).unwrap_or_else(|| "no pane".to_owned());
         log(format_args!("picker {number}: {} {of} for {over}", definition.label));
@@ -1636,6 +1685,28 @@ impl Pickers {
                     let store = Fed::Lines(store);
                     let given = Mutex::new(Given { adding: None, rows });
                     Source::Given(Arc::new(Feed { store, given, program: Mutex::new(None), most: MOST_GIVEN, producing: None }))
+                }
+                Lists::Copied { copied, lists, regex } => {
+                    let store = Arc::new(SnapshotStore::new_append_only());
+                    let (rows, cancelled) = (Arc::new(OnceLock::new()), Arc::new(AtomicBool::new(false)));
+                    let (open, to, known, stop) = (self.open.clone(), store.clone(), rows.clone(), cancelled.clone());
+                    let list = move || {
+                        // It is gone, or could not be made.
+                        let Ok(copied) = copied.recv() else { return end(&open, number, Outcome::Cancelled("no_copy"), true) };
+                        let _ = known.set(copied.rows.clone());
+                        let mut adding = PublishingStreamingItemStoreWithPayload::new(to);
+                        copied.list(&lists, &regex, &stop, |text, range| {
+                            // The first can be shown before the others are found.
+                            if adding.add_item(text.as_bytes(), range) + 1 == FIRST_ROWS {
+                                adding.publish();
+                            }
+                        });
+                        adding.complete();
+                    };
+                    begin = Some(Box::new(move || {
+                        let _ = std::thread::Builder::new().name(format!("picker {number} rows")).spawn(list);
+                    }));
+                    Source::Copied { store, rows, cancelled }
                 }
                 Lists::Given(columns) => {
                     let (store, adding) = Feed::stores(columns);
@@ -1867,6 +1938,40 @@ impl Pickers {
         }
     }
 
+    /// The UI `ui` asks for a picker of what its copy of the rows of `pane` has,
+    /// with its own number `ask` for it. `copied` has the copy, or none: see
+    /// `Control::CopyPickerAsk`.
+    pub(crate) fn of_copy(
+        &self,
+        ui: u64,
+        ui_outbox: &Outbox,
+        ask: u64,
+        pane: PaneId,
+        lists: CopyLists,
+        copied: Option<Receiver<Copied>>,
+    ) {
+        let copied = copied.ok_or_else(|| "The copy of the rows is gone".to_owned());
+        let of = copied.and_then(|copied| Ok((copied, regex::Regex::new(&lists.regex).map_err(|error| error.to_string())?)));
+        match of {
+            Ok((copied, regex)) => {
+                let definition = Definition {
+                    label: "scrollback".into(),
+                    sort: if lists.source_order { SearchSortMode::SourceOrder } else { SearchSortMode::Score },
+                    lists: Lists::Copied { copied, lists, regex },
+                    query: String::new(),
+                    preview: None,
+                    layout: None,
+                    at_cursor: false,
+                    resolves: None,
+                };
+                self.open(definition, Asker::Ui, Some(ask), Some(pane), ui, ui_outbox.clone());
+            }
+            Err(message) => {
+                let _ = ui_outbox.send(Frame::Control(Control::PickerRefused { ask, message }).encode());
+            }
+        }
+    }
+
     /// A function of the daemon's file asks for the picker `name` over
     /// `pane`, which UI `ui` shows, of a picker there that is over: see
     /// `Asker::Following`. The UI is told it is open. Why not, when it is
@@ -2088,7 +2193,7 @@ fn end(open: &Open, number: u32, outcome: Outcome, tell_ui: bool) {
             if let Some(pane) = picker.pane
                 && ended
                 && done
-                && !listing.source.produced()
+                && !listing.source.passes()
                 && listing.source.size() <= MOST_KEPT
             {
                 let whose = match &picker.asker {
@@ -2278,6 +2383,7 @@ impl Listing {
             .map(|result| PickerRow {
                 index: result.node_index as u64,
                 text: source.row_text(result.node_index, &update.query),
+                range: source.range(result.node_index),
             })
             .collect();
         state.sent.push_back((serial, source.clone()));
@@ -2310,7 +2416,7 @@ impl Listing {
             (index, source.get_string_lossy(index, &mut Vec::new()), source.item(index)?)
         };
         Some(match &*self.source {
-            Source::Walk { .. } => Row { id: row.to_string(), text, value: Value::String(shown), description: None, asks: false },
+            Source::Walk { .. } | Source::Copied { .. } => Row { id: row.to_string(), text, value: Value::String(shown), description: None, asks: false },
             Source::Read { whole, .. } | Source::Table { whole, .. } => {
                 let whole = whole.lock().unwrap().get(&index).cloned();
                 Row { id: row.to_string(), text, value: Value::String(whole.unwrap_or(shown)), description: None, asks: false }
@@ -2320,6 +2426,13 @@ impl Listing {
                 Row { id, text, value, description, asks }
             }
         })
+    }
+
+    /// The cells of row `row` of those sent with `serial`, of a copy.
+    fn range(&self, serial: u64, row: u64) -> Option<CellRange> {
+        let state = self.state.lock().unwrap();
+        let (_, source) = state.sent.iter().find(|(sent, _)| *sent == serial)?;
+        usize::try_from(row).ok().filter(|row| *row < source.len()).and_then(|row| source.range(row))
     }
 
     /// The UI asks what shows for a row. It is found on a thread of the
@@ -2337,6 +2450,14 @@ impl Listing {
             // What is being found for a row before this one is stopped.
             self.wanted.store(request, Ordering::Release);
             reply(program, json!({"type": "preview", "request_id": request_id, "preview": request, "id": id}));
+            return;
+        }
+        if let Source::Copied { rows, .. } = &*self.source
+            && let (Some(range), Some(rows)) = (self.range(serial, row), rows.get())
+        {
+            let bytes = rows.around(range.start.y, PREVIEWED_ROWS).encode();
+            let previewed = Frame::Previewed { picker: self.number, request, kind: PreviewKind::Rows, line: None, bytes };
+            let _ = self.ui_outbox.send(previewed.encode());
             return;
         }
         let wanted = match (&self.resolves, &*self.source, found) {

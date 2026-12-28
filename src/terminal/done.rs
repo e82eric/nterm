@@ -27,13 +27,12 @@ pub(super) struct Doing {
 }
 
 impl Terminal {
-    /// Do `events` at the pane. Whether the wheel was turned over a held copy.
-    pub(super) fn done(&mut self, events: Vec<Event>) -> bool {
-        events.into_iter().fold(false, |turned, event| self.do_one(event) || turned)
+    /// Do `events` at the pane.
+    pub(super) fn done(&mut self, events: Vec<Event>) {
+        events.into_iter().for_each(|event| self.do_one(event));
     }
 
-    /// Whether the wheel was turned over a held copy.
-    fn do_one(&mut self, event: Event) -> bool {
+    fn do_one(&mut self, event: Event) {
         match event {
             Event::Input(input) => {
                 if let Input::Key(key) = &input {
@@ -42,17 +41,16 @@ impl Terminal {
                 }
                 self.session.done(&input);
             }
+            Event::Typed { keys, or, from } => self.typed(keys, or, from),
             Event::Composed(text) => {
                 self.watched.live.compose(&text);
                 self.doing.composed = text;
             }
-            Event::Mouse { act: MouseAct::Wheel { turned, pixels }, .. } if self.held().is_some() => {
-                self.wheel_held(turned[1], pixels);
-                return true;
+            Event::Mouse { act: MouseAct::Wheel { turned, pixels }, .. } if self.kept.is_some() => {
+                self.wheel_copy(turned[1], pixels);
             }
             Event::Mouse { act, mods, at } => self.mouse(act, mods, at),
         }
-        false
     }
 
     fn mouse(&mut self, act: MouseAct, mods: Mods, at: [f32; 2]) {
@@ -108,22 +106,22 @@ impl Terminal {
     }
 
     /// Give the shell the keys, clicks and turns of the wheel over `rect` in
-    /// this pass; not the keys if `keyboard_blocked`. The wheel scrolls the held
-    /// copy instead if there is one. Whether it was turned over one.
-    pub(in crate::terminal) fn forward(&mut self, ui: &egui::Ui, rect: egui::Rect, keyboard_blocked: bool) -> bool {
-        let pane = At { rect, scale: self.scale, size: self.size, keyboard_blocked };
-        let events = crate::input::events(&ui.input(|input| input.events.clone()), ui, &pane);
-        self.point(ui, rect, keyboard_blocked);
-        let turned = self.done(events);
-        self.compose_at(ui, rect, keyboard_blocked);
-        turned
+    /// this pass; not the keys if `keyboard_blocked`. The wheel scrolls its copy
+    /// instead if there is one, and `copying` the keys are for copy mode on that.
+    pub(in crate::terminal) fn forward(&mut self, ui: &egui::Ui, rect: egui::Rect, keyboard_blocked: bool, copying: bool) {
+        let pane = At { rect, scale: self.scale, size: self.size, keyboard_blocked, copying };
+        let events = ui.input(|input| input.events.clone());
+        let events = if copying { crate::input::copying(&events, ui, &pane) } else { crate::input::events(&events, ui, &pane) };
+        self.point(ui, rect, keyboard_blocked || copying);
+        self.done(events);
+        self.compose_at(ui, rect, keyboard_blocked || copying);
     }
 
-    /// Give the shell what was typed in `events`, which came before a shortcut
-    /// of the window's.
-    pub(in crate::terminal) fn typed_before(&mut self, events: &[egui::Event], ui: &egui::Ui) {
-        let pane = At { rect: egui::Rect::NOTHING, scale: self.scale, size: self.size, keyboard_blocked: false };
-        let events = crate::input::events(events, ui, &pane);
+    /// Give the shell, or copy mode, what was typed in `events`, which came
+    /// before a shortcut of the window's.
+    pub(in crate::terminal) fn typed_before(&mut self, events: &[egui::Event], ui: &egui::Ui, copying: bool) {
+        let pane = At { rect: egui::Rect::NOTHING, scale: self.scale, size: self.size, keyboard_blocked: false, copying };
+        let events = if copying { crate::input::copying(events, ui, &pane) } else { crate::input::events(events, ui, &pane) };
         self.done(events);
     }
 
@@ -201,8 +199,8 @@ impl Terminal {
         }
     }
 
-    /// The text selected at the live terminal: none while the daemon is asked
-    /// for it. The window is woken when it has said.
+    /// The text selected at the live terminal, or in copy mode: none while the
+    /// daemon is asked for it. The window is woken when it has said.
     pub(in crate::terminal) fn selected_text(&mut self) -> Option<String> {
         let doing = &mut self.doing;
         if let Some((ask, since)) = doing.asked {
@@ -220,7 +218,7 @@ impl Terminal {
             self.wake.context.request_repaint_after(left);
             return None;
         }
-        if !doing.may_be_selected && !self.watched.live.shows().modes.selected {
+        if self.kept.is_none() && !doing.may_be_selected && !self.watched.live.shows().modes.selected {
             return Some(String::new());
         }
         doing.asks += 1;
@@ -228,11 +226,6 @@ impl Terminal {
         self.session.ask_selected(doing.asks);
         self.wake.context.request_repaint_after(SELECTED_WAIT);
         None
-    }
-
-    /// What the daemon was asked for is not wanted now.
-    pub(in crate::terminal) fn forget_asked(&mut self) {
-        self.doing.asked = None;
     }
 
     /// Put on the window's clipboard what was copied at the pane, or by its

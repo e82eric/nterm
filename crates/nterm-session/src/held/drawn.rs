@@ -1,12 +1,55 @@
 //! The rows of a held copy that are in view, as a grid draws them.
-use super::{HeldRows, Kind, Row};
-use crate::grid::cells::push;
-use nterm_session::lines::pictures::{Pictures, Placed};
-use nterm_session::lines::{Cursor, Line, Page, Prompt, Span, Styles, Text};
+use super::{HeldRows, Kind, Place, Row};
+use crate::lines::pictures::{Pictures, Placed};
+use crate::lines::{Colors, Cursor, Line, Page, Prompt, Span, Styles, Text, form, push};
+use bincode::Options;
+use serde::{Deserialize, Serialize};
+
+/// Some rows of a held copy, to be sent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    /// Which row of the copy its first is.
+    pub first: u64,
+    /// How many lines are before that, and how many there are in all.
+    pub lines: [u32; 2],
+    page: Page,
+    /// Those of the page, which does not say them when it is sent.
+    colors: Colors,
+}
+
+impl Part {
+    /// The part as it is sent.
+    pub fn encode(&self) -> Vec<u8> {
+        form().serialize(self).expect("a part serializes")
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        form().deserialize(bytes).map_err(|error| error.to_string())
+    }
+
+    /// Its rows as those of a copy that has no others.
+    pub fn rows(self) -> Result<HeldRows, String> {
+        self.page.check()?;
+        HeldRows::new(&self.colors, Pictures::default(), std::iter::once(Ok(self.page)))
+    }
+}
 
 impl HeldRows {
+    /// The `count` rows from `first` on, without the pictures in them.
+    pub fn part(&self, first: u64, count: u32) -> Part {
+        let line = |start: Option<&Place>| start.map_or(0, |start| start.line);
+        let lines = [line(self.starts.get(first as usize)), line(self.starts.last()) + 1];
+        Part { first, lines, page: self.page(first, count), colors: self.lines.colors.clone() }
+    }
+
+    /// The `count` rows on both sides of row `y`, as far as there are so many.
+    pub fn around(&self, y: u64, count: u64) -> Part {
+        let first = y.saturating_sub(count);
+        self.part(first, ((y + count + 1).min(self.len()) - first) as u32)
+    }
+
     /// The `height` rows from `top` on.
-    pub(crate) fn page(&self, top: u64, height: u32) -> Page {
+    pub fn page(&self, top: u64, height: u32) -> Page {
         let mut styles = Styles::default();
         let lines = (top..top + u64::from(height))
             .map(|y| self.shown(y).map_or_else(Line::default, |row| self.drawn(&row, &mut styles)))
@@ -23,7 +66,7 @@ impl HeldRows {
     }
 
     /// The pictures in the `height` rows from `top` on.
-    pub(crate) fn pictures_from(&self, top: u64, height: u32) -> Pictures {
+    pub fn pictures_from(&self, top: u64, height: u32) -> Pictures {
         let Pictures { cell, placed } = &self.lines.pictures;
         let placed = (placed.iter().zip(&self.lines.pictured))
             .filter_map(|(placed, (place, [right, down]))| {
@@ -50,7 +93,8 @@ impl HeldRows {
             draw(piece.style, text);
         }
         if row.to - row.from < self.columns {
-            draw(row.style_after(), Text::Blank(1));
+            // Of a row that goes on only the cell before a wide character is free.
+            draw(row.style_after(), if row.wraps { Text::Filler } else { Text::Blank(1) });
         }
         if spans.last().is_some_and(|last| last.style == 0 && matches!(last.text, Text::Blank(_))) {
             spans.pop();
@@ -58,6 +102,6 @@ impl HeldRows {
         // Whether there is a mark is all that is drawn of one: the row's
         // background is then not drawn on into the padding.
         let marked = row.line.prompts.iter().any(|cells| cells.start < row.to && row.from < cells.end);
-        Line { spans, prompt: if marked { Prompt::Primary } else { Prompt::None }, ..Line::default() }
+        Line { spans, prompt: if marked { Prompt::Primary } else { Prompt::None }, wraps: row.wraps, ..Line::default() }
     }
 }

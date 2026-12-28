@@ -1,6 +1,7 @@
 //! nterm's session daemon. It owns every shell and a headless terminal for
 //! each, and serves UIs that attach, detach and come back.
 
+mod copying;
 mod pictures;
 pub mod vt;
 mod watch;

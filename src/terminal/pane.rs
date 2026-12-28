@@ -1,47 +1,21 @@
 use super::copy::Copy;
 use super::quick_select::QuickSelect;
-use super::surface::{Terminal, WAIT_SHOWN};
+use super::surface::{CopyAt, Terminal, WAIT_SHOWN};
+use nterm_session::copying::{Copying, Said};
 
+use crate::config::quick_selects::Definitions;
 use nfm_egui::copy_mode::CellPosition;
-use nfm_egui::quick_select::Purpose as QuickSelectPurpose;
 use super::pages::{Here, PickerOpen, Pages};
 
 /// A Lua action for the window to run this frame. The window runs it, not
 /// the pane, since the action can ask things of the window. It stays here
-/// until it is done, and the held copy it reads with it: see
-/// `held_read`.
+/// until it is done, and the copy of the rows that it is of with it: see
+/// `copy_read`.
 #[derive(Clone)]
 pub(super) struct PendingCallback {
     pub(super) action: crate::picker::CustomAction,
-    /// The terminal snapshot the page it came from read, if any.
-    pub(super) generation: Option<u64>,
-}
-
-/// What is shown over copy mode, lent to it so that its keys can open
-/// quick select or a page there, and do nothing else with them.
-pub(super) struct Over<'a> {
-    quick_select: &'a mut Option<QuickSelect>,
-    pages: &'a mut Pages,
-}
-
-impl Over<'_> {
-    /// Open quick select of `definition` over the held copy `generation`,
-    /// for `purpose`. False if its labels could not be shown.
-    pub(super) fn quick_select(
-        &mut self,
-        terminal: &mut Terminal,
-        definition: std::rc::Rc<crate::config::quick_selects::Definition>,
-        generation: u64,
-        purpose: QuickSelectPurpose,
-    ) -> bool {
-        *self.quick_select = QuickSelect::open(terminal, definition, generation, true, purpose);
-        self.quick_select.is_some()
-    }
-
-    /// Show `page` alone over copy mode.
-    pub(super) fn page(&mut self, page: crate::picker::Page) {
-        self.pages.place(true, page);
-    }
+    /// The copy that the page it came from lists, if any.
+    pub(super) copy: Option<CopyAt>,
 }
 
 /// How a mode over the terminal ended, for the pane to finish: see `finish`.
@@ -51,12 +25,11 @@ pub(super) enum Ended {
     Text(String),
     /// A Lua action for the window to run, with the item chosen.
     Action(Box<crate::picker::CustomAction>),
-    /// Yank the lines from the first cell to the second, which quick
-    /// select chose in copy mode.
-    YankLines(CellPosition, CellPosition),
-    /// Land in copy mode at the cell of the held copy, which a picker or
-    /// quick select over it chose: copy mode's own search stays.
-    Land(u64, CellPosition),
+    /// Yank the lines to this cell, which quick select chose in copy mode.
+    YankLines(CellPosition),
+    /// Land in copy mode at the cell of this copy, which a picker or quick select
+    /// over it chose: copy mode's own search stays.
+    Land(CopyAt, CellPosition),
     /// An action of the window's, which a picker row runs.
     App(crate::actions::AppAction),
 }
@@ -66,16 +39,21 @@ pub(super) struct PaneController {
     /// The terminal the pane shows, under whatever is shown over it.
     terminal: Terminal,
     active: bool,
-    /// Copy mode, while it is on or waits for the held copy.
+    /// Copy mode, while it is on or is waited for.
     copy: Option<Copy>,
     /// How many rows copy mode keeps between its cursor and the edge.
     scroll_padding: u32,
+    quick_selects: Definitions,
     quick_select: Option<QuickSelect>,
+
+    /// What was typed after a key that closed what had the keys, in one pass:
+    /// it is for what has them in the next.
+    typed_later: Vec<egui::Event>,
 
     pages: Pages,
     /// A picker or quick select action for the window to run, which the pane
     /// cannot: the action may ask for things only the window has. With it go
-    /// the snapshot generation, which is held until it is done, and
+    /// the copy it is of, which is kept until it is done, and
     /// whether running it ends the picker: an accepted result does, unless
     /// the action shows a page or another picker, and a key's action or an
     /// argument's text does not.
@@ -117,7 +95,9 @@ impl PaneController {
             active: false,
             copy: None,
             scroll_padding: 0,
+            quick_selects: Definitions::default(),
             quick_select: None,
+            typed_later: Vec::new(),
             pending_callback: None,
             later: Default::default(),
         }
@@ -170,14 +150,14 @@ impl PaneController {
                 copy.focus();
             }
             self.active = active;
+            self.typed_later.clear();
         }
         self.terminal.set_focus(active && window_focused);
     }
 
     pub(super) fn resize(&mut self, rect: egui::Rect, scale: f32) {
-        // Resize what is drawn live, then lay the held copy out again.
         if self.terminal.resize(rect, scale) {
-            self.resize_held();
+            self.fit_copy();
         }
     }
 
@@ -188,26 +168,11 @@ impl PaneController {
 
     pub(super) fn update_modes(&mut self, ctx: &egui::Context) {
         // Font/scale changes can alter the native grid without changing pane pixels.
-        self.resize_held();
-        self.copy_frame();
-        self.quick_select_frame();
-        // The held copy waited for is said to be once it has been for long
-        // enough: see `status`.
-        if self.held_read()
-            && let Some(left) = self.terminal.waited().and_then(|waited| WAIT_SHOWN.checked_sub(waited))
-        {
+        self.fit_copy();
+        // The copy waited for is said to be once it has been for long enough:
+        // see `status`.
+        if let Some(left) = self.terminal.waited().and_then(|waited| WAIT_SHOWN.checked_sub(waited)) {
             ctx.request_repaint_after(left);
-        }
-    }
-
-    /// Draw on the held copy what is shown over it, as its view is scrolled
-    /// now: quick select's labels, or else copy mode, or else nothing.
-    fn redraw(&mut self) {
-        let terminal = &mut self.terminal;
-        let drawn = self.quick_select.as_ref().is_some_and(|quick| quick.draw(terminal))
-            || self.copy.as_ref().is_some_and(|copy| copy.draw(terminal));
-        if !drawn {
-            terminal.mark_held(Default::default());
         }
     }
 
@@ -223,30 +188,16 @@ impl PaneController {
             return;
         }
         // The window has no history for the wheel to scroll. Wheel-up enters
-        // copy mode on the daemon's instead, and the scroll below moves that
-        // once the daemon has sent it. Turns of the wheel meanwhile reach nothing,
-        // the one that entered it included: see `handle_input`.
-        let wheel = wheel_over(ui, rect);
-        if wheel > 0.0
-            && !self.copying()
-            && self.terminal.wheel_wants_history()
-        {
-            self.enter_copy_mode(None, true);
-            if self.terminal.asked().is_some() {
-                return;
-            }
+        // copy mode on the daemon's instead, and those after it scroll that.
+        if wheel_over(ui, rect) > 0.0 && !self.copying() && self.terminal.wheel_wants_history() {
+            self.enter_copy_mode(true);
+            return;
         }
-        if self.terminal.forward(ui, rect, keyboard_blocked) {
-            self.redraw();
-            if let Some(copy) = &self.copy {
-                let ended = copy.wheeled(&self.terminal, wheel);
-                self.copy_ended(ended);
-            }
-        }
+        self.terminal.forward(ui, rect, keyboard_blocked, !keyboard_blocked && self.copying());
     }
 
     pub(super) fn status<'a>(&'a self, command_label: &'a str) -> PaneStatus<'a> {
-        let copy = self.copy.as_ref().map(Copy::status);
+        let copy = self.copy.as_ref().map(|copy| copy.status(&self.terminal));
         let quick_select = self.quick_select.as_ref().map(QuickSelect::status);
         let label = if let Some(label) = self.pages.label() {
             label
@@ -270,14 +221,10 @@ impl PaneController {
         };
         let detail = quick_select
             .and_then(|(_, status)| status)
-            .or_else(|| match self.terminal.waited() {
-                // Nothing at first: a copy that comes soon shows nothing of
-                // the wait. The search bar shows its own.
-                Some(waited) if self.held_read() => {
-                    (waited >= WAIT_SHOWN).then(|| "waiting for history…".to_owned())
-                }
-                _ => copy.and_then(|(_, cursor)| cursor),
-            });
+            .or_else(|| copy.and_then(|(_, cursor)| cursor))
+            // Nothing at first: a copy that comes soon shows nothing of the
+            // wait. The search bar shows its own.
+            .or_else(|| self.terminal.waited().filter(|waited| *waited >= WAIT_SHOWN).map(|_| "waiting for history…".to_owned()));
         PaneStatus {
             label,
             accent,
@@ -294,21 +241,20 @@ impl PaneController {
         bindings: &crate::picker::config::Bindings,
     ) -> PaneInput {
         self.scroll_padding = bindings.cursor_scroll_padding;
+        self.quick_selects = bindings.quick_selects.clone();
         let top = self.top();
         let lua = &mut self.pending_callback;
         let ended = self.pages.show(ui, painter_factory, &mut self.terminal, bounds, self.workspace_bounds, bindings, lua);
         let action = ended.and_then(|ended| self.finish(ended));
-        match top {
-            Top::QuickSelect => self.handle_quick_select_keys(ui),
-            Top::Copy => self.handle_copy_keys(ui, bindings),
-            Top::Picker | Top::Shell => {}
+        if top == Top::QuickSelect {
+            self.handle_quick_select_keys(ui);
         }
         PaneInput {
-            keyboard_blocked: top != Top::Shell,
+            // The search bar has them while it is open.
+            keyboard_blocked: !matches!(top, Top::Copy | Top::Shell) || self.search_active(),
             // Nor clicks or turns of the wheel, which a picker or the hints
-            // take, and which, while the held copy is waited for, have
-            // nothing to go to.
-            suppress_forward: matches!(top, Top::Picker | Top::QuickSelect) || self.terminal.asked().is_some(),
+            // take.
+            suppress_forward: matches!(top, Top::Picker | Top::QuickSelect),
             action,
         }
     }
@@ -331,26 +277,21 @@ impl PaneController {
             return;
         };
         let events = ui.input(|input| input.events.clone());
-        let ended = quick.keys(&mut self.terminal, ui.ctx(), &events);
-        self.quick_select_ended(ended);
-    }
-
-    /// Quick select has ended, if it has: it goes.
-    fn quick_select_ended(&mut self, ended: Option<Ended>) {
-        if let Some(ended) = ended {
-            self.cancel_quick_select();
-            self.finish(ended);
-        }
-    }
-
-    /// Quick select waiting opens once the terminal has the held copy: see
-    /// `QuickSelect::frame`.
-    fn quick_select_frame(&mut self) {
-        let from_copy = self.copying();
-        if let Some(quick) = &mut self.quick_select {
-            let ended = quick.frame(&mut self.terminal, from_copy);
+        if let Some((ended, later)) = quick.keys(&mut self.terminal, ui.ctx(), &events) {
+            self.typed_later = later;
             self.quick_select_ended(ended);
         }
+    }
+
+    /// Quick select has ended: it goes.
+    fn quick_select_ended(&mut self, ended: Ended) {
+        // Yanking lines is what the daemon's hints are for, and ends them.
+        if !matches!(ended, Ended::YankLines(_)) {
+            self.terminal.copying(Copying::CloseHints);
+        }
+        self.quick_select = None;
+        self.terminal.context().request_repaint();
+        self.finish(ended);
     }
 
     /// How a picker's text is sized to match this terminal's cells.
@@ -377,11 +318,10 @@ impl PaneController {
         self.pages.open(&mut self.terminal, entry, params, open, &here)
     }
 
-    /// A picker is about to open over the pane, over the held copy of the
-    /// terminal if it reads it: a copy nothing reads any more is let go
-    /// first. What the pane says of itself to it.
+    /// A picker is about to open over the pane, over the copy of its rows if it
+    /// reads that: one nothing reads any more is let go first. What the pane says of itself to it.
     fn opening_picker(&mut self) -> Here {
-        self.settle_held();
+        self.settle_copy();
         self.here()
     }
 
@@ -389,7 +329,6 @@ impl PaneController {
     fn here(&self) -> Here {
         Here {
             cursor_row: self.picker_cursor_row(),
-            copy_line: self.copy.as_ref().and_then(|copy| copy.cursor_line(&self.terminal)).unwrap_or_default(),
             search: self.search_active(),
             quick_select: self.quick_select.is_some(),
         }
@@ -405,7 +344,7 @@ impl PaneController {
             palette: false,
         }
     }
-    /// Whether copy mode is on: it has the held copy, or waits for it.
+    /// Whether copy mode is on, or is waited for.
     pub(super) fn copying(&self) -> bool {
         self.copy.is_some()
     }
@@ -424,27 +363,35 @@ impl PaneController {
 
     /// As `Terminal::selected_text`, or what copy mode has selected.
     pub(super) fn selected_text(&mut self) -> Option<String> {
-        if let Some(copy) = &self.copy {
-            return copy.selected_text(&mut self.terminal);
-        }
         self.terminal.selected_text()
     }
 
     /// Take the first `count` events of the pass, which came before a shortcut
-    /// of the window's, if they are for the shell.
+    /// of the window's, if they are for the shell or copy mode.
     pub(super) fn typed_before(&mut self, count: usize, ui: &egui::Ui) {
-        if count > 0 && self.top() == Top::Shell && !ui.ctx().egui_wants_keyboard_input() {
+        if count > 0 && self.has_keys() && (self.copying() || !ui.ctx().egui_wants_keyboard_input()) {
             let events: Vec<_> = ui.input_mut(|input| input.events.drain(..count).collect());
-            self.terminal.typed_before(&events, ui);
+            self.terminal.typed_before(&events, ui, self.copy.is_some());
         }
     }
 
+    /// What was typed in the last pass for what has the keys now.
+    pub(super) fn typed_later(&mut self) -> Vec<egui::Event> {
+        std::mem::take(&mut self.typed_later)
+    }
+
     /// Take what was typed here while a Lua function waited, if it is for the
-    /// shell.
+    /// shell or copy mode.
     pub(super) fn typed_meanwhile(&mut self, events: &[egui::Event], ui: &egui::Ui) {
-        if self.top() == Top::Shell {
-            self.terminal.typed_before(events, ui);
+        if self.has_keys() {
+            self.terminal.typed_before(events, ui, self.copy.is_some());
         }
+    }
+
+    /// Whether what is typed is for the shell, or copy mode, and nothing over
+    /// those.
+    fn has_keys(&self) -> bool {
+        matches!(self.top(), Top::Shell | Top::Copy) && !self.search_active()
     }
 
     /// The Lua functions of this pane whose answers have come, or have
@@ -494,11 +441,11 @@ impl PaneController {
         }
     }
 
-    /// Land in copy mode at `target` of the held copy `generation`, which
-    /// a picker's action read; it says so if that copy is held no more.
-    pub(super) fn navigate(&mut self, generation: Option<u64>, target: CellPosition) {
-        match generation.filter(|generation| self.terminal.held() == Some(*generation)) {
-            Some(generation) => self.land_in_copy(generation, target),
+    /// Land in copy mode at `target` of `copy`, which a picker's action has it
+    /// from; it says so if there is another now.
+    pub(super) fn navigate(&mut self, copy: Option<CopyAt>, target: CellPosition) {
+        match copy.filter(|copy| self.is_kept(*copy)) {
+            Some(copy) => self.land_in_copy(copy, target),
             None => self.terminal.show_error(
                 "Picker navigation failed",
                 "The saved terminal view has expired. Open the picker again.".into(),
@@ -523,26 +470,22 @@ impl PaneController {
         if matches!(action, AppAction::ExitCopyMode) {
             self.close_copy_mode();
         } else if matches!(action, AppAction::ResumePicker) {
-            // Over the held copy too, as a picker the user opens is.
+            // Over the copy too, as a picker the user opens is.
             let here = self.opening_picker();
             self.pages.resume(&mut self.terminal, &here);
-        } else if let Some(copy) = &mut self.copy {
-            let ended = copy.action(&mut self.terminal, action);
-            self.copy_ended(ended);
-        } else {
-            match action {
-                // Outside copy mode, they enter it, and are done in it: see
-                // `Copy::waiting`.
-                AppAction::OpenSearch
+        } else if matches!(
+            action,
+            AppAction::OpenSearch
                 | AppAction::EnterCopyMode
                 | AppAction::PreviousCommand
                 | AppAction::NextCommand
                 | AppAction::ScrollLineUp
-                | AppAction::ScrollLineDown => {
-                    let then = (!matches!(action, AppAction::EnterCopyMode)).then(|| action.clone());
-                    self.enter_copy_mode(then, false);
-                }
-                _ => {}
+                | AppAction::ScrollLineDown
+        ) {
+            // Outside copy mode, they enter it, and are done in it.
+            self.enter_copy_mode(false);
+            if let Some(copy) = &mut self.copy {
+                copy.action(&mut self.terminal, action);
             }
         }
         ctx.request_repaint();
@@ -562,14 +505,12 @@ impl PaneController {
         while let Some(event) = self.terminal.session().request() {
             match event {
                 Event::Note(note) => self.terminal.daemon_note(note),
-                // The pane's whole terminal, or the daemon's refusal to send it:
-                // the terminal holds it, and what waits for it reads it there.
-                Event::History { ask, rows } => self.held_came(ask, Ok(rows)),
-                Event::Refused { ask, message } if self.terminal.asked() == Some(ask) => {
-                    self.held_came(ask, Err(message));
+                Event::Copying { copy, said } if self.terminal.kept().is_some_and(|kept| kept.number == copy) => {
+                    self.said(ctx, said, bindings, interactive);
                 }
+                Event::Copying { .. } => {}
                 // A picker the daemon runs, or what one waits for: it may open
-                // over the held copy, as one the user opens does.
+                // over the copy, as one the user opens does.
                 event => {
                     let here = self.opening_picker();
                     self.pages.request(&mut self.terminal, ctx, event, &here, bindings, interactive);
@@ -578,26 +519,69 @@ impl PaneController {
         }
     }
 
-    /// What waits for the held copy starts now, and not in the next pass, so
-    /// that the first picture of the copy has it.
-    fn held_came(&mut self, ask: u64, rows: Result<crate::terminal::rows::HeldRows, String>) {
-        self.terminal.held_came(ask, rows);
-        self.copy_frame();
-        self.quick_select_frame();
+    /// The daemon says something of the copy it keeps for this pane. What a key
+    /// opened, if nothing else is over copy mode by now, has what was typed
+    /// after that key.
+    fn said(&mut self, ctx: &egui::Context, said: Said, bindings: &crate::picker::config::Bindings, interactive: bool) {
+        ctx.request_repaint();
+        let free = self.top() == Top::Copy && !self.search_active();
+        let typed = match said {
+            // What the user has opened since the key that left stays, and the
+            // copy with it if it reads that.
+            Said::Ended { after } => {
+                self.copy.take_if(|_| self.terminal.is_over(after));
+                return;
+            }
+            Said::NoHints => return self.quick_select = None,
+            Said::Hints(hints) => {
+                let typed = hints.typed;
+                if typed.is_some() && free {
+                    self.quick_select = Some(QuickSelect::opened(bindings.quick_selects.words.clone()));
+                }
+                match &mut self.quick_select {
+                    Some(quick) if typed.is_none() || free => quick.take(&self.terminal, hints),
+                    // One opened meanwhile has hints of its own on their way.
+                    None if typed.is_some() => self.terminal.copying(Copying::CloseHints),
+                    _ => {}
+                }
+                let Some(typed) = typed else { return };
+                typed
+            }
+            Said::Search { typed, backward } => {
+                if let Some(copy) = self.copy.as_mut().filter(|_| free) {
+                    copy.open_search(&mut self.terminal, backward);
+                }
+                typed
+            }
+            Said::Split { typed, row, rows } => {
+                if free {
+                    match crate::picker::Picker::start_line_split(rows, row, ctx.clone(), bindings.builtin_pickers) {
+                        Ok(picker) => self.pages.place(true, picker),
+                        Err(error) => self.terminal.show_error("Could not split this line", error),
+                    }
+                }
+                typed
+            }
+        };
+        self.terminal.copying(Copying::TakenUp);
+        if free && interactive {
+            let after = self.terminal.typed_after(typed);
+            ctx.input_mut(|input| drop(input.events.splice(0..0, after)));
+        }
     }
 
-    /// Land in copy mode at `target`, which a picker or quick select chose,
-    /// over the held copy `generation`: copy mode starts over it if it is
-    /// not on, or says why it could not.
-    fn land_in_copy(&mut self, generation: u64, target: CellPosition) {
-        if self.copy.is_none() || self.terminal.held() != Some(generation) {
-            match Copy::at(&mut self.terminal, generation, self.scroll_padding) {
-                Ok(copy) => self.copy = Some(copy),
-                Err(why) => return self.terminal.show_error("Copy mode failed", why),
-            }
+    fn is_kept(&self, copy: CopyAt) -> bool {
+        self.terminal.kept().is_some_and(|kept| kept.number == copy.number)
+    }
+
+    /// Land in copy mode at `target` of `copy`, which a picker or quick select
+    /// chose: copy mode starts on that if it is not on.
+    fn land_in_copy(&mut self, copy: CopyAt, target: CellPosition) {
+        if !self.is_kept(copy) {
+            return;
         }
-        let ended = self.copy.as_mut().and_then(|copy| copy.land(&mut self.terminal, target));
-        self.copy_ended(ended);
+        self.start_copy(false);
+        self.terminal.copying(Copying::Land { cell: target, columns: copy.columns });
     }
 
     /// The same shortcut opens a quick select and closes it again. The window
@@ -616,123 +600,77 @@ impl PaneController {
         }
     }
 
-    /// Open quick select over the held copy of the terminal: copy mode's,
-    /// or, over the live terminal, one held for it alone. It waits for one
-    /// asked for.
+    /// Open quick select over the copy of the pane's rows: copy mode's, or, over
+    /// the live terminal, one made for it alone.
     fn open_quick_select(
         &mut self,
         definition: std::rc::Rc<crate::config::quick_selects::Definition>,
     ) {
         // Over the live terminal, a picker still waited for is not wanted
-        // now, and a copy nothing reads any more is let go before it waits.
-        if self.copy.is_none() || self.terminal.held().is_none() {
+        // now, and a copy nothing reads any more is let go.
+        if self.copy.is_none() {
             self.pages.forget_wait();
-            self.settle_held();
+            self.settle_copy();
         }
-        self.quick_select = Some(QuickSelect::Waiting(definition));
-        // It opens at once if the terminal has the copy already.
-        self.quick_select_frame();
+        self.quick_select = Some(QuickSelect::open(&mut self.terminal, definition));
     }
 
-    /// Leave quick select, or waiting for it: back to copy mode, with its
-    /// cursor, if that is on.
+    /// Leave quick select: back to copy mode, with its cursor, if that is on.
     fn cancel_quick_select(&mut self) {
-        if self.quick_select.take().is_none() {
-            return;
+        if self.quick_select.is_some() {
+            self.quick_select_ended(Ended::Nothing);
         }
-        self.redraw();
-        self.terminal.context().request_repaint();
     }
 
-    /// Yank the lines from `origin` to `target`, which quick select chose
-    /// over copy mode, whose Shift+Y opened it.
-    fn yank_lines(&mut self, origin: CellPosition, target: CellPosition) {
-        let ended = self.copy.as_mut().and_then(|copy| copy.yank_lines(&mut self.terminal, origin, target));
-        self.copy_ended(ended);
+    /// Enter copy mode, if it is not on; `wheel` if the wheel entered it. A picker
+    /// still waited for is not wanted now, and a copy nothing reads any more is
+    /// let go before another is made.
+    fn enter_copy_mode(&mut self, wheel: bool) {
+        if self.copy.is_none() {
+            self.pages.forget_wait();
+            self.settle_copy();
+        }
+        self.start_copy(wheel);
     }
 
-    /// Enter copy mode, to do `then` once it has the held copy of the
-    /// terminal; `wheel` if the wheel entered it: see `Copy::waiting`. A
-    /// picker still waited for is not wanted now, and a copy nothing reads
-    /// any more is let go before it waits; one held already starts it now.
-    fn enter_copy_mode(&mut self, then: Option<crate::actions::AppAction>, wheel: bool) {
-        self.pages.forget_wait();
-        self.settle_held();
-        self.copy = Some(Copy::waiting(self.scroll_padding, then, wheel));
-        self.copy_frame();
+    /// Have copy mode on, on the copy there is or a new one: also if it is
+    /// already, as far as is known here. See `Terminal::start_copy`.
+    fn start_copy(&mut self, wheel: bool) {
+        let words = self.quick_selects.words.patterns.iter().map(|pattern| pattern.as_str().to_owned()).collect();
+        self.terminal.start_copy(wheel, self.scroll_padding, words);
+        self.copy.get_or_insert_default();
     }
 
-    /// Whether anything reads the held copy, or waits for it: copy mode, a
-    /// quick select, a page, or a Lua action from one of them.
-    fn held_read(&self) -> bool {
+    /// Whether anything reads the copy of the pane's rows, or waits for it: copy
+    /// mode, a quick select, a page, or a Lua action from one of them.
+    fn copy_read(&self) -> bool {
         self.copy.is_some()
             || self.quick_select.is_some()
             || self.pages.reads_copy()
-            || self.pending_callback.as_ref().is_some_and(|callback| callback.generation.is_some())
+            || self.pending_callback.as_ref().is_some_and(|callback| callback.copy.is_some())
     }
 
-    /// Let go of the held copy, or of asking for it, once nothing reads it.
-    fn settle_held(&mut self) {
-        if !self.held_read() {
-            self.terminal.release_held();
+    /// Let go of the copy once nothing reads it.
+    fn settle_copy(&mut self) {
+        if !self.copy_read() {
+            self.terminal.let_go();
         }
     }
 
-    /// The last of a pass: nothing changes what the pane shows after it. A
-    /// held copy that nothing reads any more is let go, and one that something
-    /// does is drawn as it is now.
+    /// The last of a pass: nothing changes what the pane shows after it.
     pub(super) fn end_pass(&mut self) {
-        self.settle_held();
-        self.terminal.draw_held();
+        self.settle_copy();
     }
 
-    /// Leave copy mode, and close the pickers shown over it.
+    /// Leave copy mode, the search bar and quick select, back to live output,
+    /// and close the pickers shown over it.
     fn close_copy_mode(&mut self) {
         self.pages.close();
-        self.end_copy_view();
-    }
-
-    /// Leave copy mode, the search bar and quick select, back to live
-    /// output, and let go of the copy, or of waiting for it: one that comes
-    /// then is dropped. The pickers that read it are closed first
-    /// (`close_copy_mode`).
-    fn end_copy_view(&mut self) {
         self.quick_select = None;
         if self.copy.take().is_some() {
             self.terminal.context().request_repaint();
         }
-        self.terminal.release_held();
-    }
-
-    fn handle_copy_keys(&mut self, ui: &egui::Ui, bindings: &crate::picker::config::Bindings) {
-        let Some(copy) = &mut self.copy else {
-            return;
-        };
-        let over = Over { quick_select: &mut self.quick_select, pages: &mut self.pages };
-        let ended = copy.keys(&mut self.terminal, over, ui.ctx(), bindings);
-        if ended.is_some() {
-            self.copy_ended(ended);
-            // The shell has what was typed after that.
-            self.typed_before(ui.input(|input| input.events.len()), ui);
-        }
-    }
-
-    /// Copy mode's frame: see `Copy::frame`. Its search results and yank
-    /// pulse wait while a picker or hints cover it.
-    fn copy_frame(&mut self) {
-        let covered = !self.pages.is_empty() || self.quick_select.is_some();
-        if let Some(copy) = &mut self.copy {
-            let ended = copy.frame(&mut self.terminal, covered);
-            self.copy_ended(ended);
-        }
-    }
-
-    /// Copy mode has ended, if it has: it goes, with what is over it.
-    fn copy_ended(&mut self, ended: Option<Ended>) {
-        if let Some(ended) = ended {
-            self.close_copy_mode();
-            self.finish(ended);
-        }
+        self.terminal.let_go();
     }
 
     /// A mode over the terminal has ended, and is gone: do what it ended
@@ -747,11 +685,10 @@ impl PaneController {
                 self.terminal.paste(&text);
             }
             Ended::Action(action) => {
-                let generation = self.terminal.held();
-                self.pending_callback = Some(PendingCallback { action: *action, generation });
+                self.pending_callback = Some(PendingCallback { action: *action, copy: self.terminal.kept() });
             }
-            Ended::YankLines(origin, target) => self.yank_lines(origin, target),
-            Ended::Land(generation, target) => self.land_in_copy(generation, target),
+            Ended::YankLines(target) => self.terminal.copying(Copying::YankTo(target)),
+            Ended::Land(copy, target) => self.land_in_copy(copy, target),
         }
         None
     }
@@ -761,57 +698,21 @@ impl PaneController {
     }
 
     /// Shows the search bar in `rect`, the status bar's free space: copy
-    /// mode's, open or waiting for the held copy.
+    /// mode's.
     pub(super) fn show_search_bar(&mut self, ctx: &egui::Context, rect: egui::Rect) {
         if let Some(copy) = &mut self.copy {
-            let ended = copy.show_bar(&mut self.terminal, ctx, rect);
-            self.copy_ended(ended);
+            self.typed_later.extend(copy.show_bar(&mut self.terminal, ctx, rect));
         }
     }
 
-    /// Lay the held copy out again if the terminal has another size, with
-    /// what is shown over it.
-    fn resize_held(&mut self) {
-        let Some(generation) = self.terminal.held() else { return };
-        let (columns, rows) = self.terminal.grid_size();
-        if (self.terminal.view(generation))
-            .is_some_and(|view| (view.columns, view.viewport_rows) == (columns.into(), rows.into()))
-        {
-            return;
+    /// Have the copy laid out for the pane as large as it is now.
+    fn fit_copy(&mut self) {
+        if self.terminal.fit_copy() {
+            self.pages.resized();
+            if let Some(quick) = &mut self.quick_select {
+                quick.resized();
+            }
         }
-        if let Err(error) = self.reflow_held(generation) {
-            self.pages.close();
-            self.quick_select = None;
-            self.close_copy_mode();
-            self.terminal.show_error("Snapshot resize failed", error);
-        }
-    }
-
-    fn reflow_held(&mut self, generation: u64) -> Result<(), String> {
-        let mut cells = Vec::new();
-        let anchors = match (&mut self.copy, self.terminal.rows(generation)) {
-            (Some(copy), Some(rows)) => copy.cells(rows, &mut cells)?,
-            _ => None,
-        };
-        let purpose = self.quick_select.as_ref().and_then(QuickSelect::origin).map(|origin| {
-            let index = cells.len();
-            cells.push(origin);
-            index
-        });
-        self.terminal.reflow_held(&mut cells);
-        if let Some(held) = self.terminal.held_copy() {
-            self.pages.reflowed(held);
-        }
-        let view = self.terminal.view(generation).expect("the held copy");
-        let origin = purpose.map(|index| cells[index]);
-        self.quick_select = (self.quick_select.as_ref())
-            .and_then(|quick| quick.resized(&self.terminal, view, origin));
-        if let (Some(copy), Some(anchors)) = (&mut self.copy, anchors) {
-            let hints = self.quick_select.is_some();
-            copy.reflowed(&mut self.terminal, anchors, &cells, view, hints)?;
-        }
-        self.redraw();
-        Ok(())
     }
 }
 

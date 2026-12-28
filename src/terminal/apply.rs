@@ -10,7 +10,7 @@
 
 use super::stack::{Around, Ending, PickerOpen};
 use super::workspace::PaneAt;
-use super::TerminalView;
+use super::{CopyAt, TerminalView};
 use crate::lua_callbacks::Command;
 
 /// The pages a run's picker commands act on.
@@ -46,8 +46,8 @@ impl Call {
 pub(super) enum Origin {
     /// A page's action: `accepted` if for a result the page accepted,
     /// which ends the pages unless the action shows another. With the
-    /// terminal snapshot the page read, if it read one.
-    Page { accepted: bool, generation: Option<u64> },
+    /// copy of the terminal that the page lists, if it lists one.
+    Page { accepted: bool, copy: Option<CopyAt> },
     /// A key, or a row of the command palette.
     Action,
     /// The answer to what an earlier run asked for.
@@ -70,8 +70,8 @@ impl TerminalView {
         result: Result<Vec<Command>, String>,
         ctx: &egui::Context,
     ) {
-        let (from_page, accepted, generation) = match origin {
-            Origin::Page { accepted, generation } => (true, accepted, generation),
+        let (from_page, accepted, copy) = match origin {
+            Origin::Page { accepted, copy } => (true, accepted, copy),
             Origin::Action | Origin::Later => (false, false, None),
         };
         // An action that failed runs nothing.
@@ -123,7 +123,7 @@ impl TerminalView {
                     _ if !from_page => {}
                     (Host::Pane(_), Some(at)) => {
                         if let Some(pane) = self.workspaces.terminal_mut(at) {
-                            pane.navigate(generation, target);
+                            pane.navigate(copy, target);
                         }
                     }
                     (Host::Window, Some(_)) => self.say_error(
@@ -250,8 +250,7 @@ impl TerminalView {
         let cwd = pane.and_then(|pane| pane.terminal().pwd());
         let cursor_row = pane.and_then(|pane| pane.picker_cursor_row());
         let ctx = self.context.clone();
-        let prompts = crate::config::prompts::Patterns::none();
-        let around = Around { ctx: &ctx, cwd, cursor_row, over_pane: false, held: None, prompts: &prompts };
+        let around = Around { ctx: &ctx, cwd, cursor_row, over_pane: false, asked: None };
         match page.and_then(|page| self.pages.open(page, open, around)) {
             Ok(()) => {
                 // Drawn as its rows are found, in a window that draws
@@ -346,7 +345,7 @@ impl TerminalView {
                 selection,
             )
         });
-        let from = Origin::Page { accepted: action.accepted, generation: None };
+        let from = Origin::Page { accepted: action.accepted, copy: None };
         self.apply_lua(Host::Window, subject, from, result, ctx);
     }
 

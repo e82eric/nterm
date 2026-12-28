@@ -5,6 +5,8 @@
 //! client that can go away and come back.
 
 pub mod arrange;
+pub mod copying;
+pub mod held;
 pub mod input;
 pub mod layout;
 pub mod lines;

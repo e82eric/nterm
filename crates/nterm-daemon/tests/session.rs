@@ -3,8 +3,12 @@
 //! What is typed in a pane, and the programs a picker runs, are written for
 //! `cmd.exe` on Windows and for `sh` elsewhere: see `os!`.
 
+use nfm_copy_mode::copy_mode::{CellPosition, CellRange};
+use nfm_copy_mode::keys::{self, Key, Modifiers};
 use nterm_session::{
     GHOSTTY_REVISION,
+    copying::{Copying, Found, Mark, Said, Search, Selects, Shown, Start},
+    held::Part,
     input::{Button, Input, Mods, Mouse, MouseAct, Picture},
     lines::{
         self, Text,
@@ -14,7 +18,7 @@ use nterm_session::{
     pipe::{self, Connection, Writer},
     relay,
     protocol::{
-        Control, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid, SessionInfo, Size,
+        Control, CopyLists, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid, PreviewKind, SessionInfo, Size,
         TerminalSettings,
     },
 };
@@ -44,19 +48,6 @@ fn row_text(line: &lines::Line) -> String {
     }
     row.truncate(row.trim_end().len());
     row
-}
-
-/// The text of every row a `Frame::History` has, one line per row.
-fn history_text(bytes: &[u8]) -> String {
-    let (_, _, pages) = lines::decode_history(bytes).expect("the rows decode");
-    let mut text = String::new();
-    for page in pages.map(Result::unwrap) {
-        for y in 0..usize::from(page.rows) {
-            text += &page.lines.get(y).map(row_text).unwrap_or_default();
-            text.push('\n');
-        }
-    }
-    text
 }
 
 /// The one pane a change's answer tells of, if it tells of one.
@@ -315,7 +306,7 @@ impl Ui {
             self.send(Control::Unwatch { pane, watch: SHOWN });
         }
         self.send(Control::Ready { pane });
-        self.send(Control::Watch { pane, watch: SHOWN });
+        self.send(Control::Watch { pane, watch: SHOWN, copy: true });
         self.frame(|frame| matches!(frame, Frame::Changed { watch: SHOWN, .. }));
     }
 
@@ -658,27 +649,13 @@ impl Ui {
         }
     }
 
-    /// The text of every row the daemon has of the pane, one line per row.
-    fn history(&mut self, pane: PaneId) -> String {
-        self.send(Control::History { request: 42, pane });
-        match self.frame(|frame| matches!(frame, Frame::History { request: 42, .. })) {
-            Frame::History { bytes, .. } => history_text(&bytes),
-            _ => unreachable!(),
-        }
-    }
-
-    /// The pane's rows as the daemon has them, once `done` says it has
-    /// what is waited for.
+    /// The pane's screen as the daemon has it, shown or not, once `done` says it
+    /// has what is waited for.
     fn until_shown(&mut self, pane: PaneId, what: &str, done: impl Fn(&str) -> bool) -> String {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let text = self.history(pane);
-            if done(&text) {
-                return text;
-            }
-            assert!(Instant::now() < deadline, "never saw {what}; the screen is:\n{text}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let mut watched = Watched::new(self, pane, UNSHOWN);
+        watched.until(self, what, |watched| done(&watched.text()));
+        self.send(Control::Unwatch { pane, watch: UNSHOWN });
+        watched.text()
     }
 
     /// Wait until the daemon has pane `pane` no more.
@@ -791,18 +768,8 @@ fn lifecycle(session: &str) {
     assert_eq!(panes.len(), 1);
     assert_eq!((panes[0].pid, panes[0].creation_time), (pane.pid, pane.creation_time));
 
-    // The whole history is there even though nobody was attached for it.
-    let deadline = Instant::now() + WAIT;
-    let text = loop {
-        let text = ui.history(pane.pane);
-        if text.contains("\nwhile-away-300") {
-            break text;
-        }
-        assert!(Instant::now() < deadline, "the loop never finished:\n{text}");
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert!(text.contains("\nfirst-marker"), "{text}");
-    assert!(text.contains("\nwhile-away-1\n"), "{text}");
+    // The loop ends though nobody was attached.
+    ui.until_shown(pane.pane, "the end of the loop", |text| text.contains("\nwhile-away-300"));
 
     // Its workspace waits, with nothing showing it, and is taken.
     // Shown at another size, which its pane is then.
@@ -811,6 +778,20 @@ fn lifecycle(session: &str) {
     ui.until_size(90, 20);
     ui.until_text("the end of the loop", |text| text.contains("while-away-300"));
     ui.prompt();
+    // The whole history is there.
+    ui.done(pane.pane, Input::Copying(Copying::Open { number: 1, size: [90, 20] }));
+    ui.done(pane.pane, Input::Copying(Copying::Start(Start { number: 1, wheel: false, padding: 0, words: Vec::new() })));
+    for text in ["first-marker", "while-away-1"] {
+        for search in [
+            Search::Open { backward: false },
+            Search::Query { text: format!("^{text}$"), regex: true },
+            Search::Accept,
+        ] {
+            ui.done(pane.pane, Input::Copying(Copying::Search(search)));
+        }
+        ui.until_text("a row of the history", |shown| shown.lines().any(|line| line.trim_end() == text));
+    }
+    ui.done(pane.pane, Input::Copying(Copying::Close));
     ui.input(pane.pane, "echo after-reattach\r");
     ui.until_text("output after reattach", |text| text.contains("\nafter-reattach"));
 
@@ -838,8 +819,7 @@ fn a_ui_through_a_relay() {
     ui.prompt();
     ui.input(pane.pane, "echo through-the-relay\r");
     ui.until_text("the echoed line", |text| text.contains("\nthrough-the-relay"));
-    // Every row of the terminal, as one large frame.
-    assert!(ui.history(pane.pane).contains("through-the-relay"));
+    ui.until_shown(pane.pane, "it to one more that watches", |text| text.contains("\nthrough-the-relay"));
 
     // The UI goes: the relay goes with it, and the daemon and shell stay.
     let relay = ui.connection.peer_pid();
@@ -1023,9 +1003,6 @@ fn errors_are_reported_and_the_daemon_carries_on() {
         // The pane goes once its shell has: it is listed until then.
         ui.until_gone(info.pane);
     }
-    ui.send(Control::History { request: 10, pane: 999 });
-    let error = ui.control(|c| matches!(c, Control::Error { request: Some(10), .. }));
-    assert!(matches!(error, Control::Error { request: Some(10), .. }), "{error:?}");
 
     // A pane has the size it has where its workspace is shown: none is
     // made where no terminal could be.
@@ -1902,6 +1879,11 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
     ui.shutdown();
 }
 
+/// The number that a miniature watches with, which sees no copy of the rows.
+const MINIATURE: u32 = 77;
+/// And the one that a test does, to read a pane that is not shown.
+const UNSHOWN: u32 = 78;
+
 /// What watches a pane, as a window does: its copy of the screen.
 struct Watched {
     pane: PaneId,
@@ -1914,7 +1896,7 @@ struct Watched {
 
 impl Watched {
     fn new(ui: &mut Ui, pane: PaneId, watch: u32) -> Self {
-        ui.send(Control::Watch { pane, watch });
+        ui.send(Control::Watch { pane, watch, copy: watch != MINIATURE });
         Self { pane, watch, copy: Screen::blank(), changes: 0, bytes: 0 }
     }
 
@@ -2089,17 +2071,17 @@ fn the_pictures_of_a_pane_are_sent_once_and_beside_what_it_prints() {
     let (second, pixels) = picture(&mut ui, pane);
     assert!(second.image == 2 && pixels == small);
 
-    // Whoever watches again has them, also one that has only the history, which
-    // says where they are.
+    // Whoever watches again has them, and so has another.
     ui.send(Control::Unwatch { pane, watch: 1 });
     let mut shown = Watched::new(&mut ui, pane, 2);
     shown.next(&mut ui, false);
     assert_eq!(shown.copy.pictures.placed.len(), 2);
-    other.send(Control::History { request: 9, pane });
-    let Frame::History { bytes, .. } = other.frame(|frame| matches!(frame, Frame::History { .. })) else { unreachable!() };
-    assert_eq!(lines::decode_history(&bytes).unwrap().1.placed.len(), 2);
+    let mut elsewhere = Watched::new(&mut other, pane, 1);
+    elsewhere.next(&mut other, false);
+    assert_eq!(elsewhere.copy.pictures.placed.len(), 2);
     let [first_again, second_again] = [(); 2].map(|()| picture(&mut other, pane).1);
     assert!(first_again == large && second_again == small);
+    other.send(Control::Unwatch { pane, watch: 1 });
 
     // It has other pixels, and others again while those are sent: the first go
     // once the second have been sent, though the third are there by then.
@@ -2190,6 +2172,339 @@ fn what_is_selected_at_a_pane_shows_and_is_given_to_the_one_that_shows_it() {
     let Control::Copied { text, .. } = ui.control(|control| matches!(control, Control::Copied { .. })) else { unreachable!() };
     assert_eq!(text, "sel");
     ui.shutdown();
+}
+
+/// Keys as a window types them while it has copy mode on: each says what it is
+/// there, and to the shell.
+fn keys(typed: &str) -> impl Iterator<Item = Input> {
+    typed.chars().map(|typed| {
+        let key = match typed {
+            letter if letter.is_ascii_alphabetic() => Key::Letter(letter.to_ascii_uppercase()),
+            digit if digit.is_ascii_digit() => Key::Digit(digit as u8 - b'0'),
+            '\x1b' => Key::Escape,
+            '\r' => Key::Enter,
+            '/' => Key::Slash,
+            '*' => Key::Digit(8),
+            _ => Key::Other,
+        };
+        let modifiers = Modifiers { shift: typed.is_ascii_uppercase() || typed == '*', ..Modifiers::NONE };
+        let mut keys = vec![keys::Event::Key { key, modifiers }];
+        keys.extend((!typed.is_control()).then(|| keys::Event::Text(typed.into())));
+        Input::Typed { number: 0, keys, or: vec![Input::Type(typed.into())] }
+    })
+}
+
+/// A pane with copy mode on, as the window that shows it has it.
+struct Copied {
+    ui: Ui,
+    pane: PaneId,
+    /// Of what was typed last, or of the start of copy mode after it.
+    number: u32,
+    shown: Watched,
+}
+
+impl Copied {
+    /// A pane that has printed "line 1" to "line 100", with no copy yet.
+    fn new(session: &str) -> Self {
+        let mut ui = Ui::connect(session);
+        let pane = ui.spawn(SHELL, size(80, 24)).pane;
+        ui.send(Control::Ready { pane });
+        let mut shown = Watched::new(&mut ui, pane, 1);
+        shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
+        ui.input(pane, os!("for /l %i in (1,1,100) do @echo line %i\r", "i=1; while [ $i -le 100 ]; do echo line $i; i=$((i+1)); done\r"));
+        shown.until(&mut ui, "the last line", |shown| shown.text().contains("\nline 100\n") && shown.text().trim_end().ends_with('>'));
+        Self { ui, pane, number: 0, shown }
+    }
+
+    fn does(&mut self, what: Copying) {
+        self.ui.done(self.pane, Input::Copying(what));
+    }
+
+    fn open(&mut self, number: u32) {
+        self.does(Copying::Open { number, size: [80, 24] });
+        self.start(false);
+    }
+
+    fn start(&mut self, wheel: bool) {
+        self.number += 1;
+        self.does(Copying::Start(Start { number: self.number, wheel, padding: 0, words: vec![r"\S+".into()] }));
+    }
+
+    fn types(&mut self, typed: &str) {
+        for mut input in keys(typed) {
+            self.number += 1;
+            if let Input::Typed { number, .. } = &mut input {
+                *number = self.number;
+            }
+            self.ui.done(self.pane, input);
+        }
+    }
+
+    /// What is seen of the copy once that is as `wanted`.
+    fn seen(&mut self, what: &str, wanted: impl Fn(&Shown) -> bool) -> Shown {
+        self.shown.until(&mut self.ui, what, |shown| shown.copy.copy.as_ref().is_some_and(&wanted));
+        self.shown.copy.copy.clone().unwrap()
+    }
+
+    fn said(&mut self) -> Said {
+        let Control::Copying { said, .. } = self.ui.control(|control| matches!(control, Control::Copying { .. })) else { unreachable!() };
+        said
+    }
+
+    /// The row on the screen that reads `text`.
+    fn row(&self, text: &str) -> u64 {
+        let row = self.shown.text().lines().position(|line| line == text).unwrap_or_else(|| panic!("no {text}:\n{}", self.shown.text()));
+        self.shown.copy.copy.as_ref().unwrap().top + row as u64
+    }
+
+    fn copied(&mut self) -> String {
+        let Control::Copied { text, .. } = self.ui.control(|control| matches!(control, Control::Copied { .. })) else { unreachable!() };
+        text
+    }
+}
+
+fn cursor(shown: &Shown) -> CellPosition {
+    shown.mode.as_ref().expect("copy mode").cursor
+}
+
+#[test]
+fn copy_mode_is_on_a_copy_that_only_the_window_with_it_sees() {
+    let session = session("copy");
+    let mut one = Copied::new(&session);
+    let mut other = Ui::connect(&session);
+    let mut live = Watched::new(&mut other, one.pane, 1);
+    let mut small = Watched::new(&mut one.ui, one.pane, MINIATURE);
+    // What is typed right after is for it, before there is anything to see.
+    one.open(1);
+    one.types("gg");
+    let shown = one.seen("the first rows", |shown| shown.mode.is_some() && shown.top == 0);
+    assert_eq!((shown.number, cursor(&shown).y), (1, 0));
+    assert_eq!(shown.marks.iter().map(|(mark, _)| *mark).collect::<Vec<_>>(), [Mark::Cursor]);
+    let first = one.row("line 1");
+
+    // What is not typed in it goes to the shell, and is not seen there.
+    let pane = one.pane;
+    one.ui.input(pane, "echo else^where\r");
+    live.until(&mut other, "what was typed elsewhere", |live| live.text().contains("\nelsewhere\n"));
+    small.until(&mut one.ui, "that in the miniature", |small| small.text().contains("\nelsewhere\n"));
+    assert!(live.copy.copy.is_none() && small.copy.copy.is_none());
+    one.types("G");
+    let last = one.seen("the last row", |shown| shown.top > 0);
+    assert!(!one.shown.text().contains("elsewhere"), "{}", one.shown.text());
+
+    // Two lines from a count, copied where they are typed.
+    one.types(&format!("{}G0Vj", first + 1));
+    let shown = one.seen("a selection of lines", |shown| cursor(shown).y == first + 1);
+    assert_eq!(shown.mode.unwrap().selects, Some(Selects::Lines));
+    one.ui.send(Control::SelectedAsk { ask: 7, pane });
+    let Control::Selected { text, .. } = one.ui.control(|control| matches!(control, Control::Selected { ask: 7, .. })) else { unreachable!() };
+    assert_eq!(text, "line 1\nline 2\n");
+    one.types("y");
+    assert_eq!(one.copied(), "line 1\nline 2\n");
+    let yanked = |shown: &Shown| shown.marks.iter().any(|(mark, _)| matches!(mark, Mark::Yanked(_)));
+    one.seen("the yank", yanked);
+    one.seen("no yank", |shown| !yanked(shown));
+
+    // What is at both cursors.
+    one.ui.send(Control::AtCursorAsk { ask: 8, pane });
+    let Control::AtCursor { at, .. } = one.ui.control(|control| matches!(control, Control::AtCursor { .. })) else { unreachable!() };
+    assert_eq!((at.copy_line.as_str(), at.copy_line_before.as_str()), ("line 2", ""));
+    assert!(at.line.ends_with('>'), "{at:?}");
+
+    // What is typed after the key that leaves is for the shell.
+    one.types("\x1becho af^ter\r");
+    assert!(matches!(one.said(), Said::Ended { .. }));
+    one.shown.until(&mut one.ui, "the shell again", |shown| shown.copy.copy.is_none() && shown.text().contains("\nafter\n"));
+    // Another copy has what there is by then, and goes when the window says.
+    one.open(2);
+    one.seen("another copy", |shown| shown.number == 2 && shown.top > last.top);
+    assert!(one.shown.text().contains("\nafter\n"));
+    one.does(Copying::Close);
+    one.shown.until(&mut one.ui, "the shell", |shown| shown.copy.copy.is_none());
+    one.ui.shutdown();
+}
+
+#[test]
+fn a_search_in_a_copy_is_picked_from_in_the_bar_that_a_key_opens() {
+    let session = session("copy-search");
+    let mut one = Copied::new(&session);
+    one.open(1);
+    one.types("gg/6");
+    // The bar's, once the window says that it has the keys.
+    assert_eq!(one.said(), Said::Search { typed: one.number - 1, backward: false });
+    one.does(Copying::Search(Search::Open { backward: false }));
+    one.does(Copying::TakenUp);
+    one.does(Copying::Search(Search::Query { text: r"line \d5$".into(), regex: true }));
+    let found = |shown: &Shown| shown.mode.as_ref()?.found.clone();
+    let shown = one.seen("the matches", |shown| found(shown).is_some_and(|found| found.matches == 9));
+    let mark = |shown: &Shown, wanted| shown.marks.iter().find(|(mark, _)| *mark == wanted).map(|(_, ranges)| ranges.clone());
+    // The first from the top, which the cursor goes to only once it is accepted.
+    let picked = one.row("line 15");
+    assert_eq!((found(&shown), cursor(&shown).y), (Some(Found { matches: 9, picked: Some(8), error: None }), 0));
+    assert_eq!(mark(&shown, Mark::Picked).unwrap()[0].start, CellPosition { x: 0, y: picked });
+    assert_eq!(mark(&shown, Mark::Cursor), None);
+
+    // It is accepted before the matches of what was typed last are there, and
+    // what comes after is done from there.
+    one.does(Copying::Search(Search::Query { text: "line 2".into(), regex: false }));
+    one.does(Copying::Search(Search::Accept));
+    one.types("nj");
+    let shown = one.seen("the match after", |shown| shown.mode.as_ref().unwrap().found.is_none() && cursor(shown).y > 0);
+    assert_eq!(cursor(&shown).y, one.row("line 21"));
+
+    // One that is canceled leaves the last, and the cursor.
+    one.does(Copying::Search(Search::Open { backward: true }));
+    one.does(Copying::Search(Search::Query { text: "(".into(), regex: true }));
+    one.seen("what is wrong with it", |shown| found(shown).is_some_and(|found| found.error.is_some()));
+    one.does(Copying::Search(Search::Cancel));
+    let shown = one.seen("the last search", |shown| found(shown).is_none() && mark(shown, Mark::Found).is_some());
+    assert_eq!(cursor(&shown).y, one.row("line 21"));
+
+    // A narrower one has the same lines, found again.
+    one.does(Copying::Resize([4, 24]));
+    let shown = one.seen("the narrower copy", |shown| cursor(shown).y > 40 && mark(shown, Mark::Found).is_some());
+    assert_eq!(one.shown.copy.page.columns, 4);
+    assert_eq!(cursor(&shown).y % 2, one.row("line") % 2);
+    one.ui.shutdown();
+}
+
+#[test]
+fn a_copy_is_hinted_scrolled_and_split() {
+    let session = session("copy-hints");
+    let mut one = Copied::new(&session);
+    // A quick select over the shell needs no copy mode.
+    one.does(Copying::Open { number: 1, size: [80, 24] });
+    one.does(Copying::Hints { patterns: vec![r"9\d$".into(), "(".into()] });
+    let hints = |said| if let Said::Hints(hints) = said { hints } else { panic!("{said:?}") };
+    let found = hints(one.said());
+    let shown = one.seen("the hints", |shown| shown.hints == Some(found.number));
+    assert_eq!((shown.mode, shown.top, found.typed, found.origin), (None, found.top, None, None));
+    let texts: Vec<_> = found.hints.iter().map(|hint| hint.text.as_str()).collect();
+    assert_eq!(texts, ["90", "91", "92", "93", "94", "95", "96", "97", "98", "99"]);
+    one.does(Copying::PageHints { down: false });
+    assert!(hints(one.said()).top < found.top);
+
+    // Copy mode lands on one, and yanks from there to a line that is hinted.
+    let target = found.hints[2].range.start;
+    one.start(true);
+    one.does(Copying::Land { cell: target, columns: 80 });
+    one.types("Yab");
+    let found = hints(one.said());
+    assert_eq!((found.typed, found.origin), (Some(one.number - 2), Some(target)));
+    let to = found.hints.iter().find(|hint| hint.range.start.y == target.y + 2).unwrap().range.start;
+    one.does(Copying::TakenUp);
+    one.does(Copying::YankTo(to));
+    assert_eq!(one.copied(), "line 92\nline 93\nline 94\n");
+
+    // The wheel, which opened it, leaves it at the end.
+    one.does(Copying::Scroll { rows: -9, down: false });
+    let shown = one.seen("rows further up", |shown| shown.mode.is_some() && shown.hints.is_none());
+    one.does(Copying::Scroll { rows: 1, down: true });
+    one.seen("one down", |now| now.top == shown.top + 1);
+    one.does(Copying::Scroll { rows: 99, down: true });
+    assert_eq!(one.said(), Said::Ended { after: one.number });
+    one.ui.shutdown();
+}
+
+/// A window that is far away does much before it hears what came of a key: here
+/// it hears nothing until all is done.
+#[test]
+fn what_a_window_does_before_it_hears_of_a_key_is_done_as_if_it_had() {
+    let session = session("copy-ahead");
+    let mut one = Copied::new(&session);
+    one.open(1);
+    // What was typed after the key that leaves, behind a search that is waited
+    // for, is the shell's.
+    one.does(Copying::Search(Search::Open { backward: false }));
+    one.does(Copying::Search(Search::Query { text: "line".into(), regex: false }));
+    one.does(Copying::Search(Search::Accept));
+    // The first Escape only clears what was found.
+    one.types("\x1b\x1b");
+    let left = one.number;
+    one.types("echo af^ter\r");
+    assert_eq!(one.said(), Said::Ended { after: left });
+    one.shown.until(&mut one.ui, "the shell", |shown| shown.copy.copy.is_none() && shown.text().contains("\nafter\n"));
+
+    // Copy mode that is started again is on the rows as they are by then.
+    one.start(false);
+    one.types("\x1b");
+    let left = one.number;
+    one.types("echo mo^re\r");
+    one.start(false);
+    one.types("gg0");
+    one.does(Copying::Scroll { rows: 0, down: false });
+    assert_eq!(one.said(), Said::Ended { after: left });
+    assert!(left < one.number);
+    let shown = one.seen("copy mode again", |shown| shown.mode.is_some() && shown.top == 0);
+    assert_eq!((shown.number, cursor(&shown)), (1, CellPosition { x: 0, y: 0 }));
+
+    // What a search that is still going on finds does not move the rows that are
+    // hinted, nor does the wheel; the cursor goes there after.
+    let first = one.row("line 1");
+    one.types(&format!("{}G0Y", first + 1));
+    one.does(Copying::CloseHints);
+    one.does(Copying::TakenUp);
+    one.types("*Y");
+    one.does(Copying::Scroll { rows: 50, down: true });
+    one.does(Copying::ScrollLine { down: true });
+    let hints = |said| if let Said::Hints(hints) = said { hints } else { panic!("{said:?}") };
+    one.said();
+    let found = hints(one.said());
+    let shown = one.seen("the hints", |shown| shown.hints == Some(found.number));
+    assert_eq!((shown.top, cursor(&shown)), (found.top, CellPosition { x: 0, y: first }));
+    one.does(Copying::CloseHints);
+    one.does(Copying::TakenUp);
+    one.seen("the next line", |shown| shown.hints.is_none() && cursor(shown).y > first);
+
+    // A window can have no room at all for a moment.
+    one.does(Copying::Resize([0, 0]));
+    one.does(Copying::Resize([80, 24]));
+    one.types("gg");
+    one.seen("the first rows", |shown| shown.top == 0 && cursor(shown).y == 0);
+    one.ui.shutdown();
+}
+
+#[test]
+fn a_picker_lists_what_a_copy_has_and_its_rows_are_found_in_it_at_another_width() {
+    let session = session("copy-picker");
+    let mut one = Copied::new(&session);
+    let lists = CopyLists { regex: r"^line \d+".into(), prompts: false, unique: true, source_order: false };
+    let pane = one.pane;
+    let ask = |ask, copy| Control::CopyPickerAsk { ask, pane, copy, lists: lists.clone() };
+    // Of no copy there is none.
+    one.ui.send(ask(1, 1));
+    one.ui.control(|control| matches!(control, Control::PickerRefused { ask: 1, .. }));
+    one.does(Copying::Open { number: 1, size: [80, 24] });
+    one.ui.send(ask(2, 1));
+    let opened = one.ui.control(|control| matches!(control, Control::PickerOpen { ask: Some(2), .. }));
+    let Control::PickerOpen { picker, .. } = opened else { unreachable!() };
+    // What is printed after the copy was made is not in it.
+    one.ui.input(pane, "echo line 991\r");
+    let found = one.ui.query(picker, 0, "");
+    assert_eq!((found.matched, found.rows[0].1.as_str(), found.rows[99].1.as_str()), (100, "line 100", "line 1"));
+    let found = one.ui.query(picker, 1, "line 99");
+    assert_eq!((found.matched, found.rows[0].1.as_str()), (1, "line 99"));
+
+    // The rows around it show for it.
+    let said = PickerSaid::Preview { request: 7, serial: found.serial, row: found.rows[0].0 };
+    one.ui.send(Control::Picker { picker, said });
+    let previewed = one.ui.frame(|frame| matches!(frame, Frame::Previewed { request: 7, .. }));
+    let Frame::Previewed { kind: PreviewKind::Rows, bytes, .. } = previewed else { panic!("{previewed:?}") };
+    let part = Part::decode(&bytes).unwrap();
+    let first = part.first;
+    let rows = part.rows().unwrap();
+    let cell = found.ranges[0].start;
+    assert_eq!(rows.row(cell.y - first).unwrap().text, "line 99");
+    assert_eq!(rows.row(cell.y - first + 1).unwrap().text, "line 100");
+
+    // The copy is laid out anew meanwhile: "line" and " 99" are two rows of it.
+    one.does(Copying::Resize([4, 24]));
+    one.start(false);
+    one.does(Copying::Land { cell: CellPosition { x: 5, ..cell }, columns: 80 });
+    one.types("yiw");
+    assert_eq!(one.copied(), "99");
+    assert!(cursor(&one.seen("the cell", |shown| shown.mode.is_some())).y > cell.y);
+    one.ui.shutdown();
 }
 
 /// A program that never ends its hold on the screen (mode 2026) holds it for a
@@ -2389,33 +2704,7 @@ fn a_program_is_refused_for_no_pane_or_with_no_ui() {
     ui.show(pane);
     ui.run_program(pane);
     ui.change(pane, nterm_session::layout::Change::Leave);
-    let wanted = "was:refused:no window is showing this pane";
-    // What the daemon has of the pane, each time it is asked: a failure
-    // says what that was, and what this UI was sent before it left.
-    let deadline = Instant::now() + WAIT;
-    let mut answered = 0;
-    loop {
-        ui.send(Control::History { request: 42, pane });
-        let answer = ui.frame(|frame| {
-            matches!(frame, Frame::History { request: 42, .. } | Frame::Control(Control::Error { request: Some(42), .. }))
-        });
-        let text = match answer {
-            Frame::History { bytes, .. } => history_text(&bytes),
-            Frame::Control(error) => panic!("the daemon gave no rows, after {answered} that it gave: {error:?}"),
-            _ => unreachable!(),
-        };
-        answered += 1;
-        if text.contains(wanted) {
-            break;
-        }
-        let sent = ui.text();
-        assert!(
-            Instant::now() < deadline,
-            "the program was not refused. The rows were given {answered} times, and the last are:\n{text}\nwhat this UI was sent \
-             of the pane:\n{sent}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    ui.until_shown(pane, "that it was refused", |text| text.contains("was:refused:no window is showing this pane"));
     ui.shutdown();
 }
 
@@ -2675,6 +2964,8 @@ struct Rows {
     query: String,
     matched_against: String,
     rows: Vec<(u64, String)>,
+    /// The cells of those of a copy.
+    ranges: Vec<CellRange>,
     matched: u64,
 }
 impl Rows {
@@ -2775,8 +3066,9 @@ impl Ui {
             };
             self.send(Control::Picker { picker, said: PickerSaid::Seen { serial } });
             if of == revision && done {
+                let ranges = rows.iter().filter_map(|row| row.range).collect();
                 let rows = rows.into_iter().map(|row| (row.index, row.text)).collect();
-                return Rows { serial, query, matched_against, rows, matched, header };
+                return Rows { serial, query, matched_against, rows, ranges, matched, header };
             }
         }
     }
@@ -4037,7 +4329,7 @@ fn the_claude_sessions_of_a_mailbox_are_a_picker_that_opens_one_here_or_asks_how
 }
 
 #[test]
-fn a_window_is_told_the_prompts_of_the_machines_file_and_told_again_when_it_changes() {
+fn a_window_is_told_why_the_prompts_of_the_machines_file_cannot_be_read() {
     let session = session("prompts");
     let folder = Tree::new("prompts");
     let file = folder.0.join("nterm-daemon.lua");
@@ -4053,27 +4345,13 @@ fn a_window_is_told_the_prompts_of_the_machines_file_and_told_again_when_it_chan
         }
     };
     let _daemon = daemon_with_file(&session, &folder.0, r#"return { prompt_patterns = { [[^\d+:\d+>\s*]] } }"#);
-    let prompts = |ui: &mut Ui| match ui.control(|c| matches!(c, Control::Prompts { .. })) {
-        Control::Prompts { patterns } => patterns,
-        _ => unreachable!(),
-    };
-
-    // After the sessions, which a window waits for when it connects. The
-    // file is not read for it: none, and then the file's within a second.
+    // After the sessions, which a window waits for when it connects.
     let mut ui = Ui::connect(&session);
-    let first = ui.control(|c| matches!(c, Control::Sessions { .. } | Control::Prompts { .. }));
+    let first = ui.control(|c| matches!(c, Control::Sessions { .. } | Control::Note { .. }));
     assert!(matches!(first, Control::Sessions { .. }), "{first:?}");
-    assert_eq!(prompts(&mut ui), Vec::<String>::new());
-    assert_eq!(prompts(&mut ui), [r"^\d+:\d+>\s*"]);
 
-    // The file changed: told again, without asking.
-    write(r#"return { prompt_patterns = { [[^PS [^>]*>\s*]], "^› " } }"#);
-    assert_eq!(prompts(&mut ui), [r"^PS [^>]*>\s*", "^› "]);
-
-    // A list with one that is not a pattern: the file gives nothing, and
-    // the window is told why.
+    // A list with one that is not a pattern: the file gives nothing.
     write(r#"return { prompt_patterns = { "ok", "[" }, pickers = { Fixed = { type = "Items", items = {} } } }"#);
-    assert_eq!(prompts(&mut ui), Vec::<String>::new());
     let failed = |ui: &mut Ui| {
         let Control::Note { pane, title, message, error, .. } = ui.control(|c| matches!(c, Control::Note { .. })) else {
             unreachable!()
@@ -4085,18 +4363,31 @@ fn a_window_is_told_the_prompts_of_the_machines_file_and_told_again_when_it_chan
     failed(&mut ui);
     // A window that connects now hears the same at once.
     let mut other = Ui::connect(&session);
-    assert_eq!(prompts(&mut other), Vec::<String>::new());
     failed(&mut other);
     drop(other);
 
     // A list that is not one fails the file too; none at all is no prompts.
     write(r#"return { prompt_patterns = "^> " }"#);
-    assert_eq!(prompts(&mut ui), Vec::<String>::new());
     let Control::Note { message, .. } = ui.control(|c| matches!(c, Control::Note { .. })) else { unreachable!() };
     assert!(message.contains("prompt_patterns is not a list of text"), "{message}");
-    write("return { pickers = {} }");
-    assert_eq!(prompts(&mut ui), Vec::<String>::new());
-    ui.shutdown();
+    write(r#"return { prompt_patterns = { [[^line \d*7$]] } }"#);
+    drop(ui);
+
+    // They are those of the copies made once it is read.
+    let mut one = Copied::new(&session);
+    let deadline = Instant::now() + WAIT;
+    for number in 1.. {
+        one.open(number);
+        one.does(Copying::Command { forward: false });
+        let shown = one.seen("the copy", |shown| shown.number == number && shown.mode.is_some());
+        if cursor(&shown).y == one.row("line 97") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the prompts of the file were never those of a copy");
+        one.does(Copying::Close);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    one.ui.shutdown();
 }
 
 #[test]

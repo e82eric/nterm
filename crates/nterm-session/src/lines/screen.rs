@@ -3,6 +3,7 @@
 //! that the one before it made. Rows that only moved are not sent again.
 use super::pictures::Pictures;
 use super::{Colors, Cursor, Line, Page, Span, Style, Styles, form};
+use crate::copying::Shown;
 use bincode::Options as _;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -15,6 +16,8 @@ pub struct Screen {
     pub page: Page,
     pub pictures: Pictures,
     pub modes: Modes,
+    /// With this it is not what the terminal shows, but a copy of its rows.
+    pub copy: Option<Shown>,
 }
 
 /// What its program asked of the terminal that whoever draws it goes by.
@@ -42,6 +45,7 @@ pub struct Change {
     pictures: Option<Pictures>,
     cursor: Cursor,
     modes: Modes,
+    copy: Option<Shown>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -71,6 +75,7 @@ impl Screen {
             },
             pictures: Pictures::default(),
             modes: Modes::default(),
+            copy: None,
         }
     }
 
@@ -114,6 +119,7 @@ impl Screen {
         if all_kept && pictures.is_none() && old.is_some_and(|old| {
             (old.page.columns, old.page.rows, old.page.cursor, old.modes) == (new.columns, new.rows, new.cursor, self.modes)
                 && old.page.colors == new.colors
+                && old.copy == self.copy
         }) {
             return None;
         }
@@ -127,6 +133,7 @@ impl Screen {
             pictures: pictures.cloned(),
             cursor: new.cursor,
             modes: self.modes,
+            copy: self.copy.clone(),
         })
     }
 
@@ -177,7 +184,7 @@ impl Screen {
         (page.columns, page.rows, page.cursor) = (change.columns, change.rows, change.cursor);
         (page.lines, page.styles, page.links) = (lines, styles.list, links.list);
         page.colors = change.colors.or(page.colors.take());
-        self.modes = change.modes;
+        (self.modes, self.copy) = (change.modes, change.copy);
         if let Some(pictures) = change.pictures {
             self.pictures = pictures;
         }

@@ -557,7 +557,7 @@ fn draw<const N: usize>(fixture: &Fixture, screen: &Screen, ways: [&Kind; N], mu
             (held, shown) = (Shows::blank(), None);
             vec![0]
         } else {
-            let now = Shows { page, pictures: stage.placed(app), modes: Default::default() };
+            let now = Shows { page, pictures: stage.placed(app), modes: Default::default(), copy: None };
             let change = now.since(shown.as_ref());
             shown = Some(now);
             change.map_or_else(Vec::new, |change| held.take(change).unwrap())

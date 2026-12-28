@@ -2,7 +2,11 @@ use super::*;
 use nfm_search_core::{
     snapshot_store::SnapshotStore, store::PublishingStreamingItemStoreWithPayload,
 };
+use crate::session::{Previewed, Shown};
 use crate::terminal::HeldRows;
+use nfm_egui::fed::{Found, Page as Rows, Row};
+use nterm_session::protocol::{Control, PickerSaid, PreviewKind};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -122,49 +126,6 @@ fn padding_too_big_for_the_pane_leaves_room_for_the_picker() {
     // A pane smaller than that is all the picker's.
     let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 60.0));
     assert_eq!(config::Padding { top: 5, bottom: 5, left: 5, right: 5 }.within(small, cell), small);
-}
-
-#[test]
-fn scrollback_resize_retains_loaded_document_query_and_selection() {
-    let ctx = egui::Context::default();
-    // A line of 1000 cells, 10 to a row and then 25.
-    let listed = Arc::new(HeldRows::of(10, &[&"x".repeat(1000)]));
-    let resized = Held { generation: 1, rows: Arc::new(listed.rewrapped(25).ending(0, 40)) };
-    let store = Arc::new(SnapshotStore::new());
-    let range = CellRange {
-        start: CellPosition { x: 2, y: 50 },
-        end: CellPosition { x: 7, y: 51 },
-    };
-    let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
-    publisher.add_item(b"chosen", range);
-    publisher.complete();
-    let mut picker = items(&ctx);
-    picker.source = PickerSource::test_scrollback(store);
-    picker.source.lists(listed.clone());
-    picker.held = Some(Held { generation: 1, rows: listed });
-    let document = nfm_egui::styled_document::DocumentBuilder::default().finish();
-    assert!(picker.source.document().set(document.clone()).is_ok());
-    picker.shared = nfm_egui::Picker::new(
-        "resize-reset-test",
-        &ctx,
-        picker.source.provider(),
-        nfm_egui::PickerConfig::default(),
-    );
-    assert_eq!(wait_selection(&ctx, &mut picker).item.range, Some(range));
-    picker.shared.set_query("chosen");
-    wait_selection(&ctx, &mut picker);
-    let chosen = picker.shared.selection().unwrap().item;
-    assert_eq!(picker.selected_range(&chosen), Some(range));
-    picker.reflowed(&resized);
-    assert_eq!(picker.shared.query(), "chosen");
-    let chosen = picker.shared.selection().unwrap().item;
-    assert_eq!(chosen.range, Some(range));
-    let now = CellRange { start: CellPosition { x: 2, y: 20 }, end: CellPosition { x: 17, y: 20 } };
-    assert_eq!(picker.selected_range(&chosen), Some(now));
-    assert!(Arc::ptr_eq(
-        picker.source.document().get().unwrap(),
-        &document
-    ));
 }
 
 #[test]
@@ -1534,7 +1495,6 @@ fn replace_picker_from_accept_and_local_key_resets_source_and_callbacks() {
             None,
             ctx.clone(),
             target,
-            &crate::config::prompts::Patterns::none(),
             Some(previous),
         );
         assert!(!replacement.shared.is_closed());
@@ -1578,7 +1538,6 @@ fn command_palette_reload_entry_returns_reload_action() {
 
 #[test]
 fn line_split_search_copy_accept_and_return_keep_document_coordinates() {
-    use nfm_picker_sources::line_split::{Candidate as SplitCandidate, Kind};
     let ctx = egui::Context::default();
     let mut picker = items(&ctx);
     wait_selection(&ctx, &mut picker);
@@ -1594,12 +1553,9 @@ fn line_split_search_copy_accept_and_return_keep_document_coordinates() {
     let original_preview_visible = picker.shared.preview_visible();
     let original_line_numbers = picker.shared.preview_line_numbers();
     assert_eq!(original_line_numbers, nfm_egui::PreviewLineNumbers::Off);
-    let source = PickerSource::split_candidates(vec![SplitCandidate {
-        text: "file name.txt".into(),
-        row: 31,
-        columns: 8..21,
-        kind: Kind::TableField,
-    }]);
+    let mut lines = vec![""; 32];
+    lines[31] = "name\t\"file name.txt\"\tsize";
+    let source = PickerSource::split_line(&HeldRows::of(80, &lines), 0, 31).unwrap();
     picker.enter_line_split(&ctx, source);
     assert_eq!(picker.position, config::Position::Center);
     assert!(!picker.shared.preview_visible());
@@ -1611,8 +1567,8 @@ fn line_split_search_copy_accept_and_return_keep_document_coordinates() {
     let selected = wait_selection(&ctx, &mut picker);
     assert_eq!(selected.text, "file name.txt");
     let range = selected.item.range.unwrap();
-    assert_eq!(range.start, CellPosition { x: 8, y: 31 });
-    assert_eq!(range.end, CellPosition { x: 20, y: 31 });
+    assert_eq!(range.start, CellPosition { x: 6, y: 31 });
+    assert_eq!(range.end, CellPosition { x: 18, y: 31 });
     let (_, copied) = frame(
         &ctx,
         &mut picker,
@@ -1834,35 +1790,6 @@ fn file_source_reads_newest_first_and_accepts_joined_continuations() {
         "{:?}",
         action.as_ref().map(|_| ())
     );
-}
-#[test]
-fn scrollback_selection_retains_owned_cell_range_across_publication() {
-    let ctx = egui::Context::default();
-    let store = Arc::new(SnapshotStore::new());
-    let range = CellRange {
-        start: CellPosition { x: 2, y: 50 },
-        end: CellPosition { x: 7, y: 51 },
-    };
-    let mut publisher = PublishingStreamingItemStoreWithPayload::new(store.clone());
-    publisher.add_item(b"chosen", range);
-    publisher.publish();
-    let mut picker = items(&ctx);
-    picker.source = PickerSource::test_scrollback(store);
-    picker.shared = nfm_egui::Picker::new(
-        "range-test",
-        &ctx,
-        picker.source.provider(),
-        nfm_egui::PickerConfig::default(),
-    );
-    picker.enter_action = config::EnterAction::Navigate;
-    let selection = wait_selection(&ctx, &mut picker);
-    assert_eq!(selection.item.range, Some(range));
-    publisher.add_item(b"later", CellRange::default());
-    publisher.complete();
-    assert_eq!(selection.item.range, Some(range));
-    // Native navigation now requires a retained logical document and a valid
-    // snapshot; an old physical payload alone must never be accepted.
-    assert!(picker.accept(selection).is_none());
 }
 #[test]
 fn preview_toggle_and_help_use_shared_control() {
@@ -2127,7 +2054,6 @@ fn preview_line_numbers_apply_when_a_picker_opens_or_is_replaced() {
             None,
             ctx.clone(),
             options(line_numbers),
-            &crate::config::prompts::Patterns::none(),
             previous,
         )
     };
@@ -2255,50 +2181,186 @@ fn a_folders_row_is_gone_into_with_tab_and_out_of_with_ctrl_u() {
     assert!(matches!(above, Some(Action::Execute(AppAction::FolderUp))));
 }
 
-#[test]
-fn a_scrollback_picker_is_given_the_terminal_once_or_why_not() {
-    let ctx = egui::Context::default();
-    let start_over = |held| {
-        let source = config::Source::Scrollback {
-            regex: regex::Regex::new(r"\S+").unwrap(),
-            unique: false,
-            prompts: false,
+/// A picker of what a copy of 80 rows, "row 0" to "row 79", has, and the daemon
+/// as it knows it.
+struct Listing {
+    ctx: egui::Context,
+    picker: Picker,
+    shown: Arc<Shown>,
+    told: Arc<Mutex<Vec<PickerSaid>>>,
+    copy: HeldRows,
+}
+
+/// What the pane asked for it with.
+const ASKED: u64 = 4;
+const COPY: CopyAt = CopyAt { number: 1, columns: 10 };
+
+impl Listing {
+    fn new() -> Self {
+        let lines: Vec<String> = (0..80).map(|row| format!("row {row}")).collect();
+        let copy = HeldRows::of(COPY.columns, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+        let ctx = egui::Context::default();
+        let source = config::Source::Scrollback { regex: regex::Regex::new(".+").unwrap(), unique: false, prompts: false };
+        let preview = Some(config::Preview::Scrollback { rows: 12, line_numbers: None });
+        let options = config::Options { source, preview, preview_visible: false, ..Default::default() };
+        let picker = Picker::start(Some(Asked { copy: COPY, ask: Ok(ASKED) }), ctx.clone(), options);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let hears = told.clone();
+        let tell = move |control| {
+            if let Control::Picker { said, .. } = control {
+                hears.lock().unwrap().push(said);
+            }
         };
-        let options = config::Options { source, ..Default::default() };
-        Picker::start(held, ctx.clone(), options)
-    };
-    let start = || start_over(None);
-    let said = |picker: &Picker| {
+        let mut shown = Shown::new(9, "scrollback".into(), String::new(), tell, || {});
+        shown.asked = Some(ASKED);
+        Self { ctx, picker, shown: Arc::new(shown), told, copy }
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> Option<Action> {
+        frame(&self.ctx, &mut self.picker, events).0
+    }
+
+    /// What the daemon is told next that `wanted` takes.
+    fn hears<T>(&mut self, wanted: impl Fn(&PickerSaid) -> Option<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Some(why) = picker.error.lock().unwrap().clone() {
-                return why;
+            self.frame(vec![]);
+            let found = self.told.lock().unwrap().drain(..).filter_map(|said| wanted(&said)).last();
+            if let Some(found) = found {
+                return found;
             }
-            assert!(Instant::now() < deadline, "the picker said nothing");
+            assert!(Instant::now() < deadline, "the daemon was not told");
             std::thread::sleep(Duration::from_millis(2));
         }
-    };
-    // Told why it did not come, it says so, and is told once. Its page reads
-    // the terminal until then, and not after.
-    let mut page = Page::Picker(start());
-    assert!(page.reads_copy());
-    let picker = page.picker_mut().unwrap();
-    picker.give(Err("refused".into()));
-    picker.give(Err("again".into()));
-    assert_eq!(said(picker), "refused");
-    assert!(!page.reads_copy());
-    // Also one opened over a copy that is held already has yet to be given it.
-    let held = Held { generation: 1, rows: Arc::new(HeldRows::of(10, &["text"])) };
-    let mut page = Page::Picker(start_over(Some(held.clone())));
-    assert!(page.waits_for_copy());
-    page.picker_mut().unwrap().give(Ok(held));
-    assert!(!page.waits_for_copy() && page.reads_copy());
-    // Closed while it waits, it does not wait to close.
-    let picker = start();
-    let closed = Instant::now();
-    drop(picker);
-    assert!(closed.elapsed() < Duration::from_secs(1));
-    // Other pickers wait for nothing.
+    }
+
+    fn asked(&mut self) -> (u64, String) {
+        self.hears(|said| match said {
+            PickerSaid::Query { revision, query, .. } => Some((*revision, query.clone())),
+            _ => None,
+        })
+    }
+
+    /// The daemon answers with these rows of the copy.
+    fn answer(&mut self, (revision, query): (u64, String), rows: &[u32]) {
+        let page = Rows {
+            version: 1,
+            rows: rows.iter().map(|row| Row { index: 100 + *row as usize, text: format!("row {row}"), fields: None }).collect(),
+            ..Default::default()
+        };
+        let (source, results) = page.into_rows();
+        let found = Found {
+            revision,
+            query,
+            source: Arc::new(source),
+            epoch: 0,
+            append_only: true,
+            matched: rows.len(),
+            results,
+            total: 80,
+            skipped: 0,
+            done: true,
+        };
+        self.shown.found(revision, found, rows.iter().map(|row| cells(*row)).collect());
+    }
+
+    /// It sends the rows around `y` for a preview.
+    fn sends_around(&mut self, y: u64) {
+        let request = self.hears(|said| match said {
+            PickerSaid::Preview { request, .. } => Some(*request),
+            _ => None,
+        });
+        let bytes = Some((PreviewKind::Rows, self.copy.around(y, 5).encode()));
+        self.shown.previewed(request, Ok(Previewed { bytes, ..Default::default() }));
+    }
+}
+
+/// The cells of the digits of row `row`.
+fn cells(row: u32) -> CellRange {
+    let y = row.into();
+    CellRange { start: CellPosition { x: 4, y }, end: CellPosition { x: 5, y } }
+}
+
+#[test]
+fn a_scrollback_picker_is_open_before_the_daemon_runs_it_and_lists_what_that_finds() {
+    let mut on = Listing::new();
+    on.frame(vec![egui::Event::Text("ro".into())]);
+    on.frame(vec![]);
+    assert!(on.picker.awaits(ASKED) && !on.picker.awaits(ASKED + 1));
+    assert_eq!(on.picker.copy(), Some(COPY));
+    on.picker.opened(on.shown.clone());
+    assert!(!on.picker.awaits(ASKED));
+    // It is asked what was typed meanwhile, and then all that is.
+    let first = on.asked();
+    assert_eq!(first.1, "ro");
+    on.frame(vec![egui::Event::Text("w".into())]);
+    let second = on.asked();
+    assert!(second.0 > first.0 && second.1 == "row");
+    // What it found for the first is not wanted any more.
+    on.answer(first, &[1]);
+    on.answer(second, &[60, 61]);
+    let selected = wait_selection(&on.ctx, &mut on.picker);
+    assert_eq!((selected.text.as_str(), selected.item.range), ("row 60", Some(cells(60))));
+
+    // The rows around the selected one show, and are had for the next too.
+    let around = on.picker.source.rows_around();
+    let around = || around(&selected, &nfm_egui::Cancellation::never());
+    std::thread::scope(|scope| {
+        let rows = scope.spawn(around);
+        on.sends_around(60);
+        rows.join().unwrap().unwrap();
+    });
+    let (document, range) = around().unwrap();
+    let range = range.unwrap();
+    assert_eq!(document.source_row(60).unwrap().text, "row 60");
+    assert_eq!((Some(range.start), Some(range.end)), (document.source_position(60, 4), document.source_position(60, 5)));
+
+    // Enter goes to its first cell.
+    let chosen = on.frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+    assert!(matches!(chosen, Some(Action::Navigate(cell)) if cell == cells(60).start));
+    // Gone, it is the daemon's no more.
+    on.told.lock().unwrap().clear();
+    drop(on.picker);
+    assert!(matches!(on.told.lock().unwrap()[..], [PickerSaid::Close { refused: None, .. }]));
+}
+
+#[test]
+fn a_line_is_split_while_its_rows_are_on_their_way_and_the_rows_listed_come_back() {
+    let mut on = Listing::new();
+    on.picker.opened(on.shown.clone());
+    let asked = on.asked();
+    on.answer(asked, &[60, 61]);
+    wait_selection(&on.ctx, &mut on.picker);
+    on.frame(vec![key(egui::Key::B, egui::Modifiers::CTRL)]);
+    // What is typed now is for the parts.
+    on.frame(vec![egui::Event::Text("ow".into())]);
+    assert!(on.picker.line_split && on.picker.shared.query() == "ow" && on.picker.copy() == Some(COPY));
+    on.sends_around(60);
+    let part = wait_selection(&on.ctx, &mut on.picker);
+    let cell = |x| CellPosition { x, y: 60 };
+    assert_eq!((part.text.as_str(), part.item.range), ("row", Some(CellRange { start: cell(0), end: cell(2) })));
+    // Back at the rows, which the daemon is asked for again.
+    on.frame(vec![key(egui::Key::ArrowLeft, egui::Modifiers::ALT)]);
+    let asked = on.asked();
+    assert!(!on.picker.line_split && asked.1.is_empty());
+    on.answer(asked, &[7]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wait_selection(&on.ctx, &mut on.picker).text != "row 7" {
+        assert!(Instant::now() < deadline);
+    }
+}
+
+#[test]
+fn a_scrollback_picker_that_the_daemon_will_not_run_says_why() {
+    let mut on = Listing::new();
+    on.frame(vec![]);
+    on.picker.refused(ASKED + 1, "of another");
+    assert!(on.picker.error.lock().unwrap().is_none());
+    on.picker.refused(ASKED, "The copy is gone");
+    on.frame(vec![]);
+    assert_eq!(on.picker.error.lock().unwrap().as_deref(), Some("The copy is gone"));
+    assert!(on.frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]).is_none());
+    // Other pickers list no copy.
     let options = config::Options { source: config::Source::CommandPalette(Vec::new()), ..Default::default() };
-    assert!(!Page::Picker(Picker::start(None, ctx.clone(), options)).reads_copy());
+    assert!(Page::Picker(Picker::start(None, on.ctx.clone(), options)).copy().is_none());
 }
