@@ -6,8 +6,9 @@
 //! line at every width, which is how positions are carried from one to
 //! another.
 use crate::lines::{self, Colors, Page, Prompt, Text, pictures::Pictures};
+use laid::Layout;
 use crate::prompts::{LinePrompt, Patterns};
-use nfm_copy_mode::copy_mode::{CellPosition, CellRange, TextRow};
+use nfm_copy_mode::copy_mode::{CellPosition, CellRange, Heights, TextRow};
 use std::collections::HashMap;
 use std::iter::repeat_n;
 use std::ops::Range;
@@ -15,6 +16,7 @@ use std::sync::Arc;
 
 pub mod commands;
 mod drawn;
+mod laid;
 pub use drawn::Part;
 
 /// How many rows of a terminal each page has that `HeldRows::new` is made of, but the last:
@@ -29,6 +31,10 @@ pub struct HeldRows {
     columns: u32,
     /// Where each row starts.
     starts: Vec<Place>,
+    /// Those of a page's rows. A terminal's are all a cell high.
+    heights: Option<Arc<Heights>>,
+    /// The size of a cell in pixels, for how high a page's figures are.
+    cell: [u32; 2],
 }
 
 struct Lines {
@@ -66,6 +72,8 @@ struct Line {
     prompts: Vec<Range<u32>>,
     /// The first cell of what was typed at a prompt.
     input: Option<u32>,
+    /// None for one of a terminal.
+    layout: Option<Box<Layout>>,
 }
 
 /// Cells of one row the daemon sent, all of one kind.
@@ -105,6 +113,8 @@ struct Row<'a> {
     to: u32,
     /// Whether the line goes on in the next row.
     wraps: bool,
+    /// How many cells are before its first, which are no part of its line.
+    indent: u32,
 }
 
 impl Kind {
@@ -139,6 +149,7 @@ static EMPTY: Line = Line {
     marked: false,
     prompts: Vec::new(),
     input: None,
+    layout: None,
 };
 
 impl Line {
@@ -196,14 +207,29 @@ impl Line {
     /// The first cell of each row it takes at `columns`. A wide character
     /// that would be cut in two starts the next row.
     fn starts(&self, columns: u32) -> impl Iterator<Item = u32> {
+        let words = self.words();
         std::iter::successors(Some(0), move |start| {
-            let next = start + columns;
-            (next < self.cells).then(|| if columns > 1 && self.second_half(next) { next - 1 } else { next })
+            let room = self.room(columns, *start);
+            if let Some(next) = words.as_ref().filter(|_| start + room < self.cells).and_then(|words| laid::word_after(words, *start, start + room)) {
+                return (next < self.cells).then_some(next);
+            }
+            let next = start + room;
+            (next < self.cells).then(|| if room > 1 && self.second_half(next) { next - 1 } else { next })
         })
     }
 }
 
 impl Row<'_> {
+    /// The cell of its line that is in a column, or would be.
+    fn cell(&self, x: u32) -> u32 {
+        self.from + x.saturating_sub(self.indent)
+    }
+
+    /// The column of a cell of its line. Spaces that did not fit are in the last.
+    fn column(&self, cell: u32, columns: u32) -> u32 {
+        (cell - self.from + self.indent).min(columns - 1)
+    }
+
     /// The style of the cell after its last: it has one if it was left free
     /// before a wide character.
     fn style_after(&self) -> usize {
@@ -289,7 +315,7 @@ impl HeldRows {
             })
             .collect();
         let lines = Lines { lines, styles, colors: colors.clone(), cursor, pictures, pictured };
-        Ok(Self { lines: Arc::new(lines), columns, starts })
+        Ok(Self { lines: Arc::new(lines), columns, starts, heights: None, cell: [1, 2] })
     }
 
     /// Lines of narrow characters, wrapped at `columns`: for tests, and for where
@@ -303,6 +329,7 @@ impl HeldRows {
             columns: u16::MAX,
             rows: lines.len() as u16,
             lines: lines.iter().map(line).collect(),
+            above: 0,
             styles: Vec::new(),
             links: Vec::new(),
             colors: None,
@@ -316,11 +343,16 @@ impl HeldRows {
     /// How many of its rows are blank after the last that is not, or that
     /// the cursor is in.
     pub fn blank(&self) -> usize {
-        self.starts.iter().rev().take_while(|start| self.line(start.line).cells == 0).count()
+        self.starts.iter().rev().take_while(|start| self.line(start.line).is_blank()).count()
     }
 
     /// The same text `columns` wide, without the blank rows at the end.
     pub fn rewrapped(&self, columns: u32) -> Self {
+        self.fitted(columns, self.cell)
+    }
+
+    /// As `rewrapped`, with cells of this size in pixels.
+    pub fn fitted(&self, columns: u32, cell: [u32; 2]) -> Self {
         let mut starts = if columns == self.columns {
             self.starts.clone()
         } else {
@@ -328,8 +360,9 @@ impl HeldRows {
                 .flat_map(|(line, number)| line.starts(columns).map(move |cell| Place { line: number, cell }))
                 .collect()
         };
-        starts.truncate(starts.iter().rposition(|start| self.line(start.line).cells > 0).map_or(0, |last| last + 1));
-        Self { lines: self.lines.clone(), columns, starts }
+        starts.truncate(starts.iter().rposition(|start| !self.line(start.line).is_blank()).map_or(0, |last| last + 1));
+        let heights = self.heights.as_ref().map(|_| Arc::new(self.heights_of(&starts, columns, cell)));
+        Self { lines: self.lines.clone(), columns, starts, heights, cell }
     }
 
     /// With `blank` blank rows after the last, or as many as make `least` rows
@@ -346,6 +379,9 @@ impl HeldRows {
     /// takes this: see `resize` of Ghostty's PageList.zig.
     pub fn resized(&self, columns: u32, was: usize, height: usize) -> Self {
         let rows = self.rewrapped(columns);
+        if rows.heights.is_some() {
+            return rows;
+        }
         let (cursor, now) = (self.cursor().y as usize, rows.cursor().y as usize);
         let mut total = self.starts.len();
         // A lower screen has fewer of them, and a higher one more, unless the
@@ -393,12 +429,18 @@ impl HeldRows {
         let start = self.starts.get(y)?;
         let line = self.line(start.line);
         let next = self.starts.get(y + 1).filter(|next| next.line == start.line);
-        Some(Row { line, from: start.cell, to: next.map_or(line.cells, |next| next.cell), wraps: next.is_some() })
+        let indent = if start.cell > 0 { line.hang(self.columns) } else { 0 };
+        Some(Row { line, from: start.cell, to: next.map_or(line.cells, |next| next.cell), wraps: next.is_some(), indent })
     }
 
     fn place(&self, cell: CellPosition) -> Option<Place> {
-        let start = self.starts.get(usize::try_from(cell.y).ok()?)?;
-        (cell.x < self.columns).then_some(Place { cell: start.cell + cell.x, ..*start })
+        let (start, row) = (self.starts.get(usize::try_from(cell.y).ok()?)?, self.shown(cell.y)?);
+        let mut at = row.cell(cell.x);
+        if row.wraps && row.line.layout.is_some() {
+            // A row that ends between words has free cells.
+            at = at.min(row.to - 1);
+        }
+        (cell.x < self.columns).then_some(Place { cell: at, ..*start })
     }
 
     /// Where `cell` is of `before`, these rows at another width. Past the end
@@ -420,7 +462,8 @@ impl HeldRows {
     fn cell(&self, place: Place) -> CellPosition {
         let y = self.starts.partition_point(|start| *start <= place) - 1;
         let start = self.starts[y];
-        let x = if start.line == place.line { place.cell - start.cell } else { 0 };
+        let indent = if start.cell > 0 { self.line(start.line).hang(self.columns) } else { 0 };
+        let x = if start.line == place.line { place.cell - start.cell + indent } else { 0 };
         CellPosition { x: x.min(self.columns - 1), y: y as u64 }
     }
 
@@ -428,6 +471,8 @@ impl HeldRows {
     /// half, or past it if `snap_right`.
     pub fn resolve(&self, cell: CellPosition, snap_right: bool) -> Option<CellPosition> {
         let (place, row) = (self.place(cell)?, self.shown(cell.y)?);
+        // There are fewer of larger ones.
+        let cell = CellPosition { x: cell.x.min(row.line.sized(self.columns) - 1), ..cell };
         let x = if place.cell >= row.to || !row.line.second_half(place.cell) {
             cell.x
         } else if snap_right && cell.x + 1 < self.columns {
@@ -444,7 +489,7 @@ impl HeldRows {
         let (mut text, mut columns, mut printed) = (String::new(), Vec::new(), 0);
         for piece in row.line.pieces(row.from, row.to) {
             text.push_str(piece.text);
-            columns.extend(piece.cells().map(|cell| cell - row.from));
+            columns.extend(piece.cells().map(|cell| row.column(cell, self.columns)));
             if !piece.blank() {
                 printed = text.len();
             }
@@ -476,10 +521,13 @@ impl HeldRows {
         };
         // The cells after the last piece are plain, but the first of them may
         // have been left free.
-        let end = row.to - row.from;
-        let starts = (row.line.pieces(row.from, row.to))
-            .map(|piece| (piece.cell - row.from, piece.style))
-            .chain([(end, row.style_after()), (self.columns.min(end + 1), 0)]);
+        let to = row.seen(self.columns);
+        let end = row.indent + to - row.from;
+        let after = row.fill(self.columns).unwrap_or((row.style_after(), 1));
+        let before = row.before().into_iter().flat_map(|hang| hang.pieces(0, hang.cells)).map(|piece| (piece.cell, piece.style));
+        let starts = before
+            .chain(row.line.pieces(row.from, to).map(|piece| (row.column(piece.cell, self.columns), piece.style)))
+            .chain([(end, after.0), (self.columns.min(end + after.1), 0)]);
         let mut runs: Vec<(Range<u32>, lines::Style)> = Vec::new();
         for (start, style) in starts {
             let style = self.lines.styles[style];
@@ -514,7 +562,7 @@ impl HeldRows {
         self.place(start)?;
         self.place(end)?;
         // The cell left free before a wide character goes for that.
-        let filler = |x: u32, row: &Row| row.wraps && x >= row.to - row.from;
+        let filler = |x: u32, row: &Row| row.wraps && row.line.layout.is_none() && x >= row.to - row.from;
         if !rectangle && filler(end.x, &self.shown(end.y)?) {
             end = CellPosition { x: 0, y: end.y + 1 };
         }
@@ -526,8 +574,20 @@ impl HeldRows {
             if filler(first, &row) {
                 continue;
             }
-            let from = row.from + first - u32::from(first > 0 && row.line.second_half(row.from + first));
-            let to = row.to.min(row.from + last + 1);
+            let first = row.cell(first);
+            let from = first - u32::from(first > row.from && row.line.second_half(first));
+            let after = if last < row.indent {
+                row.from
+            } else if row.wraps && last + 1 >= row.line.sized(self.columns) {
+                // With the spaces that had no room.
+                row.to
+            } else {
+                row.cell(last) + 1
+            };
+            let to = row.to.min(after);
+            if row.wraps && from >= to {
+                continue;
+            }
             if row.line.pieces(from, to).all(|piece| piece.blank()) {
                 newlines += 1;
                 continue;
@@ -552,7 +612,7 @@ impl HeldRows {
             // Blank cells after a line's end are not part of it, but count
             // here as they do for Ghostty.
             if !row.wraps {
-                spaces += (row.from + last + 1).saturating_sub(row.to.max(from)) as usize;
+                spaces += after.saturating_sub(row.to.max(from)) as usize;
             }
         }
         Some(text)
@@ -597,7 +657,7 @@ impl nfm_copy_mode::search_service::SearchDocument for HeldRows {
                 cells.clear();
             }
             for piece in row.line.pieces(row.from, row.to) {
-                cells.extend(piece.cells().map(|cell| CellPosition { x: cell - row.from, y }));
+                cells.extend(piece.cells().map(|cell| CellPosition { x: row.column(cell, self.columns), y }));
             }
             if !row.wraps {
                 if cancelled() {

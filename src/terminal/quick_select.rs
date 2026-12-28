@@ -55,7 +55,7 @@ impl QuickSelect {
             return;
         }
         let view = View {
-            viewport_top: hints.top,
+            viewport_top: hints.top.into(),
             total_rows: hints.top + u64::from(rows),
             viewport_rows: rows.into(),
             columns: columns.into(),

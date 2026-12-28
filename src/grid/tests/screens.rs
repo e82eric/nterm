@@ -334,7 +334,7 @@ fn draw(fixture: &Fixture, screen: &Screen, mut each: impl FnMut(&str, &Stage, &
             .map(|(number, (pixels, image))| (pixels, Arc::new(unpack(number, &image.encode()).unwrap())))
             .collect();
         let look = Look { focused: stage.focused, blink_visible: stage.blink_visible, composed: &stage.composed, links: &stage.links };
-        let scene = Scene { page: &held.page, changed: &changed, pictures: &held.pictures, album: &album, look: &look, size: stage.size(app) };
+        let scene = Scene { page: &held.page, changed: &changed, pictures: &held.pictures, album: &album, figures: &Default::default(), look: &look, size: stage.size(app) };
         let frame = drawer.draw(&scene).unwrap_or_else(|error| panic!("{name}: {error}"));
         each(&name, stage, app, Image::of(&fixture.context, frame));
     }

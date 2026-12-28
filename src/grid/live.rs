@@ -14,7 +14,7 @@ use crate::graphics::{Context, Frame};
 use crate::terminal::marks::{Labels, Marks};
 use nterm_session::copying::Shown;
 use nterm_session::arrange::Cells;
-use nfm_line_renderer::completes;
+use nfm_line_renderer::{Figures, completes};
 use nterm_session::screen::{Change, Modes, Screen};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -63,6 +63,9 @@ pub(crate) struct Shows {
     pub(crate) edges: [u32; 2],
     /// If it is of a copy of the rows.
     pub(crate) copy: Option<Arc<Shown>>,
+    /// Of a page whose lines are not all a cell high: where each is, in hundredths of a
+    /// cell from the page's top, and how large its text is.
+    pub(crate) lines: Option<Arc<[(i64, u16)]>>,
 }
 
 /// The mouse is over the pane.
@@ -369,7 +372,10 @@ impl Drawing {
 
     fn shows(&self) -> Shows {
         let edges = self.renderer.as_ref().map_or([0, 0], Drawer::edges);
-        Shows { modes: self.screen.modes, cursor: self.screen.page.cursor.at, edges, copy: self.copy.clone() }
+        let page = &self.screen.page;
+        let size = |y: usize| page.lines.get(y).and_then(|line| line.form).unwrap_or_default().size;
+        let lines = (!page.is_even()).then(|| page.tops().enumerate().map(|(y, top)| (top, size(y))).collect());
+        Shows { modes: self.screen.modes, cursor: page.cursor.at, edges, copy: self.copy.clone(), lines }
     }
 
     /// Look for the link where the mouse is. There is none if that panics: the
@@ -443,7 +449,8 @@ impl Drawing {
             links: &self.underlined,
         };
         let (pictures, album) = (&self.screen.pictures, &self.album);
-        let frame = renderer.draw(&Scene { page, changed: &self.changed, pictures, album, look: &look, size })?;
+        let figures = &Figures::default();
+        let frame = renderer.draw(&Scene { page, changed: &self.changed, pictures, album, figures, look: &look, size })?;
         self.changed.clear();
         Ok(frame)
     }

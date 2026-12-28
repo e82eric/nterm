@@ -28,13 +28,13 @@ pub(crate) struct TerminalStyle {
 /// Its names, of which the first that has a character is what that is drawn with, and
 /// its size in points. With no name it is the one that comes with Ghostty.
 #[derive(Clone)]
-struct Font {
+pub(super) struct Font {
     families: Vec<String>,
     size: f32,
 }
 
 impl Font {
-    fn open(&self, scale: f32) -> Result<Fonts, String> {
+    pub(super) fn open(&self, scale: f32) -> Result<Fonts, String> {
         let families: Vec<&str> = self.families.iter().map(String::as_str).collect();
         Fonts::open(&families, self.size, scale.into()).map_err(|error| error.to_string())
     }
@@ -88,8 +88,13 @@ impl TerminalStyle {
         }
     }
 
+    /// The font as it is now, for what draws in it at `scale` pixels to a point.
+    pub(super) fn fonts(&self, scale: f32) -> Result<Ghostty, String> {
+        Ghostty::open(self.font.borrow().clone(), scale)
+    }
+
     /// The font as it is now, at `scale` pixels to a point.
-    pub(super) fn open(&self, scale: f32) -> Result<Fonts, String> {
+    fn open(&self, scale: f32) -> Result<Fonts, String> {
         self.font.borrow().open(scale)
     }
 
@@ -114,7 +119,7 @@ impl TerminalStyle {
         if let Some(sheet) = sheets.iter().find(|(of, _)| *of == now).and_then(|(_, sheet)| sheet.upgrade()) {
             return Ok(sheet);
         }
-        let sheet = Arc::new(Sheet::new(Box::new(Ghostty(self.open(scale)?)), context));
+        let sheet = Arc::new(Sheet::new(Box::new(self.fonts(scale)?), context));
         sheets.push((now, Arc::downgrade(&sheet)));
         Ok(sheet)
     }

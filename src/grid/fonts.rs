@@ -1,16 +1,33 @@
 //! Ghostty's fonts as those that rows are drawn in.
+use super::style::Font;
 use nfm_line_renderer::{Char, Face, Fit, Fonts, Glyph, Mark, Placed, Shaped};
+use nterm_session::lines::CELL;
 
-pub(super) struct Ghostty(pub(super) ghostty_fonts::Fonts);
+pub(super) struct Ghostty {
+    fonts: ghostty_fonts::Fonts,
+    /// What they were opened from, and at how many pixels to a point.
+    font: Font,
+    scale: f32,
+}
+
+impl Ghostty {
+    pub(super) fn open(font: Font, scale: f32) -> Result<Self, String> {
+        Ok(Self { fonts: font.open(scale)?, font, scale })
+    }
+}
 
 impl Fonts for Ghostty {
+    fn sized(&self, size: u16) -> Result<Box<dyn Fonts>, String> {
+        Ok(Box::new(Self::open(self.font.clone(), self.scale * f32::from(size) / CELL as f32)?))
+    }
+
     fn cell(&self) -> [u32; 2] {
-        self.0.cell()
+        self.fonts.cell()
     }
 
     fn shape(&self, text: &[Char], Face { bold, italic }: Face) -> Result<Vec<Shaped>, String> {
         let text: Vec<_> = text.iter().map(|Char { codepoint, cell }| ghostty_fonts::Char { codepoint: *codepoint, cell: *cell }).collect();
-        let shaped = self.0.shape(&text, ghostty_fonts::Face { bold, italic }).map_err(|error| error.to_string())?;
+        let shaped = self.fonts.shape(&text, ghostty_fonts::Face { bold, italic }).map_err(|error| error.to_string())?;
         Ok(shaped.iter().map(|shaped| Shaped { glyph: glyph(shaped.glyph), cell: shaped.cell, offset: shaped.offset }).collect())
     }
 
@@ -19,11 +36,11 @@ impl Fonts for Ghostty {
     }
 
     fn find(&self, character: char) -> Option<Glyph> {
-        self.0.find(character).map(glyph)
+        self.fonts.find(character).map(glyph)
     }
 
     fn place(&self, Glyph { number, font }: Glyph, Fit { codepoint, cells, room }: Fit) -> Result<Placed, String> {
-        placed(self.0.place(ghostty_fonts::Glyph { number, font }, ghostty_fonts::Fit { codepoint, cells, room }))
+        placed(self.fonts.place(ghostty_fonts::Glyph { number, font }, ghostty_fonts::Fit { codepoint, cells, room }))
     }
 
     fn mark(&self, mark: Mark, cells: u8) -> Result<Placed, String> {
@@ -41,12 +58,12 @@ impl Fonts for Ghostty {
             Mark::BarCursor => Theirs::BarCursor,
             Mark::UnderlineCursor => Theirs::UnderlineCursor,
         };
-        placed(self.0.mark(mark, cells))
+        placed(self.fonts.mark(mark, cells))
     }
 
     fn texture(&self, colored: bool, read: &mut dyn FnMut(u32, &[u8])) {
         // Nothing may unwind through Ghostty.
-        self.0.texture(colored, &mut |side, pixels| crate::native_error::ffi_boundary("read a texture of glyphs", || read(side, pixels)));
+        self.fonts.texture(colored, &mut |side, pixels| crate::native_error::ffi_boundary("read a texture of glyphs", || read(side, pixels)));
     }
 }
 

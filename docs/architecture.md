@@ -23,13 +23,18 @@ per window.
 
 Terminals and pages are drawn by two crates of npicker's, which know nothing of
 terminals, windows or egui. `nfm-lines` has what is drawn: rows of styled text, their
-colors, the cursor and the pictures among them, and how a screen of them is sent. The
-session and the daemon use it too. `nfm-line-renderer` builds what is drawn for each row
+colors, the cursor and the pictures among them. The session and the daemon use it too. `nfm-line-renderer` builds what is drawn for each row
 that changed, and draws all rows with wgpu into a texture. It asks a `Fonts` for the glyphs:
 nterm's is Ghostty's (`src/grid/fonts.rs`), of the submodule's crate `ghostty-fonts`, which
 finds the fonts, shapes text and draws the glyphs into a texture that all who draw with one
 font share. The font's settings and the theme are nterm's own (`src/grid/style.rs`), and so
 are the threads that draw. The daemon's terminals are of the crate `ghostty-terminal`.
+
+A line can have a `Form`: a height of its own, larger text, a thin line under that, or a
+figure, which is a picture that is a line. A terminal's have none, and all rows of such a
+page are drawn at once, by one size of a cell. A page with forms is drawn line by line,
+each with the size of its cells and the font opened at that size (`Fonts::sized`). A page
+can start inside its first line, by whole cells (`Page::above`).
 
 A pane's painter owns the current frame, whose texture returns to the pool of what
 drew it when the next frame replaces it.
@@ -131,6 +136,12 @@ in the session daemon: `HeldRows` (`crates/nterm-session/src/held.rs`), every ro
 of the history and the screen, as plain data. Lines are kept whole, with a list of
 where each row starts. A window asks for a copy of its own, which other windows on
 the pane do not see, and the daemon reads the rows from the terminal then.
+
+`HeldRows::laid_out` makes them from a document of lines that are not alike
+(`nfm_lines::document`), whose rows end between words and have heights. Copy mode is the
+same for both: its `View` starts at a row and so many cells into it, and `Heights` says how
+high each row is. The wheel and the motions by half a page go by cells, and `j` and `k` by
+rows, of which a figure is one.
 
 A thread for each copy (`crates/nterm-daemon/src/copying.rs`) runs copy mode on it.
 The window sends what is done and not what it means: keys, turns of the wheel, what

@@ -13,7 +13,7 @@ use crate::server::{Outbox, Shell, State};
 use listing::Copied;
 use nfm_copy_mode::copy_controller::{CopyController, CopyEffect, CopyNavigationDocument, CopyUpdate, Purpose};
 use nfm_copy_mode::copy_mode::{
-    CellPosition, CellRange, CopyAction, CopyMode, CopySelection, Motion, TextRow, View, VisualMode, WordObject,
+    CellPosition, CellRange, CopyAction, CopyMode, CopySelection, Motion, TextRow, Top, View, VisualMode, WordObject,
     matches_in_view, rectangle_row_ranges, yank_pulse_strength, yank_pulse_timing,
 };
 use nfm_copy_mode::document_search::navigate_match_index;
@@ -82,7 +82,7 @@ impl Copy {
                 after: 0,
                 patterns: Arc::new(patterns),
                 boundaries: Boundaries::default(),
-                top: 0,
+                top: Top::default(),
                 rows: Arc::new(HeldRows::of(1, &[""])),
                 height: 1,
                 modes: Modes::default(),
@@ -205,8 +205,8 @@ enum Scroll {
     /// No further than it takes to have the cell's row in view, with this many
     /// rows around it.
     Reveal(CellPosition, u32),
-    /// To this row as the first.
-    Top(u64),
+    /// To have it start there.
+    Top(Top),
 }
 
 /// The copy, as its thread has it.
@@ -225,8 +225,8 @@ struct Kept {
     patterns: Arc<Patterns>,
     boundaries: Boundaries,
     rows: Arc<HeldRows>,
-    /// The first row in view, and how many there are.
-    top: u64,
+    /// Where the view starts, and how many cells high it is.
+    top: Top,
     height: u32,
     /// Those of the terminal as it was copied.
     modes: Modes,
@@ -269,7 +269,7 @@ struct Bar {
     error: Option<String>,
     /// Where the view was as the bar opened: shown again while nothing is
     /// picked, and once it is canceled. None once a resize moved it.
-    opened_top: Option<u64>,
+    opened_top: Option<Top>,
 }
 
 struct Hinting {
@@ -355,8 +355,8 @@ impl Kept {
             self.link.say(Said::NoHints);
             return false;
         };
-        self.top = read.rows.len() - u64::from(read.height);
         (self.rows, self.height, self.modes) = (read.rows, read.height, read.modes);
+        self.top = self.view().last_top();
         self.boundaries.clear();
         self.left = false;
         true
@@ -387,7 +387,7 @@ impl Kept {
         self.turn += 1;
         let screen = Screen {
             page: self.rows.page(self.top, self.height),
-            pictures: self.rows.pictures_from(self.top, self.height),
+            pictures: self.rows.pictures_from(self.top.row, self.height),
             modes: self.modes,
             copy: Some(self.shown()),
         };
@@ -415,7 +415,7 @@ impl Kept {
                 error: bar.error.clone(),
             }),
         });
-        Shown { number: self.link.number, top: self.top, marks, hints, mode }
+        Shown { number: self.link.number, top: self.top.row, marks, hints, mode }
     }
 
     /// What copy mode marks of the rows in view.
@@ -460,28 +460,17 @@ impl Kept {
         Some(next)
     }
 
-    fn view(&self) -> View {
-        View {
-            cursor: self.rows.cursor(),
-            viewport_top: self.top,
-            total_rows: self.rows.len(),
-            viewport_rows: self.height,
-            columns: self.rows.columns(),
-        }
-    }
-
-    /// The last row that can be the first in view.
-    fn last_top(&self) -> u64 {
-        self.rows.len() - u64::from(self.height)
+    fn view(&self) -> View<'_> {
+        self.rows.view(self.top, self.height)
     }
 
     fn scroll(&mut self, scroll: Scroll) {
-        let top = match scroll {
-            Scroll::Stay => self.top,
-            Scroll::Reveal(cell, padding) => revealed(self.top, self.height, cell.y, padding),
-            Scroll::Top(top) => top,
+        let view = self.view();
+        self.top = match scroll {
+            Scroll::Stay => view.within(self.top),
+            Scroll::Reveal(cell, padding) => view.revealed(cell.y, padding),
+            Scroll::Top(top) => view.within(top),
         };
-        self.top = top.min(self.last_top());
     }
 
     fn did(&mut self, input: Input) -> Result<(), Over> {
@@ -501,9 +490,9 @@ impl Kept {
             Copying::Scroll { .. } | Copying::Command { .. } | Copying::ScrollLine { .. } if self.hints.is_some() => {}
             Copying::Resize(size) => return self.resize(size),
             Copying::Scroll { rows, down } => {
-                self.scroll(Scroll::Top(self.top.saturating_add_signed(rows)));
+                self.top = self.view().moved(rows > 0, rows.unsigned_abs());
                 let leaves = self.mode.as_ref().is_some_and(|on| on.wheel && on.bar.is_none());
-                if leaves && down && self.top == self.last_top() {
+                if leaves && down && self.top == self.view().last_top() {
                     return Err(Over(None));
                 }
             }
@@ -573,7 +562,7 @@ impl Kept {
     /// the prompts found in them, and do what it says. False when something was
     /// opened that has the keys now.
     fn ask(&mut self, ask: impl FnOnce(CopyController<'_, Document<'_>>) -> Result<CopyUpdate, String>) -> Result<bool, Over> {
-        let view = self.view();
+        let view = self.rows.view(self.top, self.height);
         let Some(on) = &mut self.mode else { return Ok(true) };
         let document = Document {
             rows: &self.rows,
@@ -887,7 +876,7 @@ impl Kept {
     }
 
     fn find_hints(&mut self, typed: Option<u32>) {
-        let view = self.view();
+        let view = self.rows.view(self.top, self.height);
         let Some(hinting) = &mut self.hints else { return };
         let Some(found) = matches_in_view(view, &hinting.patterns, |row| self.rows.row(row), |_| true) else {
             self.hints = None;
@@ -906,7 +895,7 @@ impl Kept {
             number: self.hinted,
             typed,
             origin,
-            top: view.viewport_top,
+            top: view.viewport_top.row,
             size: [view.columns as u16, view.viewport_rows as u16],
             hints: found.into_iter().map(hint).collect(),
         }));
@@ -952,7 +941,7 @@ impl Kept {
         }
         self.cancel();
         let before = self.rows.clone();
-        let mut cells = vec![CellPosition { x: 0, y: self.top }];
+        let mut cells = vec![CellPosition { x: 0, y: self.top.row }];
         let anchors = match self.mode.as_ref().map(|on| capture(&on.mode, &before, &mut cells)).transpose() {
             Ok(anchors) => anchors,
             Err(error) => return Err(Over(Some(("Snapshot resize failed", error)))),
@@ -965,13 +954,13 @@ impl Kept {
             *cell = rows.carried(&before, *cell).expect("a cell of the copy");
         }
         (self.rows, self.height) = (Arc::new(rows), height);
-        self.scroll(Scroll::Top(cells[0].y));
+        self.scroll(Scroll::Top(Top { row: cells[0].y, ..self.top }));
         self.boundaries.clear();
         if let Some(Hinting { purpose: Purpose::YankLines { origin }, .. }) = &mut self.hints {
             *origin = cells[cells.len() - 1];
         }
         self.hint_again();
-        let view = self.view();
+        let view = self.rows.view(self.top, self.height);
         let (Some(on), Some(anchors)) = (&mut self.mode, anchors) else { return Ok(()) };
         if let Err(error) = restore(&mut on.mode, anchors, &cells, view, &self.rows) {
             return Err(Over(Some(("Snapshot resize failed", error))));
@@ -1006,22 +995,16 @@ impl Bar {
     }
 }
 
-/// The first row of a view of `height` rows once `row` is in it with `padding`
-/// rows around it, or as many as there is room for.
-fn revealed(top: u64, height: u32, row: u64, padding: u32) -> u64 {
-    let last = u64::from(height) - 1;
-    let padding = u64::from(padding).min(last / 2);
-    top.min(row.saturating_sub(padding)).max((row + padding).saturating_sub(last))
-}
-
 fn in_view(range: &CellRange, view: View) -> bool {
-    range.start.y < view.viewport_top + u64::from(view.viewport_rows) && range.end.y >= view.viewport_top
+    let rows = view.visible();
+    range.start.y < rows.end && range.end.y >= rows.start
 }
 
 /// What is in `view` of a range, which may be a rectangle.
 fn seen(range: CellRange, rectangle: bool, view: View) -> Vec<CellRange> {
     if rectangle {
-        rectangle_row_ranges(range, view.viewport_top, view.viewport_rows.into())
+        let rows = view.visible();
+        rectangle_row_ranges(range, rows.start, rows.end - rows.start)
     } else {
         Some(range).filter(|range| in_view(range, view)).into_iter().collect()
     }
@@ -1029,10 +1012,10 @@ fn seen(range: CellRange, rectangle: bool, view: View) -> Vec<CellRange> {
 
 /// The matches in `view`. They are given from the last to the first, and there
 /// can be many.
-fn matches_seen(matches: &[CellRange], view: View) -> &[CellRange] {
-    let end = view.viewport_top + u64::from(view.viewport_rows);
-    let matches = &matches[matches.partition_point(|range| range.start.y >= end)..];
-    &matches[..matches.partition_point(|range| range.end.y >= view.viewport_top)]
+fn matches_seen<'a>(matches: &'a [CellRange], view: View) -> &'a [CellRange] {
+    let rows = view.visible();
+    let matches = &matches[matches.partition_point(|range| range.start.y >= rows.end)..];
+    &matches[..matches.partition_point(|range| range.end.y >= rows.start)]
 }
 
 /// The rows as copy mode's controller reads them, which `ic`/`ac` select

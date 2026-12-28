@@ -1,24 +1,10 @@
 use super::*;
 
 #[test]
-fn a_row_is_revealed_with_rows_around_it_and_no_further() {
-    let top = |row, padding| revealed(40, 20, row, padding);
-    assert_eq!([43, 56, 42, 57, 10, 90, 0].map(|row| top(row, 3)), [40, 40, 39, 41, 7, 74, 0]);
-    assert_eq!([39, 40, 59, 60].map(|row| top(row, 0)), [39, 40, 40, 41]);
-    // In a low view there is less around it, and the row is in it.
-    for height in 1..8 {
-        for row in [0, 9, 10, 11, 50, 99] {
-            let top = revealed(10, height, row, 3);
-            assert!((top..top + u64::from(height)).contains(&row), "{height}, {row}");
-        }
-    }
-}
-
-#[test]
 fn matches_are_marked_only_in_view() {
     let row = |y| CellRange { start: CellPosition { x: 3, y }, end: CellPosition { x: 8, y: y + 1 } };
     let matches: Vec<_> = [40, 29, 22, 19, 18, 4].map(row).into();
-    let view = |viewport_top| View { viewport_top, viewport_rows: 10, ..Default::default() };
+    let view = |viewport_top| View { viewport_top: Top::from(viewport_top), viewport_rows: 10, total_rows: 100, ..Default::default() };
     assert_eq!(matches_seen(&matches, view(20)), &matches[1..4]);
     assert_eq!(matches_seen(&matches, view(30)), &matches[1..2]);
     assert_eq!(matches_seen(&matches, view(6)), &[]);
@@ -70,7 +56,7 @@ fn a_resize_captures_every_block_segment_and_restores_exact_text() {
         total_rows: 3,
         columns: 8,
         viewport_rows: 3,
-        viewport_top: 0,
+        ..View::default()
     };
     mode.start(1, view);
     mode.toggle_visual(VisualMode::Blockwise);
@@ -109,7 +95,7 @@ fn a_resize_block_movement_keeps_rectangle_after_widening() {
         total_rows: 3,
         columns: 4,
         viewport_rows: 3,
-        viewport_top: 0,
+        ..View::default()
     };
     mode.start(1, view);
     mode.toggle_visual(VisualMode::Blockwise);
@@ -156,7 +142,7 @@ fn a_resize_linewise_selection_expands_translated_text_to_full_wrapped_rows() {
         total_rows: 3,
         columns: 8,
         viewport_rows: 3,
-        viewport_top: 0,
+        ..View::default()
     };
     mode.start(1, view);
     mode.toggle_visual(VisualMode::Linewise);
@@ -231,7 +217,7 @@ fn a_resize_character_selection_captures_cursor_anchor_and_range() {
         total_rows: 3,
         columns: 8,
         viewport_rows: 3,
-        viewport_top: 0,
+        ..View::default()
     };
     mode.start(1, view);
     mode.toggle_visual(VisualMode::Characterwise);

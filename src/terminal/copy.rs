@@ -3,6 +3,7 @@
 //! bar says.
 use super::surface::Terminal;
 use crate::actions::AppAction;
+use crate::grid::lines::CELL;
 use crate::search::SearchUi;
 use nterm_session::copying::{Copying, Mode, Search, Selects, Shown};
 
@@ -105,6 +106,10 @@ impl Copy {
     pub(super) fn cursor_row(&self, terminal: &Terminal) -> Option<u32> {
         let Some(shown) = terminal.shown() else { return terminal.cursor_row() };
         let row = shown.mode.as_ref()?.cursor.y.checked_sub(shown.top)?;
+        let row = match terminal.lines() {
+            Some(lines) => lines.get(usize::try_from(row).ok()?)?.0.max(0) as u64 / u64::from(CELL),
+            None => row,
+        };
         u32::try_from(row).ok().filter(|row| *row < u32::from(terminal.grid_size().1))
     }
 }

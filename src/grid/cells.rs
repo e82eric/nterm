@@ -20,6 +20,7 @@ pub(crate) fn rows(page: &GridPage) -> Page {
         columns: columns as u16,
         rows: rows as u16,
         lines,
+        above: 0,
         styles: styles.list,
         links: Vec::new(),
         // No cell has a color of the palette.

@@ -60,7 +60,7 @@ fn another_font_size_is_seen_while_the_old_one_is_drawn() {
             let terminal = Terminal::new(app, &fixture.context, 1.0, size);
             terminal.write(b"some text");
             let (page, pictures, album) = (terminal.page(), Pictures::default(), Default::default());
-            let scene = Scene { page: &page, changed: &[0, 1, 2], pictures: &pictures, album: &album, look: &Look::plain(true, true), size };
+            let scene = Scene { page: &page, changed: &[0, 1, 2], pictures: &pictures, album: &album, figures: &Default::default(), look: &Look::plain(true, true), size };
             Image::of(&fixture.context, drawer.draw(&scene).unwrap())
         };
         let new = |app: &App| app.drawer_of(&fixture.context, 1.0, false).unwrap();
@@ -87,7 +87,7 @@ fn what_cannot_be_drawn_is_an_error() {
         let mut draws = |page: &Page, size| {
             let every: Vec<u16> = (0..page.rows).collect();
             let (pictures, album) = (Pictures::default(), Default::default());
-            let scene = Scene { page, changed: &every, pictures: &pictures, album: &album, look: &Look::plain(true, true), size };
+            let scene = Scene { page, changed: &every, pictures: &pictures, album: &album, figures: &Default::default(), look: &Look::plain(true, true), size };
             drawer.draw(&scene).map(|frame| drop(Image::of(&fixture.context, frame))).is_ok()
         };
         assert!(draws(&page, size));
@@ -133,7 +133,7 @@ fn many_threads_draw_with_one_sheet() {
                 .iter()
                 .map(|page| {
                     let (pictures, album) = (Pictures::default(), Default::default());
-                    let frame = drawer.draw(&Scene { page, changed: &every, pictures: &pictures, album: &album, look: &look, size }).unwrap();
+                    let frame = drawer.draw(&Scene { page, changed: &every, pictures: &pictures, album: &album, figures: &Default::default(), look: &look, size }).unwrap();
                     Image::of(&fixture.context, frame)
                 })
                 .collect()
@@ -171,6 +171,10 @@ fn many_threads_draw_with_one_sheet() {
 struct Panics(Ghostty, std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 impl draw::Fonts for Panics {
+    fn sized(&self, size: u16) -> Result<Box<dyn draw::Fonts>, String> {
+        draw::Fonts::sized(&self.0, size)
+    }
+
     fn cell(&self) -> [u32; 2] {
         draw::Fonts::cell(&self.0)
     }
@@ -212,7 +216,7 @@ fn a_pane_whose_drawing_panicked_is_drawn_again() {
     on_app_thread(|fixture| {
         let app = std::rc::Rc::new(App::new(""));
         let answers = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let fonts = Panics(Ghostty(app.open(1.0).unwrap()), answers.clone());
+        let fonts = Panics(app.fonts(1.0).unwrap(), answers.clone());
         let sheet = Arc::new(draw::Sheet::new(Box::new(fonts), &fixture.context));
         app.put(1.0, &sheet);
         let size = app.size(1.0, 40, 5);

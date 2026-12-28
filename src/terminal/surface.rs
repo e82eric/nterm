@@ -392,6 +392,11 @@ impl Terminal {
     pub(super) fn cursor_row(&self) -> Option<u32> {
         self.watched.live.shows().cursor.map(|[_, y]| y.into())
     }
+
+    /// Where its lines are, if they are not all a cell high: see `Shows`.
+    pub(super) fn lines(&self) -> Option<std::sync::Arc<[(i64, u16)]>> {
+        self.watched.live.shows().lines
+    }
 }
 
 impl Watched {

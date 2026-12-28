@@ -2,7 +2,8 @@
 //! done in. What of it is the window's, its links and what an input method
 //! composes, is done here.
 use super::{Terminal, Watched};
-use crate::grid::live::{Pointed, To};
+use crate::grid::lines::CELL;
+use crate::grid::live::{Pointed, Shows, To};
 use crate::input::{At, Event};
 use nterm_session::input::{Button, Input, Mods, Mouse, MouseAct, Picture};
 use std::time::{Duration, Instant};
@@ -95,9 +96,17 @@ impl Terminal {
     }
 
     fn cell_at(&self, at: [f32; 2]) -> [u16; 2] {
-        let edges = self.watched.live.shows().edges;
+        let Shows { edges, lines, .. } = self.watched.live.shows();
         let (width, height) = self.cells();
         let (columns, rows) = self.grid_size();
+        if let Some(lines) = lines {
+            let hundredths = |axis: usize, size: u32| ((at[axis] - edges[axis] as f32) * CELL as f32 / size.max(1) as f32).max(0.0) as u32;
+            let (across, down) = (hundredths(0, width), hundredths(1, height));
+            let y = lines.partition_point(|(top, _)| *top <= down.into()).saturating_sub(1);
+            let size = lines.get(y).map_or(CELL, |(_, size)| u32::from(*size).max(1));
+            let last = (u32::from(columns) * CELL / size).max(1) - 1;
+            return [(across / size).min(last) as u16, y as u16];
+        }
         let cell = |axis: usize, size: u32, count: u16| {
             let cell = (at[axis] - edges[axis] as f32) / size.max(1) as f32;
             (cell as u16).min(count.saturating_sub(1))

@@ -89,7 +89,7 @@ fn new(fixture: &Fixture, app: &App) -> Drawer {
 fn show(drawer: &mut Drawer, page: &Page, changed: &[u16], size: [u32; 2]) {
     let (pictures, album) = Default::default();
     let look = Look::plain(true, true);
-    drop(drawer.draw(&Scene { page, changed, pictures: &pictures, album: &album, look: &look, size }).unwrap());
+    drop(drawer.draw(&Scene { page, changed, pictures: &pictures, album: &album, figures: &Default::default(), look: &look, size }).unwrap());
 }
 
 #[test]

@@ -40,6 +40,8 @@ pub struct Change {
     rows: u16,
     /// The rows from the top. Those after the last part are blank.
     parts: Vec<Part>,
+    /// As that of a page.
+    above: u32,
     /// For the lines among the parts, as a page has them.
     styles: Vec<Style>,
     links: Vec<String>,
@@ -70,6 +72,7 @@ impl Screen {
                 columns: 1,
                 rows: 1,
                 lines: Vec::new(),
+                above: 0,
                 styles: Vec::new(),
                 links: Vec::new(),
                 colors: None,
@@ -119,7 +122,7 @@ impl Screen {
         let all_kept = matches!(parts.as_slice(), [Part::Kept { from: 0, count }] if *count == new.rows);
         let pictures = Some(&self.pictures).filter(|pictures| old.is_none_or(|old| old.pictures != **pictures));
         if all_kept && pictures.is_none() && old.is_some_and(|old| {
-            (old.page.columns, old.page.rows, old.page.cursor) == (new.columns, new.rows, new.cursor)
+            (old.page.columns, old.page.rows, old.page.above, old.page.cursor) == (new.columns, new.rows, new.above, new.cursor)
                 && old.page.colors == new.colors
                 && (old.modes, &old.copy) == (self.modes, &self.copy)
         }) {
@@ -129,6 +132,7 @@ impl Screen {
             columns: new.columns,
             rows: new.rows,
             parts,
+            above: new.above,
             styles: styles.list,
             links: links.list,
             colors: new.colors.clone().filter(|colors| old_page.is_none_or(|old| old.colors.as_ref() != Some(colors))),
@@ -183,7 +187,7 @@ impl Screen {
         } else {
             changed.extend(lines.len() as u16..change.rows);
         }
-        (page.columns, page.rows, page.cursor) = (change.columns, change.rows, change.cursor);
+        (page.columns, page.rows, page.above, page.cursor) = (change.columns, change.rows, change.above, change.cursor);
         (page.lines, page.styles, page.links) = (lines, styles.list, links.list);
         page.colors = change.colors.or(page.colors.take());
         (self.modes, self.copy) = (change.modes, change.copy);
@@ -256,7 +260,7 @@ struct Row<'a> {
 impl std::hash::Hash for Row<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         let Some(line) = self.line else { return };
-        (line.wraps, line.prompt, line.prompt_cells, line.input_column, line.selected).hash(state);
+        (line.wraps, line.prompt, line.prompt_cells, line.input_column, line.selected, line.form).hash(state);
         for span in &line.spans {
             (&span.text, self.page.style(span), self.page.link(span)).hash(state);
         }
@@ -276,8 +280,8 @@ fn same_row(page: &Page, y: usize, other: &Page, z: usize) -> bool {
     let empty = Line::default();
     let ours = page.lines.get(y).unwrap_or(&empty);
     let theirs = other.lines.get(z).unwrap_or(&empty);
-    (ours.wraps, ours.prompt, ours.prompt_cells, ours.input_column, ours.selected)
-        == (theirs.wraps, theirs.prompt, theirs.prompt_cells, theirs.input_column, theirs.selected)
+    (ours.wraps, ours.prompt, ours.prompt_cells, ours.input_column, ours.selected, ours.form)
+        == (theirs.wraps, theirs.prompt, theirs.prompt_cells, theirs.input_column, theirs.selected, theirs.form)
         && ours.spans.len() == theirs.spans.len()
         && ours
             .spans
@@ -371,7 +375,7 @@ impl Piece {
 mod tests {
     use super::*;
     use crate::lines::pictures::{Layer, Placed};
-    use crate::lines::{Color, Prompt, Text};
+    use crate::lines::{Color, Figure, Form, Prompt, Text};
 
     fn screen(rows: u16, texts: &[(&str, u8)]) -> Screen {
         let mut styles = Styles::default();
@@ -423,6 +427,20 @@ mod tests {
     }
 
     #[test]
+    fn lines_of_a_page_are_sent_once_as_it_is_gone_through() {
+        let form = |height| Some(Form { height, ..Form::default() });
+        let mut old = screen(6, &[("a", 1), ("b", 2), ("c", 3)]);
+        (old.page.lines[0].form, old.page.lines[1].form) = (form(400), form(170));
+        let mut new = old.clone();
+        new.page.above = 2;
+        let (change, changed) = taken(&old, &new);
+        assert_eq!((change.sent(), changed), (0, vec![]));
+        // One that has another height is another line.
+        new.page.lines[1].form = form(171);
+        assert_eq!(taken(&old, &new).1, [1]);
+    }
+
+    #[test]
     fn pictures_are_sent_when_they_are_others() {
         let old = screen(3, &[("a", 1), ("b", 2)]);
         let mut new = old.clone();
@@ -455,6 +473,9 @@ mod tests {
         let mut new = screen(4, &[("a => é", 1), ("b", 2), ("中文", 3)]);
         new.page.links.push("https://example.org/ü".into());
         new.page.lines[0].spans[0].link = 1;
+        // The first is higher than a cell, and starts above the page.
+        let figure = Figure { number: 7, column: 2, size: [3000, 1170], frame: None };
+        (new.page.above, new.page.lines[0].form) = (3, Some(Form { height: 1200, figure: Some(figure), ..Form::default() }));
         new.page.lines[1] = Line {
             spans: vec![
                 Span { style: 1, link: 0, text: Text::Cluster { text: "e\u{301}".into(), cells: 1 } },
@@ -466,6 +487,7 @@ mod tests {
             prompt_cells: true,
             input_column: Some(2),
             selected: Some([1, 3]),
+            form: Some(Form { height: 250, size: 150, rule: Some([1, 2, 3]), figure: None }),
         };
         let good = new.since(None).unwrap().encode();
         let mut copy = Screen::blank();

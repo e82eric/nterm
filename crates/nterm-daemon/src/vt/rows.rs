@@ -35,6 +35,7 @@ pub fn page(rows: &Rows) -> lines::Page {
         columns: rows.columns(),
         rows: rows.count(),
         lines: rows.iter().map(|(row, cells)| line(rows, row, cells)).collect(),
+        above: 0,
         styles: rows.styles().iter().map(style).collect(),
         links: rows.links().map(|link| String::from_utf8_lossy(link).into_owned()).collect(),
         colors: Some(lines::Colors { foreground: colors.foreground, background: colors.background, palette: colors.palette }),
@@ -99,5 +100,6 @@ fn line(rows: &Rows, row: &Row, cells: &[Cell]) -> lines::Line {
         prompt_cells: cells.iter().any(|cell| cell.content == Cell::PROMPT),
         input_column: cells.iter().position(|cell| cell.content == Cell::INPUT).map(|x| x as u16),
         selected: row.selected(),
+        form: None,
     }
 }

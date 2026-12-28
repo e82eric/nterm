@@ -4,6 +4,7 @@ use crate::form;
 use crate::lines::pictures::{Pictures, Placed};
 use crate::lines::{Colors, Cursor, Line, Page, Prompt, Span, Styles, Text, push};
 use bincode::Options;
+use nfm_copy_mode::copy_mode::{Top, View};
 use serde::{Deserialize, Serialize};
 
 /// Some rows of a held copy, to be sent.
@@ -50,20 +51,29 @@ impl HeldRows {
     }
 
     /// The `height` rows from `top` on.
-    pub fn page(&self, top: u64, height: u32) -> Page {
+    pub fn page(&self, top: impl Into<Top>, height: u32) -> Page {
+        let top = top.into();
         let mut styles = Styles::default();
-        let lines = (top..top + u64::from(height))
+        // Of a page there may be fewer in view, as none of them is lower than a cell.
+        let rows = if self.heights().is_some() { self.view(top, height).visible() } else { top.row..top.row + u64::from(height) };
+        let lines = rows
             .map(|y| self.shown(y).map_or_else(Line::default, |row| self.drawn(&row, &mut styles)))
             .collect();
         Page {
             columns: self.columns as u16,
             rows: height as u16,
             lines,
+            above: top.into,
             styles: styles.list,
             links: Vec::new(),
             colors: Some(self.lines.colors.clone()),
             cursor: Cursor::default(),
         }
+    }
+
+    /// A view of it that starts there, and is so many cells high.
+    pub fn view(&self, top: Top, height: u32) -> View<'_> {
+        View { cursor: self.cursor(), viewport_top: top, total_rows: self.len(), viewport_rows: height, columns: self.columns(), heights: self.heights() }
     }
 
     /// The pictures in the `height` rows from `top` on.
@@ -84,7 +94,9 @@ impl HeldRows {
     fn drawn(&self, row: &Row, styles: &mut Styles) -> Line {
         let mut spans = Vec::new();
         let mut draw = |style: usize, text| push(&mut spans, Span { style: styles.place(self.lines.styles[style]), link: 0, text });
-        for piece in row.line.pieces(row.from, row.to) {
+        let to = row.seen(self.columns);
+        let hang = row.before().into_iter().flat_map(|hang| hang.pieces(0, hang.cells));
+        for piece in hang.chain(row.line.pieces(row.from, to)) {
             let text = match piece.kind {
                 Kind::Narrow => Text::Narrow(piece.text.into()),
                 Kind::Wide => Text::Wide(piece.text.into()),
@@ -93,7 +105,11 @@ impl HeldRows {
             };
             draw(piece.style, text);
         }
-        if row.to - row.from < self.columns {
+        if row.line.layout.is_some() {
+            if let Some((style, cells)) = row.fill(self.columns) {
+                draw(style, Text::Blank(cells as u16));
+            }
+        } else if row.to - row.from < self.columns {
             // Of a row that goes on only the cell before a wide character is free.
             draw(row.style_after(), if row.wraps { Text::Filler } else { Text::Blank(1) });
         }
@@ -103,6 +119,6 @@ impl HeldRows {
         // Whether there is a mark is all that is drawn of one: the row's
         // background is then not drawn on into the padding.
         let marked = row.line.prompts.iter().any(|cells| cells.start < row.to && row.from < cells.end);
-        Line { spans, prompt: if marked { Prompt::Primary } else { Prompt::None }, wraps: row.wraps, ..Line::default() }
+        Line { spans, prompt: if marked { Prompt::Primary } else { Prompt::None }, wraps: row.wraps, form: row.form(self.columns, self.cell), ..Line::default() }
     }
 }

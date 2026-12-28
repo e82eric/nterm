@@ -18,6 +18,7 @@ pub(crate) mod pages;
 mod rows;
 mod screens;
 mod timing;
+mod uneven;
 
 pub(crate) struct Fixture {
     pub(crate) gpu: SharedGpu,
@@ -146,7 +147,7 @@ impl Terminal {
         let page = self.page();
         let every: Vec<u16> = (0..page.rows).collect();
         let look = Look::plain(focused, blink_visible);
-        let scene = Scene { page: &page, changed: &every, pictures, album, look: &look, size: self.size };
+        let scene = Scene { page: &page, changed: &every, pictures, album, figures: &Default::default(), look: &look, size: self.size };
         Image::of(&self.context, self.drawer.borrow_mut().draw(&scene).unwrap())
     }
 }
