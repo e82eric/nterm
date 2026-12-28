@@ -8,7 +8,7 @@ The Rust source is divided by responsibility: `app.rs` owns the native window
 and event loop, `terminal.rs` handles pane layout, `terminal/pane.rs`
 coordinates one of them, `terminal/surface.rs` shows its shell's terminal,
 `grid.rs` draws rows of cells, `session.rs` talks to the session
-daemon, `painter.rs` composites their frames into egui, `gpu.rs` owns the shared device,
+daemon, `gpu.rs` owns the shared device,
 `picker.rs` and its `picker/` support modules implement the fuzzy picker,
 `input.rs` translates egui input, and `search.rs` owns search state and
 matching. `presentation.rs` owns presentation pacing and detects changes to
@@ -188,7 +188,10 @@ starts are in no job of its.
 ## Drawing previews and pages
 
 A picker's preview and an `Output` page are drawn as terminals are, each on
-a thread of its own (`src/grid/page.rs`). NFM lays the page out and hands over its
+a thread of its own, by npicker's crate `nfm-page-renderer`, which any program can use that
+has egui with wgpu. nterm gives it the font, the colors and the place where its threads are
+started (`Host`, in `src/grid/style.rs`), and has the crate paint the frames of its panes too.
+NFM lays the page out and hands over its
 cells, with a preview's line numbers as the first columns and all that is marked in
 them, so that one frame has all of a page. It is painted pixel for pixel. A frame
 that is not there within 4 ms is painted when it comes, and the last one stands

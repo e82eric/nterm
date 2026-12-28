@@ -2,11 +2,7 @@
 //! same device and queue, so terminal frames are ordinary textures that egui
 //! samples directly: there is no cross-device or cross-API sharing.
 use egui_wgpu::wgpu;
-
-/// Bytes of immediate data the terminal compositor uses (see painter.rs), which is more
-/// than those that rows are drawn with.
-pub(crate) const IMMEDIATE_SIZE: u32 = 48;
-const _: () = assert!(nfm_line_renderer::IMMEDIATE_SIZE <= IMMEDIATE_SIZE);
+use nfm_page_renderer::IMMEDIATE_SIZE;
 
 /// The size of the blocks small textures and buffers share. See
 /// `memory_hints` below.

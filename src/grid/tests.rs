@@ -6,12 +6,12 @@ use super::{Album, Drawer, LinkCells, Look, Picture, Scene, TerminalStyle, lines
 use crate::gpu::SharedGpu;
 use crate::graphics::{Context, Frame};
 use lines::pictures::Pictures;
+use nfm_page_renderer::Host as _;
 use lines::{Color, CursorShape, Page, Text};
 use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock, mpsc};
 
 mod drawer;
-mod drawing_thread;
 mod page_timing;
 mod pictures;
 pub(crate) mod pages;

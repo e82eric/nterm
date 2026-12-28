@@ -41,7 +41,7 @@ impl SharedUi {
         );
         renderer
             .callback_resources
-            .insert(crate::painter::Compositor::new(&gpu.device, SURFACE_FORMAT));
+            .insert(nfm_page_renderer::Compositor::new(&gpu.device, SURFACE_FORMAT, true));
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(false);
         // The keys that zoom everything a window draws do nothing: no zoom

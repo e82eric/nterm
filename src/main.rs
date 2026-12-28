@@ -18,7 +18,6 @@ mod lua_callbacks;
 mod memory;
 mod messages;
 mod native_error;
-mod painter;
 mod picker;
 mod presentation;
 mod preview_worker;

@@ -15,7 +15,7 @@ use crate::graphics as glow;
 use crate::grid::live::{Fit, Live};
 use crate::grid::{PainterFactory, TerminalStyle};
 use crate::input::Event;
-use crate::painter::TerminalPainter;
+use nfm_page_renderer::{FramePainter, PaintCallback, Shrunk};
 use nterm_session::input::Input;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -113,8 +113,8 @@ pub(super) struct Terminal {
     wake: Arc<Wake>,
     /// The shell in the session daemon.
     session: Arc<crate::session::Link>,
-    painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
-    paint_callback: crate::painter::PaintCallback,
+    painter: Arc<egui::mutex::Mutex<FramePainter>>,
+    paint_callback: PaintCallback,
     size: [u32; 2],
     scale: f32,
     focused: bool,
@@ -152,8 +152,8 @@ impl Terminal {
         let watched = Watched { live, watch: RefCell::new(None), seen: Cell::new(false), told: Cell::new(None) };
         watched.configure(style, &session);
         session.attach();
-        let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(gl)));
-        let paint_callback = crate::painter::callback(Arc::clone(&painter));
+        let painter = Arc::new(egui::mutex::Mutex::new(FramePainter::new(gl)));
+        let paint_callback = nfm_page_renderer::callback(Arc::clone(&painter));
         Ok(Self {
             watched,
             wake,
@@ -274,7 +274,7 @@ impl Terminal {
 
     /// A callback that draws `pane`, with what the terminal shows in it,
     /// fitted to a smaller rectangle. `laid_out` if it is on the screen too.
-    pub(super) fn miniature(&self, pane: crate::painter::Shrunk, laid_out: bool) -> crate::painter::PaintCallback {
+    pub(super) fn miniature(&self, pane: Shrunk, laid_out: bool) -> PaintCallback {
         self.see();
         // One that is not on the screen is as large as its shell is.
         if !laid_out {
@@ -283,7 +283,8 @@ impl Terminal {
                 self.watched.live.fit(Fit::Cells(cells), scale);
             }
         }
-        crate::painter::miniature(Arc::clone(&self.painter), pane)
+        self.fill();
+        nfm_page_renderer::miniature(Arc::clone(&self.painter), pane)
     }
 
     /// Where this terminal's shell runs.
@@ -318,9 +319,15 @@ impl Terminal {
     }
 
     /// What draws what is shown of it: its shell's screen, or its copy's.
-    pub(super) fn paint_callback(&self) -> crate::painter::PaintCallback {
+    pub(super) fn paint_callback(&self) -> PaintCallback {
         self.see();
+        self.fill();
         self.paint_callback.clone()
+    }
+
+    /// Have the terminals' background where its frame is smaller than its place.
+    fn fill(&self) {
+        self.painter.lock().set_fill(crate::colors::palette().background);
     }
 
     /// The terminal's font, or its bold one, for text drawn to match it.

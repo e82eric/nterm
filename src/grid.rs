@@ -1,97 +1,64 @@
 //! Styled rows drawn in the terminals' font, with no terminal behind them.
 //!
-//! See `lines` for the rows, `cells` for the rows of a page of npicker's, and the crate
-//! `nfm-line-renderer` for what draws them, which `fonts` and `style` give the terminals'
-//! font and colors to. `Live` draws what a shell shows, and `Painter` a page
-//! of npicker's, a preview or an output page, on a thread of its own: see
-//! `thread`. It also draws the rows of a terminal in a daemon small, for a
-//! miniature. `tests` compares what is drawn with pictures that are saved.
-pub(crate) mod cells;
+//! See `lines` for the rows, and the crate `nfm-line-renderer` for what draws them, which
+//! `fonts` and `style` give the terminals' font and colors to. `Live` draws what a shell
+//! shows, on a thread of its own, and also the rows of a terminal in a daemon small, for a
+//! miniature. The `Painter` of the crate `nfm-page-renderer` draws a page of npicker's, a
+//! preview or an output page, and that crate paints the frames of both. `tests` compares what is drawn with pictures that are saved.
 mod fonts;
 mod links;
 pub(crate) mod live;
-mod page;
 mod pictures;
 mod style;
-mod thread;
 pub(crate) use nfm_line_renderer::{Album, Image, Theme};
 use nfm_line_renderer::{Drawer, LinkCells, Look, Scene, Sheet};
+pub(crate) use nfm_page_renderer::{Painter, Picture};
 pub(crate) use nterm_session::lines;
-pub(crate) use page::{Painter, PainterFactory};
 pub(crate) use pictures::unpack;
 pub(crate) use style::TerminalStyle;
 #[cfg(test)]
-pub(crate) use page::{WAIT, spent};
-use thread::Threads;
-#[cfg(test)]
 pub(crate) mod tests;
 
-use crate::graphics::{Context, Frame};
-use crate::painter::{PaintCallback, Shrunk, TerminalPainter};
+use crate::graphics::Context;
+use live::Live;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The figures of a page, by the numbers its lines have for them. Their pixels are made
 /// here, for the size they are drawn at.
 pub(crate) type Drawings = HashMap<u64, Arc<nfm_figure::Figure>>;
 
-/// The frame that is shown, and what paints it. It is the main thread's: a
-/// frame that is replaced is released at once, which is only right once the
-/// egui frame that last sampled it has been submitted.
-pub(crate) struct Picture {
-    painter: Arc<egui::mutex::Mutex<TerminalPainter>>,
-    /// Another for every frame, and the same until there is one.
-    callback: PaintCallback,
-    /// The pane that `callback` paints small, if it does.
-    shrunk: Option<Shrunk>,
+/// Makes what draws the pages and the panes of all windows, which all draw alike.
+#[derive(Clone)]
+pub(crate) struct PainterFactory {
+    style: Rc<TerminalStyle>,
+    context: Context,
 }
 
-impl Picture {
-    fn new(context: &Context) -> Self {
-        let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(context)));
-        Self { callback: crate::painter::callback(painter.clone()), shrunk: None, painter }
+impl PainterFactory {
+    pub(crate) fn new(style: Rc<TerminalStyle>, context: &Context) -> Self {
+        Self { style, context: context.clone() }
     }
 
-    pub(crate) fn show(&mut self, frame: Frame) {
-        self.painter.lock().show(frame);
-        // The window presents what it shows again only once a shape in it is
-        // another, and it does not look at frames.
-        self.callback = crate::painter::callback(self.painter.clone());
-        self.shrunk = None;
+    /// The picture of a shell's screen, for a window of `ctx`'s: `wake` is
+    /// called whenever there is one to take.
+    pub(crate) fn live(&self, wake: impl Fn() + Send + 'static) -> Result<Live, String> {
+        Live::new(self.style.clone(), &self.context, wake)
     }
 
-    fn callback(&self) -> PaintCallback {
-        self.callback.clone()
+    /// Nothing yet, for such a picture.
+    pub(crate) fn picture(&self) -> Picture {
+        Picture::new(&self.context)
     }
 
-    /// As `TerminalPainter::set_fill`.
-    fn set_fill(&self, color: egui::Color32) {
-        self.painter.lock().set_fill(color);
+    /// How a terminal fits cells, at `scale` pixels to a point.
+    pub(crate) fn cells(&self, scale: f32) -> Option<nterm_session::arrange::Cells> {
+        self.style.cells(scale, 0.0)
     }
 
-    /// What paints `pane`, with the frame in it, scaled to its place.
-    pub(crate) fn small(&mut self, pane: Shrunk) -> PaintCallback {
-        if self.shrunk != Some(pane) {
-            self.callback = crate::painter::miniature(self.painter.clone(), pane);
-            self.shrunk = Some(pane);
-        }
-        self.callback()
-    }
-
-    /// Show nothing.
-    fn clear(&self) {
-        self.painter.lock().destroy();
-    }
-
-    #[cfg(test)]
-    fn read(&self) -> Option<([u32; 2], Vec<u8>)> {
-        self.painter.lock().read()
-    }
-}
-
-impl Drop for Picture {
-    fn drop(&mut self) {
-        // A callback that has yet to run may still hold the painter.
-        self.clear();
+    /// One for a page that has none yet.
+    pub(crate) fn painter(&self) -> Rc<Painter> {
+        Rc::new(Painter::new(self.style.clone(), &self.context))
     }
 }

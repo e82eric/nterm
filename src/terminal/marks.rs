@@ -1,8 +1,8 @@
 //! What is marked on rows that are drawn: the cursor of copy mode, what is
 //! selected or found, and the labels of a quick select.
-use crate::grid::cells::rgb;
 use egui::Color32;
 use nfm_egui::copy_mode::{CellPosition, CellRange};
+use nfm_page_renderer::cells::rgb;
 use nterm_session::copying::{Mark, Shown};
 use nterm_session::lines::{CELL, Color, Colors, Line, Page, Span, Style, Styles, Text, Underline, push};
 

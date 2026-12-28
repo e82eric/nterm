@@ -24,8 +24,8 @@ fn code(row: usize) -> Preview {
         include_str!("../../picker.rs"),
         include_str!("../config.rs"),
         include_str!("../fed.rs"),
-        include_str!("../../grid/page.rs"),
-        include_str!("../../painter.rs"),
+        include_str!("../../grid/live.rs"),
+        include_str!("../../terminal.rs"),
     ];
     let lines = FILES[row % FILES.len()].lines().skip(row * 7 % 200).take(200);
     Preview::Text(marker(row) + &lines.collect::<Vec<_>>().join("\n"))

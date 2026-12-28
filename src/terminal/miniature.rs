@@ -18,7 +18,7 @@ use super::{TerminalView, shown::ShownWorkspaces, workspace::PaneAt, workspace_p
 use crate::actions::AppAction;
 use crate::grid::live::{Fit, Live};
 use crate::grid::{PainterFactory, Picture};
-use crate::painter::{PaintCallback, Shrunk};
+use nfm_page_renderer::{PaintCallback, Shrunk};
 use nterm_session::{layout::Workspace as Saved, protocol::PaneId};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -155,6 +155,7 @@ impl Looking {
             self.picture.get_mut().show(frame);
             self.drawn = Some(Instant::now());
         }
+        self.picture.get_mut().set_fill(crate::colors::palette().background);
     }
 }
 

@@ -1,10 +1,11 @@
 //! How every terminal is drawn: its font, the space that is kept clear around its cells,
 //! and its colors. There is one for all windows, with what those that draw by it share.
 use super::fonts::Ghostty;
-use super::{Drawer, Sheet, Theme, Threads};
+use super::{Drawer, Sheet, Theme};
 use crate::config::{ReloadedConfig, StyleSettings, issue};
 use crate::graphics::Context;
 use ghostty_fonts::Fonts;
+use nfm_page_renderer::{Host, Threads};
 use nterm_session::{arrange::Cells, protocol::TerminalSettings};
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Weak};
@@ -104,11 +105,6 @@ impl TerminalStyle {
         // Asked now, the font is there and is not loaded for it alone.
         let edge = self.fits(scale).ok_or("the font has no cells")?.edge;
         Ok(Drawer::new(context, sheet, self.theme(), edge))
-    }
-
-    /// For a page in a place of its own, with nothing around its cells.
-    pub(super) fn bare_drawer(&self, context: &Context, scale: f32) -> Result<Drawer, String> {
-        Ok(Drawer::new(context, self.sheet(context, scale)?, self.theme(), [0, 0]))
     }
 
     /// The font that there is now, for all that draw in it at `scale`.
@@ -230,8 +226,29 @@ impl TerminalStyle {
     }
 }
 
-impl Drop for TerminalStyle {
-    fn drop(&mut self) {
-        self.threads.finish();
+/// Pages are drawn as terminals are.
+impl Host for TerminalStyle {
+    fn cell(&self, scale: f32) -> Option<[u32; 2]> {
+        self.cells(scale, 0.0).map(|cells| [cells.cell_width, cells.cell_height])
+    }
+
+    fn bare_drawer(&self, context: &Context, scale: f32) -> Result<Drawer, String> {
+        Ok(Drawer::new(context, self.sheet(context, scale)?, self.theme(), [0, 0]))
+    }
+
+    fn settings(&self) -> u64 {
+        self.settings()
+    }
+
+    fn threads(&self) -> &Threads {
+        &self.threads
+    }
+
+    fn report(&self, error: &str) {
+        crate::error_log::error("page", "A page's text is not drawn as a terminal's", error);
+    }
+
+    fn wake(&self) -> fn(&egui::Context) {
+        crate::app::wake
     }
 }

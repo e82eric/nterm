@@ -5,10 +5,11 @@
 //! ```text
 //! cargo test --release --bin nterm grid::tests::page_timing -- --ignored --nocapture --test-threads 1
 //! ```
-use super::pages::{Pane, app};
+use super::pages::app;
 use super::*;
-use crate::grid::{Painter, cells};
+use crate::grid::Painter;
 use nfm_egui::{GridPage, PagePainter as _};
+use nfm_page_renderer::{cells, inspect::Pane};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,7 +35,7 @@ fn pages_and_the_thread_that_draws_them() {
         println!("adapter: {}, debug build: {}", fixture.gpu.adapter.get_info().name, cfg!(debug_assertions));
         let app = app("");
         for (scale, size) in PANES {
-            let mut pane = Pane::new(fixture, &app, scale, size);
+            let mut pane = Pane::new(app.clone(), &fixture.context, scale, size);
             let first = pane.page(scale);
             let page = format!("{}x{} at {scale}", first.columns, first.rows);
             for (name, by, count) in [("a line further", 1, 200), ("a page further", first.rows as i32, 24)] {
@@ -101,7 +102,7 @@ fn characters_never_drawn_before() {
                 // Each time with fonts that have drawn nothing.
                 for _ in 0..3 {
                     let app = app("");
-                    let pane = Pane::new(fixture, &app, scale, size);
+                    let pane = Pane::new(app.clone(), &fixture.context, scale, size);
                     let plain = pane.page(scale);
                     let mut left = characters.iter().filter_map(|character| char::from_u32(*character));
                     let pages: Vec<_> = (0..*count).map(|_| {
