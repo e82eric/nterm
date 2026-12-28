@@ -48,7 +48,7 @@ output="$root/out"
 release="${CARGO_TARGET_DIR:-$root/target}/release"
 
 if ! $skip_build; then
-    (cd "$root/resources" && zig build --prefix "$output")
+    (cd "$root/resources" && "${ZIG:-zig}" build --prefix "$output")
     cargo build --release --manifest-path "$root/Cargo.toml" \
         -p nterm-daemon -p nterm --bin nterm-daemon --bin npick
 fi

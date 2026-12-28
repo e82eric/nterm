@@ -25,8 +25,9 @@ pub fn build(b: *std.Build) !void {
         .install_subdir = "share/ghostty/shell-integration",
         .exclude_extensions = &.{".md"},
     });
-    b.installDirectory(.{
-        .source_dir = b.dependency("themes", .{}).path(""),
+    const themes = if (b.graph.host.result.os.tag == .windows) "themes_windows" else "themes";
+    if (b.lazyDependency(themes, .{})) |package| b.installDirectory(.{
+        .source_dir = package.path(""),
         .install_dir = .prefix,
         .install_subdir = "share/ghostty/themes",
         .exclude_extensions = &.{".md"},

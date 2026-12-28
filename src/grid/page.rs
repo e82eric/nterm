@@ -62,7 +62,6 @@ impl PainterFactory {
 
 /// Draws one page. Another page needs one of its own.
 pub(crate) struct Painter {
-    // Let go of before the app.
     state: RefCell<State>,
     context: Context,
     style: Rc<TerminalStyle>,

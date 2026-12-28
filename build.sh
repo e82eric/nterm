@@ -11,7 +11,7 @@ if [[ ! -f $root/ghostty/build.zig ]]; then
 fi
 
 # Themes, terminfo and shell integration.
-(cd "$root/resources" && zig build --prefix "$prefix")
+(cd "$root/resources" && "${ZIG:-zig}" build --prefix "$prefix")
 
 # It has zig build Ghostty's two libraries, which are linked into the programs. The
 # session daemon, which runs every pane's shell, is a default member of the workspace.

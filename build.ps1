@@ -33,9 +33,10 @@ if (Test-Path -LiteralPath $bin -PathType Container) {
 
 try {
     # Themes, terminfo and shell integration.
+    $zig = if ($env:ZIG) { $env:ZIG } else { 'zig' }
     Push-Location -LiteralPath (Join-Path $PSScriptRoot 'resources')
     try {
-        & zig build --prefix $prefix
+        & $zig build --prefix $prefix
         if ($LASTEXITCODE -ne 0) {
             throw "The build of the resources failed with exit code $LASTEXITCODE"
         }
