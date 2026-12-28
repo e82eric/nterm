@@ -34,8 +34,9 @@ if ! $skip_build; then
     "$root/build.sh"
 fi
 
-# The binary loads libghostty.so from $ORIGIN/../lib, and Ghostty finds its
-# resources (share/ghostty) beside the terminfo sentinel in share/terminfo.
+# The binary loads libghostty.so from $ORIGIN/../lib. nterm finds the themes
+# (share/ghostty/themes) in the share folder above it, and its daemon the terminfo
+# that a pane's shell is given.
 icon=share/icons/hicolor/128x128/apps/com.mitchellh.ghostty.png
 for required in bin/nterm bin/nterm-daemon bin/npick lib/libghostty.so \
     share/ghostty/themes share/nterm/lua/nterm/git.lua share/nterm/bash/nterm.bash \

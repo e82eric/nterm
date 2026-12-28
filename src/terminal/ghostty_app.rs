@@ -43,6 +43,7 @@ impl GhosttyApp {
     pub(crate) fn new(ctx: &egui::Context, args: Vec<CString>) -> Result<Self, FatalError> {
         let (themes, args): (Vec<CString>, Vec<CString>) = args.into_iter().partition(|arg| arg.as_bytes().starts_with(THEME));
         let mut issues = Vec::new();
+        crate::themes::shipped();
         // The last is the one, as with the other settings.
         let asked = themes.last().map(|theme| theme.to_string_lossy()).filter(|theme| theme.len() > THEME.len());
         let theme = asked.map(|theme| crate::themes::load(&theme[THEME.len()..]));

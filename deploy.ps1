@@ -48,7 +48,7 @@ if (-not (Test-Path -LiteralPath $themeSource -PathType Container)) {
     throw "Missing bundled themes: $themeSource. Build with -Demit-themes=true."
 }
 if (-not (Test-Path -LiteralPath $terminfoSource -PathType Leaf)) {
-    throw "Missing resource discovery sentinel: $terminfoSource. Build with -Demit-terminfo=true."
+    throw "Missing terminfo source: $terminfoSource. Build with -Demit-terminfo=true."
 }
 $compiledTerminfoPaths = @('terminfo\78\xterm-ghostty', 'terminfo\x\xterm-ghostty')
 $hasCompiledTerminfo = $false
@@ -82,8 +82,8 @@ if ($kept) {
     Write-Warning "Not replaced, because the session daemon is running from $destinationPath`: $($kept -join ', ')"
 }
 
-# Keep the share layout beside the executable so Ghostty's resource discovery
-# finds both its terminfo sentinel and the bundled themes.
+# nterm finds the themes, and its daemon the terminfo that a pane's shell is given,
+# in the share folder beside the executables or above them.
 $resourceDestination = Join-Path $destinationPath 'share'
 New-Item -ItemType Directory -Path $resourceDestination -Force | Out-Null
 # nterm holds the Lua modules a config can require.

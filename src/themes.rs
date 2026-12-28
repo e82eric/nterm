@@ -23,8 +23,15 @@ fn settings() -> Option<PathBuf> {
     }
 }
 
+/// Those that nterm comes with. The first call finds them, and is as nterm starts: on
+/// Linux a program is not where it was once another nterm is installed over it.
+pub(crate) fn shipped() -> Option<PathBuf> {
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(find_shipped).clone()
+}
+
 /// `share` is beside the folder that the program is in, or further up.
-fn shipped() -> Option<PathBuf> {
+fn find_shipped() -> Option<PathBuf> {
     if let Some(resources) = std::env::var_os("GHOSTTY_RESOURCES_DIR").filter(|folder| !folder.is_empty()) {
         return Some(Path::new(&resources).join("themes"));
     }
@@ -213,6 +220,7 @@ pub(crate) mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/themes/checksums.txt");
         if std::env::var_os("NTERM_SAVE_THEMES").is_some() {
             std::fs::write(&path, &now).unwrap();
+            panic!("checksums.txt is saved, and nothing was compared: take NTERM_SAVE_THEMES away for that");
         }
         let saved = std::fs::read_to_string(path).unwrap().replace('\r', "");
         let differ: Vec<_> = now.lines().filter(|line| !saved.lines().any(|other| other == *line)).collect();
