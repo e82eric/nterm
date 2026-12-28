@@ -5742,6 +5742,11 @@ fn a_program_in_a_shell_shows_a_page_beside_its_own_pane() {
     let sent = [figure(&mut ui, pane), figure(&mut ui, pane)];
     assert_eq!(of_figures(&small.copy.page), sent.each_ref().map(|(number, _)| *number));
     assert_eq!(sent.each_ref().map(|(_, figure)| figure.size[0]), [80.0, 90.0]);
+    // Whoever comes when it has been there for long has them too.
+    let mut later = Ui::connect(&session);
+    later.send(Control::Watch { pane, watch: MINIATURE, copy: false });
+    assert_eq!([figure(&mut later, pane), figure(&mut later, pane)], sent);
+    drop(later);
 
     let mut one = Copied { number: 0, shown: Watched::new(&mut ui, pane, 1), ui, pane };
     one.does(Copying::Open { number: 1, size: [80, 24] });

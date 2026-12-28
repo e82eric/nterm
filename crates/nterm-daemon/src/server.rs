@@ -2071,6 +2071,10 @@ fn converse(
                         state.gallery(pane.id, id, outbox);
                         state.watchers.push(Watcher::new(id, watch, copy, outbox.clone()));
                         state.terminal.watch(true);
+                        // Those of a terminal go with its screen.
+                        if pane.is_page() {
+                            pictures::send(&pane, state);
+                        }
                     });
                 }
             }

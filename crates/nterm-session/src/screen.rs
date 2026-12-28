@@ -542,7 +542,7 @@ mod tests {
         assert_eq!(refused(&|change| change.parts.push(Part::Kept { from: 2, count: 2 })), "rows that are not there");
         assert_eq!(refused(&|change| change.parts.push(Part::Lines(vec![Line::default(); 3]))), "more rows than there are");
         assert_eq!(refused(&|change| change.styles.clear()), "a style or a link that is not there");
-        assert_eq!(refused(&|change| change.columns = 0), "a row wider than the page");
+        assert_eq!(refused(&|change| change.columns = 0), "a page of no such size");
         assert_eq!(refused(&|change| change.cursor.at = Some([20, 0])), "a cursor outside the page");
         assert_eq!(Screen::blank().take(Change { parts: Vec::new(), colors: None, ..good.clone() }).unwrap_err(), "a screen without colors");
         let bytes = good.encode();
