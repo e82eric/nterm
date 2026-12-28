@@ -438,7 +438,7 @@ impl Canvas {
         if self.target.as_ref().is_none_or(|target| target.size != view.size) {
             self.target = Some(Target::new(view.size));
         }
-        let texture = self.context.acquire(self.target.as_ref().unwrap());
+        let texture = self.context.acquire(self.target.as_mut().unwrap());
         self.cursor.set(&self.context, view.cursor.map(|cursor| cursor.glyph).as_slice());
         let under = view.cursor.and_then(|cursor| cursor.under.map(|under| (cursor.glyph.cell, under)));
         let (at, (cursor_cells, [r, g, b])) = under.unwrap_or(([0, 0], (0, [0; 3])));

@@ -4,15 +4,15 @@
 use super as lines;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct Color {
+#[derive(Clone, Copy)]
+struct Color {
     tag: u8,
     rgb: [u8; 3],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Style {
+struct Style {
     foreground: Color,
     background: Color,
     underline_color: Color,
@@ -22,7 +22,7 @@ pub struct Style {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Cursor {
+struct Cursor {
     x: u16,
     y: u16,
     in_view: bool,
@@ -63,16 +63,9 @@ struct RowInfo {
 /// The first cell that is selected and the last: none if that is before it.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Selected {
+struct Selected {
     first: u16,
     last: u16,
-}
-
-impl From<Option<[u16; 2]>> for Selected {
-    fn from(cells: Option<[u16; 2]>) -> Self {
-        let [first, last] = cells.unwrap_or([1, 0]);
-        Self { first, last }
-    }
 }
 
 #[repr(C)]
@@ -98,51 +91,12 @@ pub struct Rows {
     cursor: Cursor,
 }
 
-impl From<lines::Color> for Color {
-    fn from(color: lines::Color) -> Self {
-        match color {
-            lines::Color::Default => Self::default(),
-            lines::Color::Palette(index) => Self { tag: 1, rgb: [index, 0, 0] },
-            lines::Color::Rgb(rgb) => Self { tag: 2, rgb },
-        }
-    }
-}
-
 impl From<Color> for lines::Color {
     fn from(color: Color) -> Self {
         match color.tag {
             1 => Self::Palette(color.rgb[0]),
             2 => Self::Rgb(color.rgb),
             _ => Self::Default,
-        }
-    }
-}
-
-impl From<&lines::Style> for Style {
-    fn from(style: &lines::Style) -> Self {
-        Self {
-            foreground: style.foreground.into(),
-            background: style.background.into(),
-            underline_color: style.underline_color.into(),
-            flags: style.flags,
-            underline: style.underline as u8,
-        }
-    }
-}
-
-impl From<&lines::Cursor> for Cursor {
-    fn from(cursor: &lines::Cursor) -> Self {
-        let [x, y] = cursor.at.unwrap_or_default();
-        Self {
-            x,
-            y,
-            in_view: cursor.at.is_some(),
-            visible: cursor.visible,
-            blinking: cursor.blinking,
-            password_input: cursor.password_input,
-            shape: cursor.shape as u8,
-            has_color: cursor.color.is_some(),
-            color: cursor.color.unwrap_or_default(),
         }
     }
 }

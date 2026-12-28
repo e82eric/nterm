@@ -46,7 +46,7 @@ pub(super) struct Pooled {
 pub(super) struct Target {
     pub(super) size: [u32; 2],
     /// A texture is free when the pool holds its only reference.
-    pool: Mutex<Vec<Arc<Pooled>>>,
+    pool: Vec<Arc<Pooled>>,
 }
 
 /// A finished frame. Dropping it returns its texture to the pool of what drew it,
@@ -109,7 +109,7 @@ impl Context {
         self.core.cells.get_or_init(|| super::cells::Pipelines::new(&self.core.device))
     }
 
-    pub(super) fn acquire(&self, target: &Target) -> Arc<Pooled> {
+    pub(super) fn acquire(&self, target: &mut Target) -> Arc<Pooled> {
         target.acquire(&self.core.device, self.core.frame_usage)
     }
 
@@ -204,18 +204,17 @@ impl Target {
     pub(super) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
     pub(super) fn new(size: [u32; 2]) -> Self {
-        Self { size, pool: Mutex::new(Vec::new()) }
+        Self { size, pool: Vec::new() }
     }
 
     #[cfg(test)]
     pub(super) fn bytes(&self) -> u64 {
-        self.pool.lock().unwrap().len() as u64 * u64::from(self.size[0]) * u64::from(self.size[1]) * 4
+        self.pool.len() as u64 * u64::from(self.size[0]) * u64::from(self.size[1]) * 4
     }
 
     /// A texture that no frame holds, created if every one is in use.
-    fn acquire(&self, device: &wgpu::Device, usage: wgpu::TextureUsages) -> Arc<Pooled> {
-        let mut pool = self.pool.lock().unwrap();
-        if let Some(free) = pool.iter().find(|t| Arc::strong_count(t) == 1) {
+    fn acquire(&mut self, device: &wgpu::Device, usage: wgpu::TextureUsages) -> Arc<Pooled> {
+        if let Some(free) = self.pool.iter().find(|t| Arc::strong_count(t) == 1) {
             return free.clone();
         }
         let sample_format = Self::FORMAT.remove_srgb_suffix();
@@ -233,13 +232,13 @@ impl Target {
             render: texture.create_view(&Default::default()),
             sample: texture.create_view(&wgpu::TextureViewDescriptor { format: Some(sample_format), ..Default::default() }),
         });
-        pool.push(pooled.clone());
+        self.pool.push(pooled.clone());
         // Drop surplus free textures once the host catches up.
-        while pool.len() > POOLED {
-            let Some(index) = pool.iter().position(|t| Arc::strong_count(t) == 1 && !Arc::ptr_eq(t, &pooled)) else {
+        while self.pool.len() > POOLED {
+            let Some(index) = self.pool.iter().position(|t| Arc::strong_count(t) == 1 && !Arc::ptr_eq(t, &pooled)) else {
                 break;
             };
-            pool.swap_remove(index);
+            self.pool.swap_remove(index);
         }
         pooled
     }
