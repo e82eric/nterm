@@ -352,6 +352,7 @@ fn bundled_git_status_preview_shows_staged_unstaged_and_untracked_files() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "it runs cmd.exe and pwsh.exe")]
 fn lua_preview_worker_cancels_busy_lua_and_retains_helpers_and_closures() {
     let root = std::env::temp_dir().join(format!("ghostty-lua-worker-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
@@ -1015,6 +1016,7 @@ fn native_file_preview_callback_centers_pages_caches_and_copies_original_text() 
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "it runs cmd.exe and pwsh.exe")]
 fn dynamic_preview_switches_between_native_file_image_and_text_and_caches_commands() {
     let root = std::env::temp_dir().join(format!("ghostty-dynamic-preview-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();

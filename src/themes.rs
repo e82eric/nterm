@@ -200,6 +200,7 @@ pub(crate) mod tests {
     /// before nterm read them itself. `NTERM_SAVE_THEMES` makes the file again, for
     /// other themes: with what nterm reads.
     #[test]
+    #[cfg_attr(not(windows), ignore = "another package of themes is installed there")]
     fn the_themes_have_the_colors_that_ghostty_gave_them() {
         use std::fmt::Write as _;
         let sum = |theme: &Theme| {

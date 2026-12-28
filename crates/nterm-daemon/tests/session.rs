@@ -69,9 +69,6 @@ fn space(size: Size) -> nterm_session::layout::Space {
     nterm_session::layout::Space { cells, bounds: all, outer_gap: 0.0, inner_gap: 0.0, float: all }
 }
 
-/// The number a `Ui` watches the pane with that it shows.
-const SHOWN: u32 = 0;
-
 /// What `Ui::started` calls the workspace it has a shell's pane made in.
 const OWN: &str = "its own ";
 
@@ -85,6 +82,12 @@ macro_rules! os {
 /// What a test's panes run: a shell whose prompt is `> `, that runs what it
 /// is typed and shows what it runs.
 const SHELL: &str = os!("cmd.exe /d /q /k prompt $G$S", "PS1='> ' exec /bin/sh");
+
+/// What is typed for a line in which `^` stands for what the shell leaves out:
+/// what it prints is then not what was typed.
+fn typed(line: &str) -> String {
+    line.replace('^', os!("^", "\\"))
+}
 
 /// A path under a folder as this platform writes it, given with `/`.
 fn native(path: &str) -> String {
@@ -199,6 +202,10 @@ struct Ui {
     welcome: Control,
     /// The pane this UI shows, and its copy of the screen: see `show`.
     shown: Option<(PaneId, Screen)>,
+    /// What it watches that pane by.
+    watch: u32,
+    /// The last number that it watched a pane by.
+    numbered: u32,
     /// The sessions as the daemon last gave them.
     sessions: Option<Vec<SessionInfo>>,
     /// The workspace `started` had each pane made in.
@@ -256,6 +263,8 @@ impl Ui {
             frames,
             welcome: Control::Unknown,
             shown: None,
+            watch: 0,
+            numbered: 1000,
             sessions: None,
             own: Default::default(),
             told: Default::default(),
@@ -290,11 +299,20 @@ impl Ui {
     /// copy of its screen is kept up to date by whatever reads frames.
     fn show(&mut self, pane: PaneId) {
         if let Some((pane, _)) = self.shown.replace((pane, Screen::blank())) {
-            self.send(Control::Unwatch { pane, watch: SHOWN });
+            self.send(Control::Unwatch { pane, watch: self.watch });
         }
+        self.watch = self.number();
         self.send(Control::Ready { pane });
-        self.send(Control::Watch { pane, watch: SHOWN, copy: true });
-        self.frame(|frame| matches!(frame, Frame::Changed { watch: SHOWN, .. }));
+        let number = self.watch;
+        self.send(Control::Watch { pane, watch: number, copy: true });
+        self.frame(|frame| matches!(frame, Frame::Changed { watch, .. } if *watch == number));
+    }
+
+    /// A number to watch a pane by, each time another, as in a window: what was sent by
+    /// the last and is still on its way is no change to a new copy.
+    fn number(&mut self) -> u32 {
+        self.numbered += 1;
+        self.numbered
     }
 
     /// The rows of the pane this UI shows, one line per row.
@@ -305,11 +323,11 @@ impl Ui {
     /// Keep what this UI knows up to date with a frame, as a window would.
     fn absorb(&mut self, frame: &Frame) {
         match frame {
-            Frame::Changed { watch: SHOWN, bytes } => {
+            Frame::Changed { watch, bytes } if *watch == self.watch => {
                 let (pane, copy) = self.shown.as_mut().expect("a pane that is shown");
                 copy.take(Change::decode(bytes).unwrap()).unwrap();
                 let pane = *pane;
-                self.send(Control::Took { pane, watch: SHOWN });
+                self.send(Control::Took { pane, watch: self.watch });
             }
             Frame::Control(Control::Sessions { sessions }) => {
                 self.sessions = Some(sessions.clone());
@@ -363,9 +381,10 @@ impl Ui {
         };
         let (pane, deadline) = (*pane, Instant::now() + Duration::from_secs(5));
         loop {
-            let mut whole = Watched::new(self, pane, 9);
+            let watch = self.number();
+            let mut whole = Watched::new(self, pane, watch);
             whole.next(self, true);
-            self.send(Control::Unwatch { pane, watch: 9 });
+            self.send(Control::Unwatch { pane, watch });
             let (theirs, ours) = (shown(&whole.copy), shown(&self.shown.as_ref()?.1));
             if theirs == ours {
                 return None;
@@ -402,7 +421,8 @@ impl Ui {
 
     fn until_size(&mut self, cols: u16, rows: u16) {
         while !self.shown.as_ref().is_some_and(|(_, screen)| (screen.page.columns, screen.page.rows) == (cols, rows)) {
-            self.frame(|frame| matches!(frame, Frame::Changed { watch: SHOWN, .. }));
+            let number = self.watch;
+            self.frame(|frame| matches!(frame, Frame::Changed { watch, .. } if *watch == number));
         }
     }
 
@@ -639,9 +659,10 @@ impl Ui {
     /// The pane's screen as the daemon has it, shown or not, once `done` says it
     /// has what is waited for.
     fn until_shown(&mut self, pane: PaneId, what: &str, done: impl Fn(&str) -> bool) -> String {
-        let mut watched = Watched::new(self, pane, UNSHOWN);
+        let watch = self.number();
+        let mut watched = Watched::new(self, pane, watch);
         watched.until(self, what, |watched| done(&watched.text()));
-        self.send(Control::Unwatch { pane, watch: UNSHOWN });
+        self.send(Control::Unwatch { pane, watch });
         watched.text()
     }
 
@@ -1120,9 +1141,10 @@ fn a_workspace_is_made_around_new_panes_and_one_with_no_shell_goes_with_it() {
         appearance: None,
         space: space(size(80, 24)),
     };
-    let changed = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. });
+    // Not what is said of another workspace meanwhile, such as that its shell runs.
+    let answer = |to: u32| move |c: &Control| matches!(c, Control::LayoutChanged { request, .. } | Control::Error { request, .. } if *request == Some(to));
     ui.send(Control::LayoutChange { request: 1, session: "w".into(), change: make(SHELL), window: 0 });
-    let Control::LayoutChanged { session: of, changes, layout, request, panes: added, .. } = ui.control(changed) else { panic!() };
+    let Control::LayoutChanged { session: of, changes, layout, request, panes: added, .. } = ui.control(answer(1)) else { panic!() };
     let first = one(&added).expect("the pane the workspace is made around").pane;
     assert_eq!((of.as_str(), changes, request), ("w", 0, Some(1)));
     let tiled = &layout.tiled.arranged;
@@ -1130,8 +1152,8 @@ fn a_workspace_is_made_around_new_panes_and_one_with_no_shell_goes_with_it() {
     assert_eq!((layout.name.as_deref(), layout.check()), (Some("called"), Ok(())));
     // There is one of a name.
     ui.send(Control::LayoutChange { request: 2, session: "w".into(), change: make(SHELL), window: 0 });
-    let refused = ui.control(changed);
-    assert!(matches!(refused, Control::Error { request: Some(2), .. }), "{refused:?}");
+    let refused = ui.control(answer(2));
+    assert!(matches!(refused, Control::Error { .. }), "{refused:?}");
     // It is listed: a shell of it runs.
     ui.sessions("the workspace listed", |sessions| sessions.iter().any(|session| session.id == "w"));
 
@@ -1147,7 +1169,7 @@ fn a_workspace_is_made_around_new_panes_and_one_with_no_shell_goes_with_it() {
             assert!(!why.is_empty());
         } else {
             ui.send(Control::LayoutChange { request, session: name.into(), change: make(command), window: 0 });
-            let Control::LayoutChanged { panes: added, .. } = ui.control(changed) else { panic!("not made") };
+            let Control::LayoutChanged { panes: added, .. } = ui.control(answer(request)) else { panic!("not made") };
             let pane = one(&added).expect("its pane").pane;
             let gone = ui.control(|c| matches!(c, Control::LayoutChanged { session, layout, .. } if session == name && !layout.contains(pane)));
             let Control::LayoutChanged { session: of, layout, request, .. } = gone else { unreachable!() };
@@ -1156,8 +1178,8 @@ fn a_workspace_is_made_around_new_panes_and_one_with_no_shell_goes_with_it() {
         }
         // No workspace of the name is left to change.
         ui.send(Control::LayoutChange { request: 9, session: name.into(), change: Change::Focus { pane: 1 }, window: 0 });
-        let refused = ui.control(changed);
-        assert!(matches!(refused, Control::Error { request: Some(9), .. }), "{refused:?}");
+        let refused = ui.control(answer(9));
+        assert!(matches!(refused, Control::Error { .. }), "{refused:?}");
     }
     ui.shutdown();
 }
@@ -1168,7 +1190,6 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     use nterm_session::layout::{Change, Mode, Space};
     let session = session("space");
     let mut ui = Ui::connect(&session);
-    let changed = |c: &Control| matches!(c, Control::LayoutChanged { .. } | Control::Error { .. });
     // The answer to a change that is to be made: why not, if it is not.
     // Not what is said of a pane once its shell has started.
     let answered = |c: &Control| match c {
@@ -1242,7 +1263,7 @@ fn a_pane_is_started_as_it_is_added_at_the_size_it_is_shown_at() {
     assert_eq!(Some((info.size.cols, info.size.rows)), layout.grid_of(info.pane, &space));
     // And no workspace is made there.
     ui.send(Control::LayoutChange { request: 9, session: "nowhere".into(), change: make_in(Mode::Grid, wrong), window: 0 });
-    let refused = ui.control(changed);
+    let refused = ui.control(|c| matches!(c, Control::LayoutChanged { session, .. } if session == "nowhere") || matches!(c, Control::Error { .. }));
     assert!(matches!(refused, Control::Error { request: Some(9), .. }), "{refused:?}");
     ui.shutdown();
 }
@@ -1868,8 +1889,6 @@ fn a_workspace_is_a_windows_and_not_another_window_of_its_ui() {
 
 /// The number that a miniature watches with, which sees no copy of the rows.
 const MINIATURE: u32 = 77;
-/// And the one that a test does, to read a pane that is not shown.
-const UNSHOWN: u32 = 78;
 
 /// What watches a pane, as a window does: its copy of the screen.
 struct Watched {
@@ -1933,7 +1952,7 @@ fn those_that_watch_a_pane_are_sent_what_changes_as_fast_as_they_take_it() {
     let mut slow = Watched::new(&mut other, pane, 1);
     slow.next(&mut other, true);
     shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
-    ui.input(pane, "echo wat^ched\r");
+    ui.input(pane, &typed("echo wat^ched\r"));
     ui.input(pane, os!("for /l %i in (1,1,3000) do @echo line %i\r", "i=1; while [ $i -le 3000 ]; do echo line $i; i=$((i+1)); done\r"));
     // The prompt after it too, which may come as a change of its own.
     let through = |shown: &Watched| shown.text().split_once("\nline 3000\n").is_some_and(|(_, after)| !after.trim().is_empty());
@@ -1957,7 +1976,7 @@ fn those_that_watch_a_pane_are_sent_what_changes_as_fast_as_they_take_it() {
 
     // One that has stopped is sent nothing, and the whole when it starts again.
     other.send(Control::Unwatch { pane, watch: 1 });
-    ui.input(pane, "echo after^wards\r");
+    ui.input(pane, &typed("echo after^wards\r"));
     shown.until(&mut ui, "what was typed last", |shown| shown.text().contains("\nafterwards\n"));
     let mut again = Watched::new(&mut other, pane, 2);
     again.next(&mut other, false);
@@ -2046,7 +2065,7 @@ fn the_pictures_of_a_pane_are_sent_once_and_beside_what_it_prints() {
     shown.until(&mut ui, "the pictures", |shown| shown.copy.pictures.placed.len() == 2);
     // While a few pieces are on their way no more are sent, and what is typed
     // is seen.
-    ui.input(pane, "echo mean^while\r");
+    ui.input(pane, &typed("echo mean^while\r"));
     shown.until(&mut ui, "what was typed", |shown| shown.text().contains("\nmeanwhile"));
     while ui.pieces.len() < 4 {
         ui.frame(|frame| matches!(frame, Frame::Picture { .. }));
@@ -2135,7 +2154,7 @@ fn what_is_selected_at_a_pane_shows_and_is_given_to_the_one_that_shows_it() {
     ui.send(Control::Ready { pane });
     let mut shown = Watched::new(&mut ui, pane, 1);
     shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
-    ui.input(pane, "echo sel^ected\r");
+    ui.input(pane, &typed("echo sel^ected\r"));
     shown.until(&mut ui, "what is to be selected", |shown| shown.text().contains("\nselected\n"));
     let y = shown.text().lines().position(|line| line == "selected").unwrap();
 
@@ -2271,7 +2290,7 @@ fn copy_mode_is_on_a_copy_that_only_the_window_with_it_sees() {
 
     // What is not typed in it goes to the shell, and is not seen there.
     let pane = one.pane;
-    one.ui.input(pane, "echo else^where\r");
+    one.ui.input(pane, &typed("echo else^where\r"));
     live.until(&mut other, "what was typed elsewhere", |live| live.text().contains("\nelsewhere\n"));
     small.until(&mut one.ui, "that in the miniature", |small| small.text().contains("\nelsewhere\n"));
     assert!(live.copy.copy.is_none() && small.copy.copy.is_none());
@@ -2299,7 +2318,7 @@ fn copy_mode_is_on_a_copy_that_only_the_window_with_it_sees() {
     assert!(at.line.ends_with('>'), "{at:?}");
 
     // What is typed after the key that leaves is for the shell.
-    one.types("\x1becho af^ter\r");
+    one.types(&typed("\x1becho af^ter\r"));
     assert!(matches!(one.said(), Said::Ended { .. }));
     one.shown.until(&mut one.ui, "the shell again", |shown| shown.copy.copy.is_none() && shown.text().contains("\nafter\n"));
     // Another copy has what there is by then, and goes when the window says.
@@ -2408,7 +2427,7 @@ fn what_a_window_does_before_it_hears_of_a_key_is_done_as_if_it_had() {
     // The first Escape only clears what was found.
     one.types("\x1b\x1b");
     let left = one.number;
-    one.types("echo af^ter\r");
+    one.types(&typed("echo af^ter\r"));
     assert_eq!(one.said(), Said::Ended { after: left });
     one.shown.until(&mut one.ui, "the shell", |shown| shown.copy.copy.is_none() && shown.text().contains("\nafter\n"));
 
@@ -2416,7 +2435,7 @@ fn what_a_window_does_before_it_hears_of_a_key_is_done_as_if_it_had() {
     one.start(false);
     one.types("\x1b");
     let left = one.number;
-    one.types("echo mo^re\r");
+    one.types(&typed("echo mo^re\r"));
     one.start(false);
     one.types("gg0");
     one.does(Copying::Scroll { rows: 0, down: false });
@@ -2505,7 +2524,7 @@ fn a_screen_that_is_held_for_good_shows_all_the_same() {
     let mut shown = Watched::new(&mut ui, pane, 1);
     shown.until(&mut ui, "a prompt", |shown| !shown.text().trim().is_empty());
     // Every prompt begins a hold, and what is typed after it is held.
-    ui.input(pane, os!("prompt $E[?2026hheld$G\r", "PS1='\\033[?2026hheld>'\r"));
+    ui.input(pane, os!("prompt $E[?2026hheld$G\r", "PS1=$(printf '\\033[?2026hheld>')\r"));
     shown.until(&mut ui, "the prompt that holds", |shown| shown.text().contains("\nheld>\n"));
     ui.input(pane, "echo typed");
     shown.until(&mut ui, "what was typed", |shown| shown.text().contains("held>echo typed"));
@@ -5571,8 +5590,9 @@ fn a_workspace_is_made_with_all_its_panes_or_not_at_all() {
     let Control::LayoutChanged { panes, .. } = answer else { panic!("{answer:?}") };
     let (stays, ended) = (panes[0].pane, panes[1].pane);
     assert_eq!(panes.len(), 2);
-    ui.ran(panes[0].clone()).expect("its shell");
+    // Which may be before the other's shell runs.
     let gone = ui.control(|c| matches!(c, Control::LayoutChanged { session, layout, .. } if session == "two" && !layout.contains(ended)));
+    ui.ran(panes[0].clone()).expect("its shell");
     let Control::LayoutChanged { layout, request, .. } = gone else { unreachable!() };
     assert_eq!(request, None);
     assert_eq!(layout.tiled.arranged.panes, [stays]);
@@ -5653,8 +5673,8 @@ fn a_program_in_a_shell_has_a_pane_added_beside_its_own() {
     assert_eq!((layout.tiled.id, layout.tiled.arranged.panes.clone(), layout.tiled.arranged.focused), (tiled, vec![a, beside], Some(a)));
 
     // With the focus when that is asked for, running what was said.
-    let runs = split::command_line(&["cmd.exe".to_owned(), "/k".to_owned(), "rem a b".to_owned()]);
-    assert_eq!(runs.as_deref(), Some(r#"cmd.exe /k "rem a b""#));
+    let runs = split::command_line(&os!(["cmd.exe", "/k", "rem a b"], ["sh", "-c", "sleep 60"]).map(str::to_owned));
+    assert_eq!(runs.as_deref(), Some(os!(r#"cmd.exe /k "rem a b""#, r#"sh -c "sleep 60""#)));
     let focused = split::ask(&session, a, Split { focus: true, command: runs.clone(), ..Split::default() }).expect("a pane");
     let Control::LayoutChanged { layout, panes, .. } = layout_changed(&mut ui) else { panic!() };
     assert_eq!((one_of(&panes).pane, one_of(&panes).command), (focused, runs.clone().unwrap()));

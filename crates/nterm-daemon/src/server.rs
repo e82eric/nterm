@@ -712,9 +712,9 @@ impl Session {
     /// it: its shell runs, or could not be started and why, which the pane
     /// says from then on. A pane that was closed
     /// meanwhile, or went with its workspace, is in no layout: its shell
-    /// is ended, and nobody is told. Why its shell did not start, if it
-    /// did not.
-    fn start_shell(self: &Arc<Self>, pane: PaneId) -> Result<(), String> {
+    /// is ended, and nobody is told. The shell, or none for such a pane; or why it did
+    /// not start.
+    fn start_shell(self: &Arc<Self>, pane: PaneId) -> Result<Option<Arc<Shell>>, String> {
         self.start_with(pane, |starting, size| {
             let folder = self.starts_in(starting.client, starting.cwd, starting.beside)?;
             // What its shell's end waits for: see `start`. Let go once the
@@ -730,6 +730,7 @@ impl Session {
             let folder = starting.beside.and_then(|beside| self.shell(beside)?.state.lock().unwrap().terminal.pwd());
             Ok((self.page(pane, source, title, folder, size())?, None))
         })
+        .map(drop)
     }
 
     /// See `start_shell`. `start` has the pane as it was asked for, and what says how large
@@ -738,13 +739,13 @@ impl Session {
         self: &Arc<Self>,
         pane: PaneId,
         start: impl FnOnce(Pane, &dyn Fn() -> Size) -> Result<(Arc<Shell>, Option<Sender<()>>), String>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Arc<Shell>>, String> {
         let asked = {
             let sessions = self.sessions.lock().unwrap();
             sessions.values().find_map(|saved| saved.panes.get(&pane)).cloned()
         };
         // Closed before its shell was started: there is none to start.
-        let Some(starting) = asked.filter(|pane| matches!(pane.phase, Phase::Starting)) else { return Ok(()) };
+        let Some(starting) = asked.filter(|pane| matches!(pane.phase, Phase::Starting)) else { return Ok(None) };
         // Where its workspace is shown now, if it is: it may have
         // been laid out again since the pane was asked for.
         let asked = starting.size;
@@ -767,12 +768,12 @@ impl Session {
                 log(format_args!("pane {pane}: it was closed while its shell was started, which is ended"));
                 self.finish(shell);
             }
-            return Ok(());
+            return Ok(None);
         };
         // What it has of its shell from now, counted and said as a
         // change to how the workspace is laid out is.
         let (phase, outcome) = match started {
-            Ok(shell) => (Phase::Running(shell), Ok(())),
+            Ok(shell) => (Phase::Running(shell.clone()), Ok(Some(shell))),
             Err(error) => {
                 log(format_args!("pane {pane}: its shell was not started: {error}"));
                 (Phase::Failed(error.clone()), Err(error))
@@ -1093,7 +1094,7 @@ impl Session {
         cwd: Option<String>,
     ) -> Result<PaneId, String> {
         let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
-        self.add_beside(client, beside, true, |_| Ok(change), |added| self.start_shell(added))
+        self.add_beside(client, beside, true, |_| Ok(change), |added| self.start_shell(added).map(drop))
     }
 
     /// Add a pane to the workspace pane `beside` is in, for a picker over
@@ -1110,7 +1111,7 @@ impl Session {
         cwd: Option<String>,
         focus: bool,
     ) -> Result<PaneId, String> {
-        self.add_beside(client, beside, false, |layout| after(layout, beside, command, cwd, focus), |added| self.start_shell(added))
+        self.add_beside(client, beside, false, |layout| after(layout, beside, command, cwd, focus), |added| self.start_shell(added).map(drop))
     }
 
     /// Add a page beside pane `beside`, for a program in its shell: after it, without focus,
@@ -1186,14 +1187,17 @@ impl Session {
         program: &Outbox,
         request_id: &serde_json::Value,
     ) -> Result<PaneId, String> {
-        let added = self.add_float_beside(None, beside, command, cwd)?;
+        let change = nterm_session::layout::Change::AddFloat { command, cwd, beside: Some(beside) };
+        // Kept, as what ends at once has gone from its workspace by the time it is asked how.
+        let mut shell = None;
+        let added = self.add_beside(None, beside, true, |_| Ok(change), |added| self.start_shell(added).map(|started| shell = started))?;
         crate::picker::reply(program, serde_json::json!({"type": "floated", "request_id": request_id, "pane": added}));
         // Under the lock the thread that waits for the float's shell takes
         // once it has said how the shell ended: so it is said once, here
         // or there.
         let mut floats = self.floats.lock().unwrap();
-        let ended = match self.shell(added) {
-            Some(pane) => pane.state.lock().unwrap().exited.map(Some),
+        let ended = match shell {
+            Some(shell) => shell.state.lock().unwrap().exited.map(Some),
             None => Some(None),
         };
         match ended {

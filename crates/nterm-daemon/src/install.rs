@@ -196,7 +196,7 @@ mod tests {
     /// of the settings is as it was written.
     #[test]
     fn the_settings_are_changed_at_the_variable_and_nowhere_else() {
-        let folders = names(&[r"C:\a b\claude"]);
+        let folders = names(&[if cfg!(windows) { r"C:\a b\claude" } else { "/a b/claude" }]);
         // No settings yet.
         let made = changed("", &folders).unwrap();
         assert_eq!(named_in(&made).unwrap(), folders);
@@ -216,7 +216,7 @@ mod tests {
         // One that says something else, with a quote in it.
         let says = "{ \"env\": { \"CLAUDE_CODE_PLUGIN_DIRS\" : \"C:\\\\old\\\"x\", \"B\": \"2\" }, \"z\": [1] }";
         let now = changed(says, &folders).unwrap();
-        assert_eq!(now, says.replace("\"C:\\\\old\\\"x\"", "\"C:\\\\a b\\\\claude\""));
+        assert_eq!(now, says.replace("\"C:\\\\old\\\"x\"", &serde_json::to_string(&folders[0]).unwrap()));
         // What is not settings is left.
         assert!(changed("[1]", &folders).is_err() && changed("{", &folders).is_err());
     }

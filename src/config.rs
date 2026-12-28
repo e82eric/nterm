@@ -4044,10 +4044,14 @@ mod tests {
             assert!(passed_on(&["app", bad]).unwrap_err().starts_with(&format!("{name} is not taken")), "{bad}");
         }
         assert_eq!(passed_on(&["app", "--font-size"]), Err("--font-size requires a value".into()));
+        // The configuration of whoever runs this can have issues of its own.
+        let config = std::env::temp_dir().join(format!("nterm-no-config-{}.lua", std::process::id()));
+        std::fs::write(&config, "return {}").unwrap();
         for bad in ["--font-size=large", "--font-size=0", "--font-size=inf", "--font-family=a\nb"] {
-            let said = passed_on(&["app", bad]).unwrap_err();
+            let said = passed_on(&["app", "--lua-config", &config.to_string_lossy(), bad]).unwrap_err();
             assert!(said.starts_with("Configuration issue") && said.contains("--font-"), "{bad}: {said}");
         }
+        std::fs::remove_file(config).unwrap();
     }
 
     #[test]
@@ -4294,6 +4298,12 @@ mod tests {
         assert!(bindings.named("Answer").is_some());
     }
 
+    /// The script of a pane's command, which is quoted once more where `sh -c` is
+    /// given it.
+    fn in_the_shell(command: &str) -> String {
+        if cfg!(windows) { command.to_owned() } else { command.replace(r"'\''", "'") }
+    }
+
     #[test]
     fn bundled_github_module_asks_github_and_opens_a_workspace_for_a_repository() {
         use crate::lua_callbacks::Command;
@@ -4369,7 +4379,7 @@ mod tests {
         let [options] = &asked[..] else { panic!("{asked:?}") };
         let [pane] = &options.panes.as_deref().unwrap()[..] else { panic!("{options:?}") };
         assert_eq!(pane.cwd.as_deref(), Some(root_said.as_str()));
-        let command = pane.command.as_deref().unwrap();
+        let command = in_the_shell(pane.command.as_deref().unwrap());
         assert!(command.contains("git clone 'https://github.com/someone/absent.git'"), "{command}");
         assert!(command.contains(&format!("'{root_said}/absent'")), "{command}");
 
@@ -4505,7 +4515,7 @@ mod tests {
         let [options] = &asked[..] else { panic!("{asked:?}") };
         let [pane] = &options.panes.as_deref().unwrap()[..] else { panic!("{options:?}") };
         assert_eq!(pane.cwd.as_deref(), Some(root_said.as_str()));
-        let command = pane.command.as_deref().unwrap();
+        let command = in_the_shell(pane.command.as_deref().unwrap());
         assert!(command.contains("git clone 'https://git.example.com/group/sub/absent.git'"), "{command}");
         assert!(command.contains(&format!("'{root_said}/absent'")), "{command}");
 
@@ -4513,7 +4523,7 @@ mod tests {
         let (_, asked) = enter("GitLab over ssh", "group/sub/absent\t1\tIt is not");
         let [options] = &asked[..] else { panic!("{asked:?}") };
         let [pane] = &options.panes.as_deref().unwrap()[..] else { panic!("{options:?}") };
-        let command = pane.command.as_deref().unwrap();
+        let command = in_the_shell(pane.command.as_deref().unwrap());
         assert!(command.contains("git clone 'git@git.example.com:group/sub/absent.git'"), "{command}");
 
         assert!(enter("GitLab repos", "not a row").1.is_empty());
