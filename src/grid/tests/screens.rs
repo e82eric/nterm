@@ -35,6 +35,7 @@ mod cursors;
 mod links;
 mod padding;
 mod pictures;
+mod programs;
 pub(super) mod random;
 mod saved;
 mod sizes;
@@ -709,6 +710,11 @@ fn links() {
 #[test]
 fn pictures() {
     check("pictures", pictures::screens);
+}
+
+#[test]
+fn programs() {
+    check("programs", programs::screens);
 }
 
 #[test]
