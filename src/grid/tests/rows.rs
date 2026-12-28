@@ -2,27 +2,6 @@
 use super::*;
 use std::rc::Rc;
 
-/// The rows of every case, which the daemon's own test compares its terminal's
-/// with. `NTERM_SAVE_ROWS` makes them again.
-#[test]
-fn saved_rows_are_those_a_terminal_gives() {
-    on_app_thread(|fixture| {
-        let app = App::new("");
-        for (name, bytes) in CASES {
-            let twin = Terminal::new(&app, &fixture.context, 1.0, None, app.size(1.0, 80, 24));
-            twin.write(bytes);
-            let mut page = twin.page();
-            // As a daemon sends them.
-            (page.colors, page.cursor.color) = (None, None);
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/grid/cases").join(name).with_extension("rows");
-            if std::env::var_os("NTERM_SAVE_ROWS").is_some() {
-                std::fs::write(&path, page.encode()).unwrap();
-            }
-            assert_eq!(Page::decode(&std::fs::read(path).unwrap()), Ok(page), "{name}");
-        }
-    });
-}
-
 /// By a copy of the terminal's screen that is sent what changes, with focus and
 /// without; and no more often than what it was asked to draw is another.
 #[test]
@@ -51,8 +30,8 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
         let mut sent: Option<Screen> = None;
         let (took, taken) = mpsc::channel();
         let feeder = live.feeder();
-        let mut feed = |twin: &Terminal| {
-            let screen = Screen { page: twin.page(), ..Screen::blank() };
+        let mut feed = |terminal: &Terminal| {
+            let screen = Screen { page: terminal.page(), ..Screen::blank() };
             let took = took.clone();
             let took: Took = Box::new(move || took.send(()).unwrap());
             feeder.feed(screen.since(sent.as_ref()).expect("another screen").encode(), took);
@@ -66,19 +45,19 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
             for (name, bytes) in CASES {
                 // Of a terminal without a blinking cursor: when that is seen is
                 // the clock's to say.
-                let twin = Terminal::new(&app, &fixture.context, scale.into(), None, size);
-                twin.write(bytes);
-                twin.write(b"\x1b[2 q");
-                feed(&twin);
-                compare(next(), twin.draw(false, true), name);
+                let terminal = Terminal::new(&app, &fixture.context, scale.into(), size);
+                terminal.write(bytes);
+                terminal.write(b"\x1b[2 q");
+                feed(&terminal);
+                compare(next(), terminal.draw(false, true), name);
                 live.focus(true);
-                compare(next(), twin.draw(true, true), name);
+                compare(next(), terminal.draw(true, true), name);
                 live.focus(false);
-                compare(next(), twin.draw(false, true), name);
+                compare(next(), terminal.draw(false, true), name);
                 // Without focus it does not blink, nor is anything else new.
-                twin.write(b"\x1b[24;1H\r\n\x1b[5 qmore");
-                feed(&twin);
-                compare(next(), twin.draw(false, true), name);
+                terminal.write(b"\x1b[24;1H\r\n\x1b[5 qmore");
+                feed(&terminal);
+                compare(next(), terminal.draw(false, true), name);
                 none();
             }
         }
@@ -87,25 +66,26 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
         // As large as the shell is, and the second picture only once the first
         // is taken: what comes after waits with the daemon.
         let cells = crate::grid::Library::cells(&*app, 1.0).unwrap();
-        let twin = Terminal::new(&app, &fixture.context, 1.0, None, cells.size(40, 10));
-        twin.write(b"one");
+        let terminal = Terminal::new(&app, &fixture.context, 1.0, cells.size(40, 10));
+        // Its cursor blinks.
+        terminal.write(b"\x1b[1 qone");
         live.fit(Fit::Cells(cells), 1.0);
         let _ = next();
-        feed(&twin);
+        feed(&terminal);
         pictures.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
-        twin.write(b" two");
-        feed(&twin);
+        terminal.write(b" two");
+        feed(&terminal);
         none();
         assert_eq!(taken.try_iter().count(), 1);
         assert!(live.take().is_some());
-        compare(next(), twin.draw(false, true), "its own size");
+        compare(next(), terminal.draw(false, true), "its own size");
         assert_eq!(taken.try_iter().count(), 1);
 
         // With focus the cursor blinks.
         live.focus(true);
-        compare(next(), twin.draw(true, true), "a cursor that is seen");
-        compare(next(), twin.draw(true, false), "a cursor that is not");
-        compare(next(), twin.draw(true, true), "a cursor that is seen again");
+        compare(next(), terminal.draw(true, true), "a cursor that is seen");
+        compare(next(), terminal.draw(true, false), "a cursor that is not");
+        compare(next(), terminal.draw(true, true), "a cursor that is seen again");
         drop(live);
         crate::grid::Library::threads(&*app).finish();
     });
@@ -135,17 +115,17 @@ fn a_held_copy_is_drawn_as_its_terminal_is() {
         let feeder = live.feeder();
         let mut sent: Option<Screen> = None;
         for (name, bytes) in CASES {
-            let twin = Terminal::new(&app, &fixture.context, 1.0, None, size);
-            twin.write(bytes);
+            let terminal = Terminal::new(&app, &fixture.context, 1.0, size);
+            terminal.write(bytes);
             // It is out of the way of the text, which is shaped apart around it.
-            twin.write(b"\x1b[?25l\x1b[24;80H");
-            let mut page = twin.page();
+            terminal.write(b"\x1b[?25l\x1b[24;80H");
+            let mut page = terminal.page();
             let colors = page.colors.take().unwrap();
             let rows = HeldRows::new(&colors, Default::default(), std::iter::once(Ok(page))).unwrap();
             let screen = Screen { page: Page { colors: Some(colors), ..rows.page(0, 24) }, ..Screen::blank() };
             feeder.feed(screen.since(sent.as_ref()).expect("another screen").encode(), Box::new(|| {}));
             sent = Some(screen);
-            let (count, first) = next().differing(&twin.draw(false, true));
+            let (count, first) = next().differing(&terminal.draw(false, true));
             assert_eq!(count, 0, "{name}: the first at {first:?}");
         }
         drop(live);
@@ -175,16 +155,16 @@ fn a_link_is_found_and_underlined_under_the_mouse_and_composed_text_is_at_the_cu
         live.fit(Fit::Size(size), 1.0);
         let _ = next();
         let draw = |bytes: &str| {
-            let twin = Terminal::new(&app, &fixture.context, 1.0, None, size);
-            twin.write(bytes.as_bytes());
-            twin
+            let terminal = Terminal::new(&app, &fixture.context, 1.0, size);
+            terminal.write(bytes.as_bytes());
+            terminal
         };
         // One link in two spans, and one that is only text, over two rows.
         let feeder = live.feeder();
         assert!(!live.is_current());
         let said = "\x1b]8;;file:///srv\x07";
-        let twin = draw(&format!("{said}a \x1b[1mlink\x1b]8;;\x07\x1b[m\r\n--- see https://exa.org/one/two ---"));
-        let screen = Screen { page: twin.page(), ..Screen::blank() };
+        let terminal = draw(&format!("{said}a \x1b[1mlink\x1b]8;;\x07\x1b[m\r\n--- see https://exa.org/one/two ---"));
+        let screen = Screen { page: terminal.page(), ..Screen::blank() };
         feeder.feed(screen.since(None).unwrap().encode(), Box::new(|| {}));
         let plain = next();
         assert!(live.is_current());

@@ -1,6 +1,7 @@
 //! The pictures of the screens as they are to look: in `saved`, one for each
 //! picture of a group, and for `random` no more than a checksum of each. Ghostty's
-//! own renderer drew them, but for two of those: see `RANDOM`.
+//! own renderer drew them as nterm does, but for two of those: see `RANDOM`. The last
+//! commit that has it to compare with is 4be06d9.
 //!
 //! When a look is changed on purpose, save those that nterm draws now, and look at
 //! what git says has changed:
@@ -61,7 +62,7 @@ pub(super) fn made_elsewhere(fixture: &Fixture) -> Option<String> {
         format!(
             "The saved pictures were made with another adapter or other fonts, so where pictures differ it may be for that, and not for the drawing.\n\
              Saved with: {}\nHere: {}\n\
-             To know, compare with Ghostty's grid by NTERM_AGAINST=grid, or save the pictures with the code as it was and compare with those.",
+             To know, save the pictures with the code as it was, and compare with those.",
             with(&there),
             with(&here)
         )

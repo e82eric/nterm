@@ -4,17 +4,12 @@
 //! `draw` for what draws them. `Live` draws what a shell shows, and `Painter` a page
 //! of npicker's, a preview or an output page, on a thread of its own: see
 //! `thread`. It also draws the rows of a terminal in a daemon small, for a
-//! miniature. `tests` compares what `draw` draws with the grids that Ghostty draws,
-//! which are in `renderer`, and those with its terminals.
+//! miniature. `tests` compares what `draw` draws with pictures that are saved.
 pub(crate) mod cells;
 mod draw;
 pub(crate) mod live;
-#[cfg(test)]
-mod native;
 mod page;
 mod pictures;
-#[cfg(test)]
-mod renderer;
 mod thread;
 pub(crate) use draw::{Sheets, Theme};
 pub(crate) use nterm_session::lines;
@@ -26,10 +21,8 @@ pub(crate) use thread::Threads;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use crate::graphics::Context;
-use crate::painter::{Frame, PaintCallback, Shrunk, TerminalPainter};
-#[cfg(test)]
-use renderer::Renderer;
+use crate::graphics::{Context, Frame};
+use crate::painter::{PaintCallback, Shrunk, TerminalPainter};
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -100,7 +93,6 @@ impl Drop for Picture {
 }
 
 /// Cells of a row that are underlined as a link is.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LinkCells {
     pub(crate) y: u16,

@@ -9,7 +9,7 @@
 use super::page::Asked;
 use super::draw::Drawer;
 use super::cells;
-use crate::painter::Frame;
+use crate::graphics::Frame;
 use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;

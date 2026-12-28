@@ -33,8 +33,8 @@ Addressed paths:
 - **S01:** event-loop creation and execution use the shared fatal-error path.
 - **S02:** graphics adapter and device selection, the window, and its surface
   use the shared fatal-error path.
-- **S03:** terminal render operations that fail report to the error history and
-  stderr; Ghostty marks that renderer unhealthy and the app keeps running.
+- **S03:** what of a pane cannot be drawn is reported to the error history and
+  stderr; the app keeps running.
 - **S05:** main-terminal initialization preserves the native failed stage and
   error name, cleans partial resources, and uses the shared fatal-error path.
   Recoverable configuration diagnostics still use the existing fallback.
@@ -72,7 +72,7 @@ Related propagation sites are grouped rather than counted as separate failures.
 | C03 | `src/config.rs`: prepare argument parsing; `src/main.rs` | Invalid invocation returns FatalError before graphics/terminal startup | Invalid invocation / correct arguments | Implemented: native startup dialog, stderr, exit status 1 |
 | S01 | `src/app.rs`: run | Event-loop creation/run errors return to main | Fatal startup or runtime / environment-dependent | Implemented: Windows native error dialog, stderr fallback, exit status 1 |
 | S02 | `src/gpu.rs`: SharedGpu::new; `src/app.rs`: WindowSurface::new | No adapter, an adapter without immediate data, device creation, window/surface creation, and an unsupported surface format return a shared FatalError | Fatal startup / graphics environment | Implemented: exit event loop, Windows native dialog identifying failed step and underlying error, exit status 1 |
-| S03 | `src/gpu/bridge.rs`: dispatch; `src/gpu.rs`: uncaptured device errors | A panicking render operation returns failure to Ghostty, which marks the renderer unhealthy; wgpu validation errors are logged | Degraded runtime / driver failure or internal bug | Implemented: error history and stderr; the app and other panes keep running |
+| S03 | `src/grid/live.rs`, `src/grid/thread.rs`: drawing; `src/gpu.rs`: uncaptured device errors | A pane that cannot be drawn, or a thread that panics as it draws, says so in its place; wgpu validation errors are logged | Degraded runtime / driver failure or internal bug | Implemented: error history and stderr; the app and other panes keep running |
 | S04 | `src/picker/protocol.rs`: new_token | Randomness acquisition returns FatalError, preserving the RNG error; no fallback token | Fatal main startup; floating operation failure / environment | Implemented: native startup dialog and exit status 1 for main; floating creation canceled with a toast, existing terminal keeps running |
 | S05 | `src/terminal/surface.rs`: Terminal::create; `src/host_shim.c`: nterm_app_create | Fatal init/config/app failures return stage and native cause, and a pane whose link or grid cannot be made returns FatalError | Fatal main startup / restart or correct underlying cause | Implemented: shared native dialog, stderr, exit status 1; partial resources freed; recoverable config diagnostics retain fallback |
 | S06 | `ghostty/src/apprt/embedded.zig`: ghostty_app_new; `ghostty/src/apprt/embedded_grid.zig` | Caught synchronous embedded errors preserve native error names; a grid that cannot draw says why | Operational / graphics resources | Implemented; shells are started by the session daemon, which answers with its error |
@@ -130,7 +130,7 @@ exit, and unsupported actions are not automatically errors.
 
 1. Extend the implemented structured history with optional location metadata
    where a source actually provides it. Configuration persistence stays separate.
-2. Audit deep asynchronous Zig renderer/PTY failures and external-library workers;
+2. Audit deep asynchronous Zig PTY failures and external-library workers;
    app-owned worker/read/join and invalid snapshot paths now report failures.
 3. Audit remaining C API uses and silent bool/Option/ignored-result sites
    individually, preserving normal absence, boundaries, and cancellation.
@@ -145,6 +145,6 @@ This pass groups production failure families from Rust source, including Result
 propagation, stderr, toasts, inline errors, expects/asserts, and silent returns.
 Tests and normal Option/false control flow are excluded from user-facing failure
 counts. App-owned snapshot failure handling and caught synchronous native causes
-are covered. Deep Zig renderer/PTY implementations, external filesystem/search
+are covered. Deep Zig PTY implementations, external filesystem/search
 crates, OS/driver behavior, and unexposed native failures need further tracing.
 Do not use the number of grep matches as a count of distinct failure scenarios.

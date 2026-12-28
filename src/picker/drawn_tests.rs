@@ -246,7 +246,7 @@ fn a_list_gone_through_fast_has_one_thread_and_the_last_preview() {
         let (app, painter_factory) = painter_factory(fixture);
         let mut shown = Shown::new(Some(&painter_factory), 300, 1.0, lines);
         shown.until_shows("preview 0,");
-        let (used, _, bytes) = fixture.context.usage();
+        let (used, bytes) = fixture.context.usage();
         for _ in 0..200 {
             shown.pass(&[UP]);
             assert_eq!(app.1.running(), 1);
@@ -255,7 +255,7 @@ fn a_list_gone_through_fast_has_one_thread_and_the_last_preview() {
         assert!(row > 50, "{row}");
         shown.until_shows(&format!("preview {row},"));
         shown.until("as much is used as before", |_| fixture.context.usage().0 <= used + 2);
-        assert!(fixture.context.usage().2 <= bytes * 2);
+        assert!(fixture.context.usage().1 <= bytes * 2);
     });
 }
 

@@ -18,10 +18,8 @@ pub(super) use {fonts::{Char, Face, Fit, Fonts, Glyph as FontGlyph, Mark, Placed
 use super::lines::pictures::Pictures;
 use super::lines::{Colors, Line, Page};
 use super::{Album, Library, LinkCells, Look};
-use crate::ghostty_ffi::GpuFrame;
 use crate::gpu::cells::{Canvas, Fill, Glyph, View};
-use crate::graphics::Context;
-use crate::painter::Frame;
+use crate::graphics::{Context, Frame};
 use cursor::Composed;
 use row::{Around, Builder, Row};
 pub(super) use sheet::Sheet;
@@ -147,12 +145,6 @@ impl Drawer {
     }
 
     pub(super) fn draw(&mut self, scene: &Scene<'_>) -> Result<Frame, String> {
-        let frame = self.frame(scene)?;
-        Ok(unsafe { Frame::new(&self.context, frame) })
-    }
-
-    /// Draw a frame, which is the caller's to release.
-    pub(crate) fn frame(&mut self, scene: &Scene<'_>) -> Result<GpuFrame, String> {
         let Scene { page, look, .. } = *scene;
         self.context.fits(scene.size)?;
         if page.columns == 0 || page.rows == 0 {

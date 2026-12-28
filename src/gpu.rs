@@ -1,8 +1,8 @@
 //! The process-wide wgpu device. egui and every terminal renderer use the
 //! same device and queue, so terminal frames are ordinary textures that egui
 //! samples directly: there is no cross-device or cross-API sharing.
-pub(crate) mod bridge;
 pub(crate) mod cells;
+pub(crate) mod context;
 
 use egui_wgpu::wgpu;
 

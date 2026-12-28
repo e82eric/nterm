@@ -76,16 +76,6 @@ pub(crate) struct AppCells {
     pub(crate) edges: Edges,
 }
 
-/// A finished terminal frame. `texture` is an exported frame of our own
-/// dispatch table (gpu::bridge), which we release there.
-#[repr(C)]
-#[derive(Default)]
-pub(crate) struct GpuFrame {
-    pub(crate) texture: usize,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
-
 unsafe extern "C" {
     pub(crate) fn ghostty_font_data_free(result: *mut FontData);
     pub(crate) fn nterm_window_attach(window: *mut c_void);

@@ -58,12 +58,12 @@ pub(crate) fn compare(fixture: &Fixture, app: &Rc<App>, painter: &Painter, ctx: 
     let (size, rgba) = painter.read_frame().unwrap();
     let drawn = Image { size, rgba };
     assert_eq!(size, page.size, "{name}");
-    let twin = Terminal::bare(app, &fixture.context, scale.into(), size);
+    let terminal = Terminal::bare(app, &fixture.context, scale.into(), size);
     let rows = cells::rows(&page);
-    twin.write(&printed(&rows));
-    let has = twin.page();
+    terminal.write(&printed(&rows));
+    let has = terminal.page();
     assert_eq!((has.columns, has.rows), (rows.columns, rows.rows), "as many whole cells, and no padding");
-    let mut expected = twin.draw(true, true);
+    let mut expected = terminal.draw(true, true);
     // A terminal has nothing past its last column, and nor does a page.
     let across = page.columns as u32 * (page.cell.x * scale).round() as u32;
     for y in 0..size[1] {
@@ -353,34 +353,27 @@ fn the_window_is_woken_for_a_frame_that_is_late() {
 }
 
 /// A page is as wide as its pane, which is seldom a whole number of cells: what
-/// is there past them is its background, whatever is configured.
+/// is there past them is its background.
 #[test]
 fn a_page_has_its_background_past_the_last_column() {
     on_app_thread(|fixture| {
+        let app = App::new("");
         for scale in [1.0, 1.5] {
-            let mut drawn: Vec<Image> = Vec::new();
-            for settings in ["", "window-padding-color = extend", "window-padding-color = extend-always", "window-padding-balance = true", "background-opacity = 0.3"] {
-                let app = App::new(settings);
-                let cells = app.cells(scale);
-                let size = [40 * cells.cell_width + 7, 10 * cells.cell_height];
-                let mut renderer = crate::grid::Renderer::bare(app.0, &fixture.context, scale, size).unwrap();
-                let twin = Terminal::bare(&app, &fixture.context, scale, size);
-                // A color in every cell of every row, up to the last.
-                twin.write(b"\x1b[44m\x1b[2J\x1b[H\x1b[?25l");
-                renderer.show(twin.page()).unwrap();
-                let image = Image::take(&fixture.context, renderer.frame(&Look::plain(true, true)).unwrap());
-                let at = |x: u32, y: u32| image.rgba[((y * size[0] + x) * 4) as usize..][..4].to_vec();
-                let [red, green, blue] = twin.page().colors.unwrap().background;
-                let background = [red, green, blue, 255];
-                for y in 0..size[1] {
-                    for x in size[0] - 7..size[0] {
-                        assert_eq!(at(x, y), background, "{settings:?} at {x}, {y}");
-                    }
-                    assert_ne!(at(size[0] - 8, y), background);
+            let cells = app.cells(scale);
+            let size = [40 * cells.cell_width + 7, 10 * cells.cell_height];
+            let terminal = Terminal::bare(&app, &fixture.context, scale, size);
+            // A color in every cell of every row, up to the last.
+            terminal.write(b"\x1b[44m\x1b[2J\x1b[H\x1b[?25l");
+            let image = terminal.draw(true, true);
+            let at = |x: u32, y: u32| image.rgba[((y * size[0] + x) * 4) as usize..][..4].to_vec();
+            let [red, green, blue] = terminal.page().colors.unwrap().background;
+            let background = [red, green, blue, 255];
+            for y in 0..size[1] {
+                for x in size[0] - 7..size[0] {
+                    assert_eq!(at(x, y), background, "at {x}, {y}");
                 }
-                drawn.push(image);
+                assert_ne!(at(size[0] - 8, y), background);
             }
-            assert!(drawn.iter().all(|image| image.differing(&drawn[0]) == (0, None)));
         }
     });
 }

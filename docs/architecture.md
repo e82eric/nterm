@@ -10,7 +10,7 @@ coordinates one of them, `terminal/surface.rs` shows its shell's terminal,
 `grid.rs` draws rows of cells, `session.rs` talks to the session
 daemon, `ghostty_ffi.rs`
 contains the C boundary, `painter.rs` composites their frames into egui, `gpu.rs` and
-`gpu/bridge.rs` own the shared device, `gpu/cells.rs` is what rows are drawn with on it,
+`gpu/context.rs` own the shared device, `gpu/cells.rs` is what rows are drawn with on it,
 `picker.rs` and its `picker/` support modules implement the fuzzy picker,
 `input.rs` translates egui input, and `search.rs` owns search state and
 matching. `presentation.rs` owns presentation pacing and detects changes to
@@ -27,12 +27,10 @@ Terminals and pages are drawn by nterm itself (`src/grid/draw.rs`): it builds wh
 is drawn for each row that changed, and draws all rows with wgpu
 (`src/gpu/cells.rs`). Ghostty's library finds the fonts, shapes text and draws the
 glyphs into a texture, which all that draw with one font share
-(`src/grid/draw/ghostty.rs`, `sheet.rs`). Ghostty's own renderer, on the same device
-through a dispatch table (`gpu/bridge.rs`, driven by
-`ghostty/src/renderer/Wgpu.zig`), is only there for tests to compare with.
+(`src/grid/draw/ghostty.rs`, `sheet.rs`).
 
-A pane's painter owns the current exported frame, which returns to the texture
-pool when the next frame replaces it.
+A pane's painter owns the current frame, whose texture returns to the pool of what
+drew it when the next frame replaces it.
 
 Input updates run promptly, independently of presentation pacing. Completed
 terminal frame notifications are coalesced, and the host acquires the newest
@@ -172,7 +170,7 @@ selected one (`src/picker/copied.rs`).
 NFM builds one row-layout map per width, then renders only the requested viewport as
 a styled grid. A result near the last one selected has the same rows, for others the
 daemon is asked; copy navigation, search, and yank use them too. No preview terminal
-is cloned or reflowed, and selection changes do not acquire Ghostty's renderer mutex.
+is cloned or reflowed, and selection changes wait for no terminal.
 
 A pane resize leaves loaded pickers with their rows and results. Old
 immutable documents can safely outlive the host. Command/Lua previews resolve an owned

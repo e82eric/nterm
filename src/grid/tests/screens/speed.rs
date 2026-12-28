@@ -1,4 +1,4 @@
-//! How long a way to draw takes for a pane's picture. Run it in a release build
+//! How long a pane's picture takes. Run it in a release build
 //! while nothing else is busy:
 //!
 //! ```text
@@ -49,7 +49,7 @@ impl Written {
         let cells = app.cells(1.0);
         let columns = (size[0] - cells.edges.left - cells.edges.right) / cells.cell_width;
         let rows = (size[1] - cells.edges.top - cells.edges.bottom) / cells.cell_height;
-        let terminal = Terminal::new(app, &fixture.context, 1.0, None, size);
+        let terminal = Terminal::new(app, &fixture.context, 1.0, size);
         assert_eq!([terminal.page().columns, terminal.page().rows].map(u32::from), [columns, rows]);
         Self { terminal, cells: [columns, rows], seed: 0 }
     }
@@ -82,114 +82,68 @@ impl Written {
     }
 }
 
-/// Time the `kinds` in turn, so that what else is busy slows all of them.
-fn measure(kinds: &'static [&'static Kind]) {
-    on_app_thread(move |fixture| {
+/// A drawer that has drawn nothing, for a pane.
+fn new(fixture: &Fixture, app: &App) -> Drawer {
+    app.drawer(&fixture.context, 1.0, false).unwrap()
+}
+
+fn show(drawer: &mut Drawer, page: &Page, changed: &[u16], size: [u32; 2]) {
+    let (pictures, album) = Default::default();
+    let look = Look::plain(true, true);
+    drop(drawer.draw(&Scene { page, changed, pictures: &pictures, album: &album, look: &look, size }).unwrap());
+}
+
+#[test]
+#[ignore = "measures"]
+fn of_a_pane() {
+    on_app_thread(|fixture| {
         println!("On {}, debug build: {}", fixture.gpu.adapter.get_info().name, cfg!(debug_assertions));
         for size in SIZES {
-            // With nothing in its font yet, for each time.
-            let made = || Made { app: Rc::new(App::new("")), scale: 1.0, bare: false };
-            let one: Vec<Made> = kinds.iter().map(|_| made()).collect();
-            let mut written = Written::new(fixture, &one[0].app, size);
+            let app = App::new("");
+            let mut written = Written::new(fixture, &app, size);
             let [columns, rows] = written.cells;
-            let name = |kind: &Kind, what: &str| format!("{}x{} ({columns}x{rows} cells), {what}: {}", size[0], size[1], kind.name);
+            let name = |what: &str| format!("{}x{} ({columns}x{rows} cells), {what}", size[0], size[1]);
             let every: Vec<u16> = (0..rows as u16).collect();
-            let none = Default::default();
-            fn showing<'a>(page: &'a Page, changed: &'a [u16], (pictures, album): &'a (Pictures, Album), size: [u32; 2]) -> Shown<'a> {
-                Shown { page, changed, pictures, album, look: Look::plain(true, true), size, terminal: None }
-            }
-            // Which goes first is another each time.
-            let turns = |i: usize| (0..kinds.len()).map(move |k| (k + i) % kinds.len());
 
-            // What a pane that opens waits for: it is made, with its shaders
-            // and textures, shapes its text and draws.
+            // What a pane that opens waits for: its textures are made, and it
+            // shapes its text and draws.
             let page = written.page();
-            let mut first: Vec<[Times; 2]> = kinds.iter().map(|_| Default::default()).collect();
-            for i in 0..11 {
-                for k in turns(i) {
-                    let made = made();
-                    // The font has its glyphs for as long as something draws with it.
-                    let mut ways = Vec::new();
-                    for times in &mut first[k] {
-                        times.add(fixture, || {
-                            let mut way = (kinds[k].make)(fixture, &made);
-                            way.draw(&showing(&page, &every, &none, size)).unwrap();
-                            ways.push(way);
-                        });
-                    }
+            let mut first: [Times; 2] = Default::default();
+            for _ in 0..11 {
+                // With nothing in its font yet.
+                let app = App::new("");
+                // The font has its glyphs for as long as something draws with it.
+                let mut drawers = Vec::new();
+                for times in &mut first {
+                    times.add(fixture, || {
+                        let mut drawer = new(fixture, &app);
+                        show(&mut drawer, &page, &every, size);
+                        drawers.push(drawer);
+                    });
                 }
             }
-            let mut all = [Vec::new(), Vec::new()];
-            for of_kind in first {
-                all.iter_mut().zip(of_kind).for_each(|(all, times)| all.push(times));
-            }
-            for (what, all) in ["made and drawn first, with glyphs to load", "made and drawn first, with the glyphs there"].into_iter().zip(all) {
-                kinds.iter().zip(all).for_each(|(kind, times)| times.report(&name(kind, what)));
+            for (what, times) in ["made and drawn first, with glyphs to load", "made and drawn first, with the glyphs there"].into_iter().zip(first) {
+                times.report(&name(what));
             }
 
-            let mut memory = Vec::new();
-            let mut ways: Vec<Box<dyn Way>> = Vec::new();
-            for (kind, made) in kinds.iter().zip(&one) {
-                settle(fixture);
-                let before = fixture.context.usage().2;
-                let mut way = (kind.make)(fixture, made);
-                way.draw(&showing(&page, &every, &none, size)).unwrap();
-                memory.push(fixture.context.usage().2 - before);
-                ways.push(way);
-            }
+            settle(fixture);
+            let before = fixture.context.usage().1;
+            let mut drawer = new(fixture, &app);
+            show(&mut drawer, &page, &every, size);
+            let memory = fixture.context.usage().1 - before;
             let mut time = |what: &str, changed: &[u16], next: &mut dyn FnMut() -> Page| {
-                let mut times: Vec<Times> = kinds.iter().map(|_| Times::default()).collect();
-                for i in 0..30 {
+                let mut times = Times::default();
+                for _ in 0..30 {
                     let page = next();
-                    for k in turns(i) {
-                        times[k].add(fixture, || ways[k].draw(&showing(&page, changed, &none, size)).unwrap());
-                    }
+                    times.add(fixture, || show(&mut drawer, &page, changed, size));
                 }
-                kinds.iter().zip(times).for_each(|(kind, times)| times.report(&name(kind, what)));
+                times.report(&name(what));
             };
             time("everything changed", &every, &mut || written.page());
             time("scrolled by a row", &every, &mut || written.scrolled());
             time("a changed row", &[20], &mut || written.row(20));
             time("nothing changed", &[], &mut || written.print(""));
-            for (kind, memory) in kinds.iter().zip(memory) {
-                println!("{}, {:.1} MiB", name(kind, "the GPU's memory after its first picture"), memory as f64 / f64::from(1 << 20));
-            }
-        }
-    });
-}
-
-#[test]
-#[ignore = "measures"]
-fn of_the_grid_and_of_the_other() {
-    measure(&[&NOW, &OTHER]);
-}
-
-/// What the grid's times can be told apart into, and those of a terminal that
-/// Ghostty draws itself.
-#[test]
-#[ignore = "measures"]
-fn of_the_rows_and_of_a_terminal() {
-    on_app_thread(|fixture| {
-        for size in SIZES {
-            let made = Made { app: Rc::new(App::new("")), scale: 1.0, bare: false };
-            let mut written = Written::new(fixture, &made.app, size);
-            let mut grid = Kept::new(&fixture.context, &made);
-            grid.renderer.resize(size);
-            let every: Vec<u16> = (0..written.cells[1] as u16).collect();
-            let mut given = Vec::new();
-            let mut terminal = Times::default();
-            for _ in 0..30 {
-                let page = written.page();
-                given.push(timed(|| grid.renderer.give(&page, &every).unwrap()));
-                let mut frame = GpuFrame::default();
-                terminal.add(fixture, || unsafe {
-                    let raw = written.terminal.raw;
-                    assert!(ghostty_grid_twin_draw(raw, true, true) && ghostty_grid_twin_take_frame(raw, &mut frame));
-                });
-                unsafe { fixture.context.release(frame.texture) };
-            }
-            report(&format!("{}x{}, giving a grid every row", size[0], size[1]), given);
-            terminal.report(&format!("{}x{}, a terminal with everything changed", size[0], size[1]));
+            println!("{}, {:.1} MiB", name("the GPU's memory after its first picture"), memory as f64 / f64::from(1 << 20));
         }
     });
 }
@@ -200,42 +154,33 @@ fn of_the_rows_and_of_a_terminal() {
 #[ignore = "measures"]
 fn of_many_at_once() {
     const AT_ONCE: usize = 6;
-    fn measure<W: Way + Send>(name: &str, fixture: &Fixture, make: fn(&Context, &Made) -> W, app: &Rc<App>, pages: &[Vec<Page>], size: [u32; 2]) {
-        let made = Made { app: app.clone(), scale: 1.0, bare: false };
-        let mut ways: Vec<W> = pages.iter().map(|_| make(&fixture.context, &made)).collect();
-        let start = std::sync::Barrier::new(pages.len());
-        let times: Vec<Duration> = std::thread::scope(|scope| {
-            let threads: Vec<_> = ways.iter_mut().zip(pages).map(|(way, pages)| {
-                let start = &start;
-                scope.spawn(move || {
-                    let every: Vec<u16> = (0..pages[0].rows).collect();
-                    let (pictures, album) = Default::default();
-                    let mut times = Vec::new();
-                    for page in pages {
-                        start.wait();
-                        let shown = Shown { page, changed: &every, pictures: &pictures, album: &album, look: Look::plain(true, true), size, terminal: None };
-                        times.push(timed(|| way.draw(&shown).unwrap()));
-                        // The GPU is not to be busy with one as another is timed.
-                        start.wait();
-                        settle(fixture);
-                    }
-                    times
-                })
-            }).collect();
-            // The first loads glyphs.
-            threads.into_iter().flat_map(|thread| thread.join().unwrap().split_off(1)).collect()
-        });
-        report(&format!("{}x{}, {AT_ONCE} at once, everything changed: {name}, returned", size[0], size[1]), times);
-    }
     on_app_thread(|fixture| {
         for size in SIZES {
-            let app = Rc::new(App::new(""));
+            let app = App::new("");
             let mut written = Written::new(fixture, &app, size);
-            for _ in 0..2 {
-                let pages: Vec<Vec<Page>> = (0..AT_ONCE).map(|_| (0..16).map(|_| written.page()).collect()).collect();
-                measure("grid", fixture, Kept::new, &app, &pages, size);
-                measure("port", fixture, Ported::new, &app, &pages, size);
-            }
+            let pages: Vec<Vec<Page>> = (0..AT_ONCE).map(|_| (0..16).map(|_| written.page()).collect()).collect();
+            let mut drawers: Vec<Drawer> = pages.iter().map(|_| new(fixture, &app)).collect();
+            let start = std::sync::Barrier::new(AT_ONCE);
+            let times: Vec<Duration> = std::thread::scope(|scope| {
+                let threads: Vec<_> = drawers.iter_mut().zip(&pages).map(|(drawer, pages)| {
+                    let start = &start;
+                    scope.spawn(move || {
+                        let every: Vec<u16> = (0..pages[0].rows).collect();
+                        let mut times = Vec::new();
+                        for page in pages {
+                            start.wait();
+                            times.push(timed(|| show(drawer, page, &every, size)));
+                            // The GPU is not to be busy with one as another is timed.
+                            start.wait();
+                            settle(fixture);
+                        }
+                        times
+                    })
+                }).collect();
+                // The first loads glyphs.
+                threads.into_iter().flat_map(|thread| thread.join().unwrap().split_off(1)).collect()
+            });
+            report(&format!("{}x{}, {AT_ONCE} at once, everything changed, returned", size[0], size[1]), times);
         }
     });
 }

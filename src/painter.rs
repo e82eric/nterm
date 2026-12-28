@@ -1,5 +1,4 @@
-use crate::ghostty_ffi::GpuFrame;
-use crate::graphics::Context;
+use crate::graphics::{Context, Frame};
 use egui_wgpu::wgpu;
 use std::sync::Arc;
 
@@ -105,7 +104,7 @@ fn reads(pane: [f32; 2], shown: [f32; 2]) -> usize {
 impl Compositor {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Ghostty terminal composition"),
+            label: Some("Terminal composition"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -132,17 +131,17 @@ impl Compositor {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Ghostty terminal composition"),
+            label: Some("Terminal composition"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: crate::gpu::IMMEDIATE_SIZE,
         });
         let pipelines = std::array::from_fn(|reads| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Ghostty terminal composition"),
+                label: Some("Terminal composition"),
                 source: wgpu::ShaderSource::Wgsl(format!("{SHADER}{}", read(reads)).into()),
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Ghostty terminal composition"),
+                label: Some("Terminal composition"),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
@@ -171,12 +170,12 @@ impl Compositor {
         });
         // Frames keep their pixel size while a pane resizes, so sampling is 1:1.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Ghostty terminal composition"),
+            label: Some("Terminal composition"),
             ..Default::default()
         });
         // A miniature is not.
         let smooth = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Ghostty terminal miniature"),
+            label: Some("Terminal miniature"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
@@ -187,36 +186,6 @@ impl Compositor {
             sampler,
             smooth,
         }
-    }
-}
-
-/// A frame with a terminal's picture or a page's. Dropping it returns its texture
-/// to the pool of what drew it, so drop it only after the egui frame that last sampled it has been
-/// submitted.
-pub(crate) struct Frame {
-    context: Context,
-    handle: usize,
-    view: wgpu::TextureView,
-    size: [u32; 2],
-}
-
-impl Frame {
-    /// # Safety
-    /// `frame` must be one that `context` exported, and is this one's to release from now on.
-    pub(crate) unsafe fn new(context: &Context, frame: GpuFrame) -> Self {
-        let exported = unsafe { context.exported(frame.texture) };
-        Self {
-            context: context.clone(),
-            handle: frame.texture,
-            view: exported.view,
-            size: exported.size,
-        }
-    }
-}
-
-impl Drop for Frame {
-    fn drop(&mut self) {
-        unsafe { self.context.release(self.handle) };
     }
 }
 
@@ -263,7 +232,7 @@ impl TerminalPainter {
     #[cfg(test)]
     pub(crate) fn read(&self) -> Option<([u32; 2], Vec<u8>)> {
         let frame = self.current.as_ref()?;
-        Some((frame.size, unsafe { self.context.read(frame.handle) }))
+        Some((frame.size, self.context.read(frame)))
     }
 
     pub(crate) fn destroy(&mut self) {
@@ -289,12 +258,12 @@ impl TerminalPainter {
             self.context
                 .device()
                 .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Ghostty terminal frame"),
+                    label: Some("Terminal frame"),
                     layout: &compositor.layout,
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&frame.view),
+                            resource: wgpu::BindingResource::TextureView(frame.view()),
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,

@@ -1,5 +1,5 @@
 //! Draws cells of one size with wgpu: see cells.wgsl.
-use super::bridge::{Context, Exported, Target};
+use super::context::{Context, Frame, Target};
 use crate::grid::lines::pictures::Layer;
 use egui_wgpu::wgpu;
 use std::collections::HashMap;
@@ -204,7 +204,7 @@ pub(crate) struct Textures {
     /// It was said that one cannot be as large as the font's.
     full: bool,
     #[cfg(test)]
-    counted: Option<super::bridge::Counted>,
+    counted: Option<super::context::Counted>,
 }
 
 /// A part of a texture, from its first corner to its last.
@@ -352,7 +352,7 @@ pub(crate) struct Canvas {
     pictures: HashMap<u64, wgpu::BindGroup>,
     pub(crate) bound: Bound,
     #[cfg(test)]
-    counted: super::bridge::Counted,
+    counted: super::context::Counted,
 }
 
 /// All that a picture is drawn from but for `Canvas::set`.
@@ -434,13 +434,11 @@ impl Canvas {
         }
     }
 
-    /// Draw a frame, which is the caller's to release.
-    pub(crate) fn draw(&mut self, view: &View) -> crate::ghostty_ffi::GpuFrame {
-        let [width, height] = view.size;
-        if self.target.as_ref().is_none_or(|target| target.size() != view.size) {
-            self.target = Some(Target::new(width, height, true));
+    pub(crate) fn draw(&mut self, view: &View) -> Frame {
+        if self.target.as_ref().is_none_or(|target| target.size != view.size) {
+            self.target = Some(Target::new(view.size));
         }
-        let output = self.context.acquire(self.target.as_ref().unwrap());
+        let texture = self.context.acquire(self.target.as_ref().unwrap());
         self.cursor.set(&self.context, view.cursor.map(|cursor| cursor.glyph).as_slice());
         let under = view.cursor.and_then(|cursor| cursor.under.map(|under| (cursor.glyph.cell, under)));
         let (at, (cursor_cells, [r, g, b])) = under.unwrap_or(([0, 0], (0, [0; 3])));
@@ -461,7 +459,7 @@ impl Canvas {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Cells"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: output.view(),
+                    view: &texture.render,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(linear(view.background)), store: wgpu::StoreOp::Store },
@@ -486,10 +484,9 @@ impl Canvas {
             }
             self.draw_pictures(&mut pass, pipelines, &globals, Layer::OverText);
         }
-        self.context.submit(encoder.finish());
         #[cfg(test)]
         self.counted.has(self.bytes());
-        self.context.export(Exported { frame: output, size: view.size })
+        self.context.finish(encoder.finish(), self.target.as_ref().unwrap(), texture)
     }
 
     /// Of what it has on the GPU, but for pictures and the textures of its font.

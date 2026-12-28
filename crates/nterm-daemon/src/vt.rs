@@ -1554,10 +1554,10 @@ mod tests {
         assert_eq!((rows.cursor().x, rows.cursor().y), (4, 1001 - 24 + 1));
     }
 
-    /// The rows of a terminal are those of one in the library that nterm draws
-    /// with, which it saves: see `saved_rows_are_those_a_terminal_gives`.
+    /// They are saved as a pane of Ghostty's had them. `NTERM_SAVE_ROWS` saves those
+    /// that there are now.
     #[test]
-    fn rows_are_those_a_terminal_gives() {
+    fn rows_are_those_that_are_saved() {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/grid/cases");
         let mut cases = 0;
         for entry in std::fs::read_dir(folder).unwrap() {
@@ -1572,7 +1572,11 @@ mod tests {
             let mut page = terminal.read().unwrap().screen().page;
             // They are saved without colors.
             (page.colors, page.cursor.color) = (None, None);
-            assert_eq!(Page::decode(&std::fs::read(path.with_extension("rows")).unwrap()), Ok(page), "{}", path.display());
+            let saved = path.with_extension("rows");
+            if std::env::var_os("NTERM_SAVE_ROWS").is_some() {
+                std::fs::write(&saved, page.encode()).unwrap();
+            }
+            assert_eq!(Page::decode(&std::fs::read(saved).unwrap()), Ok(page), "{}", path.display());
             cases += 1;
         }
         assert!(cases > 5);

@@ -2,32 +2,28 @@
 use super::screens::random::{Dice, addresses};
 use super::*;
 use crate::grid::draw::{self, link_at};
-use crate::grid::lines::pictures::Pictures;
 
-/// At every cell of texts made of what links are, and of what ends them.
+/// At every cell of texts made of what links are, and of what ends them. The number is
+/// a checksum of what Ghostty found in them.
 #[test]
 fn links_are_those_that_ghostty_finds() {
     on_app_thread(|fixture| {
         let app = App::new("");
         let [columns, rows] = [40, 12];
-        let size = app.size(1.0, columns, rows);
-        let mut grid = Grid::new(app.0, &fixture.context, 1.0, None, size).unwrap();
-        let (mut found, mut cells) = (0, 0);
+        let (mut found, mut cells, mut sum) = (0, 0, crc32fast::Hasher::new());
         for seed in 0..40 {
-            let terminal = Terminal::new(&app, &fixture.context, 1.0, None, size);
+            let terminal = Terminal::new(&app, &fixture.context, 1.0, app.size(1.0, columns, rows));
             terminal.write(addresses(&mut Dice::new(seed), 420).as_bytes());
             let page = terminal.page();
-            grid.show(page.clone()).unwrap();
-            grid.draw(true, true).unwrap();
             for at in (0..rows as u16).flat_map(|y| (0..columns as u16).map(move |x| [x, y])) {
-                let theirs = grid.renderer.link_at(at);
-                assert_eq!(link_at(&page, at), theirs, "at {at:?} of {seed}: {page:?}");
-                found += usize::from(theirs.is_some());
+                let link = link_at(&page, at);
+                sum.update(format!("{seed} {at:?} {link:?}\n").as_bytes());
+                found += usize::from(link.is_some());
                 cells += 1;
             }
         }
         println!("{found} of {cells} cells are in a link");
-        assert!(found > cells / 10 && found < cells * 9 / 10);
+        assert_eq!((found, sum.finalize()), (6148, 4191253042));
     });
 }
 
@@ -37,7 +33,7 @@ fn links_are_those_that_ghostty_finds() {
 fn a_link_with_many_dots_after_it_ends_the_search() {
     on_app_thread(|fixture| {
         let app = App::new("");
-        let terminal = Terminal::new(&app, &fixture.context, 1.0, None, app.size(1.0, 80, 4));
+        let terminal = Terminal::new(&app, &fixture.context, 1.0, app.size(1.0, 80, 4));
         for dots in [".", ","] {
             terminal.write(format!("\x1b[2J\x1b[Hsee https://example.org there\r\nhttps://example.com/a{} x\r\nhttps://example.net", dots.repeat(40)).as_bytes());
             let page = terminal.page();
@@ -59,11 +55,11 @@ fn another_font_size_is_seen_while_the_old_one_is_drawn() {
         let [small, large] = ["font-size = 10\n", "font-size = 17\nforeground = #ff0000\n"];
         let draw = |drawer: &mut Drawer, app: &App| {
             let size = app.size(1.0, 20, 3);
-            let terminal = Terminal::new(app, &fixture.context, 1.0, None, size);
+            let terminal = Terminal::new(app, &fixture.context, 1.0, size);
             terminal.write(b"some text");
             let (page, pictures, album) = (terminal.page(), Pictures::default(), Default::default());
             let scene = Scene { page: &page, changed: &[0, 1, 2], pictures: &pictures, album: &album, look: &Look::plain(true, true), size };
-            Image::take(&fixture.context, drawer.frame(&scene).unwrap())
+            Image::of(&fixture.context, drawer.draw(&scene).unwrap())
         };
         let new = |app: &App| app.drawer(&fixture.context, 1.0, false).unwrap();
         let app = App::new(small);
@@ -85,12 +81,12 @@ fn what_cannot_be_drawn_is_an_error() {
         let app = App::new("");
         let mut drawer = app.drawer(&fixture.context, 1.0, true).unwrap();
         let size = app.size(1.0, 10, 3);
-        let page = Terminal::new(&app, &fixture.context, 1.0, None, size).page();
+        let page = Terminal::new(&app, &fixture.context, 1.0, size).page();
         let mut draws = |page: &Page, size| {
             let every: Vec<u16> = (0..page.rows).collect();
             let (pictures, album) = (Pictures::default(), Default::default());
             let scene = Scene { page, changed: &every, pictures: &pictures, album: &album, look: &Look::plain(true, true), size };
-            drawer.frame(&scene).map(|frame| drop(Image::take(&fixture.context, frame))).is_ok()
+            drawer.draw(&scene).map(|frame| drop(Image::of(&fixture.context, frame))).is_ok()
         };
         assert!(draws(&page, size));
         assert!(!draws(&page, [size[0], 0]) && !draws(&page, [0, size[1]]) && !draws(&page, [size[0], u32::MAX]));
@@ -114,7 +110,7 @@ fn many_threads_draw_with_one_sheet() {
         let size = app.size(1.0, columns, rows);
         let pages: Vec<Vec<Page>> = (0..6)
             .map(|thread| {
-                let terminal = Terminal::new(&app, &fixture.context, 1.0, None, size);
+                let terminal = Terminal::new(&app, &fixture.context, 1.0, size);
                 let pages = (0..12).map(|i| {
                     terminal.write(timing::screen(thread * 100 + i, [columns, rows]).as_bytes());
                     // A few more that all have, and some that only this one does. The
@@ -135,8 +131,8 @@ fn many_threads_draw_with_one_sheet() {
                 .iter()
                 .map(|page| {
                     let (pictures, album) = (Pictures::default(), Default::default());
-                    let frame = drawer.frame(&Scene { page, changed: &every, pictures: &pictures, album: &album, look: &look, size }).unwrap();
-                    Image::take(&fixture.context, frame)
+                    let frame = drawer.draw(&Scene { page, changed: &every, pictures: &pictures, album: &album, look: &look, size }).unwrap();
+                    Image::of(&fixture.context, frame)
                 })
                 .collect()
         };
@@ -164,21 +160,6 @@ fn many_threads_draw_with_one_sheet() {
                     assert_eq!(together.differing(alone), (0, None), "picture {i} of thread {thread}");
                 }
             }
-        }
-    });
-}
-
-#[test]
-fn the_first_cell_is_where_a_grid_has_it() {
-    on_app_thread(|fixture| {
-        let app = App::new("window-padding-x = 7,2\nwindow-padding-y = 4,9");
-        for scale in [1.0, 1.25, 2.0] {
-            let mut grid = Grid::new(app.0, &fixture.context, scale, None, app.size(scale, 10, 3)).unwrap();
-            grid.show(Terminal::new(&app, &fixture.context, scale, None, app.size(scale, 10, 3)).page()).unwrap();
-            grid.draw(true, true).unwrap();
-            let edges = app.drawer(&fixture.context, scale, false).unwrap().edges();
-            assert_eq!(edges, grid.renderer.edges(), "at {scale}");
-            assert!(edges[0] > 0 && edges[1] > 0 && edges[0] != edges[1]);
         }
     });
 }
@@ -242,12 +223,12 @@ fn a_pane_whose_drawing_panicked_is_drawn_again() {
             live.take().unwrap();
             (live, pictures)
         };
-        let (panes, twin) = ([pane(), pane()], Terminal::new(&app, &fixture.context, 1.0, None, size));
+        let (panes, terminal) = ([pane(), pane()], Terminal::new(&app, &fixture.context, 1.0, size));
         let feeders = panes.each_ref().map(|(live, _)| live.feeder());
         let mut sent: [Option<Screen>; 2] = Default::default();
         let mut feed = |i: usize, bytes: &[u8]| {
-            twin.write(bytes);
-            let screen = Screen { page: twin.page(), ..Screen::blank() };
+            terminal.write(bytes);
+            let screen = Screen { page: terminal.page(), ..Screen::blank() };
             feeders[i].feed(screen.since(sent[i].as_ref()).unwrap().encode(), Box::new(|| ()));
             sent[i] = Some(screen);
         };
@@ -257,7 +238,7 @@ fn a_pane_whose_drawing_panicked_is_drawn_again() {
             pictures.recv_timeout(std::time::Duration::from_secs(20)).expect("a picture");
             picture.show(live.take().unwrap());
             let (size, rgba) = picture.read().unwrap();
-            assert_eq!(Image { size, rgba }.differing(&twin.draw(false, true)), (0, None));
+            assert_eq!(Image { size, rgba }.differing(&terminal.draw(false, true)), (0, None));
         };
         feed(0, b"\x1b[?25lone\r\ntwo\r\nthree");
         compare(0);
@@ -269,7 +250,7 @@ fn a_pane_whose_drawing_panicked_is_drawn_again() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(panes[0].0.take().is_none());
-        twin.write(b"\x1b[2;1Hxy z");
+        terminal.write(b"\x1b[2;1Hxy z");
         feed(1, b"");
         compare(1);
         answers.store(true, std::sync::atomic::Ordering::SeqCst);
