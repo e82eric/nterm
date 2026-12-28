@@ -90,6 +90,7 @@ fn line(rows: &Rows, row: &Row, cells: &[Cell]) -> lines::Line {
         spans.pop();
     }
     lines::Line {
+        hang: 0,
         spans,
         wraps: row.wraps,
         prompt: match row.prompt {

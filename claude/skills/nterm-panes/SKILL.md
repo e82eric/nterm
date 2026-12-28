@@ -62,7 +62,8 @@ PAGE
   that is not found is said on standard error.
 - The user sees it at the size of the pane, often narrow. Lines are cells of
   the terminal's font: keep a table to three or four narrow columns.
-- A page is 32 MiB with its pictures at most.
+- A page is 32 MiB with its pictures at most, and its text 4 MiB.
+- An SVG has no `<image>`, `<filter>` or `<pattern>` in it: it is not drawn.
 
 ## Drawing a diagram
 

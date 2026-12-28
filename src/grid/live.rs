@@ -421,7 +421,7 @@ impl Drawing {
             self.underlined = (first[1]..=last[1])
                 .map(|y| LinkCells {
                     y,
-                    first: if y == first[1] { first[0] } else { 0 },
+                    first: if y == first[1] { first[0] } else { page.lines.get(usize::from(y)).map_or(0, |line| line.hang) },
                     last: if y == last[1] { last[0] } else { page.columns - 1 },
                 })
                 .collect();
@@ -450,9 +450,12 @@ impl Drawing {
             self.made.retain(|number, _| is_seen(number));
             self.figures.retain(|number, _| is_seen(number));
         }
-        match made {
-            Ok(image) => drop(self.figures.insert(number, Arc::new(image))),
-            Err(error) => say("A figure cannot be drawn", &error),
+        let shown = made.or_else(|error| {
+            say("A figure cannot be drawn", &error);
+            figure.refused(&error).draw(size).and_then(|pixels| Image::new(0, size, pixels))
+        });
+        if let Ok(image) = shown {
+            self.figures.insert(number, Arc::new(image));
         }
         self.last = None;
     }
@@ -539,12 +542,12 @@ fn cells_of_link(page: &Page, link: u16) -> Vec<LinkCells> {
 }
 
 /// The text from one cell to another, whose rows go on in each other.
-fn text_of(page: &Page, [first, last]: [[u16; 2]; 2]) -> String {
+pub(super) fn text_of(page: &Page, [first, last]: [[u16; 2]; 2]) -> String {
     let mut text = String::new();
     for (y, line) in (first[1]..=last[1]).zip(page.lines.iter().skip(first[1].into())) {
         let mut x = 0;
         let mut add = |cells: u16, part: &str| {
-            if ([first[1], first[0]]..=[last[1], last[0]]).contains(&[y, x]) {
+            if x >= line.hang && ([first[1], first[0]]..=[last[1], last[0]]).contains(&[y, x]) {
                 text.push_str(part);
             }
             x += cells;

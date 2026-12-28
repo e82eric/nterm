@@ -3,7 +3,7 @@
 //! it is shown. Nothing of a page is run, and nothing but the program that asks reads files
 //! for it.
 use nfm_figure::Figure;
-use nfm_markdown::{DocumentWriter, Theme};
+use nfm_markdown::{DocumentWriter, Theme, events};
 use nterm_session::lines::Colors;
 use nterm_session::lines::document::Document;
 use nterm_session::pipe;
@@ -11,7 +11,7 @@ use nterm_session::protocol::{Control, Frame, PaneId};
 use nterm_session::shades::{Shades, is_dark};
 use nterm_session::form;
 use bincode::Options as _;
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Write};
@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What a page is, all its files together.
 const LARGEST: u64 = 32 << 20;
+/// What its text is, which is many times as large when it is laid out.
+const LONGEST: u64 = 4 << 20;
 
 /// What a program asks for: see `Frame::Page`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,8 +49,11 @@ impl Source {
     pub fn read(from: impl Read, folder: &Path) -> Result<(Self, Vec<String>), String> {
         let larger = || format!("a page is no more than {} MiB with its pictures", LARGEST >> 20);
         let mut text = Vec::new();
-        from.take(LARGEST + 1).read_to_end(&mut text).map_err(|error| format!("the page cannot be read: {error}"))?;
-        let mut left = LARGEST.checked_sub(text.len() as u64).ok_or_else(larger)?;
+        from.take(LONGEST + 1).read_to_end(&mut text).map_err(|error| format!("the page cannot be read: {error}"))?;
+        if text.len() as u64 > LONGEST {
+            return Err(format!("the text of a page is no more than {} MiB", LONGEST >> 20));
+        }
+        let mut left = LARGEST - text.len() as u64;
         if text.is_empty() {
             return Err("there is nothing in the page".into());
         }
@@ -59,8 +64,10 @@ impl Source {
                 continue;
             }
             let path = unescaped(&name);
-            // One of another machine's, or no file at all.
-            if path.trim_start().replace('\\', "/").starts_with("//") {
+            // One of another machine's, or no file at all. Windows has two ways to say so:
+            // `\\host` and `\??\UNC\host`.
+            let start = path.trim_start().replace('\\', "/");
+            if start.starts_with("//") || start.starts_with("/?") {
                 without.push(format!("{path}: only files of this machine are shown"));
                 continue;
             }
@@ -80,7 +87,7 @@ impl Source {
 
     /// Its first heading, if it has one that says something.
     pub fn title(&self) -> Option<String> {
-        let mut events = Parser::new(&self.text).skip_while(|event| !matches!(event, Event::Start(Tag::Heading { .. })));
+        let mut events = events(&self.text).skip_while(|event| !matches!(event, Event::Start(Tag::Heading { .. })));
         events.next()?;
         let mut title = String::new();
         for event in events.take_while(|event| !matches!(event, Event::End(TagEnd::Heading(_)))) {
@@ -101,7 +108,7 @@ fn pictures_of(markdown: &str) -> Vec<String> {
         let kind = Path::new(name).extension().and_then(|kind| kind.to_str()).unwrap_or("").to_ascii_lowercase();
         !name.contains("://") && !name.starts_with("data:") && ["svg", "png", "jpg", "jpeg", "gif", "webp"].contains(&kind.as_str())
     };
-    let named = Parser::new(markdown).filter_map(|event| match event {
+    let named = events(markdown).filter_map(|event| match event {
         Event::Start(Tag::Image { dest_url, .. }) => Some(dest_url.into_string()),
         _ => None,
     });
@@ -209,14 +216,14 @@ mod tests {
         std::fs::create_dir_all(folder.join("a b")).unwrap();
         std::fs::write(folder.join("a b/flow.svg"), "<svg/>").unwrap();
         std::fs::write(folder.join("secret.txt"), "no picture").unwrap();
-        let text = "Before\n\n# How `it`\n\n![flow](a%20b/flow.svg) ![flow](a%20b/flow.svg) ![](gone.png)\n\n\
-                    ![](https://example.com/x.png) ![](secret.txt) ![](//no.example/s/x.png) ![](%5C%5Cno.example%5Cs%5Cy.png)\n\n```\n![](in-code.png)\n```\n";
+        let text = "---\nname: x\n---\nBefore\n\n# How `it`\n\n![flow](a%20b/flow.svg) ![flow](a%20b/flow.svg) ![](gone.png)\n\n\
+                    ![](https://example.com/x.png) ![](secret.txt) ![](//no.example/s/x.png) ![](%5C%5Cno.example%5Cs%5Cy.png) ![](%5C%3F%3F%5CUNC%5Cno.example%5Cs%5Cz.png)\n\n```\n![](in-code.png)\n```\n";
         let read = Source::read(text.as_bytes(), &folder);
         std::fs::remove_dir_all(&folder).unwrap();
         let (page, without) = read.unwrap();
         assert_eq!(page.pictures, BTreeMap::from([("a%20b/flow.svg".to_owned(), b"<svg/>".to_vec())]));
         assert_eq!((page.text.as_str(), page.title().as_deref()), (text, Some("How it")));
-        assert_eq!(without.len(), 3, "{without:?}");
+        assert_eq!(without.len(), 4, "{without:?}");
         assert!(without[0].contains("gone.png") && without[1..].iter().all(|error| error.contains("of this machine")), "{without:?}");
         assert!(Source::read(std::io::empty(), Path::new(".")).is_err());
         assert!(Source::read(std::io::repeat(b' '), Path::new(".")).is_err());

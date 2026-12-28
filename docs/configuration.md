@@ -541,6 +541,12 @@ classes and variables that `diagram.md` of the Claude Code plugin's skill shows
 (`share/nterm/claude/skills/nterm-panes`), and one that uses none of them is drawn in its
 own.
 
+What is too much is not shown, and a line in its place says so. The text of a page is 4 MiB
+at most and an SVG 2 MiB. An SVG has no filters, no patterns and no pictures in it, and one
+is refused that would take far more to draw than other drawings do, such as one with a
+hundred transparent groups in each other. A page that is over 64 MiB when it is laid out,
+which a table with one very wide cell can be, ends there.
+
 A page is read with [copy mode's keys](copy-mode.md), which are always on in it: `j` and
 `k`, `Ctrl+D` and `Ctrl+U`, `gg` and `G`, `/` to search, `v` and `V` to select, `y` to copy.
 Escape ends a selection or a search and never leaves the page. Ctrl and a click open an

@@ -50,8 +50,10 @@ pub(crate) fn link_at(page: &Page, at: [u16; 2]) -> Option<[[u16; 2]; 2]> {
             // Nothing in a cell is a zero.
             let mut put = |of: &str, cells: u16| {
                 for i in 0..cells {
-                    text.push_str(if i == 0 { of } else { "\0" });
-                    ends.push((text.len(), [x, y]));
+                    if x >= line.hang {
+                        text.push_str(if i == 0 { of } else { "\0" });
+                        ends.push((text.len(), [x, y]));
+                    }
                     x += 1;
                 }
             };

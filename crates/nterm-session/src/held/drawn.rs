@@ -126,6 +126,6 @@ impl HeldRows {
         // Whether there is a mark is all that is drawn of one: the row's
         // background is then not drawn on into the padding.
         let marked = row.line.prompts.iter().any(|cells| cells.start < row.to && row.from < cells.end);
-        Line { spans, prompt: if marked { Prompt::Primary } else { Prompt::None }, wraps: row.wraps, form: row.form(self.columns, self.cell), ..Line::default() }
+        Line { spans, prompt: if marked { Prompt::Primary } else { Prompt::None }, wraps: row.wraps, hang: row.indent as u16, form: row.form(self.columns, self.cell), ..Line::default() }
     }
 }

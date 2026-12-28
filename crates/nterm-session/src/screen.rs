@@ -260,7 +260,7 @@ struct Row<'a> {
 impl std::hash::Hash for Row<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         let Some(line) = self.line else { return };
-        (line.wraps, line.prompt, line.prompt_cells, line.input_column, line.selected, line.form).hash(state);
+        (line.wraps, line.hang, line.prompt, line.prompt_cells, line.input_column, line.selected, line.form).hash(state);
         for span in &line.spans {
             (&span.text, self.page.style(span), self.page.link(span)).hash(state);
         }
@@ -280,8 +280,8 @@ fn same_row(page: &Page, y: usize, other: &Page, z: usize) -> bool {
     let empty = Line::default();
     let ours = page.lines.get(y).unwrap_or(&empty);
     let theirs = other.lines.get(z).unwrap_or(&empty);
-    (ours.wraps, ours.prompt, ours.prompt_cells, ours.input_column, ours.selected, ours.form)
-        == (theirs.wraps, theirs.prompt, theirs.prompt_cells, theirs.input_column, theirs.selected, theirs.form)
+    (ours.wraps, ours.hang, ours.prompt, ours.prompt_cells, ours.input_column, ours.selected, ours.form)
+        == (theirs.wraps, theirs.hang, theirs.prompt, theirs.prompt_cells, theirs.input_column, theirs.selected, theirs.form)
         && ours.spans.len() == theirs.spans.len()
         && ours
             .spans
@@ -485,6 +485,7 @@ mod tests {
                 Span { style: 0, link: 0, text: Text::Filler },
             ],
             wraps: true,
+            hang: 1,
             prompt: Prompt::Primary,
             prompt_cells: true,
             input_column: Some(2),

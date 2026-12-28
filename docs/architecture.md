@@ -178,8 +178,12 @@ picture's file. It is sent once to each window, in pieces as a terminal's pictur
 the number that its line has. Its height in rows comes from its own size, the width of the
 pane and the size of a cell, so no window has to be asked. The window makes its pixels on
 the pane's thread, at the size it is drawn at, once what is new has been drawn without it.
-An SVG is parsed with nothing that could load a file or an address, and it cannot be nested
-deeper than is safe to walk.
+An SVG is parsed with nothing that could load a file, an address or a picture. A page can
+be anyone's, and what is too large would end the daemon with every shell, or the window. So
+the daemon counts how large an SVG is with all that it refers to written out in its place,
+and how large the page is as it is laid out. The window counts the layers and the pixels
+that an SVG takes at the size it is drawn at. What is over a limit is refused, and says so
+where it would be.
 
 ## Drawing previews and pages
 

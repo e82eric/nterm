@@ -3,6 +3,8 @@ use super::screens::random::{Dice, addresses};
 use super::*;
 use crate::grid::fonts::Ghostty;
 use crate::grid::links::link_at;
+use crate::grid::live::text_of;
+use crate::grid::lines::{Cursor, Line, Page, Span, Text};
 use nfm_line_renderer as draw;
 
 /// At every cell of texts made of what links are, and of what ends them. The number is
@@ -27,6 +29,19 @@ fn links_are_those_that_ghostty_finds() {
         println!("{found} of {cells} cells are in a link");
         assert_eq!((found, sum.finalize()), (6148, 4191253042));
     });
+}
+
+/// An address in a list goes on after the indent, which is no part of it, and where that is
+/// there is no link.
+#[test]
+fn a_link_goes_on_after_what_its_rows_start_with() {
+    let row = |text: &str, wraps, hang| Line { spans: vec![Span { style: 0, link: 0, text: Text::Narrow(text.into()) }], wraps, hang, ..Line::default() };
+    let lines = vec![row("- https://exam", true, 0), row("| ple.org/a/bc", true, 2), row("| def and", false, 2)];
+    let page = Page { columns: 14, rows: 3, lines, above: 0, styles: Vec::new(), links: Vec::new(), colors: None, cursor: Cursor::default() };
+    let whole = Some([[2, 0], [4, 2]]);
+    assert_eq!([[2, 0], [2, 1], [13, 1], [3, 2]].map(|at| link_at(&page, at)), [whole; 4]);
+    assert_eq!([[0, 0], [0, 1], [1, 2], [6, 2]].map(|at| link_at(&page, at)), [None; 4]);
+    assert_eq!(text_of(&page, whole.unwrap()), "https://example.org/a/bcdef");
 }
 
 /// A search that would take too long finds nothing, and what is before it is

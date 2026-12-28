@@ -1816,7 +1816,14 @@ fn serve(session: &Arc<Session>, connection: Connection) {
         pane.state.lock().unwrap().taken.take_if(|(client, _)| *client == id);
         pane.unwatch(|watcher| watcher.of(id));
         let mut state = pane.state.lock().unwrap();
-        state.copies.retain(|copy| copy.is_page() || !copy.of(id));
+        state.copies.retain_mut(|copy| {
+            let had = copy.of(id);
+            // A page stays, and is nobody's: its thread lets go of the client.
+            if had && copy.is_page() {
+                copy.take(&pane, 0, &mpsc::channel().0, 0, Patterns::none());
+            }
+            !had || copy.is_page()
+        });
         state.galleries.retain(|gallery| !gallery.of(id));
     }
     // After it has left every pane, so no program finds it there.
