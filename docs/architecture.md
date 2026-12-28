@@ -27,8 +27,10 @@ colors, the cursor and the pictures among them. The session and the daemon use i
 that changed, and draws all rows with wgpu into a texture. It asks a `Fonts` for the glyphs:
 nterm's is Ghostty's (`src/grid/fonts.rs`), of the submodule's crate `ghostty-fonts`, which
 finds the fonts, shapes text and draws the glyphs into a texture that all who draw with one
-font share. The font's settings and the theme are nterm's own (`src/grid/style.rs`), and so
-are the threads that draw. The daemon's terminals are of the crate `ghostty-terminal`.
+font share. The font's settings and the theme are nterm's own (`src/grid/style.rs`).
+Each pane and each page is drawn on a thread of its own: `src/grid/live.rs` has what a
+pane's does, and npicker's crate `nfm-page-renderer` a page's, and the `Threads` that both
+are started with. The daemon's terminals are of the crate `ghostty-terminal`.
 
 A line can have a `Form`: a height of its own, larger text, a thin line under that, or a
 figure, which is a picture that is a line. A terminal's have none, and all rows of such a
