@@ -34,6 +34,28 @@ fn a_picture_larger_than_a_terminal_takes_is_not_unpacked() {
     assert_eq!(Picture::unpack(1, &file).err().as_deref(), Some("a picture of 65535x65535"));
 }
 
+/// wgpu draws nothing at all in a window that has such a texture.
+#[test]
+fn a_picture_larger_than_the_gpu_takes_is_left_out() {
+    on_app_thread(|fixture| {
+        let (app, limit) = (App::new(""), fixture.context.device().limits().max_texture_dimension_2d);
+        let terminal = Terminal::new(&app, &fixture.context, 1.0, app.size(1.0, 40, 10));
+        terminal.write(b"text");
+        let (small, large) = (pixels(1, [80, 50]), pixels(2, [limit + 1, 1]));
+        let mut album = Album::default();
+        add(&mut album, 1, 1, &small);
+        add(&mut album, 2, 2, &large);
+        let one = at(1, 1, &small, [3, 2], Layer::OverText);
+        let of = |placed| Pictures { placed, ..Default::default() };
+        let both = of(vec![at(2, 2, &large, [0, 1], Layer::UnderText), one.clone()]);
+        let errors = fixture.gpu.device.push_error_scope(egui_wgpu::wgpu::ErrorFilter::Validation);
+        let drawn = terminal.draw_with(true, true, &both, &album);
+        assert!(pollster::block_on(errors.pop()).is_none());
+        assert_eq!(drawn.differing(&terminal.draw_with(true, true, &of(vec![one]), &album)), (0, None));
+        assert!(drawn.differing(&terminal.draw(true, true)).0 > 1000);
+    });
+}
+
 /// The pictures come beside the screen, sooner or later, and then the pane is
 /// drawn again if they are on it.
 #[test]
