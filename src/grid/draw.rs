@@ -5,7 +5,6 @@
 //! them. `gpu::cells` draws it all. What all of one font share is a `Sheet`.
 mod cursor;
 mod fonts;
-mod ghostty;
 mod links;
 mod pictures;
 mod row;
@@ -13,11 +12,11 @@ mod sheet;
 pub(super) use links::link_at;
 pub(crate) use sheet::Sheets;
 #[cfg(test)]
-pub(super) use {fonts::{Char, Face, Fit, Fonts, Glyph as FontGlyph, Mark, Placed, Shaped}, ghostty::Ghostty};
+pub(super) use fonts::{Char, Face, Fit, Fonts, Glyph as FontGlyph, Mark, Placed, Shaped};
 
 use super::lines::pictures::Pictures;
 use super::lines::{Colors, Line, Page};
-use super::{Album, Library, LinkCells, Look};
+use super::{Album, LinkCells, Look, TerminalStyle};
 use crate::gpu::cells::{Canvas, Fill, Glyph, View};
 use crate::graphics::{Context, Frame};
 use cursor::Composed;
@@ -50,10 +49,9 @@ pub(crate) struct Scene<'a> {
     pub(crate) size: [u32; 2],
 }
 
-/// Draws one picture after the other. Make and drop it on the app's thread, and
-/// drop it before the app. In between any thread may use it.
+/// Draws one picture after the other, on any thread.
 ///
-/// It has the font and the colors that the app had when it was made: make another
+/// It has the font and the colors that there were when it was made: make another
 /// after they change.
 pub(crate) struct Drawer {
     context: Context,
@@ -100,20 +98,20 @@ impl Built {
 
 impl Drawer {
     /// One that draws as a pane is drawn, at `scale` pixels to a point.
-    pub(super) fn terminal(library: &dyn Library, context: &Context, scale: f32) -> Result<Self, String> {
-        let mut drawer = Self::bare(library, context, scale)?;
+    pub(super) fn terminal(style: &TerminalStyle, context: &Context, scale: f32) -> Result<Self, String> {
+        let mut drawer = Self::bare(style, context, scale)?;
         // Asked now, the font is there and is not loaded for it alone.
-        drawer.edge = library.edges(scale).ok_or("the font has no cells")?;
+        drawer.edge = style.fits(scale).ok_or("the font has no cells")?.edge;
         Ok(drawer)
     }
 
     /// One for a page in a place of its own, with nothing around its cells. What a
     /// picture has past the last of them is the background.
-    pub(super) fn bare(library: &dyn Library, context: &Context, scale: f32) -> Result<Self, String> {
+    pub(super) fn bare(style: &TerminalStyle, context: &Context, scale: f32) -> Result<Self, String> {
         Ok(Self {
             context: context.clone(),
-            sheet: library.sheets().at(library, context, scale)?,
-            theme: library.theme(),
+            sheet: style.sheets.at(style, context, scale)?,
+            theme: style.theme(),
             edge: [0, 0],
             shown: None,
             canvas: Canvas::new(context),

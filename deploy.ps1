@@ -16,19 +16,17 @@ if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'build.ps1')
 }
 
-# Use the same pinned ConPTY package as zig build, including with -SkipBuild.
-$conpty = & (Join-Path $PSScriptRoot 'ghostty\dist\windows\conpty.ps1')
+# The pinned ConPTY package of the build, including with -SkipBuild.
+$conpty = & (Join-Path $PSScriptRoot 'conpty.ps1')
 $conptyVersion = $conpty.Version
 $architecture = $conpty.Architecture
 $conptyDll = $conpty.Dll
 $conptyHost = $conpty.Host
 
-# Ghostty loads conpty.dll and its matching OpenConsole.exe beside the app.
-# nterm starts the session daemon from beside itself, and every pane's shell
-# runs in it.
-$files = @('ghostty.dll', 'nterm.exe', 'nterm-daemon.exe', 'conpty.dll', 'OpenConsole.exe')
+# nterm starts the session daemon from beside itself. Every pane's shell runs in
+# it, on the conpty.dll beside it, with the OpenConsole.exe that goes with that.
+$files = @('nterm.exe', 'nterm-daemon.exe', 'conpty.dll', 'OpenConsole.exe')
 $fileSources = @{
-    'ghostty.dll' = Join-Path $source 'ghostty.dll'
     'nterm.exe' = Join-Path $source 'nterm.exe'
     'nterm-daemon.exe' = Join-Path $source 'nterm-daemon.exe'
     'conpty.dll' = $conptyDll
@@ -45,10 +43,10 @@ New-Item -ItemType Directory -Path $destinationPath -Force | Out-Null
 $themeSource = Join-Path $resourceSource 'ghostty\themes'
 $terminfoSource = Join-Path $resourceSource 'terminfo\ghostty.terminfo'
 if (-not (Test-Path -LiteralPath $themeSource -PathType Container)) {
-    throw "Missing bundled themes: $themeSource. Build with -Demit-themes=true."
+    throw "Missing bundled themes: $themeSource. Run build.ps1."
 }
 if (-not (Test-Path -LiteralPath $terminfoSource -PathType Leaf)) {
-    throw "Missing terminfo source: $terminfoSource. Build with -Demit-terminfo=true."
+    throw "Missing terminfo source: $terminfoSource. Run build.ps1."
 }
 $compiledTerminfoPaths = @('terminfo\78\xterm-ghostty', 'terminfo\x\xterm-ghostty')
 $hasCompiledTerminfo = $false
@@ -59,7 +57,7 @@ foreach ($relativePath in $compiledTerminfoPaths) {
     }
 }
 if (-not $hasCompiledTerminfo) {
-    throw "Missing compiled xterm-ghostty terminfo database. Rebuild with Git for Windows installed or pass -Dterminfo-compiler=<path to tic.exe>."
+    throw "Missing compiled xterm-ghostty terminfo database. Run build.ps1."
 }
 $kept = @()
 foreach ($file in $files) {
@@ -72,7 +70,7 @@ foreach ($file in $files) {
         # and these are replaced by a deploy after the daemon has ended.
         $running = Get-Process -Name 'nterm-daemon' -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -eq (Join-Path $destinationPath 'nterm-daemon.exe') }
-        if (-not $running -or $file -in @('nterm.exe', 'ghostty.dll')) {
+        if (-not $running -or $file -eq 'nterm.exe') {
             throw
         }
         $kept += $file
@@ -81,6 +79,8 @@ foreach ($file in $files) {
 if ($kept) {
     Write-Warning "Not replaced, because the session daemon is running from $destinationPath`: $($kept -join ', ')"
 }
+# An nterm that was here before had it.
+Remove-Item -LiteralPath (Join-Path $destinationPath 'ghostty.dll') -ErrorAction SilentlyContinue
 
 # nterm finds the themes, and its daemon the terminfo that a pane's shell is given,
 # in the share folder beside the executables or above them.

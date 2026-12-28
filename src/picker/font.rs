@@ -1,5 +1,3 @@
-use crate::ghostty_ffi;
-
 #[derive(Clone)]
 pub(crate) struct Typography {
     pub(crate) font: egui::FontId,
@@ -29,7 +27,7 @@ pub(crate) struct PickerFont {
 
 impl PickerFont {
     /// Text drawn in the terminal's `font`, or its bold one: see
-    /// `Terminal::font`.
+    /// `TerminalStyle::font`.
     pub(crate) fn new(ctx: &egui::Context, font: impl Fn(bool) -> Option<egui::FontData>) -> Self {
         let mut definitions = egui::FontDefinitions::default();
         let mut load = |bold, name: &str| {
@@ -102,12 +100,14 @@ impl PickerFont {
     }
 }
 
-pub(crate) fn variation_coords(data: &ghostty_ffi::FontData) -> egui::epaint::text::VariationCoords {
-    let mut coords = egui::epaint::text::VariationCoords::default();
-    for axis in data.variations.iter().take(data.variation_count as usize) {
-        coords.push(&axis.tag.to_be_bytes(), axis.value);
+/// A font of Ghostty's as egui takes it.
+pub(crate) fn data(file: ghostty_fonts::File) -> egui::FontData {
+    let mut font = egui::FontData::from_owned(file.bytes);
+    font.index = file.face;
+    for (tag, value) in &file.axes {
+        font.tweak.coords.push(tag, *value);
     }
-    coords
+    font
 }
 
 #[cfg(test)]
@@ -115,23 +115,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exported_design_coordinates_preserve_bold_and_other_axes() {
-        let mut data = ghostty_ffi::FontData::default();
-        assert!(variation_coords(&data).as_ref().is_empty());
-        data.variation_count = 2;
-        data.variations[0] = ghostty_ffi::FontVariation {
-            tag: u32::from_be_bytes(*b"wght"),
-            value: 700.0,
-        };
-        data.variations[1] = ghostty_ffi::FontVariation {
-            tag: u32::from_be_bytes(*b"wdth"),
-            value: 95.0,
-        };
-        let coords = variation_coords(&data);
-        assert_eq!(coords.as_ref()[0].0.to_be_bytes(), *b"wght");
-        assert_eq!(coords.as_ref()[0].1, 700.0);
-        assert_eq!(coords.as_ref()[1].0.to_be_bytes(), *b"wdth");
-        assert_eq!(coords.as_ref()[1].1, 95.0);
+    fn a_bold_font_is_bold_and_keeps_its_other_axes() {
+        let of = |axes| data(ghostty_fonts::File { bytes: vec![1, 2], face: 3, axes });
+        let font = of(vec![(*b"wght", 700.0), (*b"wdth", 95.0)]);
+        assert_eq!((&*font.font, font.index), (&[1, 2][..], 3));
+        let coords: Vec<_> = font.tweak.coords.as_ref().iter().map(|(tag, value)| (tag.to_be_bytes(), *value)).collect();
+        assert_eq!(coords, [(*b"wght", 700.0), (*b"wdth", 95.0)]);
+        assert!(of(vec![]).tweak.coords.as_ref().is_empty());
     }
 
     #[test]

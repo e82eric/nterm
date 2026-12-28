@@ -66,9 +66,8 @@ fn a_pane_and_a_copy_of_it_show_the_pictures_that_come() {
     use std::sync::mpsc;
     on_app_thread(|fixture| {
         let app = Rc::new(App::new(""));
-        let ctx = egui::Context::default();
         let (ready, drawn) = mpsc::channel();
-        let live = Live::new(app.clone(), &fixture.context, &ctx, move || ready.send(()).unwrap()).unwrap();
+        let live = Live::new(app.clone(), &fixture.context, move || ready.send(()).unwrap()).unwrap();
         let mut shown = crate::grid::Picture::new(&fixture.context);
         let mut next = || {
             drawn.recv_timeout(std::time::Duration::from_secs(20)).expect("a picture");
@@ -76,14 +75,14 @@ fn a_pane_and_a_copy_of_it_show_the_pictures_that_come() {
             let (size, rgba) = shown.read().unwrap();
             Image { size, rgba }
         };
-        let (size, cells) = (app.size(1.0, 80, 24), app.cells(1.0));
+        let (size, cell) = (app.size(1.0, 80, 24), app.fits(1.0).unwrap().cell);
         live.fit(Fit::Size(size), 1.0);
         let _ = next();
         let terminal = Terminal::new(&app, &fixture.context, 1.0, size);
         terminal.write(case("text"));
         let page = terminal.page();
         let picture = pixels(1, [200, 120]);
-        let pictures = Pictures { cell: [cells.cell_width, cells.cell_height], placed: vec![at(1, 9, &picture, [4, 3], Layer::UnderText)] };
+        let pictures = Pictures { cell, placed: vec![at(1, 9, &picture, [4, 3], Layer::UnderText)] };
         let feeder = live.feeder();
         let screen = Screen { page: page.clone(), pictures: pictures.clone(), ..Screen::blank() };
         feeder.feed(screen.since(None).unwrap().encode(), Box::new(|| {}));
@@ -116,6 +115,6 @@ fn a_pane_and_a_copy_of_it_show_the_pictures_that_come() {
         feeder.feed(copy.since(None).unwrap().encode(), Box::new(|| {}));
         assert_eq!(next().differing(&expected), (0, None));
         drop(live);
-        crate::grid::Library::threads(&*app).finish();
+        app.threads.finish();
     });
 }

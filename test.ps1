@@ -1,6 +1,6 @@
 # Run the tests of the nterm package with those that draw in several processes
 # at a time. In one process they run one after another, on the one thread that
-# Ghostty is used from, which takes most of the time of `cargo test`. All other
+# has the GPU, which takes most of the time of `cargo test`. All other
 # tests run before them: some fail more often on a busy machine.
 #
 #   .\test.ps1                  all tests
@@ -71,9 +71,6 @@ function Start-Program([string] $Program, [string[]] $Arguments) {
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     $start.StandardOutputEncoding = $start.StandardErrorEncoding = [System.Text.Encoding]::UTF8
-    # Ghostty's library is there.
-    $bin = Join-Path (Join-Path $PSScriptRoot 'out') 'bin'
-    $start.EnvironmentVariables['PATH'] = $bin + [System.IO.Path]::PathSeparator + $env:PATH
     $process = [System.Diagnostics.Process]::Start($start)
     # Both are read as they come: a program waits once a pipe is full.
     [pscustomobject]@{

@@ -11,13 +11,11 @@ mod done;
 use done::Doing;
 
 use crate::app::UserEvent;
-use crate::ghostty_ffi;
 use crate::graphics as glow;
 use crate::grid::live::{Fit, Live};
-use crate::grid::PainterFactory;
+use crate::grid::{PainterFactory, TerminalStyle};
 use crate::input::Event;
 use crate::painter::TerminalPainter;
-use crate::terminal::ghostty_app::GhosttyApp;
 use nterm_session::input::Input;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -126,15 +124,15 @@ pub(super) struct Terminal {
     copies: u32,
     doing: Doing,
     /// What that takes: let go of after it.
-    app: Rc<GhosttyApp>,
+    style: Rc<TerminalStyle>,
     toasts: crate::toast::Toasts,
 }
 
 impl Terminal {
-    /// Creates a terminal of `app` in `window`, for `shell`,
+    /// Creates a terminal in `window`, for `shell`,
     /// which the daemon of `place` runs.
     pub(super) fn create(
-        app: &Rc<GhosttyApp>,
+        style: &Rc<TerminalStyle>,
         ctx: &egui::Context,
         gl: &glow::Context,
         window: egui_winit::winit::window::WindowId,
@@ -146,11 +144,11 @@ impl Terminal {
         let session = crate::session::Link::prepare(wake.clone(), shell, place)
             .map_err(|e| FatalError::new("show a running shell", e))?;
         let ready = wake.clone();
-        let live = PainterFactory::new(app.clone(), gl)
-            .live(ctx, move || ready.frame_ready())
+        let live = PainterFactory::new(style.clone(), gl)
+            .live(move || ready.frame_ready())
             .map_err(|e| FatalError::new("draw a pane", e))?;
         let watched = Watched { live, watch: RefCell::new(None), seen: Cell::new(false), told: Cell::new(None) };
-        watched.configure(app, &session);
+        watched.configure(style, &session);
         session.attach();
         let painter = Arc::new(egui::mutex::Mutex::new(TerminalPainter::new(gl)));
         let paint_callback = crate::painter::callback(Arc::clone(&painter));
@@ -166,7 +164,7 @@ impl Terminal {
             kept: None,
             copies: 0,
             doing: Doing::default(),
-            app: app.clone(),
+            style: style.clone(),
             toasts: crate::toast::Toasts::default(),
         })
     }
@@ -177,7 +175,7 @@ impl Terminal {
         if !self.watched.seen.take() {
             self.watched.watch.take();
         }
-        self.watched.configure(&self.app, &self.session);
+        self.watched.configure(&self.style, &self.session);
     }
 
     /// The pane is painted, by its own picture: what its shell shows is sent
@@ -273,7 +271,7 @@ impl Terminal {
         // One that is not on the screen is as large as its shell is.
         if !laid_out {
             let scale = self.context().pixels_per_point();
-            if let Some(cells) = self.app.cells(scale, 0.0) {
+            if let Some(cells) = self.style.cells(scale, 0.0) {
                 self.watched.live.fit(Fit::Cells(cells), scale);
             }
         }
@@ -318,15 +316,15 @@ impl Terminal {
     }
 
     /// The terminal's font, or its bold one, for text drawn to match it.
-    /// None if Ghostty could not give it.
+    /// None if it cannot be read.
     pub(super) fn font(&self, bold: bool) -> Option<egui::FontData> {
-        self.app.font(self.context().pixels_per_point(), bold)
+        self.style.font(self.context().pixels_per_point(), bold)
     }
 
     /// How its cells fit into it.
     fn fit(&self) -> Option<nterm_session::arrange::Cells> {
         let scale = if self.scale > 0.0 { self.scale } else { self.context().pixels_per_point() };
-        self.app.cells(scale, 0.0)
+        self.style.cells(scale, 0.0)
     }
 
     /// The size of one of the terminal's cells in pixels: across, then
@@ -397,26 +395,13 @@ impl Terminal {
 }
 
 impl Watched {
-    /// Tell the shell's daemon how the app's terminals are configured, if that
+    /// Tell the shell's daemon how terminals are configured, if that
     /// is otherwise than when it was last told.
-    fn configure(&self, app: &GhosttyApp, session: &crate::session::Link) {
-        if self.told.replace(Some(app.settings())) != Some(app.settings()) {
-            session.configure(app.terminal_settings());
+    fn configure(&self, style: &TerminalStyle, session: &crate::session::Link) {
+        if self.told.replace(Some(style.settings())) != Some(style.settings()) {
+            session.configure(style.terminal_settings());
         }
     }
-}
-
-/// The font that Ghostty gave.
-///
-/// # Safety
-/// `data` must have come from Ghostty, which frees it.
-pub(super) unsafe fn font_data(mut data: ghostty_ffi::FontData) -> egui::FontData {
-    let bytes = unsafe { std::slice::from_raw_parts(data.data, data.len) }.to_vec();
-    let mut font = egui::FontData::from_owned(bytes);
-    font.index = data.face_index;
-    font.tweak.coords = crate::picker::font::variation_coords(&data);
-    unsafe { ghostty_ffi::ghostty_font_data_free(&mut data) };
-    font
 }
 
 #[cfg(test)]

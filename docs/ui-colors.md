@@ -4,13 +4,10 @@
 `colors::palette()` and use semantic roles rather than defining color literals.
 The palette is a small copyable value; capture it once when drawing several
 elements. `COLORS.set(ctx, palette)` replaces it, applies egui styling, and
-requests a repaint. At startup the C shim copies colors from Ghostty's finalized
-configuration before it is freed. The manager derives the UI palette and applies
+requests a repaint. The manager derives the UI palette and applies
 Lua overrides last. The command palette's **Choose theme** action loads a
-candidate from retained startup inputs, validates it, calls
-`ghostty_app_update_config` for the shared app, then updates the UI palette.
-The choice is session-only. The native update API returns void; internal update
-errors are logged by Ghostty rather than returned to the picker.
+theme file, gives its colors to all that is drawn, then updates the UI palette.
+The choice is session-only.
 
 Precedence: default palette -> the theme's colors -> `colors.ui` overrides.
 Selecting a theme in the picker changes the terminal colors for the running session.

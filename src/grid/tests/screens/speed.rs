@@ -46,9 +46,8 @@ struct Written {
 
 impl Written {
     fn new(fixture: &Fixture, app: &App, size: [u32; 2]) -> Self {
-        let cells = app.cells(1.0);
-        let columns = (size[0] - cells.edges.left - cells.edges.right) / cells.cell_width;
-        let rows = (size[1] - cells.edges.top - cells.edges.bottom) / cells.cell_height;
+        let Fits { cell, edge } = app.fits(1.0).unwrap();
+        let [columns, rows] = [0, 1].map(|axis| (size[axis] - 2 * edge[axis]) / cell[axis]);
         let terminal = Terminal::new(app, &fixture.context, 1.0, size);
         assert_eq!([terminal.page().columns, terminal.page().rows].map(u32::from), [columns, rows]);
         Self { terminal, cells: [columns, rows], seed: 0 }

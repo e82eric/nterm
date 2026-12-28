@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 mod read;
 pub(crate) use read::NONE;
 #[cfg(test)]
-pub(crate) use read::tests::WRITTEN;
+pub(crate) use read::read;
 
 /// The user's own themes, and those that nterm comes with. One in both is the
 /// user's.
@@ -191,7 +191,7 @@ pub(crate) fn picker_options(names: Vec<String>) -> crate::picker::config::Optio
 pub(crate) mod tests {
     use super::*;
 
-    /// The themes of the library as it is built.
+    /// The themes that the build installs.
     pub(crate) fn shipped() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("out/share/ghostty/themes")
     }
@@ -251,6 +251,18 @@ pub(crate) mod tests {
         assert_eq!(load(own.join("Both").to_str().unwrap()).theme.colors.background, [1, 2, 3]);
         assert!(load(own.to_str().unwrap()).wrong[0].contains("it is a directory"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_theme_is_asked_for_by_its_name_or_of_two() {
+        let wrong = |asked: &str| load_from(asked, &[]).wrong.len();
+        for asked in ["Dracula/", "a/b", "light:Dracula", "light:a,dark:b,other:c", "day:a,dark:b", "a,b", "a=b"] {
+            assert_eq!(wrong(asked), 1, "{asked}");
+        }
+        for asked in ["light:Dracula,dark:Nord", " dark : Nord , light : \"Dracula\" "] {
+            let loaded = load_from(asked, &[shipped()]);
+            assert_eq!((loaded.name.as_str(), loaded.wrong.len()), ("Dracula", 0));
+        }
     }
 
     #[test]

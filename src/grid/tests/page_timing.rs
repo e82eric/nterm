@@ -75,7 +75,7 @@ fn pages_and_the_thread_that_draws_them() {
                 drop(painter);
                 times[2].push(start.elapsed());
             }
-            while app.1.running() > 1 {
+            while app.threads.running() > 1 {
                 std::thread::sleep(Duration::from_millis(1));
             }
             for (what, times) in ["opened, the main thread, without its wait", "opened, from asking to its first frame", "closed, the main thread"].into_iter().zip(times) {

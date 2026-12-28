@@ -798,28 +798,39 @@ impl AppConfig {
         Ok(config)
     }
 
-    fn ghostty_args(&self) -> Result<Vec<String>, String> {
-        let mut args = Vec::new();
+    fn style(&self) -> Result<StyleSettings, String> {
         if let Some(family) = &self.font.family {
             validate_text("font.family", family)?;
-            args.push(format!("--font-family={family}"));
         }
-        if let Some(size) = self.font.size {
-            if !size.is_finite() || size <= 0.0 {
-                return Err("font.size must be a finite positive number (points)".into());
-            }
-            args.push(format!("--font-size={size}"));
+        if self.font.size.is_some_and(|size| !is_font_size(size)) {
+            return Err("font.size must be a finite positive number (points)".into());
         }
         if let Some(command) = &self.terminal.command {
-            // nterm's own: see `session::SpawnSpec`. The library runs nothing.
+            // See `session::SpawnSpec`.
             validate_text("terminal.command", command)?;
         }
         if let Some(theme) = &self.colors.theme {
             validate_text("colors.theme", theme)?;
-            args.push(format!("--theme={theme}"));
         }
-        Ok(args)
+        Ok(StyleSettings { families: self.font.family.iter().cloned().collect(), size: self.font.size, theme: self.colors.theme.clone() })
     }
+}
+
+/// What is set of how terminals are drawn: see `grid::TerminalStyle`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct StyleSettings {
+    pub(crate) families: Vec<String>,
+    pub(crate) size: Option<f32>,
+    pub(crate) theme: Option<String>,
+}
+
+fn is_font_size(points: f32) -> bool {
+    points.is_finite() && points > 0.0
+}
+
+/// Something that is wrong with what was set, as a window says it.
+pub(crate) fn issue(message: &str) -> String {
+    format!("Configuration issue. Invalid settings were ignored.\nFix the configuration and restart the app.\n\n{message}")
 }
 
 fn validate_text(key: &str, text: &str) -> Result<(), String> {
@@ -890,7 +901,7 @@ impl ReloadSource {
         .ok_or("No Lua configuration file found")?;
         let load = || {
             let config = AppConfig::parse(&source, &path)?;
-            config.ghostty_args()?;
+            config.style()?;
             let (here, remotes) = config.clipboard_reads();
             // From the next request on, as the rest takes effect now.
             crate::session::reload_clipboard_read(here, &remotes);
@@ -948,7 +959,7 @@ fn prepare(
     issues: &mut Vec<String>,
 ) -> Result<
     (
-        Vec<String>,
+        StyleSettings,
         crate::picker::config::Bindings,
         Option<FloatingPadding>,
         crate::colors::ColorOverrides,
@@ -956,7 +967,7 @@ fn prepare(
     String,
 > {
     prepare_with_reload(args, issues)
-        .map(|(args, bindings, padding, colors, _)| (args, bindings, padding, colors))
+        .map(|(style, bindings, padding, colors, _)| (style, bindings, padding, colors))
 }
 
 pub(crate) fn prepare_with_reload(
@@ -964,7 +975,7 @@ pub(crate) fn prepare_with_reload(
     issues: &mut Vec<String>,
 ) -> Result<
     (
-        Vec<String>,
+        StyleSettings,
         crate::picker::config::Bindings,
         Option<FloatingPadding>,
         crate::colors::ColorOverrides,
@@ -972,9 +983,8 @@ pub(crate) fn prepare_with_reload(
     ),
     String,
 > {
-    let mut incoming = args.into_iter();
-    let program = incoming.next().unwrap_or_else(|| "nterm".into());
-    let mut remaining = Vec::new();
+    let mut incoming = args.into_iter().skip(1);
+    let (mut families, mut size, mut theme) = (Vec::new(), None, None);
     let mut usual = None;
     let mut explicit = None;
     while let Some(arg) = incoming.next() {
@@ -1013,8 +1023,9 @@ pub(crate) fn prepare_with_reload(
                 explicit = Some(PathBuf::from(path));
             }
             "--command" => usual = Some(value("a command")?),
-            // What the terminal library is told, in its form.
-            "--font-family" | "--font-size" | "--theme" => remaining.push(format!("{name}={}", value("a value")?)),
+            "--font-family" => families.push(value("a value")?),
+            "--font-size" => size = Some(value("a value")?),
+            "--theme" => theme = Some(value("a value")?),
             _ => {
                 return Err(format!(
                     "{name} is not taken: nterm is told --lua-config, --session, --command, --font-family, --font-size and --theme. All else is set in nterm.lua."
@@ -1022,7 +1033,7 @@ pub(crate) fn prepare_with_reload(
             }
         }
     }
-    let mut prepared = vec![program];
+    let mut style = StyleSettings::default();
     let mut pickers = crate::picker::config::Bindings::default();
     let mut floating_padding = None;
     let mut ui_colors = crate::colors::ColorOverrides::default();
@@ -1049,7 +1060,7 @@ pub(crate) fn prepare_with_reload(
                     crate::session::set_scrollback_limit(config.terminal.scrollback_limit);
                     lua_command = config.terminal.command.clone();
                     Ok((
-                        config.ghostty_args()?,
+                        config.style()?,
                         crate::picker::config::Bindings::compile_with_actions(
                             config.pickers,
                             config.keys,
@@ -1085,7 +1096,7 @@ pub(crate) fn prepare_with_reload(
     })();
     match loaded {
         Ok(Some((options, bindings, padding, overrides))) => {
-            prepared.extend(options);
+            style = options;
             pickers = bindings;
             floating_padding = padding;
             ui_colors = overrides;
@@ -1094,18 +1105,34 @@ pub(crate) fn prepare_with_reload(
         Err(error) => issues.push(format!("Lua configuration was not loaded. Using defaults for Lua settings.\nFix the configuration and restart the app.\n\n{error}")),
     }
 
-    // Explicit command-line values come last and override the Lua configuration.
-    let told = |name: &str| remaining.iter().any(|arg| arg.starts_with(name));
-    let (cli_theme, cli_font_family, cli_font_size) = (told("--theme="), told("--font-family="), told("--font-size="));
-    if cli_font_family {
-        // The library adds a family to those it has.
-        prepared.push("--font-family=".into());
+    // What the command line says is instead of what the Lua configuration does.
+    let (cli_theme, cli_font_family, cli_font_size) = (theme.is_some(), !families.is_empty(), size.is_some());
+    if let Some(theme) = theme {
+        // An empty one is none, and so is an empty family.
+        style.theme = Some(theme).filter(|theme| !theme.is_empty());
     }
-    prepared.extend(remaining);
+    if cli_font_family {
+        style.families.clear();
+    }
+    for family in families {
+        if family.is_empty() {
+            style.families.clear();
+        } else if let Err(error) = validate_text("--font-family", &family) {
+            issues.push(issue(&error));
+        } else {
+            style.families.push(family);
+        }
+    }
+    if let Some(size) = size {
+        match size.parse() {
+            Ok(points) if is_font_size(points) => style.size = Some(points),
+            _ => issues.push(issue(&format!("--font-size: invalid value \"{size}\""))),
+        }
+    }
     let usual = usual.or(lua_command).filter(|command| !command.trim().is_empty());
     crate::session::set_usual_command(usual);
     Ok((
-        prepared,
+        style,
         pickers,
         floating_padding,
         ui_colors,
@@ -1119,12 +1146,12 @@ pub(crate) fn prepare_with_reload(
 }
 
 #[cfg(test)]
-fn prepare_args(args: Vec<String>) -> Result<Vec<String>, String> {
+fn prepare_args(args: Vec<String>) -> Result<StyleSettings, String> {
     let mut issues = Vec::new();
-    let (args, _, _, _) = prepare(args, &mut issues)?;
+    let (style, _, _, _) = prepare(args, &mut issues)?;
     match issues.into_iter().next() {
         Some(error) => Err(error),
-        None => Ok(args),
+        None => Ok(style),
     }
 }
 
@@ -1354,12 +1381,7 @@ mod tests {
         let palette = config.colors.ui.apply(crate::colors::UiPalette::default());
         assert_eq!(crate::colors::rgb(palette.accent), 0x123456);
         assert_eq!(crate::colors::rgb(palette.warning), 0xabcdef);
-        assert!(
-            config
-                .ghostty_args()
-                .unwrap()
-                .contains(&"--theme=Gruvbox Dark".to_owned())
-        );
+        assert_eq!(config.style().unwrap().theme.as_deref(), Some("Gruvbox Dark"));
         assert!(parse(r##"return { colors = { ui = { accent = '#bad' } } }"##).is_err());
     }
     #[test]
@@ -1377,10 +1399,10 @@ mod tests {
                 vec!["ghostty".into(), format!("--lua-config={}", path.display())],
                 &mut issues,
             );
-            let (args, _, padding, overrides) = result.unwrap();
+            let (style, _, padding, overrides) = result.unwrap();
             assert_eq!(issues.len(), 1);
             assert!(issues[0].contains(&path.display().to_string()));
-            assert!(!args.iter().any(|arg| arg.starts_with("--font-size=")));
+            assert_eq!(style, StyleSettings::default());
             assert!(padding.is_none());
             assert!(overrides.global.accent.is_none());
             assert!(overrides.themes.is_empty());
@@ -1395,14 +1417,14 @@ mod tests {
             let source = format!("return {{ terminal = {{ session_daemon = {value} }}, font = {{ size = 18 }} }}");
             std::fs::write(&path, source).unwrap();
             let mut issues = Vec::new();
-            let (args, ..) = super::prepare(
+            let (style, ..) = super::prepare(
                 vec!["ghostty".into(), format!("--lua-config={}", path.display())],
                 &mut issues,
             )
             .unwrap();
             assert_eq!(issues.len(), 1, "{issues:?}");
             assert!(issues[0].contains("terminal.session_daemon is no longer used"), "{issues:?}");
-            assert!(args.iter().any(|arg| arg == "--font-size=18"), "{args:?}");
+            assert_eq!(style.size, Some(18.0));
         }
         std::fs::remove_file(path).unwrap();
     }
@@ -1433,7 +1455,7 @@ mod tests {
     fn missing_explicit_config_preserves_cli_and_reports_issue() {
         let path = std::env::temp_dir().join(format!("ghostty-missing-{}.lua", std::process::id()));
         let mut issues = Vec::new();
-        let (args, _, padding, _) = super::prepare(
+        let (style, _, padding, _) = super::prepare(
             vec![
                 "ghostty".into(),
                 format!("--lua-config={}", path.display()),
@@ -1446,8 +1468,7 @@ mod tests {
         assert!(issues[0].contains(&path.display().to_string()));
         assert!(issues[0].contains("Using defaults"));
         assert!(padding.is_none());
-        // The library is shown the rest.
-        assert!(args.ends_with(&["--font-size=18".into()]));
+        assert_eq!(style.size, Some(18.0));
     }
 
     #[test]
@@ -3871,7 +3892,7 @@ mod tests {
     }
 
     #[test]
-    fn lua_settings_translate_to_ghostty_options() {
+    fn lua_says_how_terminals_are_drawn() {
         let config = parse(
             r#"local size = 6 * 2
             return { font = { family = "JetBrains Mono", size = size },
@@ -3879,21 +3900,9 @@ mod tests {
                 colors = { theme = "Gruvbox Dark" } }"#,
         )
         .unwrap();
-        assert_eq!(
-            config.ghostty_args().unwrap(),
-            [
-                "--font-family=JetBrains Mono",
-                "--font-size=12",
-                "--theme=Gruvbox Dark"
-            ]
-        );
-        assert!(
-            parse("return {}")
-                .unwrap()
-                .ghostty_args()
-                .unwrap()
-                .is_empty()
-        );
+        let style = StyleSettings { families: vec!["JetBrains Mono".into()], size: Some(12.0), theme: Some("Gruvbox Dark".into()) };
+        assert_eq!(config.style().unwrap(), style);
+        assert_eq!(parse("return {}").unwrap().style().unwrap(), StyleSettings::default());
     }
 
     #[test]
@@ -3953,7 +3962,7 @@ mod tests {
             "return {font = {family = ''}}",
             "return {terminal = {command = ''}}",
         ] {
-            assert!(parse(source).unwrap().ghostty_args().is_err());
+            assert!(parse(source).unwrap().style().is_err());
         }
     }
 
@@ -4035,10 +4044,14 @@ mod tests {
             assert!(passed_on(&["app", bad]).unwrap_err().starts_with(&format!("{name} is not taken")), "{bad}");
         }
         assert_eq!(passed_on(&["app", "--font-size"]), Err("--font-size requires a value".into()));
+        for bad in ["--font-size=large", "--font-size=0", "--font-size=inf", "--font-family=a\nb"] {
+            let said = passed_on(&["app", bad]).unwrap_err();
+            assert!(said.starts_with("Configuration issue") && said.contains("--font-"), "{bad}: {said}");
+        }
     }
 
     #[test]
-    fn explicit_path_is_removed_and_cli_overrides_follow_the_lua_ones() {
+    fn the_command_line_is_taken_in_place_of_the_lua_configuration() {
         let path = std::env::temp_dir().join(format!("nterm-config-{}.lua", std::process::id()));
         std::fs::write(&path, "return {font = {family = 'Lua Font', size = 12}}").unwrap();
         let result = prepare_args(vec![
@@ -4046,22 +4059,14 @@ mod tests {
             "--lua-config".into(),
             path.to_string_lossy().into_owned(),
             "--font-family=CLI Font".into(),
+            "--font-family=Another".into(),
             "--font-size".into(),
             "18".into(),
             "--command=pwsh.exe".into(),
         ]);
         std::fs::remove_file(path).unwrap();
-        assert_eq!(
-            result.unwrap(),
-            [
-                "app",
-                "--font-family=Lua Font",
-                "--font-size=12",
-                "--font-family=",
-                "--font-family=CLI Font",
-                "--font-size=18"
-            ]
-        );
+        let families = vec!["CLI Font".into(), "Another".into()];
+        assert_eq!(result.unwrap(), StyleSettings { families, size: Some(18.0), theme: None });
     }
 
     #[test]

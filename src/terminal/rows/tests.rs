@@ -8,30 +8,11 @@ use std::iter::repeat_n;
 use crate::terminal::marks::{Label, Layer, Marks, Paint};
 use nfm_egui::search_service::SearchDocument;
 use crate::grid::tests::on_app_thread;
-use nterm_session::lines::native;
-
-enum Raw {}
-
-unsafe extern "C" {
-    fn ghostty_rows_twin_new(columns: u16, rows: u16) -> *mut Raw;
-    fn ghostty_rows_twin_free(twin: *mut Raw);
-    fn ghostty_rows_twin_write(twin: *mut Raw, bytes: *const u8, len: usize);
-    fn ghostty_rows_twin_total(twin: *const Raw) -> u64;
-    fn ghostty_rows_twin_rows(twin: *mut Raw, first: u64, count: u16) -> *const native::Rows;
-    fn ghostty_rows_twin_text(
-        twin: *mut Raw,
-        start: CellPosition,
-        end: CellPosition,
-        trim: bool,
-        rectangle: bool,
-        len: *mut usize,
-    ) -> *const u8;
-    fn ghostty_rows_twin_resize(twin: *mut Raw, columns: u16, rows: u16, cells: *mut CellPosition, count: usize) -> bool;
-    fn ghostty_twin_rows_free(rows: *const native::Rows);
-}
+use ghostty_terminal::{Form, Point, Selection, sys};
+use std::cell::RefCell;
 
 /// Ghostty's terminal.
-struct Twin(*mut Raw);
+struct Twin(RefCell<ghostty_terminal::Terminal>);
 
 /// One of its rows.
 struct TwinRow {
@@ -52,16 +33,16 @@ impl TwinRow {
 
 impl Twin {
     fn new(columns: u16, rows: u16, output: &str) -> Self {
-        let twin = Self(unsafe { ghostty_rows_twin_new(columns, rows) });
-        assert!(!twin.0.is_null());
+        let mut twin = ghostty_terminal::Terminal::new(columns, rows).unwrap();
+        assert!(unsafe { twin.set(sys::OPT_SCROLLBACK_MAX_BYTES, &(1usize << 30)) });
         // A pane's has colors of its own, which are set here.
         let output = format!("\x1b]10;#dddddd\x07\x1b]11;#111111\x07{output}");
-        unsafe { ghostty_rows_twin_write(twin.0, output.as_ptr(), output.len()) };
-        twin
+        twin.write(output.as_bytes());
+        Self(twin.into())
     }
 
     fn total(&self) -> u64 {
-        unsafe { ghostty_rows_twin_total(self.0) }
+        self.0.borrow().total_rows() as u64
     }
 
     /// Read as the session daemon reads its own.
@@ -79,7 +60,7 @@ impl Twin {
 
     /// Up to `count` of its rows from `first` on, as they are.
     fn page(&self, first: u64, count: u16) -> lines::Page {
-        unsafe { native::take(ghostty_rows_twin_rows(self.0, first, count), ghostty_twin_rows_free) }.unwrap()
+        nterm_daemon::vt::page(&self.0.borrow().rows_from(first, count).unwrap())
     }
 
     fn row(&self, y: u64) -> TwinRow {
@@ -114,21 +95,25 @@ impl Twin {
     }
 
     fn text(&self, range: CellRange, trim: bool, rectangle: bool) -> String {
-        let mut len = 0;
-        let text = unsafe { ghostty_rows_twin_text(self.0, range.start, range.end, trim, rectangle, &mut len) };
-        assert!(!text.is_null(), "{range:?}");
-        String::from_utf8(unsafe { std::slice::from_raw_parts(text, len) }.to_vec()).unwrap()
+        let twin = self.0.borrow();
+        let [start, end] = [range.start, range.end].map(|cell| twin.cell(point(cell)).unwrap());
+        unsafe { twin.text_of(&Selection { start, end, rectangle }, Form { trim, unwrap: true }) }
     }
 
+    /// Each of `cells` becomes where it is after it.
     fn resize(&self, columns: u16, rows: u16, cells: &mut [CellPosition]) {
-        assert!(unsafe { ghostty_rows_twin_resize(self.0, columns, rows, cells.as_mut_ptr(), cells.len()) });
+        let mut twin = self.0.borrow_mut();
+        let tracked: Vec<_> = cells.iter().map(|cell| twin.track(point(*cell)).unwrap()).collect();
+        twin.resize(columns, rows, [0; 2]).unwrap();
+        for (cell, tracked) in cells.iter_mut().zip(tracked) {
+            let now = tracked.at(sys::POINT_SCREEN).unwrap();
+            *cell = at(now.x.into(), now.y.into());
+        }
     }
 }
 
-impl Drop for Twin {
-    fn drop(&mut self) {
-        unsafe { ghostty_rows_twin_free(self.0) };
-    }
+fn point(cell: CellPosition) -> Point {
+    Point::new(sys::POINT_SCREEN, cell.x as u16, cell.y as u32)
 }
 
 fn at(x: u32, y: u64) -> CellPosition {

@@ -437,9 +437,9 @@ These ship with nterm or its samples and are built from the same parts:
 | Tool | Version | Used for |
 | --- | --- | --- |
 | [Git](https://git-scm.com) | any | Cloning with submodules; on Windows, Git for Windows also supplies `tic` for the terminfo database |
-| [Zig](https://ziglang.org/download/) | 0.17.0 | Building the Ghostty libraries from the submodule |
+| [Zig](https://ziglang.org/download/) | 0.17.0 | Building Ghostty's libraries from the submodule, which Cargo does |
 | [Rust](https://rustup.rs) | stable, 1.85 or newer (Rust 2024 edition) | Building nterm with Cargo |
-| C compiler | MSVC Build Tools on Windows; gcc or clang on Linux | The C shim and the bundled Lua, compiled through Cargo |
+| C compiler | MSVC Build Tools on Windows; gcc or clang on Linux | The bundled Lua and a little C of nterm's, compiled through Cargo |
 | [.NET SDK](https://dotnet.microsoft.com/download) | any current SDK, Windows only | Verifying the signature of the pinned ConPTY package |
 
 Running nterm needs a GPU with Direct3D 12 drivers on Windows, or Vulkan
@@ -451,8 +451,8 @@ Code or Codex CLI for command suggestions; nterm itself does not need them.
 
 ### Building
 
-Ghostty is built from the `ghostty` submodule, a fork that adds the embedding
-APIs nterm uses. Clone with `--recursive`, or run `git submodule update --init`
+The fonts and the terminal are Ghostty's, from the `ghostty` submodule, a fork.
+Clone with `--recursive`, or run `git submodule update --init`
 in an existing clone:
 
 ```sh

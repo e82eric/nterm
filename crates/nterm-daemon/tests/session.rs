@@ -133,18 +133,8 @@ fn relay_command(session: &str) -> std::process::Command {
         return relay;
     };
     let mut relay = std::process::Command::new(program);
-    if cfg!(windows) {
-        // The other sign-in has neither this one's directory nor its PATH,
-        // on which the daemon finds the terminal library.
-        let libraries = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/bin");
-        let libraries = libraries.canonicalize().expect("out/bin");
-        let libraries = libraries.to_str().unwrap().trim_start_matches(r"\\?\");
-        relay.args(via).arg(format!(
-            "set \"PATH={libraries};%PATH%\" && \"{DAEMON}\" --relay --session {session}"
-        ));
-    } else {
-        relay.args(via).arg(format!("'{DAEMON}' --relay --session {session}"));
-    }
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    relay.args(via).arg(format!("{quote}{DAEMON}{quote} --relay --session {session}"));
     relay
 }
 

@@ -273,10 +273,10 @@ fn what_a_page_is_drawn_for_changes_while_it_is_drawn() {
         // Other settings: the last frame stays until there is another.
         let begun = pane.painter.drawn();
         let holder = pane.painter.hold();
-        app.2.set(1);
+        app.configure("");
         assert_eq!(callbacks(&pane.pass()), 1);
         assert!(pane.painter.read_frame() == Some(large.clone()));
-        app.2.set(2);
+        app.configure("");
         pane.pass();
         drop(holder);
         pane.frame();
@@ -311,7 +311,7 @@ fn pages_that_are_closed_while_they_are_drawn_leave_nothing() {
     on_app_thread(|fixture| {
         let app = app("");
         let before = fixture.context.usage();
-        assert_eq!(app.1.running(), 0);
+        assert_eq!(app.threads.running(), 0);
         let mut holders = Vec::new();
         for turn in 0..50 {
             let mut pane = Pane::new(fixture, &app, 1.0, SIZE);
@@ -337,12 +337,12 @@ fn pages_that_are_closed_while_they_are_drawn_leave_nothing() {
                 }
             }
         }
-        let held = app.1.running();
+        let held = app.threads.running();
         assert!((30..=50).contains(&held), "{held} threads are held");
         assert!(fixture.context.usage().0 > before.0);
         drop(holders);
-        app.1.finish();
-        assert_eq!(app.1.running(), 0);
+        app.threads.finish();
+        assert_eq!(app.threads.running(), 0);
         assert_eq!(fixture.context.usage(), before);
     });
 }
@@ -381,6 +381,6 @@ fn an_error_is_logged_once_and_npicker_draws() {
         assert_eq!(callbacks(&pane.frame()), 1);
         assert!(pane.painter.page().unwrap().cells == pane.painter.shown().unwrap().cells);
         drop(pane);
-        app.1.finish();
+        app.threads.finish();
     });
 }

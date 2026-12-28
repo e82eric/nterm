@@ -10,26 +10,22 @@ mod draw;
 pub(crate) mod live;
 mod page;
 mod pictures;
+mod style;
 mod thread;
 pub(crate) use draw::{Sheets, Theme};
 pub(crate) use nterm_session::lines;
-pub(crate) use page::{Library, Painter, PainterFactory};
+pub(crate) use page::{Painter, PainterFactory};
 pub(crate) use pictures::{Album, Image, image_of};
+pub(crate) use style::TerminalStyle;
 #[cfg(test)]
 pub(crate) use page::{WAIT, spent};
-pub(crate) use thread::Threads;
+use thread::Threads;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use crate::graphics::{Context, Frame};
 use crate::painter::{PaintCallback, Shrunk, TerminalPainter};
-use std::ffi::c_void;
 use std::sync::Arc;
-
-/// `ghostty_app_t`, which is not nterm's own `ghostty_ffi::App`.
-#[repr(transparent)]
-#[derive(Clone, Copy)]
-pub(crate) struct App(*mut c_void);
 
 /// The frame that is shown, and what paints it. It is the main thread's: a
 /// frame that is replaced is released at once, which is only right once the

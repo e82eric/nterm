@@ -136,7 +136,7 @@ struct Looking {
 impl Looking {
     fn at(ctx: &egui::Context, listing: &crate::session::Listing, pane: PaneId, painters: &PainterFactory) -> Option<Self> {
         let woken = ctx.clone();
-        let live = painters.live(ctx, move || crate::app::wake(&woken));
+        let live = painters.live(move || crate::app::wake(&woken));
         let live = live.map_err(|error| crate::error_log::error("pane", "A waiting shell is not drawn", &error)).ok()?;
         let watch = listing.watch(pane, live.feeder())?;
         Some(Self { pane, live, picture: RefCell::new(painters.picture()), drawn: None, _watch: watch })

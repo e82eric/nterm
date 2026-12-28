@@ -1,0 +1,14 @@
+.{
+    .name = .nterm_resources,
+    .version = "0.1.0",
+    .fingerprint = 0x8ac0edf3e1a527f6,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        // The last of these packages whose themes all have names that Windows can have.
+        .themes = .{
+            .url = "https://deps.files.ghostty.org/ghostty-themes-release-20261019-151001-86a776d.tgz",
+            .hash = "N-V-__8AAJ3vBQAq1fLMh5J8uWLkeDLS6WAdR2x5KcrmEyz6",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "terminfo.zig" },
+}

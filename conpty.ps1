@@ -6,7 +6,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 # Pin both ConPTY components to the preview with resize cursor synchronization.
 # Cache the package independently of build outputs, including with -SkipBuild.
 $conptyVersion = '1.25.260710002-preview'
@@ -48,7 +47,7 @@ $architecture = $Architecture
 if ($architecture -notin @('x64', 'x86', 'arm64')) {
     throw "Unsupported ConPTY architecture: $architecture"
 }
-$conptyCache = Join-Path $repository ".zig-cache\conpty\$conptyVersion"
+$conptyCache = Join-Path $PSScriptRoot "target\conpty\$conptyVersion"
 $conptyPackage = Join-Path $conptyCache 'package'
 $conptyDll = Join-Path $conptyPackage "runtimes\win-$architecture\native\conpty.dll"
 $conptyHost = Join-Path $conptyPackage "build\native\runtimes\$architecture\OpenConsole.exe"

@@ -3,9 +3,8 @@
 //! change without the rows. How many cells a character takes is said by
 //! whoever made the rows, and is never worked out from the text again.
 //!
-//! `Page::encode` is how they are sent, and `native` reads Ghostty's.
+//! `Page::encode` is how they are sent.
 
-pub mod native;
 pub mod pictures;
 pub mod screen;
 

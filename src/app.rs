@@ -12,15 +12,20 @@ use egui_winit::winit;
 
 use shared_ui::{SharedUi, WindowUi};
 
+use crate::grid::TerminalStyle;
 use std::ffi::c_void;
-use crate::terminal::ghostty_app::GhosttyApp;
-use std::ffi::CString;
 
 use std::sync::Arc;
 use std::time::Instant;
 
+// src/window_edges.c
+unsafe extern "C" {
+    fn nterm_window_attach(window: *mut c_void);
+    fn nterm_window_detach(window: *mut c_void);
+}
+
 pub(crate) fn run(
-    args: Vec<CString>,
+    style: crate::config::StyleSettings,
     pickers: crate::picker::config::Bindings,
     floating_padding: Option<crate::config::FloatingPadding>,
     issues: Vec<String>,
@@ -33,7 +38,7 @@ pub(crate) fn run(
     let _ = APP_PROXY.set(proxy.clone());
     let mut app = NativeApp::new(
         proxy,
-        args,
+        style,
         pickers,
         floating_padding,
         issues,
@@ -54,7 +59,7 @@ struct ShellApp {
 
 impl ShellApp {
     fn new(
-        app: Rc<GhosttyApp>,
+        style: Rc<TerminalStyle>,
         egui_ctx: &egui::Context,
         proxy: winit::event_loop::EventLoopProxy<UserEvent>,
         window: winit::window::WindowId,
@@ -66,7 +71,7 @@ impl ShellApp {
     ) -> Result<Self, FatalError> {
         Ok(Self {
             terminal: TerminalView::new(
-                app,
+                style,
                 egui_ctx,
                 proxy,
                 window,
@@ -172,7 +177,7 @@ struct NativeApp {
     fatal_error: Option<FatalError>,
     proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     startup: Option<(
-        Vec<CString>,
+        crate::config::StyleSettings,
         crate::picker::config::Bindings,
         Option<crate::config::FloatingPadding>,
         Vec<String>,
@@ -180,9 +185,9 @@ struct NativeApp {
     )>,
     windows: std::collections::HashMap<winit::window::WindowId, NativeWindow>,
     shared_ui: Option<Rc<RefCell<SharedUi>>>,
-    /// The ghostty application, which every window's terminals belong to.
-    /// Made with the first window; the windows hold it too.
-    ghostty: Option<Rc<GhosttyApp>>,
+    /// How every window's terminals are drawn. Made with the first window; the
+    /// windows hold it too.
+    style: Option<Rc<TerminalStyle>>,
 }
 
 struct NativeWindow {
@@ -214,7 +219,7 @@ impl NativeWindow {
         let gl = shared_ui.borrow().gl.clone();
         let egui = WindowUi::new(event_loop, surface.window(), &shared_ui.borrow());
         // Resize edges and Alt+Space handling, whichever terminals it holds.
-        unsafe { crate::ghostty_ffi::nterm_window_attach(native_window(surface.window())) };
+        unsafe { nterm_window_attach(native_window(surface.window())) };
         Ok(Self {
             surface,
             shared_ui,
@@ -288,14 +293,14 @@ impl Drop for NativeWindow {
         if let Some(shell) = &mut self.shell {
             shell.destroy();
         }
-        unsafe { crate::ghostty_ffi::nterm_window_detach(native_window(self.surface.window())) };
+        unsafe { nterm_window_detach(native_window(self.surface.window())) };
     }
 }
 
 impl NativeApp {
     fn new(
         proxy: winit::event_loop::EventLoopProxy<UserEvent>,
-        args: Vec<CString>,
+        style: crate::config::StyleSettings,
         pickers: crate::picker::config::Bindings,
         floating_padding: Option<crate::config::FloatingPadding>,
         issues: Vec<String>,
@@ -304,10 +309,10 @@ impl NativeApp {
         Self {
             fatal_error: None,
             proxy,
-            startup: Some((args, pickers, floating_padding, issues, reload_source)),
+            startup: Some((style, pickers, floating_padding, issues, reload_source)),
             windows: std::collections::HashMap::new(),
             shared_ui: None,
-            ghostty: None,
+            style: None,
         }
     }
 
@@ -395,7 +400,7 @@ impl NativeApp {
         self.windows.remove(&id);
         if self.windows.is_empty() {
             self.shared_ui = None;
-            self.ghostty = None;
+            self.style = None;
             event_loop.exit();
         } else if let Err(error) = self.sync_viewports() {
             self.fail(event_loop, error);
@@ -408,7 +413,7 @@ impl winit::application::ApplicationHandler<UserEvent> for NativeApp {
         if self.fatal_error.is_some() {
             return;
         }
-        let Some((args, pickers, padding, issues, reload)) = self.startup.take() else {
+        let Some((settings, pickers, padding, mut issues, reload)) = self.startup.take() else {
             return;
         };
         let result = (|| {
@@ -420,11 +425,9 @@ impl winit::application::ApplicationHandler<UserEvent> for NativeApp {
                 event_loop,
                 self.shared_ui.as_ref().expect("shared renderer").clone(),
             )?;
-            // The ghostty application is made before any terminal. The
-            // windows hold it too, so it outlives their terminals.
             let command_label = command_label(crate::session::usual_command());
-            let ghostty = Rc::new(GhosttyApp::new(&window.egui.egui_ctx, args)?);
-            self.ghostty = Some(ghostty.clone());
+            let style = Rc::new(TerminalStyle::load(&window.egui.egui_ctx, settings, &mut issues));
+            self.style = Some(style.clone());
             crate::session::set_ui({
                 let proxy = self.proxy.clone();
                 move || {
@@ -432,7 +435,7 @@ impl winit::application::ApplicationHandler<UserEvent> for NativeApp {
                 }
             });
             window.shell = Some(ShellApp::new(
-                ghostty,
+                style,
                 &window.egui.egui_ctx,
                 self.proxy.clone(),
                 window.surface.window().id(),
@@ -550,7 +553,7 @@ impl winit::application::ApplicationHandler<UserEvent> for NativeApp {
         // The last panes have just queued what becomes of their shells.
         crate::session::flush();
         self.shared_ui = None;
-        self.ghostty = None;
+        self.style = None;
     }
 }
 

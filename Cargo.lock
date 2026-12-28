@@ -831,6 +831,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ghostty-fonts"
+version = "0.1.0"
+
+[[package]]
+name = "ghostty-terminal"
+version = "0.1.0"
+
+[[package]]
 name = "gif"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1464,6 +1472,8 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
+ "ghostty-fonts",
+ "ghostty-terminal",
  "libc",
  "mlua",
  "nfm-egui",
@@ -1494,6 +1504,7 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "csv",
+ "ghostty-terminal",
  "libc",
  "mlua",
  "nfm-copy-mode",

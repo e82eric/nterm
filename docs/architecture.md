@@ -8,8 +8,7 @@ The Rust source is divided by responsibility: `app.rs` owns the native window
 and event loop, `terminal.rs` handles pane layout, `terminal/pane.rs`
 coordinates one of them, `terminal/surface.rs` shows its shell's terminal,
 `grid.rs` draws rows of cells, `session.rs` talks to the session
-daemon, `ghostty_ffi.rs`
-contains the C boundary, `painter.rs` composites their frames into egui, `gpu.rs` and
+daemon, `painter.rs` composites their frames into egui, `gpu.rs` and
 `gpu/context.rs` own the shared device, `gpu/cells.rs` is what rows are drawn with on it,
 `picker.rs` and its `picker/` support modules implement the fuzzy picker,
 `input.rs` translates egui input, and `search.rs` owns search state and
@@ -25,9 +24,10 @@ per window.
 
 Terminals and pages are drawn by nterm itself (`src/grid/draw.rs`): it builds what
 is drawn for each row that changed, and draws all rows with wgpu
-(`src/gpu/cells.rs`). Ghostty's library finds the fonts, shapes text and draws the
-glyphs into a texture, which all that draw with one font share
-(`src/grid/draw/ghostty.rs`, `sheet.rs`).
+(`src/gpu/cells.rs`). The submodule's crate `ghostty-fonts` finds the fonts, shapes text and draws
+the glyphs into a texture, which all that draw with one font share
+(`src/grid/draw/fonts.rs`, `sheet.rs`). The font's settings and the theme are nterm's own
+(`src/grid/style.rs`). The daemon's terminals are of the crate `ghostty-terminal`.
 
 A pane's painter owns the current frame, whose texture returns to the pool of what
 drew it when the next frame replaces it.

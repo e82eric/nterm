@@ -2,111 +2,16 @@
 //! asked to be told of the mouse is; otherwise it selects, as in a terminal of
 //! Ghostty's: this does what its `Surface` does, step for step.
 use super::*;
+use ghostty_terminal::{GridRef, PromptClick, Selection};
 use nterm_session::input::{Act, Button, Mouse, MouseAct, Picture, ROWS_A_NOTCH};
 
-const OPT_SELECTION: i32 = 22;
-const DATA_SELECTION: i32 = 31;
-const DATA_MOUSE_SHIFT_CAPTURE: i32 = 43;
-const POINT_VIEWPORT: i32 = 1;
-
-const MODE_CURSOR_KEYS: u16 = 1;
-const MODE_ALTERNATE_SCROLL: u16 = 1007;
-
-const GESTURE_PRESS: i32 = 0;
-const GESTURE_RELEASE: i32 = 1;
-const GESTURE_DRAG: i32 = 2;
-const GESTURE_CLICK_COUNT: i32 = 1;
-const GESTURE_DRAGGED: i32 = 2;
-const GESTURE_ANCHOR: i32 = 5;
-const GESTURE_OPT_REF: i32 = 1;
-const GESTURE_OPT_POSITION: i32 = 2;
-const GESTURE_OPT_REPEAT_DISTANCE: i32 = 3;
-const GESTURE_OPT_TIME_NS: i32 = 4;
-const GESTURE_OPT_REPEAT_INTERVAL_NS: i32 = 5;
-const GESTURE_OPT_BEHAVIORS: i32 = 7;
-const GESTURE_OPT_RECTANGLE: i32 = 8;
-const GESTURE_OPT_GEOMETRY: i32 = 9;
 /// What one click selects, two and three: nothing, a word, and a line or, with
 /// Ctrl, the output of a command.
 const SELECTS_LINES: [i32; 3] = [0, 1, 2];
 const SELECTS_OUTPUT: [i32; 3] = [0, 1, 3];
 
-const ENCODER_OPT_SIZE: i32 = 3;
-const ENCODER_OPT_ANY_BUTTON_PRESSED: i32 = 4;
-const ENCODER_OPT_TRACK_LAST_CELL: i32 = 5;
-
-const ACTION_PRESS: i32 = 0;
-const ACTION_RELEASE: i32 = 1;
-const ACTION_MOTION: i32 = 2;
-const WHEEL_UP: i32 = 4;
-const WHEEL_DOWN: i32 = 5;
-const WHEEL_RIGHT: i32 = 6;
-const WHEEL_LEFT: i32 = 7;
-
 /// Clicks no further apart than this are one of several.
 const CLICK_INTERVAL: Duration = Duration::from_millis(500);
-
-/// GhosttySelectionGestureGeometry.
-#[repr(C)]
-struct Geometry {
-    columns: u32,
-    cell_width: u32,
-    padding_left: u32,
-    screen_height: u32,
-}
-
-/// GhosttyMouseEncoderSize.
-#[repr(C)]
-struct EncoderSize {
-    size: usize,
-    screen: [u32; 2],
-    cell: [u32; 2],
-    top: u32,
-    bottom: u32,
-    right: u32,
-    left: u32,
-}
-
-/// `ghostty_prompt_click_s`.
-#[repr(C)]
-struct PromptClick {
-    event: [u8; 40],
-    event_len: u8,
-    left: u32,
-    right: u32,
-}
-
-unsafe extern "C" {
-    fn ghostty_selection_gesture_new(allocator: *const c_void, gesture: *mut *mut c_void) -> i32;
-    fn ghostty_selection_gesture_free(gesture: *mut c_void, terminal: Raw);
-    fn ghostty_selection_gesture_reset(gesture: *mut c_void, terminal: Raw);
-    fn ghostty_selection_gesture_get(gesture: *mut c_void, terminal: Raw, data: i32, out: *mut c_void) -> i32;
-    fn ghostty_selection_gesture_event_new(allocator: *const c_void, event: *mut *mut c_void, kind: i32) -> i32;
-    fn ghostty_selection_gesture_event_free(event: *mut c_void);
-    fn ghostty_selection_gesture_event_set(event: *mut c_void, option: i32, value: *const c_void) -> i32;
-    fn ghostty_selection_gesture_event(gesture: *mut c_void, terminal: Raw, event: *mut c_void, out: *mut Selection) -> i32;
-    fn ghostty_terminal_select_all(terminal: Raw, out: *mut Selection) -> i32;
-    fn ghostty_terminal_selection_adjust(terminal: Raw, selection: *mut Selection, adjustment: i32) -> i32;
-    fn ghostty_terminal_prompt_click(terminal: Raw, x: u16, y: u16, out: *mut PromptClick) -> bool;
-    fn ghostty_mouse_encoder_new(allocator: *const c_void, encoder: *mut *mut c_void) -> i32;
-    fn ghostty_mouse_encoder_free(encoder: *mut c_void);
-    fn ghostty_mouse_encoder_set(encoder: *mut c_void, option: i32, value: *const c_void) -> i32;
-    fn ghostty_mouse_encoder_set_from_terminal(encoder: *mut c_void, terminal: Raw) -> i32;
-    fn ghostty_mouse_encoder_encode(encoder: *mut c_void, event: *mut c_void, buf: *mut u8, len: usize, written: *mut usize) -> i32;
-    fn ghostty_mouse_event_new(allocator: *const c_void, event: *mut *mut c_void) -> i32;
-    fn ghostty_mouse_event_free(event: *mut c_void);
-    fn ghostty_mouse_event_set_action(event: *mut c_void, action: i32) -> i32;
-    fn ghostty_mouse_event_set_button(event: *mut c_void, button: i32) -> i32;
-    fn ghostty_mouse_event_set_mods(event: *mut c_void, mods: u16) -> i32;
-    fn ghostty_mouse_event_set_position(event: *mut c_void, at: Position) -> i32;
-}
-
-/// GhosttyMousePosition.
-#[repr(C)]
-struct Position {
-    x: f32,
-    y: f32,
-}
 
 /// What a terminal knows of the mouse.
 pub(super) struct Pointer {
@@ -124,6 +29,9 @@ pub(super) struct Pointer {
     clicked: Option<Instant>,
     made: Instant,
 }
+
+// They are its terminal's, which goes from thread to thread too.
+unsafe impl Send for Pointer {}
 
 impl Pointer {
     pub(super) fn new() -> Self {
@@ -167,11 +75,17 @@ impl Drop for Gesture {
     }
 }
 
-impl Selection {
-    fn none() -> Self {
-        let empty = GridRef { node: std::ptr::null_mut(), x: 0, y: 0 };
-        Self { start: empty, end: empty, rectangle: false }
-    }
+/// Whether the program is told of the mouse.
+pub(super) fn is_reported(library: &ghostty_terminal::Terminal) -> bool {
+    let mut tracks = false;
+    unsafe { library.get(DATA_MOUSE_TRACKING, &mut tracks) };
+    tracks
+}
+
+/// What is selected, until the terminal next changes.
+pub(super) fn selected(library: &ghostty_terminal::Terminal) -> Option<Selection> {
+    let mut selection = Selection::NONE;
+    unsafe { library.get(DATA_SELECTION, &mut selection) }.then_some(selection)
 }
 
 impl Terminal {
@@ -184,18 +98,15 @@ impl Terminal {
         }
     }
 
-    /// Whether the program is told of the mouse.
-    pub(super) fn reports_mouse(&self) -> bool {
-        let mut tracks = false;
-        unsafe { ghostty_terminal_get(self.raw, DATA_MOUSE_TRACKING, (&raw mut tracks).cast()) };
-        tracks
+    fn reports_mouse(&self) -> bool {
+        is_reported(&self.library)
     }
 
     /// Whether the program is told of it with Shift held too, which otherwise
     /// selects: if it asked to be.
     fn takes_shift(&self) -> bool {
         let mut asked = false;
-        unsafe { ghostty_terminal_get(self.raw, DATA_MOUSE_SHIFT_CAPTURE, (&raw mut asked).cast()) };
+        unsafe { self.library.get(DATA_MOUSE_SHIFT_CAPTURE, &mut asked) };
         asked
     }
 
@@ -213,13 +124,13 @@ impl Terminal {
             let button = self.pointer.down.iter().zip(1..).find_map(|(down, button)| down.then_some(button));
             return self.report(mouse, ACTION_MOTION, button);
         }
-        let mut anchor = GridRef { node: std::ptr::null_mut(), x: 0, y: 0 };
+        let mut anchor = GridRef::NONE;
         if self.pointer.down[0] && self.clicks() > 0 && self.gesture_data(GESTURE_ANCHOR, &mut anchor) {
             let event = Gesture::new(GESTURE_DRAG);
             event.set(GESTURE_OPT_REF, &self.cell_at(self.cell(mouse)));
             event.set(GESTURE_OPT_POSITION, &mouse.at.map(f64::from));
             event.set(GESTURE_OPT_RECTANGLE, &(mouse.mods.ctrl && mouse.mods.alt));
-            let geometry = Geometry {
+            let geometry = SelectionGestureGeometry {
                 columns: self.hooks.size.columns.into(),
                 cell_width: self.hooks.size.cell_width,
                 padding_left: mouse.picture.edges[0],
@@ -301,9 +212,7 @@ impl Terminal {
         if reports {
             self.select(None);
         }
-        let mut alternate = 0i32;
-        unsafe { ghostty_terminal_get(self.raw, DATA_ACTIVE_SCREEN, (&raw mut alternate).cast()) };
-        if alternate != 0 && !reports && self.mode(MODE_ALTERNATE_SCROLL) {
+        if self.library.is_alternate() && !reports && self.library.mode(MODE_ALTERNATE_SCROLL) {
             if rows != 0 {
                 self.select(None);
             }
@@ -351,24 +260,20 @@ impl Terminal {
             return None;
         }
         let [x, y] = self.cell(mouse);
-        let mut click = PromptClick { event: [0; 40], event_len: 0, left: 0, right: 0 };
-        if !unsafe { ghostty_terminal_prompt_click(self.raw, x, y, &mut click) } {
-            return None;
-        }
-        let mut bytes = click.event[..usize::from(click.event_len)].to_vec();
-        bytes.extend(self.cursor_keys(b'D', click.left));
-        bytes.extend(self.cursor_keys(b'C', click.right));
+        let PromptClick { mut bytes, left, right } = self.library.prompt_click(x, y)?;
+        bytes.extend(self.cursor_keys(b'D', left));
+        bytes.extend(self.cursor_keys(b'C', right));
         Some(bytes)
     }
 
     fn cursor_keys(&self, key: u8, count: u32) -> Vec<u8> {
-        let form = if self.mode(MODE_CURSOR_KEYS) { b'O' } else { b'[' };
+        let form = if self.library.mode(MODE_CURSOR_KEYS) { b'O' } else { b'[' };
         [0x1b, form, key].repeat(count as usize)
     }
 
     fn tell_button(&mut self, mouse: &Mouse, action: i32, button: Button) -> Vec<u8> {
         self.select(None);
-        unsafe { ghostty_selection_gesture_reset(self.pointer.gesture, self.raw) };
+        unsafe { ghostty_selection_gesture_reset(self.pointer.gesture, self.library.raw()) };
         self.report(mouse, action, Some(button as i32 + 1))
     }
 
@@ -376,8 +281,8 @@ impl Terminal {
     fn report(&mut self, mouse: &Mouse, action: i32, button: Option<i32>) -> Vec<u8> {
         let Picture { size: [width, height], edges: [left, top] } = mouse.picture;
         let grid = self.hooks.size;
-        let size = EncoderSize {
-            size: size_of::<EncoderSize>(),
+        let size = MouseEncoderSize {
+            size: size_of::<MouseEncoderSize>(),
             screen: [width, height],
             cell: [grid.cell_width, grid.cell_height],
             top,
@@ -390,7 +295,7 @@ impl Terminal {
         let mut event = std::ptr::null_mut();
         unsafe {
             let encoder = self.pointer.encoder;
-            ghostty_mouse_encoder_set_from_terminal(encoder, self.raw);
+            ghostty_mouse_encoder_set_from_terminal(encoder, self.library.raw());
             ghostty_mouse_encoder_set(encoder, ENCODER_OPT_SIZE, (&raw const size).cast());
             ghostty_mouse_encoder_set(encoder, ENCODER_OPT_ANY_BUTTON_PRESSED, (&raw const any).cast());
             if ghostty_mouse_event_new(std::ptr::null(), &mut event) != 0 {
@@ -401,7 +306,7 @@ impl Terminal {
                 ghostty_mouse_event_set_button(event, button);
             }
             ghostty_mouse_event_set_mods(event, bits(mouse.mods));
-            ghostty_mouse_event_set_position(event, Position { x: mouse.at[0], y: mouse.at[1] });
+            ghostty_mouse_event_set_position(event, MousePosition { x: mouse.at[0], y: mouse.at[1] });
             let result = ghostty_mouse_encoder_encode(encoder, event, out.as_mut_ptr(), out.len(), &mut written);
             ghostty_mouse_event_free(event);
             if result != 0 {
@@ -415,7 +320,7 @@ impl Terminal {
     fn cell(&self, mouse: &Mouse) -> [u16; 2] {
         let size = &self.hooks.size;
         // A program can have made it wider or narrower than the pane.
-        let (columns, rows) = self.grid();
+        let (columns, rows) = self.library.grid();
         let cell = |axis: usize, cell: u32, count: u16| {
             let at = (mouse.at[axis] - mouse.picture.edges[axis] as f32) / cell.max(1) as f32;
             // Below nothing and past everything are the edges.
@@ -425,22 +330,19 @@ impl Terminal {
     }
 
     fn cell_at(&self, [x, y]: [u16; 2]) -> GridRef {
-        let mut cell = GridRef { node: std::ptr::null_mut(), x: 0, y: 0 };
-        let (columns, rows) = self.grid();
+        let (columns, rows) = self.library.grid();
         let (x, y) = (x.min(columns.saturating_sub(1)), y.min(rows.saturating_sub(1)));
-        let result = unsafe { ghostty_terminal_grid_ref(self.raw, point(POINT_VIEWPORT, x, y.into()), &mut cell) };
-        assert_eq!(result, 0, "ghostty_terminal_grid_ref failed for a cell of the view");
-        cell
+        self.library.cell(Point::new(POINT_VIEWPORT, x, y.into())).expect("a cell of the view is there")
     }
 
     fn gesture(&mut self, event: &Gesture) -> Option<Selection> {
-        let mut selection = Selection::none();
-        let result = unsafe { ghostty_selection_gesture_event(self.pointer.gesture, self.raw, event.0, &mut selection) };
+        let mut selection = Selection::NONE;
+        let result = unsafe { ghostty_selection_gesture_event(self.pointer.gesture, self.library.raw(), event.0, &mut selection) };
         (result == 0).then_some(selection)
     }
 
     fn gesture_data<T>(&self, data: i32, out: &mut T) -> bool {
-        unsafe { ghostty_selection_gesture_get(self.pointer.gesture, self.raw, data, std::ptr::from_mut(out).cast()) == 0 }
+        unsafe { ghostty_selection_gesture_get(self.pointer.gesture, self.library.raw(), data, std::ptr::from_mut(out).cast()) == 0 }
     }
 
     /// How many clicks there have been one after another.
@@ -451,14 +353,7 @@ impl Terminal {
     }
 
     fn selected(&self) -> Option<Selection> {
-        let mut selection = Selection::none();
-        let result = unsafe { ghostty_terminal_get(self.raw, DATA_SELECTION, (&raw mut selection).cast()) };
-        (result == 0).then_some(selection)
-    }
-
-    pub(super) fn is_selected(raw: Raw) -> bool {
-        let mut selection = Selection::none();
-        unsafe { ghostty_terminal_get(raw, DATA_SELECTION, (&raw mut selection).cast()) == 0 }
+        selected(&self.library)
     }
 
     pub(super) fn select(&mut self, selection: Option<Selection>) {
@@ -466,7 +361,7 @@ impl Terminal {
             return;
         }
         let selection = selection.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-        unsafe { ghostty_terminal_set(self.raw, OPT_SELECTION, selection.cast()) };
+        unsafe { ghostty_terminal_set(self.library.raw(), OPT_SELECTION, selection.cast()) };
         self.turn += 1;
     }
 
@@ -474,7 +369,8 @@ impl Terminal {
     /// ends of lines are there without `trim`.
     fn text_of_selection(&mut self, trim: bool) -> Option<String> {
         let selection = self.selected()?;
-        Some(self.format(&selection, trim, true))
+        // It was asked for just now.
+        Some(unsafe { self.library.text_of(&selection, Form { trim, unwrap: true }) })
     }
 
     pub fn selected_text(&mut self) -> String {
@@ -493,15 +389,15 @@ impl Terminal {
                 done.copied.is_some()
             }
             Act::SelectAll => {
-                let mut all = Selection::none();
-                if unsafe { ghostty_terminal_select_all(self.raw, &mut all) } == 0 {
+                let mut all = Selection::NONE;
+                if unsafe { ghostty_terminal_select_all(self.library.raw(), &mut all) } == 0 {
                     self.select(Some(all));
                 }
                 true
             }
             Act::Adjust(to) => {
                 let Some(mut selection) = self.selected() else { return false };
-                if unsafe { ghostty_terminal_selection_adjust(self.raw, &mut selection, i32::from(*to)) } == 0 {
+                if unsafe { ghostty_terminal_selection_adjust(self.library.raw(), &mut selection, i32::from(*to)) } == 0 {
                     self.select(Some(selection));
                 }
                 true

@@ -39,7 +39,7 @@ const BLANK: [char; 2] = [' ', '\t'];
 
 /// The theme that `text` is, and what is wrong in it, by line. What is right is
 /// taken all the same.
-pub(super) fn read(text: &str) -> (Theme, Vec<(usize, String)>) {
+pub(crate) fn read(text: &str) -> (Theme, Vec<(usize, String)>) {
     let mut theme = NONE;
     let mut wrong = Vec::new();
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -170,11 +170,11 @@ fn named(name: &str) -> Option<Rgb> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
 
     /// How a color is written, and what it is.
-    pub(crate) const WRITTEN: &[(&str, Option<Rgb>)] = &[
+    const WRITTEN: &[(&str, Option<Rgb>)] = &[
         ("#0A0b0C", Some([10, 11, 12])),
         ("0a0B0c", Some([10, 11, 12])),
         ("  #aabbcc\t", Some([0xaa, 0xbb, 0xcc])),
@@ -205,6 +205,47 @@ pub(super) mod tests {
         for (written, expected) in WRITTEN {
             let (theme, wrong) = read(&format!("background = {written}"));
             assert_eq!((theme.colors.background, wrong.is_empty()), (expected.unwrap_or(NONE.colors.background), expected.is_some()), "{written}");
+        }
+    }
+
+    /// Ghostty read each of these so, and said the same of it, when nterm began to read
+    /// them itself.
+    #[test]
+    fn a_theme_may_be_written_as_ghostty_takes_it() {
+        let said = |text: &str| {
+            let (theme, wrong) = read(text);
+            let was = |color: Rgb, none: Rgb| (color != none).then_some(color);
+            let mut all = Vec::new();
+            let mut say = |name: String, color: Option<Rgb>| all.extend(color.map(|[r, g, b]| format!("{name} {r:02x}{g:02x}{b:02x}")));
+            say("foreground".into(), was(theme.colors.foreground, NONE.colors.foreground));
+            say("background".into(), was(theme.colors.background, NONE.colors.background));
+            for (i, (color, none)) in theme.colors.palette.iter().zip(&NONE.colors.palette).enumerate() {
+                say(i.to_string(), was(*color, *none));
+            }
+            say("cursor".into(), theme.cursor);
+            say("cursor text".into(), theme.cursor_text);
+            say("selected".into(), theme.selection_foreground);
+            say("behind selected".into(), theme.selection_background);
+            all.extend(wrong.into_iter().map(|(line, wrong)| format!("{line}: {wrong}")));
+            all.join("; ")
+        };
+        for (text, expected) in [
+            ("", ""),
+            ("background=#010203\r\n  foreground\t=\t#040506  \r\n# background = #ffffff\r\n\r\n", "foreground 040506; background 010203"),
+            ("background = #010203\nbackground =\ncursor-color = #010203\ncursor-color = \"\"", ""),
+            ("background\ncursor-text\npalette\nforeground = #010203", "foreground 010203; 1: background: value required; 2: cursor-text: value required; 3: palette: value required"),
+            ("cursor-color = cell-foreground\ncursor-text = cell-background\nselection-foreground = #112233\nselection-foreground = cell-background", ""),
+            ("cursor-text = red\nselection-background = LightGoldenrod\nselection-foreground = nothing", "cursor text ff0000; behind selected eedd82; 3: selection-foreground: invalid value \"nothing\""),
+            ("palette = 0x1F=#010203\npalette = 0b11=#040506\npalette = 0O17 = blue\npalette =  7 =  rgb:1/2/3", "3 040506; 7 112233; 15 0000ff; 31 010203"),
+            ("palette = 256\npalette = #010203\npalette = x=#010203\npalette = 3=\npalette = =#010203", "1: palette: invalid value \"256\"; 2: palette: invalid value \"#010203\"; 3: palette: invalid value \"x=#010203\"; 4: palette: invalid value \"3=\"; 5: palette: invalid value \"=#010203\""),
+            ("palette = 200=#010203\npalette = \npalette = 201=#010203", "201 010203"),
+            ("background = \"#010203\"\nforeground = \"#040506\npalette = \"3=#070809\"", "background 010203; 3 070809; 2: foreground: invalid value \"\"#040506\""),
+            ("background = #010203palette = 12=#040506", "1: background: invalid value \"#010203palette = 12=#040506\""),
+            // Of these Ghostty said something else, or read more than colors.
+            ("background = #010203\nfont-size = 99\nno-such-key = 1\nwindow-padding-x = many", "background 010203"),
+            ("background = #010203\npalette = 256=#010203\npalette = -1=#010203", "background 010203; 2: palette: invalid value \"256=#010203\"; 3: palette: invalid value \"-1=#010203\""),
+        ] {
+            assert_eq!(said(text), expected, "{text:?}");
         }
     }
 }

@@ -528,7 +528,7 @@ impl TerminalView {
                 picker.set_entries(ctx, rows);
             }
         }
-        let painter_factory = PainterFactory::new(self.app.clone(), gl);
+        let painter_factory = PainterFactory::new(self.style.clone(), gl);
         // The picker of workspaces is across the window; any other is
         // placed as a pane's is.
         let (bounds, within) = match shown {
@@ -1215,7 +1215,6 @@ impl TerminalView {
     }
     /// What is done before a frame is built: see `ShownWorkspaces::before_frame`.
     pub(crate) fn before_frame(&mut self) {
-        crate::grid::Library::threads(&*self.app).collect();
         if self.workspaces.before_frame() {
             self.context.request_repaint();
         }
@@ -1367,7 +1366,7 @@ impl TerminalView {
                 }
             }
         }
-        let painter_factory = PainterFactory::new(self.app.clone(), gl);
+        let painter_factory = PainterFactory::new(self.style.clone(), gl);
         if unanswered {
             ui.painter().rect_filled(content, 0.0, crate::colors::palette().background);
         }

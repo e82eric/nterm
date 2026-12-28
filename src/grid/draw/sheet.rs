@@ -1,10 +1,9 @@
 //! What all that draw with one font share: the glyphs of the text they had, and
 //! the textures that those are in.
-use super::ghostty::Ghostty;
 use super::fonts::{Char, Face, Fit, Fonts, Glyph, Mark, Placed, Shaped};
 use crate::gpu::cells::{Bound, Part, Textures};
 use crate::graphics::Context;
-use crate::grid::Library;
+use crate::grid::TerminalStyle;
 use std::cell::RefCell;
 use ahash::HashMap;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, Weak};
@@ -12,8 +11,7 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, Weak};
 /// How many texts are remembered with their glyphs. All are forgotten at once.
 const TEXTS: usize = 4096;
 
-/// A font, with what was asked of it before. Drop the last of it on the app's
-/// thread.
+/// A font, with what was asked of it before.
 pub(crate) struct Sheet {
     fonts: Box<dyn Fonts>,
     pub(crate) cell: [u32; 2],
@@ -170,28 +168,28 @@ impl Reader<'_> {
     }
 }
 
-/// The sheets of an app that something draws with, one for each scale and each
-/// `Library::settings` that its font is of. It is the app's thread's.
+/// The sheets that something draws with, one for each scale and each
+/// `TerminalStyle::settings` that its font is of. It is the main thread's.
 #[derive(Default)]
 pub(crate) struct Sheets(RefCell<Vec<((u64, f32), Weak<Sheet>)>>);
 
 impl Sheets {
     /// The one with the font that there is now, at `scale` pixels to a point.
-    pub(super) fn at(&self, library: &dyn Library, context: &Context, scale: f32) -> Result<Arc<Sheet>, String> {
-        let settings = library.settings();
+    pub(super) fn at(&self, style: &TerminalStyle, context: &Context, scale: f32) -> Result<Arc<Sheet>, String> {
+        let settings = style.settings();
         let mut sheets = self.0.borrow_mut();
         sheets.retain(|(_, sheet)| sheet.strong_count() > 0);
         if let Some(sheet) = sheets.iter().find(|(of, _)| *of == (settings, scale)).and_then(|(_, sheet)| sheet.upgrade()) {
             return Ok(sheet);
         }
-        let sheet = Arc::new(Sheet::new(Box::new(Ghostty::open(library.app(), scale.into())?), context));
+        let sheet = Arc::new(Sheet::new(Box::new(style.open(scale)?), context));
         sheets.push(((settings, scale), Arc::downgrade(&sheet)));
         Ok(sheet)
     }
 
     /// Have all that ask draw with `sheet`, for as long as it is there.
     #[cfg(test)]
-    pub(crate) fn put(&self, library: &dyn Library, scale: f32, sheet: &Arc<Sheet>) {
-        self.0.borrow_mut().push(((library.settings(), scale), Arc::downgrade(sheet)));
+    pub(crate) fn put(&self, style: &TerminalStyle, scale: f32, sheet: &Arc<Sheet>) {
+        self.0.borrow_mut().push(((style.settings(), scale), Arc::downgrade(sheet)));
     }
 }

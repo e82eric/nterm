@@ -159,13 +159,10 @@ impl Stage {
     }
 
     fn size(&self, app: &App) -> [u32; 2] {
-        let cells = app.cells(self.scale);
-        let edges = if self.bare { &Default::default() } else { &cells.edges };
-        let [columns, rows] = self.pane.unwrap_or(self.cells);
-        [
-            columns * cells.cell_width + edges.left + edges.right + self.spare[0],
-            rows * cells.cell_height + edges.top + edges.bottom + self.spare[1],
-        ]
+        let Fits { cell, edge } = app.fits(self.scale as f32).unwrap();
+        let edge = if self.bare { [0, 0] } else { edge };
+        let size = self.pane.unwrap_or(self.cells);
+        [0, 1].map(|axis| size[axis] * cell[axis] + 2 * edge[axis] + self.spare[axis])
     }
 
     /// The page of a pane's terminal that shows it, but for the pictures and what is
@@ -180,8 +177,7 @@ impl Stage {
     }
 
     fn placed(&self, app: &App) -> Pictures {
-        let cells = app.cells(self.scale);
-        let cell = [cells.cell_width, cells.cell_height];
+        let cell = app.fits(self.scale as f32).unwrap().cell;
         let placed = |shot: &Shot| {
             let source = shot.source();
             let size = match shot.size {
@@ -244,11 +240,11 @@ impl Difference {
         found
     }
 
-    /// `cells` are those of the picture that it was found in.
-    fn describe(&self, cells: &crate::ghostty_ffi::AppCells) -> String {
+    /// `fits` is what the picture that it was found in was laid out with.
+    fn describe(&self, fits: &Fits) -> String {
         let cell = |[x, y]: [u32; 2]| {
             let of = |at: u32, edge: u32, side: u32| (i64::from(at) - i64::from(edge)).div_euclid(side.into());
-            [of(x, cells.edges.left, cells.cell_width), of(y, cells.edges.top, cells.cell_height)]
+            [of(x, fits.edge[0], fits.cell[0]), of(y, fits.edge[1], fits.cell[1])]
         };
         let Self { pixels, most, first, last } = self;
         format!("{pixels} pixels differ, by up to {most}, from {first:?} to {last:?}: the cells from {:?} to {:?}", cell(*first), cell(*last))
@@ -289,7 +285,7 @@ fn wrong_with(name: &str, stage: &Stage, app: &App, [(of, wanted), (by, drawn)]:
     }
     match difference {
         None => Some(format!("{name}: of {:?} and {:?} pixels", wanted.size, drawn.size)),
-        Some(difference) => difference.map(|difference| format!("{name}: {}", difference.describe(&app.cells(stage.scale)))),
+        Some(difference) => difference.map(|difference| format!("{name}: {}", difference.describe(&app.fits(stage.scale as f32).unwrap()))),
     }
 }
 

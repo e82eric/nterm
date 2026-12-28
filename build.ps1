@@ -1,17 +1,11 @@
-# Build libghostty from the ghostty submodule and the Rust host, and install
-# both into out/ (bin, lib, share) ready to run or deploy.
-param(
-    [ValidateSet('Debug', 'ReleaseSafe', 'ReleaseFast', 'ReleaseSmall')]
-    [string] $Optimize = 'ReleaseFast'
-)
-
+# Build nterm, with what it takes from the ghostty submodule, and install it into
+# out/ (bin, share) ready to run or deploy.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$ghostty = Join-Path $PSScriptRoot 'ghostty'
 $prefix = Join-Path $PSScriptRoot 'out'
-if (-not (Test-Path -LiteralPath (Join-Path $ghostty 'build.zig') -PathType Leaf)) {
-    throw "Missing ghostty submodule: $ghostty. Run git submodule update --init."
+if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'ghostty\build.zig') -PathType Leaf)) {
+    throw 'Missing ghostty submodule. Run git submodule update --init.'
 }
 
 # An nterm or a session daemon running from out\bin holds its programs and
@@ -38,19 +32,20 @@ if (Test-Path -LiteralPath $bin -PathType Container) {
 }
 
 try {
-    # Libraries, resources, and the pinned ConPTY runtime.
-    Push-Location -LiteralPath $ghostty
+    # Themes, terminfo and shell integration.
+    Push-Location -LiteralPath (Join-Path $PSScriptRoot 'resources')
     try {
-        & zig build host-lib "-Doptimize=$Optimize" --prefix $prefix
+        & zig build --prefix $prefix
         if ($LASTEXITCODE -ne 0) {
-            throw "ghostty host-lib build failed with exit code $LASTEXITCODE"
+            throw "The build of the resources failed with exit code $LASTEXITCODE"
         }
     }
     finally {
         Pop-Location
     }
+    & (Join-Path $PSScriptRoot 'conpty.ps1') $bin
 
-    # .cargo/config.toml points the build scripts at ghostty/ and out/lib.
+    # It has zig build Ghostty's two libraries, which are linked into the programs.
     & cargo build --release --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml')
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"

@@ -166,37 +166,37 @@ fn many_threads_draw_with_one_sheet() {
 
 /// Ghostty's, but it panics whenever it is asked for a `!` until it is told to
 /// answer.
-struct Panics(draw::Ghostty, std::sync::Arc<std::sync::atomic::AtomicBool>);
+struct Panics(ghostty_fonts::Fonts, std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 impl draw::Fonts for Panics {
     fn cell(&self) -> [u32; 2] {
-        self.0.cell()
+        draw::Fonts::cell(&self.0)
     }
 
     fn shape(&self, text: &[draw::Char], face: draw::Face) -> Result<Vec<draw::Shaped>, String> {
         let answers = self.1.load(std::sync::atomic::Ordering::SeqCst);
         assert!(answers || text.iter().all(|char| char.codepoint != u32::from(b'!')), "a test has it panic");
-        self.0.shape(text, face)
+        draw::Fonts::shape(&self.0, text, face)
     }
 
     fn width(&self, character: char) -> u8 {
-        self.0.width(character)
+        draw::Fonts::width(&self.0, character)
     }
 
     fn find(&self, character: char) -> Option<draw::FontGlyph> {
-        self.0.find(character)
+        draw::Fonts::find(&self.0, character)
     }
 
     fn place(&self, glyph: draw::FontGlyph, fit: draw::Fit) -> Result<draw::Placed, String> {
-        self.0.place(glyph, fit)
+        draw::Fonts::place(&self.0, glyph, fit)
     }
 
     fn mark(&self, mark: draw::Mark, cells: u8) -> Result<draw::Placed, String> {
-        self.0.mark(mark, cells)
+        draw::Fonts::mark(&self.0, mark, cells)
     }
 
     fn texture(&self, colored: bool, read: &mut dyn FnMut(u32, &[u8])) {
-        self.0.texture(colored, read);
+        draw::Fonts::texture(&self.0, colored, read);
     }
 }
 
@@ -208,16 +208,15 @@ fn a_pane_whose_drawing_panicked_is_drawn_again() {
     use nterm_session::lines::screen::Screen;
     use std::sync::{Arc, mpsc};
     on_app_thread(|fixture| {
-        let app = std::rc::Rc::new(App::new("cursor-style-blink = false"));
+        let app = std::rc::Rc::new(App::new(""));
         let answers = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let fonts = Panics(draw::Ghostty::open(app.0, 1.0).unwrap(), answers.clone());
+        let fonts = Panics(app.open(1.0).unwrap(), answers.clone());
         let sheet = Arc::new(draw::Sheet::new(Box::new(fonts), &fixture.context));
-        app.3.sheets.put(&*app, 1.0, &sheet);
+        app.sheets.put(&app, 1.0, &sheet);
         let size = app.size(1.0, 40, 5);
-        let ctx = egui::Context::default();
         let pane = || {
             let (ready, pictures) = mpsc::channel();
-            let live = Live::new(app.clone(), &fixture.context, &ctx, move || ready.send(()).unwrap()).unwrap();
+            let live = Live::new(app.clone(), &fixture.context, move || ready.send(()).unwrap()).unwrap();
             live.fit(Fit::Size(size), 1.0);
             pictures.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
             live.take().unwrap();
@@ -257,6 +256,6 @@ fn a_pane_whose_drawing_panicked_is_drawn_again() {
         feed(0, b"\x1b[2;1Ha! c");
         compare(0);
         drop((panes, sheet));
-        crate::grid::Library::threads(&*app).finish();
+        app.threads.finish();
     });
 }

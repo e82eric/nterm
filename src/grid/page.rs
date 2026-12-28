@@ -8,12 +8,11 @@
 //! which waits for it a little. If not, the last frame shows on, and the window
 //! is woken once there is another.
 use super::live::Live;
-use super::thread::{Drawing, Job, Threads};
+use super::thread::{Drawing, Job};
 use super::draw::Drawer;
-use super::{App, Picture, Sheets, Theme};
+use super::{Picture, TerminalStyle};
 use crate::graphics::Context;
 use nfm_egui::GridPage;
-use nterm_session::arrange::Cells;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,40 +25,22 @@ use std::time::{Duration, Instant};
 /// worth waiting for: see `tests::page_timing`.
 pub(crate) const WAIT: Duration = Duration::from_millis(4);
 
-/// What a painter has of the app, and keeps for as long as it draws.
-pub(crate) trait Library {
-    fn app(&self) -> App;
-    /// Another number once the font or the configuration is another.
-    fn settings(&self) -> u64;
-    /// How a terminal fits cells, at `scale` pixels to a point.
-    fn cells(&self, scale: f32) -> Option<Cells>;
-    /// How far a pane's first cell is from its left and its top, in pixels, at
-    /// `scale` of them to a point.
-    fn edges(&self, scale: f32) -> Option<[u32; 2]>;
-    /// The colors there are now.
-    fn theme(&self) -> Arc<Theme>;
-    /// What all that draw with this app share.
-    fn sheets(&self) -> &Sheets;
-    /// The threads that draw with this app: it waits for them before it goes.
-    fn threads(&self) -> &Threads;
-}
-
 /// Makes the painter of each page, which are all made of the same.
 #[derive(Clone)]
 pub(crate) struct PainterFactory {
-    library: Rc<dyn Library>,
+    style: Rc<TerminalStyle>,
     context: Context,
 }
 
 impl PainterFactory {
-    pub(crate) fn new(library: Rc<dyn Library>, context: &Context) -> Self {
-        Self { library, context: context.clone() }
+    pub(crate) fn new(style: Rc<TerminalStyle>, context: &Context) -> Self {
+        Self { style, context: context.clone() }
     }
 
     /// The picture of a shell's screen, for a window of `ctx`'s: `wake` is
     /// called whenever there is one to take.
-    pub(crate) fn live(&self, ctx: &egui::Context, wake: impl Fn() + Send + 'static) -> Result<Live, String> {
-        Live::new(self.library.clone(), &self.context, ctx, wake)
+    pub(crate) fn live(&self, wake: impl Fn() + Send + 'static) -> Result<Live, String> {
+        Live::new(self.style.clone(), &self.context, wake)
     }
 
     /// Nothing yet, for such a picture.
@@ -68,14 +49,14 @@ impl PainterFactory {
     }
 
     /// How a terminal fits cells, at `scale` pixels to a point.
-    pub(crate) fn cells(&self, scale: f32) -> Option<Cells> {
-        self.library.cells(scale)
+    pub(crate) fn cells(&self, scale: f32) -> Option<nterm_session::arrange::Cells> {
+        self.style.cells(scale, 0.0)
     }
 
     /// One for a page that has none yet. It has a thread and a renderer from the
     /// first time it is asked to draw.
     pub(crate) fn painter(&self) -> Rc<Painter> {
-        Rc::new(Painter::new(self.library.clone(), &self.context))
+        Rc::new(Painter::new(self.style.clone(), &self.context))
     }
 }
 
@@ -84,7 +65,7 @@ pub(crate) struct Painter {
     // Let go of before the app.
     state: RefCell<State>,
     context: Context,
-    library: Rc<dyn Library>,
+    style: Rc<TerminalStyle>,
 }
 
 struct State {
@@ -143,7 +124,7 @@ impl State {
 }
 
 impl Painter {
-    pub(crate) fn new(library: Rc<dyn Library>, context: &Context) -> Self {
+    pub(crate) fn new(style: Rc<TerminalStyle>, context: &Context) -> Self {
         let state = State {
             drawing: None,
             made: None,
@@ -156,13 +137,13 @@ impl Painter {
             failed: false,
             said: String::new(),
         };
-        Self { state: RefCell::new(state), context: context.clone(), library }
+        Self { state: RefCell::new(state), context: context.clone(), style }
     }
 
     /// The size of a cell in points, of as many whole pixels as a terminal's
     /// at `scale`.
     pub(crate) fn cell(&self, scale: f32) -> Option<egui::Vec2> {
-        let cells = self.library.cells(scale)?;
+        let cells = self.style.cells(scale, 0.0)?;
         Some(egui::vec2(cells.cell_width as f32, cells.cell_height as f32) / scale)
     }
 
@@ -172,13 +153,13 @@ impl Painter {
         self.context.fits(asked.size)?;
         let drawing = match &mut state.drawing {
             Some(drawing) => drawing,
-            none => none.insert(Drawing::start(self.library.threads(), ctx)?),
+            none => none.insert(Drawing::start(&self.style.threads, ctx)?),
         };
         // It has the font and the settings that there were when it was made.
         let made = (asked.scale, asked.settings);
         let renderer = match state.made {
             Some(with) if with == made => None,
-            _ => Some(Drawer::bare(&*self.library, &self.context, asked.scale)?),
+            _ => Some(Drawer::bare(&self.style, &self.context, asked.scale)?),
         };
         state.made = Some(made);
         state.turn += 1;
@@ -296,7 +277,7 @@ impl nfm_egui::PagePainter for Painter {
         let state = &mut *self.state.borrow_mut();
         let background = page.background;
         let size = page.size;
-        let now = Asked { page, size, scale: ctx.pixels_per_point(), settings: self.library.settings() };
+        let now = Asked { page, size, scale: ctx.pixels_per_point(), settings: self.style.settings() };
         self.update(state, ctx, now, true);
         if state.failed {
             return None;
@@ -334,7 +315,7 @@ impl Painter {
 
     /// Start the thread before there is a page.
     pub(crate) fn start(&self, ctx: &egui::Context) {
-        self.state.borrow_mut().drawing = Some(Drawing::start(self.library.threads(), ctx).unwrap());
+        self.state.borrow_mut().drawing = Some(Drawing::start(&self.style.threads, ctx).unwrap());
     }
 
     /// Have the thread wait before it draws, until what this gives is dropped.

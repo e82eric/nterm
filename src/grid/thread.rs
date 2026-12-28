@@ -4,8 +4,7 @@
 //!
 //! A page has a thread of its own, from the first time it is drawn until it is
 //! closed. Nothing waits for one that is closed: it ends once it has drawn
-//! what it is drawing, and hands its `Drawer` to `Threads`, which drops it on the
-//! app's thread.
+//! what it is drawing.
 use super::page::Asked;
 use super::draw::Drawer;
 use super::cells;
@@ -15,63 +14,36 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Every thread that draws a page of the app's, and what they are done
-/// drawing with. It is the app's thread's.
+/// Every thread that draws a page or a pane. It is the main thread's.
 #[derive(Default)]
-pub(crate) struct Threads {
-    running: RefCell<Vec<JoinHandle<()>>>,
-    returned: Arc<Mutex<Vec<Drawer>>>,
-}
-
-/// Where a thread puts what it is done drawing with.
-pub(super) struct Returned {
-    to: Arc<Mutex<Vec<Drawer>>>,
-    ctx: egui::Context,
-}
-
-impl Returned {
-    /// The window is woken to free it.
-    pub(super) fn give_back(&self, renderer: Drawer) {
-        self.to.lock().unwrap_or_else(|error| error.into_inner()).push(renderer);
-        crate::app::wake(&self.ctx);
-    }
-}
+pub(crate) struct Threads(RefCell<Vec<JoinHandle<()>>>);
 
 impl Threads {
     /// Start one that does `work`, called `name` in a debugger.
-    pub(super) fn start(&self, name: &str, ctx: &egui::Context, work: impl FnOnce(&Returned) + Send + 'static) -> Result<(), String> {
-        let returned = Returned { to: self.returned.clone(), ctx: ctx.clone() };
+    pub(super) fn start(&self, name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), String> {
         let thread = std::thread::Builder::new()
             .name(name.into())
             // Little of it is used, and Windows is asked for all of it at once.
             .stack_size(2 << 20)
-            .spawn(move || work(&returned))
+            .spawn(work)
             .map_err(|error| format!("start a thread to draw a {name}: {error}"))?;
-        self.running.borrow_mut().push(thread);
+        let mut running = self.0.borrow_mut();
+        running.retain(|thread| !thread.is_finished());
+        running.push(thread);
         Ok(())
     }
 
-    /// Drop what was handed back. A thread that hands something back wakes the
-    /// windows, so that this is called.
-    pub(crate) fn collect(&self) {
-        let returned = std::mem::take(&mut *self.returned.lock().unwrap_or_else(|error| error.into_inner()));
-        drop(returned);
-        self.running.borrow_mut().retain(|thread| !thread.is_finished());
-    }
-
-    /// Wait for the threads to end, once every page is closed, and drop
-    /// what they drew with: the app may be freed after that.
+    /// Wait for the threads to end, once every page is closed: none is to draw
+    /// while the program ends.
     pub(crate) fn finish(&self) {
-        for thread in self.running.take() {
+        for thread in self.0.take() {
             let _ = thread.join();
         }
-        self.collect();
     }
 
     #[cfg(test)]
     pub(crate) fn running(&self) -> usize {
-        self.collect();
-        self.running.borrow().len()
+        self.0.borrow().iter().filter(|thread| !thread.is_finished()).count()
     }
 }
 
@@ -140,7 +112,7 @@ impl Drawing {
     pub(super) fn start(threads: &Threads, ctx: &egui::Context) -> Result<Self, String> {
         let shared = Arc::new(Shared::default());
         let (theirs, waker) = (shared.clone(), ctx.clone());
-        threads.start("page", ctx, move |returned| run(&theirs, returned, &waker))?;
+        threads.start("page", move || run(&theirs, &waker))?;
         Ok(Self { shared })
     }
 
@@ -149,11 +121,11 @@ impl Drawing {
     pub(super) fn ask(&self, job: Job, renderer: Option<Drawer>) {
         let mut slot = self.shared.slot();
         slot.next = Some(job);
-        let unused = renderer.and_then(|renderer| slot.renderer.replace(renderer));
+        if renderer.is_some() {
+            slot.renderer = renderer;
+        }
         drop(slot);
         self.shared.asked.notify_one();
-        // One that was never taken is freed here, as it was made here.
-        drop(unused);
     }
 
     /// Draw nothing that was asked for up to `turn`, and leave what is being
@@ -222,17 +194,13 @@ impl Drop for Drawing {
 }
 
 /// What the thread does.
-fn run(shared: &Shared, returned: &Returned, ctx: &egui::Context) {
-    let give_back = |renderer: Drawer| returned.give_back(renderer);
+fn run(shared: &Shared, ctx: &egui::Context) {
     let mut renderer: Option<Drawer> = None;
     loop {
         let (job, new) = {
             let mut slot = shared.slot();
             loop {
                 if slot.closing {
-                    let unused = slot.renderer.take();
-                    drop(slot);
-                    renderer.into_iter().chain(unused).for_each(give_back);
                     return;
                 }
                 if let Some(job) = slot.next.take() {
@@ -241,8 +209,8 @@ fn run(shared: &Shared, returned: &Returned, ctx: &egui::Context) {
                 slot = shared.asked.wait(slot).unwrap_or_else(|error| error.into_inner());
             }
         };
-        if let Some(new) = new {
-            renderer.replace(new).into_iter().for_each(give_back);
+        if new.is_some() {
+            renderer = new;
         }
         // It could not draw with what it had. The main thread asks again once
         // it has read so.
@@ -269,8 +237,8 @@ fn run(shared: &Shared, returned: &Returned, ctx: &egui::Context) {
         if wake {
             crate::app::wake(ctx);
         }
-        if failed && let Some(renderer) = renderer.take() {
-            give_back(renderer);
+        if failed {
+            renderer = None;
         }
     }
 }

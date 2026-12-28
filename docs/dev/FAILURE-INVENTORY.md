@@ -35,9 +35,9 @@ Addressed paths:
   use the shared fatal-error path.
 - **S03:** what of a pane cannot be drawn is reported to the error history and
   stderr; the app keeps running.
-- **S05:** main-terminal initialization preserves the native failed stage and
-  error name, cleans partial resources, and uses the shared fatal-error path.
-  Recoverable configuration diagnostics still use the existing fallback.
+- **S05:** a font that cannot be opened at startup, and what else a window cannot do
+  without, uses the shared fatal-error path with the error's name. A setting that is
+  not right is a configuration issue, and the default is used.
 - **S04:** secure token generation errors stop main startup through the shared
   fatal-error path. Floating creation is canceled with a toast instead. No
   predictable token fallback is used.
@@ -50,7 +50,7 @@ Addressed paths:
   failures with local feedback and history. Search can recreate its worker on a
   later request; subprocess diagnostics include bounded stderr and exit status.
 - **O03, O05, O12, S06:** app-owned snapshot failures cancel the affected operation;
-  caught synchronous native errors preserve their causes across the C shim.
+  errors of the font library keep their names.
 - **I01–I03, E01:** UI and C callback panic boundaries use fatal reporting;
   optional worker failures remain recoverable. Expected shutdown stays quiet.
 
@@ -68,14 +68,14 @@ Related propagation sites are grouped rather than counted as separate failures.
 | ID | Source / operation | Current behavior | Class / recovery | Status and follow-up |
 | --- | --- | --- | --- | --- |
 | C01 | `src/config.rs`: read_config, AppConfig::parse, ghostty_args, FloatingPadding::validate; `src/picker/config.rs`: Bindings compilation | Lua errors reject the attempted configuration; defaults and persistent Config indicator; original error in Messages | Configuration / fix and restart | Implemented; improve structured file/setting/location metadata later |
-| C02 | `src/host_shim.c`: config load/finalize | Native diagnostics copied into Messages before config is freed | Configuration / fix and restart | Implemented; preserve original diagnostic and accurately describe partial application |
+| C02 | `src/config.rs`, `src/themes/read.rs`: font and theme settings | What of them is not right is said, with the line of a theme's file | Configuration / fix and reload | Implemented; the rest of the settings is applied |
 | C03 | `src/config.rs`: prepare argument parsing; `src/main.rs` | Invalid invocation returns FatalError before graphics/terminal startup | Invalid invocation / correct arguments | Implemented: native startup dialog, stderr, exit status 1 |
 | S01 | `src/app.rs`: run | Event-loop creation/run errors return to main | Fatal startup or runtime / environment-dependent | Implemented: Windows native error dialog, stderr fallback, exit status 1 |
 | S02 | `src/gpu.rs`: SharedGpu::new; `src/app.rs`: WindowSurface::new | No adapter, an adapter without immediate data, device creation, window/surface creation, and an unsupported surface format return a shared FatalError | Fatal startup / graphics environment | Implemented: exit event loop, Windows native dialog identifying failed step and underlying error, exit status 1 |
 | S03 | `src/grid/live.rs`, `src/grid/thread.rs`: drawing; `src/gpu.rs`: uncaptured device errors | A pane that cannot be drawn, or a thread that panics as it draws, says so in its place; wgpu validation errors are logged | Degraded runtime / driver failure or internal bug | Implemented: error history and stderr; the app and other panes keep running |
 | S04 | `src/picker/protocol.rs`: new_token | Randomness acquisition returns FatalError, preserving the RNG error; no fallback token | Fatal main startup; floating operation failure / environment | Implemented: native startup dialog and exit status 1 for main; floating creation canceled with a toast, existing terminal keeps running |
-| S05 | `src/terminal/surface.rs`: Terminal::create; `src/host_shim.c`: nterm_app_create | Fatal init/config/app failures return stage and native cause, and a pane whose link or drawing cannot be made returns FatalError | Fatal main startup / restart or correct underlying cause | Implemented: shared native dialog, stderr, exit status 1; partial resources freed; recoverable config diagnostics retain fallback |
-| S06 | `ghostty/src/apprt/embedded.zig`: ghostty_app_new; `ghostty/src/apprt/embedded_grid.zig` | Caught synchronous embedded errors preserve native error names; a grid that cannot draw says why | Operational / graphics resources | Implemented; shells are started by the session daemon, which answers with its error |
+| S05 | `src/terminal/surface.rs`: Terminal::create; `src/grid/style.rs`: TerminalStyle::load | A font that cannot be opened, and a pane whose link or drawing cannot be made, returns FatalError | Fatal main startup / restart or correct underlying cause | Implemented: shared native dialog, stderr, exit status 1 |
+| S06 | `ghostty/src/host_fonts.zig` | Each function that can fail returns the error's name, and a grid that cannot draw says why | Operational / graphics resources | Implemented; shells are started by the session daemon, which answers with its error |
 | O01 | `src/terminal.rs`: execute_action NewWindow; `src/app.rs`: open_new_window | Process launch failure uses a toast, bounded history, and stderr | Operational / retry | Implemented: error history + notification with the OS error |
 | O02 | `src/terminal/pane.rs`: create_floating; `src/terminal.rs`: toggle action; shim floating creation | Native floating creation preserves failed stage/cause; renderer/token failures also return errors; all show a toast, enter history, and retain stderr | Operational / retry | Implemented: bounded error history + notification; existing main terminal stays usable |
 | O03 | `src/terminal/pane.rs`: open picker context read and factory resolve | Cursor/factory/snapshot acquisition failures use local notification and bounded history/stderr | Operational or configuration callback / retry or fix and restart | Implemented for app-owned failures; unavailable snapshots cancel opening instead of silently continuing |
@@ -116,12 +116,9 @@ on restart. Expected cancellation/no-match/busy-overlay events do not enter it.
 
 ## Shared core boundary follow-up
 
-Caught synchronous errors in the embedded API now expose a thread-local native
-cause, which `ghostty_ffi::native_error` reads for the operations nterm uses.
-These enter the bounded history and notifications; identical records aggregate.
-Follow the APIs
-actually used by `src/ghostty_ffi.rs` and `src/host_shim.c`; do not surface every
-shared-core log line indiscriminately.
+A function of the font library that fails returns the name of Ghostty's error, which
+`ghostty_fonts::Error` keeps with what was tried. These enter the bounded history and
+notifications; identical records aggregate. The library logs nothing.
 
 Clipboard unsupported, absent selection, empty results, normal child
 exit, and unsupported actions are not automatically errors.

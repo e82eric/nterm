@@ -8,9 +8,8 @@
 //! what it shows last is always drawn. The window waits for none of it.
 use super::lines::{Page, Text};
 use super::draw::{Drawer, Scene, link_at};
-use super::page::Library;
+use super::TerminalStyle;
 use super::pictures::completes;
-use super::thread::Returned;
 use super::{Album, LinkCells, Look};
 use crate::graphics::{Context, Frame};
 use crate::terminal::marks::{Labels, Marks};
@@ -32,7 +31,7 @@ const SEEN: Duration = Duration::from_millis(500);
 /// The window's end of it.
 pub(crate) struct Live {
     shared: Arc<Shared>,
-    library: Rc<dyn Library>,
+    style: Rc<TerminalStyle>,
     context: Context,
     /// The scale and the settings that the thread's renderer was made for.
     made: Cell<Option<(f32, u64)>>,
@@ -189,11 +188,11 @@ impl Feeder {
 
 impl Live {
     /// `wake` is called whenever there is a picture to `take`.
-    pub(crate) fn new(library: Rc<dyn Library>, context: &Context, ctx: &egui::Context, wake: impl Fn() + Send + 'static) -> Result<Self, String> {
+    pub(crate) fn new(style: Rc<TerminalStyle>, context: &Context, wake: impl Fn() + Send + 'static) -> Result<Self, String> {
         let shared = Shared::new();
         let theirs = shared.clone();
-        library.threads().start("pane", ctx, move |returned| run(&theirs, returned, &wake))?;
-        Ok(Self { shared, library, context: context.clone(), made: Cell::new(None) })
+        style.threads.start("pane", move || run(&theirs, &wake))?;
+        Ok(Self { shared, style, context: context.clone(), made: Cell::new(None) })
     }
 
     /// For what is sent from now on, which begins with the whole screen. The
@@ -217,9 +216,9 @@ impl Live {
     /// Have it drawn as large as `fit` says at `scale`, with the font and the
     /// configuration there are now.
     pub(crate) fn fit(&self, fit: Fit, scale: f32) {
-        let made = (scale, self.library.settings());
+        let made = (scale, self.style.settings());
         let renderer = (self.made.get() != Some(made))
-            .then(|| Drawer::terminal(&*self.library, &self.context, scale))
+            .then(|| Drawer::terminal(&self.style, &self.context, scale))
             .transpose()
             .unwrap_or_else(|error| {
                 say("A pane cannot be drawn", &error);
@@ -503,9 +502,9 @@ fn text_of(page: &Page, [first, last]: [[u16; 2]; 2]) -> String {
     text
 }
 
-fn run(shared: &Shared, returned: &Returned, wake: &impl Fn()) {
+fn run(shared: &Shared, wake: &impl Fn()) {
     let mut drawing = Drawing::new();
-    while let Some(next) = next(shared, returned, &mut drawing) {
+    while let Some(next) = next(shared, &mut drawing) {
         let (change, drawn_as) = match next {
             Next::Draw(change, drawn_as) => (change, drawn_as),
             Next::Point(at) => {
@@ -564,21 +563,16 @@ enum Next {
 
 /// Wait until there is something else to draw and the window has taken what was
 /// drawn. None once the pane is closed.
-fn next(shared: &Shared, returned: &Returned, drawing: &mut Drawing) -> Option<Next> {
+fn next(shared: &Shared, drawing: &mut Drawing) -> Option<Next> {
     let mut slot = shared.slot();
     loop {
         if slot.closing {
-            let unused = slot.renderer.take();
-            drop(slot);
-            drawing.renderer.take().into_iter().chain(unused).for_each(|renderer| returned.give_back(renderer));
             return None;
         }
         if let Some(renderer) = slot.renderer.take() {
             drawing.changed = (0..drawing.screen.page.rows).collect();
             drawing.last = None;
-            if let Some(old) = drawing.renderer.replace(renderer) {
-                returned.give_back(old);
-            }
+            drawing.renderer = Some(renderer);
         }
         if !Arc::ptr_eq(&slot.album, &drawing.album) {
             if completes(&slot.album, &drawing.album, &drawing.screen.pictures) {

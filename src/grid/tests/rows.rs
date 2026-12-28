@@ -12,9 +12,8 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
     let colors = "background = #102030\nforeground = #ddeeff\npalette = 1=#ff8800\ncursor-color = #00ff88";
     on_app_thread(move |fixture| {
         let app = Rc::new(App::new(colors));
-        let ctx = egui::Context::default();
         let (ready, pictures) = mpsc::channel();
-        let live = Live::new(app.clone(), &fixture.context, &ctx, move || ready.send(()).unwrap()).unwrap();
+        let live = Live::new(app.clone(), &fixture.context, move || ready.send(()).unwrap()).unwrap();
         let mut picture = crate::grid::Picture::new(&fixture.context);
         let mut next = || {
             pictures.recv_timeout(std::time::Duration::from_secs(20)).expect("a picture");
@@ -65,7 +64,7 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
 
         // As large as the shell is, and the second picture only once the first
         // is taken: what comes after waits with the daemon.
-        let cells = crate::grid::Library::cells(&*app, 1.0).unwrap();
+        let cells = app.cells(1.0, 0.0).unwrap();
         let terminal = Terminal::new(&app, &fixture.context, 1.0, cells.size(40, 10));
         // Its cursor blinks.
         terminal.write(b"\x1b[1 qone");
@@ -87,7 +86,7 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
         compare(next(), terminal.draw(true, false), "a cursor that is not");
         compare(next(), terminal.draw(true, true), "a cursor that is seen again");
         drop(live);
-        crate::grid::Library::threads(&*app).finish();
+        app.threads.finish();
     });
 }
 
@@ -101,7 +100,7 @@ fn a_held_copy_is_drawn_as_its_terminal_is() {
     on_app_thread(move |fixture| {
         let app = Rc::new(App::new(""));
         let (ready, pictures) = mpsc::channel();
-        let live = Live::new(app.clone(), &fixture.context, &egui::Context::default(), move || ready.send(()).unwrap()).unwrap();
+        let live = Live::new(app.clone(), &fixture.context, move || ready.send(()).unwrap()).unwrap();
         let mut picture = crate::grid::Picture::new(&fixture.context);
         let mut next = || {
             pictures.recv_timeout(std::time::Duration::from_secs(20)).expect("a picture");
@@ -129,7 +128,7 @@ fn a_held_copy_is_drawn_as_its_terminal_is() {
             assert_eq!(count, 0, "{name}: the first at {first:?}");
         }
         drop(live);
-        crate::grid::Library::threads(&*app).finish();
+        app.threads.finish();
     });
 }
 
@@ -141,9 +140,8 @@ fn a_link_is_found_and_underlined_under_the_mouse_and_composed_text_is_at_the_cu
     use std::sync::mpsc;
     on_app_thread(|fixture| {
         let app = Rc::new(App::new(""));
-        let ctx = egui::Context::default();
         let (ready, pictures) = mpsc::channel();
-        let live = Live::new(app.clone(), &fixture.context, &ctx, move || ready.send(()).unwrap()).unwrap();
+        let live = Live::new(app.clone(), &fixture.context, move || ready.send(()).unwrap()).unwrap();
         let mut picture = crate::grid::Picture::new(&fixture.context);
         let mut next = || {
             pictures.recv_timeout(std::time::Duration::from_secs(20)).expect("a picture");
@@ -216,6 +214,6 @@ fn a_link_is_found_and_underlined_under_the_mouse_and_composed_text_is_at_the_cu
         again.feed(Screen { page: draw("other").page(), ..Screen::blank() }.since(None).unwrap().encode(), Box::new(|| {}));
         assert!(changes(&next(), &plain) && live.is_current());
         drop(live);
-        crate::grid::Library::threads(&*app).finish();
+        app.threads.finish();
     });
 }

@@ -127,7 +127,7 @@ fn opening_a_picker_and_going_through_its_list() {
                     }
                 }
                 drop(beside);
-                while app.1.running() > 0 {
+                while app.threads.running() > 0 {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }

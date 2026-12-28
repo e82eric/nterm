@@ -13,7 +13,8 @@
 use super::surface::Terminal;
 use super::workspace::{self, FloatAt, PaneAt, Workspace, Workspaces};
 use super::workspace_ui::NOT_ASKED;
-use super::{GhosttyApp, PaneController};
+use super::PaneController;
+use crate::grid::TerminalStyle;
 use crate::session::{Place, Ticket};
 use nterm_session::arrange::Act;
 use nterm_session::layout::{Change, GroupId, Workspace as Saved};
@@ -76,8 +77,8 @@ pub(super) struct ShownWorkspaces {
     /// Terminals that are panes no more, to be destroyed after this
     /// frame's paint: a terminal is not destroyed by being dropped.
     closed: Vec<Terminal>,
-    /// The ghostty application, which says what size a cell is.
-    app: std::rc::Rc<GhosttyApp>,
+    /// Says what size a cell is.
+    style: std::rc::Rc<TerminalStyle>,
 }
 
 /// As its workspaces, for what only reads them or changes which is shown.
@@ -95,7 +96,7 @@ impl std::ops::DerefMut for ShownWorkspaces {
 
 impl ShownWorkspaces {
     /// What a window just opened shows: nothing, until a daemon says.
-    pub(super) fn new(app: std::rc::Rc<GhosttyApp>) -> Self {
+    pub(super) fn new(style: std::rc::Rc<TerminalStyle>) -> Self {
         Self {
             workspaces: Workspaces::default(),
             asks_as: crate::session::window_opened(),
@@ -104,7 +105,7 @@ impl ShownWorkspaces {
             drawn_as: Default::default(),
             cells_differ: None,
             closed: Vec::new(),
-            app,
+            style,
         }
     }
 
@@ -155,7 +156,7 @@ impl ShownWorkspaces {
         use nterm_session::arrange::Rect;
         let workspace::Drawn { content, float, scale } = self.drawn?;
         let style = appearance.unwrap_or(&self.drawn_as);
-        let cells = self.app.cells(scale, style.padding)?;
+        let cells = self.style.cells(scale, style.padding)?;
         let rect = |of: egui::Rect| Rect { left: of.left(), top: of.top(), right: of.right(), bottom: of.bottom() };
         Some(nterm_session::layout::Space {
             cells,

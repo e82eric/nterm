@@ -14,10 +14,9 @@
 #                          `nterm-daemon install claude` has it load
 #     share/terminfo       xterm-ghostty, which the daemon's shells are given
 #
-# The build is build.sh's: libghostty from the ghostty submodule (zig), then
-# the Rust. Building libghostty takes more memory than a small machine may
-# have (4 GB is not enough without swap); --skip-build installs what out/ and
-# target/release already hold.
+# The build needs zig, for libghostty-vt and the terminfo. It takes more memory than a
+# small machine may have (4 GB is not enough without swap); --skip-build installs what
+# out/ and target/release already hold.
 #
 # An ssh that runs a command reads no ~/.profile, so its PATH may not have
 # PREFIX/bin: a remote's entry in the window's configuration then names the
@@ -49,8 +48,8 @@ output="$root/out"
 release="${CARGO_TARGET_DIR:-$root/target}/release"
 
 if ! $skip_build; then
-    (cd "$root/ghostty" && zig build host-lib -Dapp-runtime=none -Doptimize=ReleaseFast --prefix "$output")
-    NFM_GHOSTTY_VT_LIB_NAME=ghostty-vt cargo build --release --manifest-path "$root/Cargo.toml" \
+    (cd "$root/resources" && zig build --prefix "$output")
+    cargo build --release --manifest-path "$root/Cargo.toml" \
         -p nterm-daemon -p nterm --bin nterm-daemon --bin npick
 fi
 

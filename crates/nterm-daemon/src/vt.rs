@@ -4,15 +4,18 @@
 //! writes, holds the history, and is the terminal the program talks to: every
 //! reply to a query comes from here, whether or not a UI is attached.
 
+mod focus;
 mod pictures;
 mod pointer;
+mod rows;
 pub use pictures::Pixels;
+pub use rows::page;
 
+use ghostty_terminal::{Form, KeyEvent, Point, Rows, focus, sys::*};
 use nterm_session::held::HeldRows;
 use nterm_session::input::{Action, Input, Key, Mods};
 use nterm_session::lines::{
     self,
-    native::Taken,
     pictures::Pictures,
     screen::{Modes, Screen},
 };
@@ -30,261 +33,10 @@ const SCROLLBACK_BYTES: u64 = 50_000_000;
 /// How much it keeps of the pictures that programs give it.
 const IMAGE_BYTES: u64 = 320_000_000;
 
-#[repr(C)]
-struct Opaque(c_void);
-type Raw = *mut Opaque;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Writer {
-    write: extern "C" fn(*mut c_void, *const u8, usize) -> bool,
-    userdata: *mut c_void,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct SizeReport {
-    rows: u16,
-    columns: u16,
-    cell_width: u32,
-    cell_height: u32,
-}
-
-#[repr(C)]
-struct ModeConfig {
-    mode: u16,
-    value: bool,
-}
-
-/// Borrowed bytes the library reads before the callback's caller returns.
-#[repr(C)]
-struct Text {
-    ptr: *const u8,
-    len: usize,
-}
-
-#[repr(C)]
-struct DeviceAttributes {
-    conformance: u16,
-    features: [u16; 64],
-    features_len: usize,
-    secondary: [u16; 3],
-    unit_id: u32,
-}
-
-const OPT_USERDATA: i32 = 1;
-const OPT_WRITE_PTY: i32 = 2;
-const OPT_TITLE_CHANGED: i32 = 6;
-const OPT_XTVERSION: i32 = 5;
-const OPT_SIZE: i32 = 7;
-const OPT_COLOR_SCHEME: i32 = 8;
-const OPT_DEVICE_ATTRIBUTES: i32 = 9;
-const OPT_COLOR_FOREGROUND: i32 = 12;
-const OPT_COLOR_BACKGROUND: i32 = 13;
-const OPT_COLOR_CURSOR: i32 = 14;
-const OPT_COLOR_PALETTE: i32 = 15;
-const OPT_KITTY_IMAGE_STORAGE_LIMIT: i32 = 16;
-const OPT_PWD_CHANGED: i32 = 26;
-const OPT_CLIPBOARD_WRITE: i32 = 27;
-const OPT_SCROLLBACK_MAX_BYTES: i32 = 28;
-const OPT_MODE_DEFAULT: i32 = 34;
-const OPT_MODE: i32 = 35;
-const OPT_RESIZE_PULL_SCROLLBACK: i32 = 41;
-const OPT_RENDER_HOLD: i32 = 42;
-
-const DATA_COLS: i32 = 1;
-const DATA_ROWS: i32 = 2;
-const DATA_CURSOR_X: i32 = 3;
-const DATA_CURSOR_Y: i32 = 4;
-const DATA_CURSOR_PENDING_WRAP: i32 = 5;
-const DATA_ACTIVE_SCREEN: i32 = 6;
-const DATA_MOUSE_TRACKING: i32 = 11;
-const DATA_TITLE: i32 = 12;
-const DATA_PWD: i32 = 13;
-const DATA_TOTAL_ROWS: i32 = 14;
-const DATA_KITTY_GRAPHICS: i32 = 30;
-
-const FORMATTER_OPT_UNWRAP: i32 = 2;
-const FORMATTER_OPT_TRIM: i32 = 3;
-const FORMATTER_OPT_SELECTION: i32 = 4;
-const POINT_ACTIVE: i32 = 0;
-const POINT_SCREEN: i32 = 2;
-const CELL_DATA_WIDE: i32 = 3;
-const CELL_DATA_HAS_TEXT: i32 = 4;
-const CELL_WIDE_SPACER_TAIL: i32 = 2;
-
-/// GhosttyPointCoordinate.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Coordinate {
-    x: u16,
-    y: u32,
-}
-
-/// GhosttyPointValue.
-#[repr(C)]
-#[derive(Clone, Copy)]
-union PointValue {
-    coordinate: Coordinate,
-    padding: [u64; 2],
-}
-
-/// GhosttyPoint: a cell, counted from the top of the active area or of the
-/// history.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Point {
-    tag: i32,
-    value: PointValue,
-}
-
-/// GhosttyGridRef: where the library keeps a cell, until the terminal next
-/// changes.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct GridRef {
-    node: *mut c_void,
-    x: u16,
-    y: u16,
-}
-
-/// GhosttySelection: the cells from `start` to `end`, both included.
-#[repr(C)]
-struct Selection {
-    start: GridRef,
-    end: GridRef,
-    rectangle: bool,
-}
-
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    assert!(size_of::<Point>() == 24);
-    assert!(size_of::<GridRef>() == 16);
-    assert!(size_of::<Selection>() == 40);
-};
-
-/// GhosttyClipboardWrite.
-#[repr(C)]
-struct ClipboardWrite {
-    location: i32,
-    contents: *const [Text; 2],
-    contents_len: usize,
-    name: Text,
-    granted: bool,
-    can_remember: bool,
-    ctx: *const c_void,
-    reply: extern "C" fn(*const ClipboardWrite, *const ClipboardWriteReply),
-}
-
-/// GhosttyClipboardWriteReply.
-#[repr(C)]
-struct ClipboardWriteReply {
-    size: usize,
-    result: i32,
-    remember: bool,
-}
-
-const CLIPBOARD_STANDARD: i32 = 0;
-const CLIPBOARD_WRITE_SUCCESS: i32 = 0;
-const CLIPBOARD_WRITE_UNSUPPORTED: i32 = 2;
-
-/// DEC private mode 2027; DEC modes carry no flag bit.
-const MODE_GRAPHEME_CLUSTER: u16 = 2027;
-const MODE_FOCUS_EVENT: u16 = 1004;
-const MODE_BRACKETED_PASTE: u16 = 2004;
-const MODE_SYNCHRONIZED_OUTPUT: u16 = 2026;
-const DATA_MODE: i32 = 37;
-
-unsafe extern "C" {
-    fn ghostty_terminal_new(
-        allocator: *const c_void,
-        terminal: *mut Raw,
-        cols: u16,
-        rows: u16,
-    ) -> i32;
-    fn ghostty_terminal_free(terminal: Raw);
-    fn ghostty_terminal_set(terminal: Raw, option: i32, value: *const c_void) -> i32;
-    fn ghostty_terminal_get(terminal: Raw, data: i32, out: *mut c_void) -> i32;
-    fn ghostty_terminal_vt_write(terminal: Raw, data: *const u8, len: usize);
-    fn ghostty_terminal_resize(
-        terminal: Raw,
-        cols: u16,
-        rows: u16,
-        cell_width_px: u32,
-        cell_height_px: u32,
-    ) -> i32;
-    fn ghostty_terminal_rows(terminal: Raw) -> *const lines::native::Rows;
-    fn ghostty_terminal_screen_rows(terminal: Raw, first: u64, count: u16) -> *const lines::native::Rows;
-    fn ghostty_rows_free(rows: *const lines::native::Rows);
-    fn ghostty_formatter_terminal_new(
-        allocator: *const c_void,
-        formatter: *mut *mut c_void,
-        terminal: Raw,
-    ) -> i32;
-    fn ghostty_formatter_set(formatter: *mut c_void, option: i32, value: *const c_void) -> i32;
-    fn ghostty_formatter_format(formatter: *mut c_void, writer: Writer) -> i32;
-    fn ghostty_terminal_grid_ref(terminal: Raw, point: Point, out: *mut GridRef) -> i32;
-    fn ghostty_grid_ref_cell(grid_ref: *const GridRef, out: *mut u64) -> i32;
-    fn ghostty_cell_get(cell: u64, data: i32, out: *mut c_void) -> i32;
-    fn ghostty_formatter_free(formatter: *mut c_void);
-    fn ghostty_sys_set(option: i32, value: *const c_void) -> i32;
-    fn ghostty_alloc(allocator: *const c_void, len: usize) -> *mut u8;
-    fn ghostty_free(allocator: *const c_void, ptr: *mut u8, len: usize);
-    fn ghostty_key_encoder_new(allocator: *const c_void, encoder: *mut *mut c_void) -> i32;
-    fn ghostty_key_encoder_free(encoder: *mut c_void);
-    fn ghostty_key_encoder_set_from_terminal(encoder: *mut c_void, terminal: Raw) -> i32;
-    fn ghostty_key_encoder_encode(
-        encoder: *mut c_void,
-        event: *mut c_void,
-        buf: *mut u8,
-        len: usize,
-        written: *mut usize,
-    ) -> i32;
-    fn ghostty_key_event_new(allocator: *const c_void, event: *mut *mut c_void) -> i32;
-    fn ghostty_key_event_free(event: *mut c_void);
-    fn ghostty_key_event_set_action(event: *mut c_void, action: i32) -> i32;
-    fn ghostty_key_event_set_key(event: *mut c_void, key: i32) -> i32;
-    fn ghostty_key_event_set_mods(event: *mut c_void, mods: u16) -> i32;
-    fn ghostty_key_event_set_consumed_mods(event: *mut c_void, mods: u16) -> i32;
-    fn ghostty_key_event_set_unshifted_codepoint(event: *mut c_void, codepoint: u32) -> i32;
-    fn ghostty_key_event_set_utf8(event: *mut c_void, utf8: Text) -> i32;
-    fn ghostty_paste_encode(
-        data: *mut u8,
-        len: usize,
-        bracketed: bool,
-        buf: *mut u8,
-        buf_len: usize,
-        written: *mut usize,
-    ) -> i32;
-    fn ghostty_focus_encode(event: i32, buf: *mut u8, len: usize, written: *mut usize) -> i32;
-    fn ghostty_terminal_focus(terminal: Raw, focused: bool);
-}
-
-const OUT_OF_SPACE: i32 = -3;
-
-const KEY_BACKSPACE: i32 = 53;
-const KEY_ENTER: i32 = 58;
-const KEY_DELETE: i32 = 68;
-const KEY_ESCAPE: i32 = 120;
-const MODS_SHIFT: u16 = 1 << 0;
-const MODS_CTRL: u16 = 1 << 1;
-const MODS_ALT: u16 = 1 << 2;
-
 fn bits(mods: Mods) -> u16 {
     [(mods.shift, MODS_SHIFT), (mods.ctrl, MODS_CTRL), (mods.alt, MODS_ALT)]
         .iter()
         .fold(0, |bits, (held, bit)| if *held { bits | bit } else { bits })
-}
-
-const SYS_OPT_DECODE_PNG: i32 = 2;
-
-/// GhosttySysImage: 8-bit RGBA, row by row from the top left.
-#[repr(C)]
-struct Image {
-    width: u32,
-    height: u32,
-    data: *mut u8,
-    data_len: usize,
 }
 
 /// Give the library what it leaves to its host, before it is first used:
@@ -391,43 +143,35 @@ struct Hooks {
 
 /// What a terminal shows, read and not yet made into a screen.
 pub struct Shown {
-    rows: Taken,
+    rows: Rows,
     pictures: Pictures,
     modes: Modes,
 }
 
 impl Shown {
-    fn read(raw: Raw, size: &SizeReport) -> Option<Self> {
-        let rows = unsafe { Taken::new(ghostty_terminal_rows(raw), ghostty_rows_free) }?;
+    fn read(library: &ghostty_terminal::Terminal, size: &SizeReport) -> Option<Self> {
         Some(Self {
-            rows,
-            pictures: pictures::shown(raw, [size.cell_width, size.cell_height]),
-            modes: modes(raw),
+            rows: library.rows()?,
+            pictures: pictures::shown(library, [size.cell_width, size.cell_height]),
+            modes: modes(library),
         })
     }
 
     pub fn screen(self) -> Screen {
-        Screen { page: self.rows.page(), pictures: self.pictures, modes: self.modes, copy: None }
+        Screen { page: rows::page(&self.rows), pictures: self.pictures, modes: self.modes, copy: None }
     }
 }
 
-fn modes(raw: Raw) -> Modes {
-    let mut mouse = false;
-    unsafe { ghostty_terminal_get(raw, DATA_MOUSE_TRACKING, (&raw mut mouse).cast()) };
-    Modes { alternate: is_alternate(raw), mouse, selected: Terminal::is_selected(raw) }
-}
-
-fn is_alternate(raw: Raw) -> bool {
-    let mut screen = 0i32;
-    unsafe { ghostty_terminal_get(raw, DATA_ACTIVE_SCREEN, (&raw mut screen).cast()) };
-    screen != 0
+fn modes(library: &ghostty_terminal::Terminal) -> Modes {
+    Modes { alternate: library.is_alternate(), mouse: pointer::is_reported(library), selected: pointer::selected(library).is_some() }
 }
 
 /// The screen is as the program wants it seen as this is called, and what
 /// follows in the same output is not on it yet.
 extern "C" fn render_hold(raw: Raw, userdata: *mut c_void, held: bool) {
     let hooks = unsafe { &mut *userdata.cast::<Hooks>() };
-    hooks.held = held.then(|| (Instant::now(), hooks.watched.then(|| Shown::read(raw, &hooks.size)).flatten()));
+    let library = unsafe { ghostty_terminal::Terminal::of(&raw) };
+    hooks.held = held.then(|| (Instant::now(), hooks.watched.then(|| Shown::read(library, &hooks.size)).flatten()));
     hooks.holds += u64::from(held);
 }
 
@@ -439,12 +183,11 @@ extern "C" fn renamed(_: Raw, userdata: *mut c_void) {
 /// There is nobody to ask while the program waits.
 extern "C" fn write_clipboard(_: Raw, userdata: *mut c_void, write: *const ClipboardWrite) {
     let write = unsafe { &*write };
-    let bytes = |text: &Text| if text.len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(text.ptr, text.len) } };
     let contents = if write.contents_len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(write.contents, write.contents_len) } };
-    let text = contents.iter().find(|[mime, _]| bytes(mime).starts_with(b"text/plain"));
+    let text = contents.iter().find(|[mime, _]| unsafe { mime.bytes() }.starts_with(b"text/plain"));
     let taken = write.location == CLIPBOARD_STANDARD && text.is_some();
     if let Some([_, text]) = text.filter(|_| taken) {
-        unsafe { &mut *userdata.cast::<Hooks>() }.clipboard = Some(String::from_utf8_lossy(bytes(text)).into_owned());
+        unsafe { &mut *userdata.cast::<Hooks>() }.clipboard = Some(String::from_utf8_lossy(unsafe { text.bytes() }).into_owned());
     }
     let result = if taken { CLIPBOARD_WRITE_SUCCESS } else { CLIPBOARD_WRITE_UNSUPPORTED };
     (write.reply)(write, &ClipboardWriteReply { size: size_of::<ClipboardWriteReply>(), result, remember: false });
@@ -483,14 +226,8 @@ extern "C" fn report_color_scheme(_: Raw, _: *mut c_void, out: *mut i32) -> bool
     true
 }
 
-extern "C" fn collect(userdata: *mut c_void, data: *const u8, len: usize) -> bool {
-    let out = unsafe { &mut *userdata.cast::<Vec<u8>>() };
-    out.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
-    true
-}
-
 pub struct Terminal {
-    raw: Raw,
+    library: ghostty_terminal::Terminal,
     hooks: Box<Hooks>,
     /// See `turn`.
     turn: u64,
@@ -498,6 +235,7 @@ pub struct Terminal {
     began: Instant,
     pointer: pointer::Pointer,
     focused: bool,
+    asks_for_focus: focus::Asks,
     /// The key that went to the program and is down.
     down: Option<Key>,
     /// The key that did something else instead, whose letting go the program is
@@ -520,38 +258,48 @@ impl From<Vec<u8>> for Done {
     }
 }
 
-// The library keeps no thread affinity; the owner serializes access.
-unsafe impl Send for Terminal {}
-
 impl Terminal {
     /// A terminal with `settings` applied, ready for a shell's output.
     pub fn new(size: Size, settings: &TerminalSettings) -> Result<Self, String> {
         init();
-        let mut raw: Raw = std::ptr::null_mut();
-        let result =
-            unsafe { ghostty_terminal_new(std::ptr::null(), &mut raw, size.cols, size.rows) };
-        if result != 0 || raw.is_null() {
-            return Err(format!("ghostty_terminal_new failed ({result})"));
+        let library = ghostty_terminal::Terminal::new(size.cols, size.rows).map_err(|error| format!("no terminal was made: {error}"))?;
+        let mut terminal = Self {
+            library,
+            hooks: Box::new(Hooks { size: report(size), ..Default::default() }),
+            turn: 0,
+            began: Instant::now(),
+            pointer: pointer::Pointer::new(),
+            focused: false,
+            asks_for_focus: Default::default(),
+            down: None,
+            consumed: None,
+        };
+        let userdata: *mut Hooks = &mut *terminal.hooks;
+        let hooks = [
+            (OPT_USERDATA, userdata as *const c_void),
+            (OPT_WRITE_PTY, write_pty as *const c_void),
+            (OPT_SIZE, report_size as *const c_void),
+            (OPT_COLOR_SCHEME, report_color_scheme as *const c_void),
+            (OPT_XTVERSION, report_xtversion as *const c_void),
+            (OPT_DEVICE_ATTRIBUTES, report_device_attributes as *const c_void),
+            (OPT_RENDER_HOLD, render_hold as *const c_void),
+            (OPT_TITLE_CHANGED, renamed as *const c_void),
+            (OPT_PWD_CHANGED, renamed as *const c_void),
+            (OPT_CLIPBOARD_WRITE, write_clipboard as *const c_void),
+        ];
+        for (option, hook) in hooks {
+            // Each is given as it is, and not as a pointer to it.
+            unsafe { ghostty_terminal_set(terminal.library.raw(), option, hook) };
         }
-        let mut terminal = Self::adopt(raw);
         // ConPTY does not expect history to come back when the screen grows.
         if cfg!(windows) {
             terminal.set(OPT_RESIZE_PULL_SCROLLBACK, &false);
         }
-        terminal.set(OPT_MODE_DEFAULT, &ModeConfig { mode: MODE_GRAPHEME_CLUSTER, value: true });
+        terminal.library.set_default_mode(MODE_GRAPHEME_CLUSTER, true);
         terminal.set(OPT_KITTY_IMAGE_STORAGE_LIMIT, &IMAGE_BYTES);
-        terminal.hooks.size = report(size);
         // Cell size is not part of creation.
         if size.cell_width != 0 || size.cell_height != 0 {
-            unsafe {
-                ghostty_terminal_resize(
-                    raw,
-                    size.cols,
-                    size.rows,
-                    size.cell_width,
-                    size.cell_height,
-                );
-            }
+            let _ = terminal.library.resize(size.cols, size.rows, [size.cell_width, size.cell_height]);
         }
         let refused = terminal.apply(settings);
         if !refused.is_empty() {
@@ -560,45 +308,9 @@ impl Terminal {
         Ok(terminal)
     }
 
-    /// Take ownership of a library terminal and point its callbacks here.
-    fn adopt(raw: Raw) -> Self {
-        let mut hooks = Box::<Hooks>::default();
-        let userdata: *mut Hooks = &mut *hooks;
-        unsafe {
-            ghostty_terminal_set(raw, OPT_USERDATA, userdata.cast());
-            ghostty_terminal_set(raw, OPT_WRITE_PTY, write_pty as *const c_void);
-            ghostty_terminal_set(raw, OPT_SIZE, report_size as *const c_void);
-            ghostty_terminal_set(raw, OPT_COLOR_SCHEME, report_color_scheme as *const c_void);
-            ghostty_terminal_set(raw, OPT_XTVERSION, report_xtversion as *const c_void);
-            ghostty_terminal_set(
-                raw,
-                OPT_DEVICE_ATTRIBUTES,
-                report_device_attributes as *const c_void,
-            );
-            ghostty_terminal_set(raw, OPT_RENDER_HOLD, render_hold as *const c_void);
-            ghostty_terminal_set(raw, OPT_TITLE_CHANGED, renamed as *const c_void);
-            ghostty_terminal_set(raw, OPT_PWD_CHANGED, renamed as *const c_void);
-            ghostty_terminal_set(raw, OPT_CLIPBOARD_WRITE, write_clipboard as *const c_void);
-            ghostty_terminal_focus(raw, false);
-        }
-        let mut terminal = Self {
-            raw,
-            hooks,
-            turn: 0,
-            began: Instant::now(),
-            pointer: pointer::Pointer::new(),
-            focused: false,
-            down: None,
-            consumed: None,
-        };
-        let (cols, rows) = terminal.grid();
-        terminal.hooks.size.columns = cols;
-        terminal.hooks.size.rows = rows;
-        terminal
-    }
-
+    /// `value` must be what `option` is of.
     fn set<T>(&mut self, option: i32, value: &T) -> bool {
-        unsafe { ghostty_terminal_set(self.raw, option, std::ptr::from_ref(value).cast()) == 0 }
+        unsafe { self.library.set(option, value) }
     }
 
     /// Apply the UI's settings. Returns the names of any the library refused.
@@ -635,7 +347,16 @@ impl Terminal {
     #[must_use]
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         let holds = self.hooks.holds;
-        unsafe { ghostty_terminal_vt_write(self.raw, bytes.as_ptr(), bytes.len()) };
+        let mut rest = bytes;
+        // A program that asks to be told of the focus is told whether it has it.
+        while let Some(end) = self.asks_for_focus.find(rest) {
+            self.library.write(&rest[..end]);
+            if self.library.mode(MODE_FOCUS_EVENT) {
+                self.hooks.replies.extend(focus(self.focused));
+            }
+            rest = &rest[end..];
+        }
+        self.library.write(rest);
         if self.hooks.held.is_none() || self.hooks.holds != holds {
             self.turn += 1;
         }
@@ -663,7 +384,7 @@ impl Terminal {
     pub fn read(&mut self) -> Option<Shown> {
         match &mut self.hooks.held {
             Some((_, left)) => left.take(),
-            None => Shown::read(self.raw, &self.hooks.size),
+            None => Shown::read(&self.library, &self.hooks.size),
         }
     }
 
@@ -679,7 +400,7 @@ impl Terminal {
 
     /// Hold the screen no longer, whatever the program asked.
     pub fn end_hold(&mut self) {
-        self.set(OPT_MODE, &ModeConfig { mode: MODE_SYNCHRONIZED_OUTPUT, value: false });
+        self.library.set_mode(MODE_SYNCHRONIZED_OUTPUT, false);
         self.hooks.held = None;
         self.turn += 1;
     }
@@ -693,7 +414,7 @@ impl Terminal {
     /// The title and the folder the shell last gave.
     pub fn name(&mut self) -> (Option<String>, Option<String>) {
         self.hooks.renamed = false;
-        (self.title(), self.pwd())
+        (self.library.title(), self.library.folder())
     }
 
     /// Have them looked at whether or not there are others.
@@ -705,45 +426,37 @@ impl Terminal {
     #[must_use]
     pub fn resize(&mut self, size: Size) -> Vec<u8> {
         self.hooks.size = report(size);
-        unsafe {
-            ghostty_terminal_resize(
-                self.raw,
-                size.cols,
-                size.rows,
-                size.cell_width,
-                size.cell_height,
-            );
-        }
+        let _ = self.library.resize(size.cols, size.rows, [size.cell_width, size.cell_height]);
         self.turn += 1;
         std::mem::take(&mut self.hooks.replies)
     }
 
     /// Whether it shows the alternate screen.
     pub fn is_alternate(&self) -> bool {
-        is_alternate(self.raw)
+        self.library.is_alternate()
     }
 
     pub fn modes(&self) -> Modes {
-        modes(self.raw)
+        modes(&self.library)
     }
 
     /// Every row, history included, and the pictures in them, which are in those
     /// too. None if the library has no memory for it.
     pub fn rows(&mut self) -> Option<(Pictures, HeldRows)> {
         let pictures = self.all_pictures();
-        let step = lines::history_step(self.grid().0);
+        let step = lines::history_step(self.library.grid().0);
         std::thread::scope(|scope| {
             // Reading waits when it is this many ahead.
             let (give, parts) = std::sync::mpsc::sync_channel(8);
             let among = pictures.clone();
             let kept = scope.spawn(move || {
-                let mut pages = parts.into_iter().map(Taken::page).peekable();
+                let mut pages = parts.into_iter().map(|rows| rows::page(&rows)).peekable();
                 let colors = pages.peek()?.colors.clone()?;
                 HeldRows::new(&colors, among, pages.map(Ok)).ok()
             });
             let mut first = 0;
             loop {
-                let rows = unsafe { Taken::new(ghostty_terminal_screen_rows(self.raw, first, step), ghostty_rows_free) }?;
+                let rows = self.library.rows_from(first, step)?;
                 if rows.count() == 0 {
                     break;
                 }
@@ -757,55 +470,27 @@ impl Terminal {
 
     /// The text of the screen and history, one line per row.
     pub fn text(&mut self) -> String {
-        let mut out = Vec::new();
-        unsafe {
-            let mut formatter = std::ptr::null_mut();
-            let result =
-                ghostty_formatter_terminal_new(std::ptr::null(), &mut formatter, self.raw);
-            assert_eq!(result, 0, "ghostty_formatter_terminal_new failed");
-            let writer = Writer { write: collect, userdata: (&raw mut out).cast() };
-            ghostty_formatter_format(formatter, writer);
-            ghostty_formatter_free(formatter);
-        }
-        String::from_utf8_lossy(&out).into_owned()
+        self.library.text()
     }
 
     /// Columns and rows.
     pub fn grid(&self) -> (u16, u16) {
-        let (mut cols, mut rows) = (0u16, 0u16);
-        unsafe {
-            ghostty_terminal_get(self.raw, DATA_COLS, (&raw mut cols).cast());
-            ghostty_terminal_get(self.raw, DATA_ROWS, (&raw mut rows).cast());
-        }
-        (cols, rows)
+        self.library.grid()
     }
 
     /// The title the shell last set, if it has set one.
     pub fn title(&mut self) -> Option<String> {
-        self.string(DATA_TITLE)
+        self.library.title()
     }
 
     /// The directory the shell last reported, as it reported it.
     pub fn pwd(&mut self) -> Option<String> {
-        self.string(DATA_PWD)
-    }
-
-    fn string(&mut self, data: i32) -> Option<String> {
-        let mut text = Text { ptr: std::ptr::null(), len: 0 };
-        let ok = unsafe { ghostty_terminal_get(self.raw, data, (&raw mut text).cast()) } == 0;
-        if !ok || text.ptr.is_null() || text.len == 0 {
-            return None;
-        }
-        // Borrowed until the terminal next changes: copied before it can.
-        let bytes = unsafe { std::slice::from_raw_parts(text.ptr, text.len) };
-        Some(String::from_utf8_lossy(bytes).into_owned())
+        self.library.folder()
     }
 
     /// Rows held, history included.
     pub fn total_rows(&mut self) -> usize {
-        let mut rows = 0usize;
-        unsafe { ghostty_terminal_get(self.raw, DATA_TOTAL_ROWS, (&raw mut rows).cast()) };
-        rows
+        self.library.total_rows()
     }
 
     /// Where the shell's cursor is: its line, the part of the line before
@@ -829,15 +514,10 @@ impl Terminal {
     pub fn at_cursor(&mut self) -> AtCursor {
         const RECENT: usize = 10;
         const SEEN: usize = 256;
-        let (mut column, mut row, mut wrapping) = (0u16, 0u16, false);
-        unsafe {
-            ghostty_terminal_get(self.raw, DATA_CURSOR_X, (&raw mut column).cast());
-            ghostty_terminal_get(self.raw, DATA_CURSOR_Y, (&raw mut row).cast());
-            ghostty_terminal_get(self.raw, DATA_CURSOR_PENDING_WRAP, (&raw mut wrapping).cast());
-        }
-        let (cols, rows) = self.grid();
+        let (column, row, wrapping) = self.library.cursor();
+        let (cols, rows) = self.library.grid();
         let last = cols.saturating_sub(1);
-        let active = |x: u16| point(POINT_ACTIVE, x, row.into());
+        let active = |x: u16| Point::new(POINT_ACTIVE, x, row.into());
         let line = self.cells(active(0), active(last), true);
         let cells = column + u16::from(wrapping);
         let mut before = match cells {
@@ -847,12 +527,12 @@ impl Terminal {
         // The formatter leaves off cells at the end that nothing was written
         // to, as when a program moves the cursor over a typed space rather
         // than writing it.
-        let unwritten = (0..cells).rev().take_while(|&x| !self.written(active(x))).count();
+        let unwritten = (0..cells).rev().take_while(|&x| !self.library.is_written(active(x))).count();
         before.extend(std::iter::repeat_n(' ', unwritten));
         // The cursor's row, counted from the first row of the history.
         let at = self.total_rows().saturating_sub(rows.into()) + usize::from(row);
         let first = u32::try_from(at.saturating_sub(SEEN - 1)).expect("more rows than a point can name");
-        let seen = self.cells(point(POINT_SCREEN, 0, first), active(last), true);
+        let seen = self.cells(Point::new(POINT_SCREEN, 0, first), active(last), true);
         let mut recent: Vec<String> = seen
             .lines()
             .rev()
@@ -864,57 +544,11 @@ impl Terminal {
         AtCursor { line, before, column, recent, ..AtCursor::default() }
     }
 
-    /// Whether the cell at `at` has text, or is the second half of a wide
-    /// character.
-    fn written(&mut self, at: Point) -> bool {
-        let empty = GridRef { node: std::ptr::null_mut(), x: 0, y: 0 };
-        let (mut at_ref, mut cell, mut text, mut wide) = (empty, 0u64, false, 0i32);
-        unsafe {
-            // The point is the cursor's row, inside the grid.
-            assert_eq!(ghostty_terminal_grid_ref(self.raw, at, &mut at_ref), 0, "ghostty_terminal_grid_ref failed");
-            assert_eq!(ghostty_grid_ref_cell(&at_ref, &mut cell), 0, "ghostty_grid_ref_cell failed");
-            assert_eq!(ghostty_cell_get(cell, CELL_DATA_HAS_TEXT, (&raw mut text).cast()), 0, "ghostty_cell_get failed");
-            assert_eq!(ghostty_cell_get(cell, CELL_DATA_WIDE, (&raw mut wide).cast()), 0, "ghostty_cell_get failed");
-        }
-        text || wide == CELL_WIDE_SPACER_TAIL
-    }
-
     /// The text of the cells from `start` to `end`, both included, a row a
     /// line. With `trim`, the spaces at the end of each line are left off.
-    fn cells(&mut self, start: Point, end: Point, trim: bool) -> String {
-        let empty = GridRef { node: std::ptr::null_mut(), x: 0, y: 0 };
-        let mut selection = Selection { start: empty, end: empty, rectangle: false };
-        unsafe {
-            // Both points are made from the cursor and the grid.
-            let result = ghostty_terminal_grid_ref(self.raw, start, &mut selection.start);
-            assert_eq!(result, 0, "ghostty_terminal_grid_ref failed for the start");
-            let result = ghostty_terminal_grid_ref(self.raw, end, &mut selection.end);
-            assert_eq!(result, 0, "ghostty_terminal_grid_ref failed for the end");
-        }
-        self.format(&selection, trim, false)
-    }
-
-    /// The text of `selection`. With `unwrap`, rows that go on in the next are
-    /// one line with it.
-    fn format(&mut self, selection: &Selection, trim: bool, unwrap: bool) -> String {
-        let mut out = Vec::new();
-        unsafe {
-            let mut formatter = std::ptr::null_mut();
-            let result =
-                ghostty_formatter_terminal_new(std::ptr::null(), &mut formatter, self.raw);
-            assert_eq!(result, 0, "ghostty_formatter_terminal_new failed");
-            let result = ghostty_formatter_set(formatter, FORMATTER_OPT_TRIM, (&raw const trim).cast());
-            assert_eq!(result, 0, "ghostty_formatter_set failed for trim");
-            let result = ghostty_formatter_set(formatter, FORMATTER_OPT_UNWRAP, (&raw const unwrap).cast());
-            assert_eq!(result, 0, "ghostty_formatter_set failed for unwrap");
-            let result = ghostty_formatter_set(formatter, FORMATTER_OPT_SELECTION, std::ptr::from_ref(selection).cast());
-            assert_eq!(result, 0, "ghostty_formatter_set failed for the selection");
-            let writer = Writer { write: collect, userdata: (&raw mut out).cast() };
-            let result = ghostty_formatter_format(formatter, writer);
-            ghostty_formatter_free(formatter);
-            assert_eq!(result, 0, "ghostty_formatter_format failed");
-        }
-        String::from_utf8_lossy(&out).into_owned()
+    /// Both are made from the cursor and the grid.
+    fn cells(&self, start: Point, end: Point, trim: bool) -> String {
+        self.library.text_between(start, end, Form { trim, unwrap: false }).expect("the cells of the cursor's row are there")
     }
 }
 
@@ -925,7 +559,7 @@ impl Terminal {
     pub fn done(&mut self, input: &Input) -> Done {
         match input {
             Input::Key(key) => self.key(key),
-            Input::Paste(text) => self.pasted(text).into(),
+            Input::Paste(text) => self.library.paste(text).into(),
             Input::Type(text) => self.typed(text).into(),
             Input::Replace { text, before, after } => {
                 let mut bytes = Vec::new();
@@ -934,7 +568,7 @@ impl Terminal {
                         bytes.extend(self.pressed(key));
                     }
                 }
-                bytes.extend(self.pasted(text));
+                bytes.extend(self.library.paste(text));
                 bytes.into()
             }
             Input::Mouse(mouse) => self.mouse(mouse),
@@ -981,63 +615,28 @@ impl Terminal {
         if std::mem::replace(&mut self.focused, focused) == focused {
             return bytes;
         }
-        unsafe { ghostty_terminal_focus(self.raw, focused) };
         // What is let go elsewhere is not heard of here.
         if let Some(down) = self.down.take_if(|_| !focused) {
             bytes = self.key_event(&Key { action: Action::Release, text: None, ..down });
         }
-        if self.mode(MODE_FOCUS_EVENT) {
-            let (mut out, mut written) = ([0u8; 8], 0usize);
-            unsafe { ghostty_focus_encode((!focused).into(), out.as_mut_ptr(), out.len(), &mut written) };
-            bytes.extend(&out[..written]);
+        if self.library.mode(MODE_FOCUS_EVENT) {
+            bytes.extend(focus(focused));
         }
         bytes
     }
 
-    /// Whether the program has a DEC mode on.
-    fn mode(&self, mode: u16) -> bool {
-        let mut config = ModeConfig { mode, value: false };
-        unsafe { ghostty_terminal_get(self.raw, DATA_MODE, (&raw mut config).cast()) };
-        config.value
-    }
-
     /// What one key event is to the shell. Nothing when the program is told
     /// nothing of it.
-    fn key_event(&mut self, key: &Key) -> Vec<u8> {
-        let text = key.text.as_deref().unwrap_or_default();
-        // A printable shifted key has already used Shift to produce its text.
-        let consumed = if key.text.is_some() && key.mods.shift { MODS_SHIFT } else { 0 };
-        let (mut encoder, mut event) = (std::ptr::null_mut(), std::ptr::null_mut());
-        let mut out = vec![0u8; text.len() + 64];
-        let mut written = 0usize;
-        unsafe {
-            if ghostty_key_encoder_new(std::ptr::null(), &mut encoder) != 0 {
-                return Vec::new();
-            }
-            if ghostty_key_event_new(std::ptr::null(), &mut event) != 0 {
-                ghostty_key_encoder_free(encoder);
-                return Vec::new();
-            }
-            ghostty_key_encoder_set_from_terminal(encoder, self.raw);
-            ghostty_key_event_set_action(event, key.action as i32);
-            ghostty_key_event_set_key(event, key.key);
-            ghostty_key_event_set_mods(event, bits(key.mods));
-            ghostty_key_event_set_consumed_mods(event, consumed);
-            ghostty_key_event_set_unshifted_codepoint(event, key.unshifted);
-            ghostty_key_event_set_utf8(event, Text { ptr: text.as_ptr(), len: text.len() });
-            let mut result = ghostty_key_encoder_encode(encoder, event, out.as_mut_ptr(), out.len(), &mut written);
-            if result == OUT_OF_SPACE {
-                out.resize(written, 0);
-                result = ghostty_key_encoder_encode(encoder, event, out.as_mut_ptr(), out.len(), &mut written);
-            }
-            ghostty_key_event_free(event);
-            ghostty_key_encoder_free(encoder);
-            if result != 0 {
-                return Vec::new();
-            }
-        }
-        out.truncate(written);
-        out
+    fn key_event(&self, key: &Key) -> Vec<u8> {
+        self.library.key(&KeyEvent {
+            action: key.action as i32,
+            key: key.key,
+            mods: bits(key.mods),
+            // A printable shifted key has already used Shift to produce its text.
+            consumed: if key.text.is_some() && key.mods.shift { MODS_SHIFT } else { 0 },
+            unshifted: key.unshifted,
+            text: key.text.as_deref().unwrap_or_default(),
+        })
     }
 
     /// `key` pressed and let go.
@@ -1062,44 +661,12 @@ impl Terminal {
         }
         bytes
     }
-
-    /// `text` pasted: marked as a paste for a program that asked for that,
-    /// and with its line ends as Enter for one that did not.
-    fn pasted(&mut self, text: &str) -> Vec<u8> {
-        if text.is_empty() {
-            return Vec::new();
-        }
-        let marked = self.mode(MODE_BRACKETED_PASTE);
-        let mut data = text.as_bytes().to_vec();
-        let mut out = vec![0u8; data.len() + 16];
-        let mut written = 0usize;
-        unsafe {
-            let encode = |data: &mut Vec<u8>, out: &mut Vec<u8>, written: &mut usize| {
-                ghostty_paste_encode(data.as_mut_ptr(), data.len(), marked, out.as_mut_ptr(), out.len(), written)
-            };
-            let mut result = encode(&mut data, &mut out, &mut written);
-            if result == OUT_OF_SPACE {
-                out.resize(written, 0);
-                result = encode(&mut data, &mut out, &mut written);
-            }
-            if result != 0 {
-                return Vec::new();
-            }
-        }
-        out.truncate(written);
-        out
-    }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        self.pointer.free(self.raw);
-        unsafe { ghostty_terminal_free(self.raw) };
+        self.pointer.free(self.library.raw());
     }
-}
-
-fn point(tag: i32, x: u16, y: u32) -> Point {
-    Point { tag, value: PointValue { coordinate: Coordinate { x, y } } }
 }
 
 fn report(size: Size) -> SizeReport {
@@ -1137,13 +704,13 @@ mod tests {
         assert_eq!(terminal.pressed(KEY_ENTER), b"\r");
         assert_eq!(terminal.pressed(KEY_BACKSPACE), b"\x7f");
         assert_eq!(terminal.pressed(KEY_DELETE), b"\x1b[3~");
-        assert_eq!(terminal.pasted("a\nb"), b"a\rb");
-        assert_eq!(terminal.pasted(""), b"");
+        assert_eq!(terminal.library.paste("a\nb"), b"a\rb");
+        assert_eq!(terminal.library.paste(""), b"");
         // One that wants a paste marked.
         let _ = terminal.feed(b"\x1b[?2004h");
-        assert_eq!(terminal.pasted("a\nb"), b"\x1b[200~a\nb\x1b[201~");
+        assert_eq!(terminal.library.paste("a\nb"), b"\x1b[200~a\nb\x1b[201~");
         let _ = terminal.feed(b"\x1b[?2004l");
-        assert_eq!(terminal.pasted("a\nb"), b"a\rb");
+        assert_eq!(terminal.library.paste("a\nb"), b"a\rb");
         // One that wants the cursor keys of an application, and every key
         // as an escape code, its letting go too.
         let _ = terminal.feed(b"\x1b[>11u");
@@ -1528,6 +1095,19 @@ mod tests {
         assert_eq!(terminal.apply(&short), vec!["palette"]);
     }
 
+    /// ConPTY has its cursor in the same row before and after, and fills the rows below.
+    #[test]
+    #[cfg(windows)]
+    fn no_history_comes_back_as_the_screen_grows() {
+        let mut terminal = Terminal::new(size(20, 6), &TerminalSettings::default()).unwrap();
+        let _ = terminal.feed(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10\x1b[4;1H\x1b[Jprompt> aaa");
+        for (rows, cursor) in [(3, 2), (6, 2), (3, 2), (6, 2), (1, 0), (6, 0)] {
+            let _ = terminal.resize(size(20, rows));
+            assert_eq!(terminal.library.cursor().1, cursor, "{rows} rows");
+        }
+        assert!(terminal.text().starts_with("1\n2\n3\n"));
+    }
+
     #[test]
     fn a_resize_reflows() {
         let mut terminal = terminal();
@@ -1733,7 +1313,7 @@ mod tests {
         assert_eq!(terminal.done(&Input::Focus(true)), Done::default());
         // At once when it asks, and then of every change.
         assert_eq!(terminal.feed(b"\x1b[?1004h"), b"\x1b[I");
-        assert_eq!(terminal.feed(b"\x1b[?1004h"), b"\x1b[I");
+        assert_eq!(terminal.feed(b"\x1b[6n\x1b[?1004h\x1b[6n"), b"\x1b[1;1R\x1b[I\x1b[1;1R");
         assert_eq!(terminal.feed(b"\x1b[?1004l\x1bc"), b"");
         assert_eq!(terminal.feed(b"\x1b[?1004h"), b"\x1b[I");
         assert_eq!(terminal.done(&Input::Focus(false)).bytes, b"\x1b[O");

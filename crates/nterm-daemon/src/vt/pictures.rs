@@ -1,71 +1,10 @@
 //! The pictures of a terminal: where it shows them, and their pixels.
-use super::{DATA_KITTY_GRAPHICS, DATA_TOTAL_ROWS, Raw, Terminal, Text, ghostty_terminal_get};
-use nterm_session::lines::pictures::{Layer, Pictures, Placed};
-use std::ffi::c_void;
-use std::time::{Duration, Instant};
-
-const GRAPHICS_GENERATION: i32 = 2;
-
-const IMAGE_WIDTH: i32 = 3;
-const IMAGE_HEIGHT: i32 = 4;
-const IMAGE_FORMAT: i32 = 5;
-const IMAGE_PIXELS: i32 = 7;
-const IMAGE_GENERATION: i32 = 9;
-
-const STATE_IMAGE_ITERATOR: i32 = 22;
-const STATE_OVERSCAN: i32 = 20;
-const STATE_OPT_OVERSCAN: i32 = 2;
-
-const PLACED_IMAGE: i32 = 2;
-const PLACED_GENERATION: i32 = 3;
-const PLACED_LAYER: i32 = 4;
-const PLACED_Z: i32 = 5;
-/// The column, the row, and after the size in cells the offset, the size and
-/// the source, each across and then down.
-const PLACED_COLUMN: i32 = 6;
-const PLACED_ROW: i32 = 7;
-const PLACED_OFFSET: i32 = 10;
-const PLACED_SIZE: i32 = 12;
-const PLACED_SOURCE: i32 = 14;
-const PLACED_SOURCE_SIZE: i32 = 16;
-
-const SCROLL_BOTTOM: i32 = 1;
-const SCROLL_ROW: i32 = 3;
+use super::*;
+use ghostty_terminal::Terminal as Library;
+use nterm_session::lines::pictures::{Layer, Placed};
 
 /// How many rows of a history are looked at at a time.
 const STEP: u16 = 4096;
-
-/// GhosttyRenderStateOverscan.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Overscan {
-    above: u16,
-    below: u16,
-}
-
-/// GhosttyTerminalScrollViewport.
-#[repr(C)]
-struct Scroll {
-    tag: i32,
-    value: [u64; 2],
-}
-
-unsafe extern "C" {
-    fn ghostty_kitty_graphics_get(graphics: *mut c_void, data: i32, out: *mut c_void) -> i32;
-    fn ghostty_kitty_graphics_image(graphics: *mut c_void, id: u32) -> *const c_void;
-    fn ghostty_kitty_graphics_image_get(image: *const c_void, data: i32, out: *mut c_void) -> i32;
-    fn ghostty_kitty_graphics_animation_tick(graphics: *mut c_void, now_ms: u64, next_ms: *mut u64) -> i32;
-    fn ghostty_render_state_new(allocator: *const c_void, state: *mut *mut c_void) -> i32;
-    fn ghostty_render_state_free(state: *mut c_void);
-    fn ghostty_render_state_update(state: *mut c_void, terminal: Raw) -> i32;
-    fn ghostty_render_state_get(state: *mut c_void, data: i32, out: *mut c_void) -> i32;
-    fn ghostty_render_state_set(state: *mut c_void, option: i32, value: *const c_void) -> i32;
-    fn ghostty_render_state_image_iterator_new(allocator: *const c_void, iterator: *mut *mut c_void) -> i32;
-    fn ghostty_render_state_image_iterator_free(iterator: *mut c_void);
-    fn ghostty_render_state_image_iterator_next(iterator: *mut c_void) -> bool;
-    fn ghostty_render_state_image_get(iterator: *mut c_void, data: i32, out: *mut c_void) -> i32;
-    fn ghostty_terminal_scroll_viewport(terminal: Raw, behavior: Scroll) -> i32;
-}
 
 /// The pixels of a picture as a program gave them, row by row from the top left,
 /// eight bits a channel.
@@ -94,10 +33,10 @@ impl Finder {
 
     /// The pictures in the rows that are in view, and below them as far as was
     /// asked for, with the `z` that they are drawn by.
-    fn find(&mut self, raw: Raw) -> Vec<(i32, Placed)> {
+    fn find(&mut self, library: &Library) -> Vec<(i32, Placed)> {
         let mut found = Vec::new();
         unsafe {
-            if ghostty_render_state_update(self.state, raw) != 0
+            if ghostty_render_state_update(self.state, library.raw()) != 0
                 || ghostty_render_state_get(self.state, STATE_IMAGE_ITERATOR, (&raw mut self.iterator).cast()) != 0
             {
                 return found;
@@ -149,19 +88,19 @@ fn in_order(cell: [u32; 2], mut found: Vec<(i32, Placed)>) -> Pictures {
 
 /// Where its pictures are. None if a program never gave it one, since its screen
 /// was last another.
-fn graphics(raw: Raw) -> Option<*mut c_void> {
+fn graphics(library: &Library) -> Option<*mut c_void> {
     let mut graphics: *mut c_void = std::ptr::null_mut();
     let mut generation = 0u64;
     let there = unsafe {
-        ghostty_terminal_get(raw, DATA_KITTY_GRAPHICS, (&raw mut graphics).cast()) == 0
+        library.get(DATA_KITTY_GRAPHICS, &mut graphics)
             && ghostty_kitty_graphics_get(graphics, GRAPHICS_GENERATION, (&raw mut generation).cast()) == 0
     };
     (there && generation != 0).then_some(graphics)
 }
 
 /// The pictures that it shows, whose cells are of `cell` pixels.
-pub(super) fn shown(raw: Raw, cell: [u32; 2]) -> Pictures {
-    let found = graphics(raw).and_then(|_| Finder::new()).map(|mut finder| finder.find(raw));
+pub(super) fn shown(library: &Library, cell: [u32; 2]) -> Pictures {
+    let found = graphics(library).and_then(|_| Finder::new()).map(|mut finder| finder.find(library));
     in_order(cell, found.unwrap_or_default())
 }
 
@@ -169,22 +108,20 @@ impl Terminal {
     /// The pictures of its history and its screen, whose rows are counted from
     /// the first of the history.
     pub(super) fn all_pictures(&mut self) -> Pictures {
-        let raw = self.raw;
         let mut found: Vec<(i32, Placed)> = Vec::new();
-        if let Some(mut finder) = graphics(raw).and_then(|_| Finder::new()) {
-            let height = usize::from(self.grid().1);
-            let mut total = 0usize;
-            unsafe { ghostty_terminal_get(raw, DATA_TOTAL_ROWS, (&raw mut total).cast()) };
+        if let Some(mut finder) = graphics(&self.library).and_then(|_| Finder::new()) {
+            let raw = self.library.raw();
+            let (height, total) = (usize::from(self.library.grid().1), self.library.total_rows());
             let mut top = 0;
             loop {
                 let last = total.saturating_sub(height);
-                let scroll = Scroll { tag: SCROLL_ROW, value: [top.min(last) as u64, 0] };
-                let overscan = Overscan { above: 0, below: STEP };
-                let mut has = Overscan::default();
+                let scroll = ScrollViewport { tag: SCROLL_ROW, value: [top.min(last) as u64, 0] };
+                let overscan = RenderStateOverscan { above: 0, below: STEP };
+                let mut has = RenderStateOverscan::default();
                 let seen = unsafe {
                     ghostty_terminal_scroll_viewport(raw, scroll);
                     ghostty_render_state_set(finder.state, STATE_OPT_OVERSCAN, (&raw const overscan).cast());
-                    let seen = finder.find(raw);
+                    let seen = finder.find(&self.library);
                     ghostty_render_state_get(finder.state, STATE_OVERSCAN, (&raw mut has).cast());
                     seen
                 };
@@ -200,7 +137,7 @@ impl Terminal {
                     break;
                 }
             }
-            unsafe { ghostty_terminal_scroll_viewport(raw, Scroll { tag: SCROLL_BOTTOM, value: [0; 2] }) };
+            unsafe { ghostty_terminal_scroll_viewport(raw, ScrollViewport { tag: SCROLL_BOTTOM, value: [0; 2] }) };
         }
         in_order([self.hooks.size.cell_width, self.hooks.size.cell_height], found)
     }
@@ -211,14 +148,14 @@ impl Terminal {
     }
 
     fn image(&self, image: u32) -> Option<*const c_void> {
-        let image = unsafe { ghostty_kitty_graphics_image(graphics(self.raw)?, image) };
+        let image = unsafe { ghostty_kitty_graphics_image(graphics(&self.library)?, image) };
         (!image.is_null()).then_some(image)
     }
 
     /// The pixels that picture `image` has now. None if it has none yet.
     pub fn pixels(&self, image: u32) -> Option<Pixels> {
         let image = self.image(image)?;
-        let mut pixels = Text { ptr: std::ptr::null(), len: 0 };
+        let mut pixels = Text::EMPTY;
         if unsafe { ghostty_kitty_graphics_image_get(image, IMAGE_PIXELS, (&raw mut pixels).cast()) } != 0 {
             return None;
         }
@@ -228,7 +165,7 @@ impl Terminal {
             3 => png::ColorType::GrayscaleAlpha,
             _ => png::ColorType::Grayscale,
         };
-        let bytes = unsafe { std::slice::from_raw_parts(pixels.ptr, pixels.len) }.to_vec();
+        let bytes = unsafe { pixels.bytes() }.to_vec();
         Some(Pixels { size: [image_value(image, IMAGE_WIDTH), image_value(image, IMAGE_HEIGHT)], color, bytes })
     }
 
@@ -236,7 +173,7 @@ impl Terminal {
     /// any moves.
     pub fn animate(&mut self) -> Option<Instant> {
         // Nothing of a screen that its program holds is to change.
-        let graphics = graphics(self.raw).filter(|_| self.hooks.held.is_none())?;
+        let graphics = graphics(&self.library).filter(|_| self.hooks.held.is_none())?;
         let generation = || {
             let mut generation = 0u64;
             unsafe { ghostty_kitty_graphics_get(graphics, GRAPHICS_GENERATION, (&raw mut generation).cast()) };

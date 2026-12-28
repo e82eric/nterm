@@ -154,7 +154,7 @@ impl Pane {
     /// The page as it is now, for `scale`.
     pub(crate) fn page(&self, scale: f32) -> Arc<GridPage> {
         let palette = crate::colors::palette();
-        let cells = (&*self.app as &dyn crate::grid::Library).cells(scale).unwrap();
+        let cells = self.app.cells(scale, 0.0).unwrap();
         let cell = [cells.cell_width, cells.cell_height];
         // As much as there is of the pane, in whole rows.
         let [width, height] = [self.rect.width(), self.rect.height()].map(|side| (side * scale).round() as u32);
@@ -285,7 +285,7 @@ fn a_page_that_is_closed_leaves_nothing_on_the_gpu() {
     on_app_thread(|fixture| {
         let app = app("");
         drop(Pane::new(fixture, &app, 1.0, SIZE));
-        app.1.finish();
+        app.threads.finish();
         let before = fixture.context.usage();
         for _ in 0..10 {
             let mut pane = Pane::new(fixture, &app, 1.0, SIZE);
@@ -293,7 +293,7 @@ fn a_page_that_is_closed_leaves_nothing_on_the_gpu() {
             pane.rect = pane.rect.shrink(40.0);
             pane.frame();
         }
-        app.1.finish();
+        app.threads.finish();
         assert_eq!(fixture.context.usage(), before);
     });
 }
@@ -359,8 +359,8 @@ fn a_page_has_its_background_past_the_last_column() {
     on_app_thread(|fixture| {
         let app = App::new("");
         for scale in [1.0, 1.5] {
-            let cells = app.cells(scale);
-            let size = [40 * cells.cell_width + 7, 10 * cells.cell_height];
+            let [width, height] = app.fits(scale as f32).unwrap().cell;
+            let size = [40 * width + 7, 10 * height];
             let terminal = Terminal::bare(&app, &fixture.context, scale, size);
             // A color in every cell of every row, up to the last.
             terminal.write(b"\x1b[44m\x1b[2J\x1b[H\x1b[?25l");

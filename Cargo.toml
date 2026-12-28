@@ -2,6 +2,8 @@
 # does not rebuild or restart with the UI.
 [workspace]
 members = ["crates/nterm-session", "crates/nterm-daemon"]
+# It has its own.
+exclude = ["ghostty"]
 default-members = [".", "crates/nterm-daemon"]
 
 [package]
@@ -50,10 +52,13 @@ png = "0.18"
 # What is looked up for every cell that is drawn: egui has it.
 ahash = { version = "0.8", default-features = false, features = ["std", "no-rng"] }
 nterm-session = { path = "crates/nterm-session" }
+# Ghostty's fonts, which it builds itself, with zig.
+ghostty-fonts = { path = "ghostty/rust/ghostty-fonts" }
 
 [dev-dependencies]
 # The terminal that a pane has, for what the drawing is tested with.
 nterm-daemon = { path = "crates/nterm-daemon" }
+ghostty-terminal = { path = "ghostty/rust/ghostty-terminal" }
 # The checksums of pictures and colors that tests compare with: `png` has it.
 crc32fast = "1.5"
 

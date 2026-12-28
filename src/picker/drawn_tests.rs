@@ -160,7 +160,7 @@ fn a_preview_is_drawn_by_a_grid_and_the_list_is_as_it_was() {
             assert_eq!(page.rows, 12);
             assert_eq!(page.cell, cell);
             assert!((rect.height() - 12.0 * cell.y).abs() < 0.01);
-            let cells = crate::grid::Library::cells(&*app, scale).unwrap();
+            let cells = app.cells(scale, 0.0).unwrap();
             let (wide, tall) = (cells.cell_width, cells.cell_height);
             assert!((cell * scale - egui::vec2(wide as f32, tall as f32)).length() < 0.001);
             let (frame, _) = grid.painter().read_frame().unwrap();
@@ -249,7 +249,7 @@ fn a_list_gone_through_fast_has_one_thread_and_the_last_preview() {
         let (used, bytes) = fixture.context.usage();
         for _ in 0..200 {
             shown.pass(&[UP]);
-            assert_eq!(app.1.running(), 1);
+            assert_eq!(app.threads.running(), 1);
         }
         let row = shown.picker.shared.selection().unwrap().index;
         assert!(row > 50, "{row}");
@@ -271,12 +271,12 @@ fn pickers_opened_and_closed_fast_leave_nothing() {
                 shown.until("asked for", |shown| shown.painter().page().is_some());
             }
             drop(shown);
-            most = (most.0.max(app.1.running()), most.1.max(fixture.context.usage().0));
+            most = (most.0.max(app.threads.running()), most.1.max(fixture.context.usage().0));
         }
         println!("at the most {} threads, and {} resources over the {before} there were", most.0, most.1 - before);
         assert!(most.0 <= 4, "{} threads", most.0);
         let end = Instant::now() + Duration::from_secs(20);
-        while app.1.running() > 0 {
+        while app.threads.running() > 0 {
             assert!(Instant::now() < end);
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -304,7 +304,7 @@ fn a_picker_in_the_place_of_another_has_its_grid() {
         let mut shown = Shown { picker, ctx: shown.ctx, shapes: Vec::new() };
         assert!(Rc::ptr_eq(shown.picker.painter.as_ref().unwrap(), &before));
         shown.until_shows("a new preview");
-        assert_eq!(app.1.running(), 1);
+        assert_eq!(app.threads.running(), 1);
     });
 }
 

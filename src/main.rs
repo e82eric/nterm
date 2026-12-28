@@ -9,7 +9,6 @@ mod clipboard;
 mod colors;
 mod config;
 mod error_log;
-mod ghostty_ffi;
 mod gpu;
 mod graphics;
 mod grid;
@@ -28,7 +27,6 @@ mod themes;
 mod toast;
 mod worker;
 
-use std::ffi::CString;
 
 fn main() -> std::process::ExitCode {
     let result =
@@ -47,20 +45,6 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn encode_args(args: Vec<String>) -> Result<Vec<CString>, native_error::FatalError> {
-    args.into_iter()
-        .enumerate()
-        .map(|(index, arg)| {
-            CString::new(arg).map_err(|error| {
-                native_error::FatalError::new(
-                    "encode startup arguments",
-                    format!("Argument {index}: {error}"),
-                )
-            })
-        })
-        .collect()
-}
-
 fn run() -> Result<(), native_error::FatalError> {
     use native_error::FatalResult;
     let mut issues = Vec::new();
@@ -75,21 +59,8 @@ fn run() -> Result<(), native_error::FatalError> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let (args, pickers, floating_padding, ui_colors, reload_source) =
+    let (style, pickers, floating_padding, ui_colors, reload_source) =
         config::prepare_with_reload(arguments, &mut issues).fatal("read startup arguments")?;
-    let args = encode_args(args)?;
     crate::colors::COLORS.configure(ui_colors);
-    app::run(args, pickers, floating_padding, issues, reload_source)
-}
-
-#[cfg(test)]
-mod startup_tests {
-    #[test]
-    fn nul_argument_is_reported_without_panicking_or_echoing_contents() {
-        let error = super::encode_args(vec!["ghostty".into(), "secret\0argument".into()])
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("Argument 1"));
-        assert!(!error.contains("secret"));
-    }
+    app::run(style, pickers, floating_padding, issues, reload_source)
 }

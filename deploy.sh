@@ -34,11 +34,11 @@ if ! $skip_build; then
     "$root/build.sh"
 fi
 
-# The binary loads libghostty.so from $ORIGIN/../lib. nterm finds the themes
+# nterm finds the themes
 # (share/ghostty/themes) in the share folder above it, and its daemon the terminfo
 # that a pane's shell is given.
 icon=share/icons/hicolor/128x128/apps/com.mitchellh.ghostty.png
-for required in bin/nterm bin/nterm-daemon bin/npick lib/libghostty.so \
+for required in bin/nterm bin/nterm-daemon bin/npick \
     share/ghostty/themes share/nterm/lua/nterm/git.lua share/nterm/bash/nterm.bash \
     share/ghostty/shell-integration share/terminfo/x/xterm-ghostty "$icon"; do
     if [[ ! -e $output/$required ]]; then
@@ -55,9 +55,8 @@ mkdir -p "$parent"
 stage=$(mktemp -d "$parent/.nterm.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 chmod 755 "$stage"
-mkdir -p "$stage/bin" "$stage/lib" "$stage/share" "$stage/$(dirname "$icon")"
+mkdir -p "$stage/bin" "$stage/share" "$stage/$(dirname "$icon")"
 cp "$output/bin/nterm" "$output/bin/nterm-daemon" "$output/bin/npick" "$stage/bin/"
-cp "$output/lib/libghostty.so" "$stage/lib/"
 cp -R "$output/share/ghostty" "$output/share/terminfo" "$stage/share/"
 cp "$output/$icon" "$stage/$icon"
 # Lua modules for require() in nterm.lua, and what a bash shell in a pane

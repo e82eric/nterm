@@ -1,11 +1,10 @@
 use crate::actions::AppAction;
 use crate::app::UserEvent;
 use crate::graphics as glow;
-use ghostty_app::GhosttyApp;
+use crate::grid::TerminalStyle;
 
 mod empty;
 pub(crate) mod floating;
-pub(crate) mod ghostty_app;
 mod layout;
 pub(crate) mod marks;
 mod miniature;
@@ -54,8 +53,8 @@ pub(crate) struct TerminalView {
     requests_posted: bool,
     proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
     window: egui_winit::winit::window::WindowId,
-    /// The ghostty application, which every window shares.
-    app: std::rc::Rc<GhosttyApp>,
+    /// Which every window shares.
+    style: std::rc::Rc<TerminalStyle>,
     /// Set by the status bar's close button; the app then closes this window.
     close_requested: bool,
     /// The preview of the workspace whose row the picker has selected.
@@ -119,7 +118,7 @@ enum Browse {
 
 impl TerminalView {
     pub(crate) fn apply_theme(&mut self, name: &str) -> Result<(), String> {
-        self.app.apply_theme(name)?;
+        self.style.apply_theme(&self.context, name)?;
         self.context.request_repaint();
         Ok(())
     }
@@ -142,23 +141,22 @@ impl TerminalView {
     }
 
     pub(crate) fn new(
-        app: std::rc::Rc<GhosttyApp>,
+        style: std::rc::Rc<TerminalStyle>,
         egui_ctx: &egui::Context,
         proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
         window: egui_winit::winit::window::WindowId,
         command_label: String,
         picker_bindings: crate::picker::config::Bindings,
         floating_padding: Option<crate::config::FloatingPadding>,
-        mut issues: Vec<String>,
+        issues: Vec<String>,
         reload_source: crate::config::ReloadSource,
     ) -> Result<Self, crate::native_error::FatalError> {
-        issues.extend(app.take_config_issues());
         // The window starts with no terminal: what it shows first depends on
         // what the session daemon holds, and the daemon is reached while the
         // window is already up.
         crate::session::connect(&crate::session::Place::Here);
         Ok(Self::without_panes(
-            app,
+            style,
             egui_ctx,
             proxy,
             window,
@@ -175,7 +173,7 @@ impl TerminalView {
     /// `empty`.
     pub(crate) fn new_window(&self, window: egui_winit::winit::window::WindowId) -> Self {
         Self::without_panes(
-            self.app.clone(),
+            self.style.clone(),
             &self.context,
             self.proxy.clone(),
             window,
@@ -189,7 +187,7 @@ impl TerminalView {
 
     /// A view of no workspace: the window is given them by their daemons.
     fn without_panes(
-        app: std::rc::Rc<GhosttyApp>,
+        style: std::rc::Rc<TerminalStyle>,
         context: &egui::Context,
         proxy: egui_winit::winit::event_loop::EventLoopProxy<UserEvent>,
         window: egui_winit::winit::window::WindowId,
@@ -203,7 +201,7 @@ impl TerminalView {
             messages: crate::messages::Messages::new(issues),
             toasts: Default::default(),
             context: context.clone(),
-            workspaces: shown::ShownWorkspaces::new(app.clone()),
+            workspaces: shown::ShownWorkspaces::new(style.clone()),
             command_label,
             reload_source,
             close_requested: false,
@@ -220,7 +218,7 @@ impl TerminalView {
             requests_posted: false,
             proxy,
             window,
-            app,
+            style,
         }
     }
 
@@ -504,7 +502,7 @@ impl TerminalView {
                         || config.font_family.is_some()
                         || config.font_size.is_some()
                     {
-                        if let Err(error) = self.app.apply_settings(&config) {
+                        if let Err(error) = self.style.apply_settings(ctx, &config) {
                             self.show_error("Could not reload configuration", error);
                             return;
                         }
@@ -668,9 +666,9 @@ impl TerminalView {
     /// and say what there is to say of it: see `ShownWorkspaces::take_up`. Called
     /// every frame.
     fn apply_layout_changes(&mut self, gl: &glow::Context) {
-        let (app, context, window) = (&self.app, &self.context, self.window);
+        let (style, context, window) = (&self.style, &self.context, self.window);
         let make = |shell: &crate::session::Adopt, place: &crate::session::Place| {
-            Terminal::create(app, context, gl, window, shell, place).map_err(|e| e.to_string())
+            Terminal::create(style, context, gl, window, shell, place).map_err(|e| e.to_string())
         };
         for heard in self.workspaces.take_up(&make) {
             match heard {
@@ -684,7 +682,7 @@ impl TerminalView {
     /// picker's preview: see `Miniature::show`. Called every frame.
     fn show_miniature(&mut self, ctx: &egui::Context, content: egui::Rect, gl: &glow::Context) {
         let selected = self.workspaces_picker().and_then(|picker| picker.previewed().cloned());
-        let painter_factory = crate::grid::PainterFactory::new(self.app.clone(), gl);
+        let painter_factory = crate::grid::PainterFactory::new(self.style.clone(), gl);
         let style = miniature::Style { configured: &self.picker_bindings.workspace_appearance, floating_padding: self.floating_padding };
         self.miniature.show(ctx, content, selected, &self.workspaces, &style, &painter_factory, &self.on_screen);
     }
