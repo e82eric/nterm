@@ -9,6 +9,8 @@
 //! $env:NTERM_SAVE_IMAGES = 1; .\test.ps1 grid::tests::screens; $env:NTERM_SAVE_IMAGES = $null
 //! ```
 //!
+//! A run that saves fails, as it compares nothing.
+//!
 //! They depend on the software adapter of Windows, which draws them, and on the
 //! fonts of the system, for the characters that nterm's own font lacks. `made-on.txt`
 //! has the adapter's version and what fonts there were.
@@ -57,8 +59,9 @@ pub(super) fn made_elsewhere(fixture: &Fixture) -> Option<String> {
     let with = |made: &str| made.trim().replace('\n', "; ");
     (there != here).then(|| {
         format!(
-            "But they were saved with another adapter or other fonts, so that need not be a fault of the drawing.\nSaved with: {}\nHere: {}\n\
-             NTERM_AGAINST=grid compares with Ghostty's grid instead. Or save the pictures with the code as it was, and compare with those.",
+            "The saved pictures were made with another adapter or other fonts, so where pictures differ it may be for that, and not for the drawing.\n\
+             Saved with: {}\nHere: {}\n\
+             To know, compare with Ghostty's grid by NTERM_AGAINST=grid, or save the pictures with the code as it was and compare with those.",
             with(&there),
             with(&here)
         )
@@ -68,9 +71,9 @@ pub(super) fn made_elsewhere(fixture: &Fixture) -> Option<String> {
 /// The saved pictures of a group, which are compared or saved anew.
 pub(super) struct Pictures {
     group: &'static str,
-    saves: bool,
+    pub(super) saves: bool,
     folder: PathBuf,
-    /// Of `random`, by the screen.
+    /// Of `random`, by the screen: those there are, or those to save.
     sums: BTreeMap<u32, Vec<u32>>,
     /// Of the screen that is drawn.
     drawn: Vec<u32>,
@@ -88,7 +91,7 @@ impl Pictures {
                 let _ = std::fs::remove_dir_all(folder.join(group));
             }
         }
-        let sums = if group == "random" { read(&std::fs::read_to_string(folder.join(RANDOM)).unwrap_or_default()) } else { Default::default() };
+        let sums = if group == "random" && !saves { read(&std::fs::read_to_string(folder.join(RANDOM)).unwrap_or_default()) } else { Default::default() };
         Self { group, saves, folder, sums, drawn: Vec::new() }
     }
 

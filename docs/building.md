@@ -130,7 +130,8 @@ Ghostty's renderer draws now, as is always done on Linux and macOS and with a
 graphics card: the pictures are of Windows' software adapter and its fonts.
 
 When a look is changed on purpose, save the pictures that nterm draws now, which
-takes several minutes, and look at what has changed in them before you commit them:
+takes several minutes, and look at what has changed in them before you commit them.
+A run that saves them ends as failed, because it compares nothing:
 
 ```powershell
 $env:NTERM_SAVE_IMAGES = 1; .\test.ps1 grid::tests::screens; $env:NTERM_SAVE_IMAGES = $null

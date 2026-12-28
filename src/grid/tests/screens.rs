@@ -654,14 +654,15 @@ fn check(group: &'static str, screens: fn() -> Vec<Screen>) {
             println!("{group}: {}, {} stages, {:.0} ms", screen.name, screen.stages.len(), start.elapsed().as_secs_f64() * 1000.0);
         }
         println!("{group}: {count} screens, {stages} pictures");
-        let elsewhere = saved.and_then(|saved| {
+        let mut note = String::new();
+        if let Some(saved) = saved {
+            let saves = saved.saves;
             wrong.extend(saved.close(stages));
-            saved::made_elsewhere(fixture)
-        });
-        match elsewhere.filter(|_| !wrong.is_empty()) {
-            Some(why) => panic!("{} of {stages} pictures of {group} are not as saved. {why}\nThe first: {}", wrong.len(), wrong[0]),
-            None => assert!(wrong.is_empty(), "{} wrong of {stages} pictures of {group}, see target/screens:\n{}", wrong.len(), wrong.join("\n")),
+            // So that a variable that is still set does not make every run pass.
+            assert!(!saves, "{stages} pictures of {group} are saved, and nothing was compared: take NTERM_SAVE_IMAGES away for that\n{}", wrong.join("\n"));
+            note = saved::made_elsewhere(fixture).map_or(note, |why| format!("\n{why}"));
         }
+        assert!(wrong.is_empty(), "{} wrong of {stages} pictures of {group}, see target/screens:\n{}{note}", wrong.len(), wrong.join("\n"));
     });
 }
 
