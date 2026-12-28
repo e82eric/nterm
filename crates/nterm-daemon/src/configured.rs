@@ -227,6 +227,9 @@ struct Last {
     read: Read,
 }
 
+/// Longer than the steps in which a file's time goes on.
+const REST: Duration = Duration::from_millis(50);
+
 /// The file, as last read.
 pub(crate) struct Configured {
     /// The one file to read, in place of looking for it.
@@ -299,7 +302,7 @@ impl Configured {
     /// is the one to read, since it was last read.
     fn current(&self) -> std::sync::MutexGuard<'_, Last> {
         let at = self.path().and_then(|path| {
-            let changed = std::fs::metadata(&path).and_then(|file| file.modified()).ok()?;
+            let changed = at_rest(&path)?;
             Some((path, changed))
         });
         let mut last = self.last.lock().unwrap();
@@ -322,6 +325,21 @@ impl Configured {
             last.at = at;
         }
         last
+    }
+}
+
+/// When the file last changed, once that is `REST` ago. What saves a file empties it and
+/// then writes it: read meanwhile it is half a file, which would stay the one read if the
+/// time it has then is the same as after. One that never rests is taken as it is.
+fn at_rest(path: &Path) -> Option<SystemTime> {
+    let mut tries = 0;
+    loop {
+        let changed = std::fs::metadata(path).and_then(|file| file.modified()).ok()?;
+        tries += 1;
+        match changed.elapsed().ok().and_then(|age| REST.checked_sub(age)) {
+            Some(left) if tries < 10 => std::thread::sleep(left),
+            _ => return Some(changed),
+        }
     }
 }
 
@@ -897,6 +915,14 @@ mod tests {
         for test in ["prompts", "prompts-bad", "prompts-text", "prompts-none"] {
             let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("nterm-configured-{test}-{}", std::process::id())));
         }
+    }
+
+    #[test]
+    fn a_file_is_read_once_it_has_been_left_alone() {
+        let path = file("rest", "return {}");
+        assert!(at_rest(&path).unwrap().elapsed().unwrap() >= REST);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(at_rest(&path), None);
     }
 
     #[test]
