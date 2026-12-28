@@ -19,7 +19,7 @@ use crate::terminal::Wake;
 use crossbeam_channel::{Receiver, Sender};
 use nfm_egui::copy_mode::CellRange;
 use nfm_egui::fed::{Asked, Found, Page, Row, Rows};
-use nterm_session::lines::pictures::Piece;
+use nterm_session::screen::Piece;
 use nterm_session::{
     copying::Said,
     DEFAULT_SESSION, GHOSTTY_REVISION,

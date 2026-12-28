@@ -6,7 +6,8 @@
 //! printed in the meantime waits for a piece at the most.
 use crate::server::{Outbox, Shell, State};
 use crate::vt::Pixels;
-use nterm_session::lines::pictures::{Pictures, Piece};
+use nterm_session::lines::pictures::Pictures;
+use nterm_session::screen::Piece;
 use nterm_session::protocol::{Control, Frame, PaneId};
 use std::sync::{Arc, Condvar, Mutex};
 

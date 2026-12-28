@@ -17,6 +17,13 @@ pub mod commands;
 mod drawn;
 pub use drawn::Part;
 
+/// How many rows of a terminal each page has that `HeldRows::new` is made of, but the last:
+/// few, so that little memory is used at a time, and no more than can all be of other
+/// styles.
+pub fn history_step(columns: u16) -> u16 {
+    (u16::MAX / columns.max(1)).min(64)
+}
+
 pub struct HeldRows {
     lines: Arc<Lines>,
     columns: u32,

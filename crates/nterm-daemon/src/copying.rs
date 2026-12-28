@@ -23,7 +23,7 @@ use nterm_session::copying::{Copying, Found, Hint, Hints, Mark, Mode, Said, Sear
 use nterm_session::held::HeldRows;
 use nterm_session::held::commands::{self, Boundaries, Commands};
 use nterm_session::input::Input;
-use nterm_session::screen::{Modes, More, Screen};
+use nterm_session::screen::{Modes, Screen};
 use nterm_session::prompts::Patterns;
 use nterm_session::protocol::{Control, Frame, PaneId};
 use std::collections::VecDeque;
@@ -388,7 +388,8 @@ impl Kept {
         let screen = Screen {
             page: self.rows.page(self.top, self.height),
             pictures: self.rows.pictures_from(self.top, self.height),
-            more: More { modes: self.modes, copy: Some(self.shown()) },
+            modes: self.modes,
+            copy: Some(self.shown()),
         };
         let mut state = shell.state.lock().unwrap();
         if let Some(copy) = state.copies.iter_mut().find(|copy| self.link.is(copy)) {

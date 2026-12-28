@@ -1,7 +1,8 @@
 //! The rows of a held copy that are in view, as a grid draws them.
 use super::{HeldRows, Kind, Place, Row};
+use crate::form;
 use crate::lines::pictures::{Pictures, Placed};
-use crate::lines::{Colors, Cursor, Line, Page, Prompt, Span, Styles, Text, form, push};
+use crate::lines::{Colors, Cursor, Line, Page, Prompt, Span, Styles, Text, push};
 use bincode::Options;
 use serde::{Deserialize, Serialize};
 

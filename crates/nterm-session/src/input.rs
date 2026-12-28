@@ -1,6 +1,7 @@
 //! What is done at a pane, sent to the daemon as it was done: the daemon's
 //! terminal makes of it what the shell's program asked to be told.
 use crate::copying::Copying;
+use crate::form;
 use bincode::Options as _;
 use nfm_copy_mode::keys;
 use serde::{Deserialize, Serialize};
@@ -107,10 +108,6 @@ pub struct Mods {
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,
-}
-
-fn form() -> impl bincode::Options {
-    bincode::DefaultOptions::new()
 }
 
 impl Input {

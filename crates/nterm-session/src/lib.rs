@@ -22,6 +22,14 @@ pub mod screen;
 pub mod shell;
 pub mod split;
 
+/// How rows, screens and what else has many numbers in it are sent. A number takes a byte
+/// as long as it is small, and nothing is named, so the two ends must be of one version:
+/// what is changed in a type that is sent, those of `lines` among them, needs another
+/// `protocol::PROTOCOL_VERSION`.
+pub fn form() -> impl bincode::Options {
+    bincode::DefaultOptions::new()
+}
+
 /// The ghostty revision this build was made from.
 pub const GHOSTTY_REVISION: &str = env!("NTERM_GHOSTTY_REVISION");
 

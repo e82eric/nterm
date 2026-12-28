@@ -369,7 +369,7 @@ impl Drawing {
 
     fn shows(&self) -> Shows {
         let edges = self.renderer.as_ref().map_or([0, 0], Drawer::edges);
-        Shows { modes: self.screen.more.modes, cursor: self.screen.page.cursor.at, edges, copy: self.copy.clone() }
+        Shows { modes: self.screen.modes, cursor: self.screen.page.cursor.at, edges, copy: self.copy.clone() }
     }
 
     /// Look for the link where the mouse is. There is none if that panics: the
@@ -426,7 +426,7 @@ impl Drawing {
         };
         let renderer = self.renderer.as_mut().ok_or("nothing to draw with")?;
         // Of rows with marks on them others are given, now and as they go.
-        let marks = self.screen.more.copy.as_ref().map(|copy| (copy.top, marks_of(copy, drawn_as.labels.as_deref())));
+        let marks = self.screen.copy.as_ref().map(|copy| (copy.top, marks_of(copy, drawn_as.labels.as_deref())));
         self.changed.append(&mut self.marked);
         self.marked.extend(marks.iter().flat_map(|(top, marks)| marks.rows(*top, page.rows)));
         self.changed.extend(&self.marked);
@@ -518,7 +518,7 @@ fn run(shared: &Shared, wake: &impl Fn()) {
             match Change::decode(&bytes).and_then(|change| drawing.screen.take(change)) {
                 Ok(rows) => {
                     drawing.changed.extend(rows);
-                    drawing.copy = drawing.screen.more.copy.clone().map(Arc::new);
+                    drawing.copy = drawing.screen.copy.clone().map(Arc::new);
                     drawing.turn = turn;
                 }
                 Err(error) => say("What a shell shows cannot be read", &error),

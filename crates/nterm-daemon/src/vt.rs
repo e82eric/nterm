@@ -14,12 +14,9 @@ pub use rows::page;
 use ghostty_terminal::{Form, KeyEvent, Point, Rows, focus, sys::*};
 use nterm_session::held::HeldRows;
 use nterm_session::input::{Action, Input, Key, Mods};
-use nterm_session::lines::{
-    self,
-    pictures::Pictures,
-};
+use nterm_session::lines::pictures::Pictures;
 use nterm_session::protocol::{AtCursor, Size, TerminalSettings};
-use nterm_session::screen::{Modes, More, Screen};
+use nterm_session::screen::{Modes, Screen};
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
@@ -158,7 +155,7 @@ impl Shown {
     }
 
     pub fn screen(self) -> Screen {
-        Screen { page: rows::page(&self.rows), pictures: self.pictures, more: More { modes: self.modes, copy: None } }
+        Screen { page: rows::page(&self.rows), pictures: self.pictures, modes: self.modes, copy: None }
     }
 }
 
@@ -444,7 +441,7 @@ impl Terminal {
     /// too. None if the library has no memory for it.
     pub fn rows(&mut self) -> Option<(Pictures, HeldRows)> {
         let pictures = self.all_pictures();
-        let step = lines::history_step(self.library.grid().0);
+        let step = nterm_session::held::history_step(self.library.grid().0);
         std::thread::scope(|scope| {
             // Reading waits when it is this many ahead.
             let (give, parts) = std::sync::mpsc::sync_channel(8);
@@ -682,6 +679,7 @@ fn report(size: Size) -> SizeReport {
 mod tests {
     use super::*;
     use nterm_session::input::{Act, Button, Mouse, MouseAct, Picture};
+    use bincode::Options as _;
     use nterm_session::lines::Page;
     use nterm_session::screen::Change;
 
@@ -1130,7 +1128,7 @@ mod tests {
         assert_eq!(rows.len(), 1001);
         for line in 0..1000 {
             assert_eq!(rows.row(line).unwrap().text, format!("{line} 中文 e\u{301}"));
-            assert_eq!(rows.styles(line)[0].1.foreground, lines::Color::Palette((line % 8) as u8));
+            assert_eq!(rows.styles(line)[0].1.foreground, nterm_session::lines::Color::Palette((line % 8) as u8));
         }
         assert_eq!((rows.cursor().x, rows.cursor().y), (4, 1001 - 24 + 1));
     }
@@ -1155,9 +1153,10 @@ mod tests {
             (page.colors, page.cursor.color) = (None, None);
             let saved = path.with_extension("rows");
             if std::env::var_os("NTERM_SAVE_ROWS").is_some() {
-                std::fs::write(&saved, page.encode()).unwrap();
+                std::fs::write(&saved, nterm_session::form().serialize(&page).unwrap()).unwrap();
             }
-            assert_eq!(Page::decode(&std::fs::read(saved).unwrap()), Ok(page), "{}", path.display());
+            let saved: Page = nterm_session::form().deserialize(&std::fs::read(saved).unwrap()).unwrap();
+            assert_eq!(saved, page, "{}", path.display());
             cases += 1;
         }
         assert!(cases > 5);
@@ -1216,7 +1215,7 @@ mod tests {
         assert_eq!(terminal.selected_text(), "words here\nand");
         assert_ne!(terminal.turn(), turn);
         assert_eq!(&terminal.marks()[..3], [Some([5, 79]), Some([0, 2]), None]);
-        assert!(terminal.read().unwrap().screen().more.modes.selected);
+        assert!(terminal.read().unwrap().screen().modes.selected);
 
         let block = Mods { ctrl: true, alt: true, ..PLAIN };
         // Not a second click where the last drag began.
@@ -1242,7 +1241,7 @@ mod tests {
         // The right button copies and unselects.
         let done = terminal.done(&at([0, 0], press(Button::Right), PLAIN));
         assert_eq!(done, Done { bytes: Vec::new(), copied: Some("words here\nand".into()) });
-        assert!(!terminal.read().unwrap().screen().more.modes.selected);
+        assert!(!terminal.read().unwrap().screen().modes.selected);
         assert_eq!(terminal.done(&at([0, 0], press(Button::Right), PLAIN)), Done::default());
 
         // Beside a screen that a program has made narrower than the pane, or
@@ -1260,7 +1259,7 @@ mod tests {
     fn a_program_that_asks_is_told_of_the_mouse_and_shift_selects_all_the_same() {
         let mut terminal = terminal();
         let _ = terminal.feed(b"some words\x1b[?1000h\x1b[?1006h");
-        assert!(terminal.read().unwrap().screen().more.modes.mouse);
+        assert!(terminal.read().unwrap().screen().modes.mouse);
         assert_eq!(terminal.drag([5, 0], [7, 0], PLAIN), "\x1b[<0;6;1M\x1b[<0;8;1m");
         assert_eq!(terminal.drag([5, 0], [7, 0], SHIFT), "");
         assert_eq!(terminal.selected_text(), "wor");

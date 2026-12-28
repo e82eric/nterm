@@ -49,7 +49,7 @@ impl Twin {
     fn held(&self, columns: u16) -> HeldRows {
         let mut first = 0;
         let pages = std::iter::from_fn(|| {
-            let page = self.page(first, lines::history_step(columns));
+            let page = self.page(first, nterm_session::held::history_step(columns));
             first += u64::from(page.rows);
             (page.rows > 0).then_some(Ok(page))
         });

@@ -687,10 +687,10 @@ pub enum Frame {
     /// 0; the daemon knows a program by its connection.
     Shell { channel: u32, bytes: Vec<u8> },
     /// What is different in what a pane shows, for `Control::Watch` with this
-    /// `watch`: `lines::screen::Change::encode` gave the bytes.
+    /// `watch`: `screen::Change::encode` gave the bytes.
     Changed { watch: u32, bytes: Vec<u8> },
     /// A part of a picture that the pane shows, or that a copy of its rows has:
-    /// `lines::pictures::Piece::encode` gave the bytes. Each is
+    /// `screen::Piece::encode` gave the bytes. Each is
     /// answered with `Control::PieceTaken`, and a few are on their way at a time.
     Picture { pane: PaneId, bytes: Vec<u8> },
     /// To a UI: what shows for the row it asked of with `request`, where

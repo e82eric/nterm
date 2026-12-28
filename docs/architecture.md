@@ -46,9 +46,9 @@ fences and returns old textures without running egui or swapping buffers.
 
 The session daemon has the only terminal of a pane. A window that shows the pane
 watches it, and so does one that shows a miniature of it. The daemon sends each
-watcher the whole screen once (a `Page` of `nfm-lines`), then only
-what is another (`screen` in it, and `crates/nterm-session/src/screen.rs`): rows, where rows moved to, the cursor, the
-colors, the modes the window goes by, and where pictures are. It sends the next
+watcher the whole screen once (a `Change` that has all of it), then only
+what is another (`crates/nterm-session/src/screen.rs`): rows of `nfm-lines`, where rows
+moved to, the cursor, the colors, the modes the window goes by, and where pictures are. It sends the next
 change once the watcher has said that it took the last one, and makes it from the
 screen as it is then: screens in between are skipped, and nothing queues up
 behind a slow window (`crates/nterm-daemon/src/watch.rs`). A pane that is not

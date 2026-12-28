@@ -318,7 +318,7 @@ fn draw(fixture: &Fixture, screen: &Screen, mut each: impl FnMut(&str, &Stage, &
             (held, shown) = (Shows::blank(), None);
             vec![0]
         } else {
-            let now = Shows { page, pictures: stage.placed(app), more: Default::default() };
+            let now = Shows { page, pictures: stage.placed(app), modes: Default::default(), copy: None };
             let change = now.since(shown.as_ref());
             shown = Some(now);
             change.map_or_else(Vec::new, |change| held.take(change).unwrap())

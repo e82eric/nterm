@@ -10,17 +10,14 @@ use nterm_session::{
     copying::{Copying, Found, Mark, Said, Search, Selects, Shown, Start},
     held::Part,
     input::{Button, Input, Mods, Mouse, MouseAct, Picture},
-    lines::{
-        self, Text,
-        pictures::Piece,
-    },
+    lines::{self, Text},
     pipe::{self, Connection, Writer},
     relay,
     protocol::{
         Control, CopyLists, Frame, PROTOCOL_VERSION, PaneId, PaneInfo, PickerSaid, PreviewKind, SessionInfo, Size,
         TerminalSettings,
     },
-    screen::{Change, Screen},
+    screen::{Change, Piece, Screen},
 };
 use std::{
     io::Write,
@@ -2157,7 +2154,7 @@ fn what_is_selected_at_a_pane_shows_and_is_given_to_the_one_that_shows_it() {
         let Control::Selected { text, .. } = ui.control(|control| matches!(control, Control::Selected { ask: 7, .. })) else { unreachable!() };
         assert_eq!(text, expected);
     }
-    assert!(shown.copy.more.modes.selected);
+    assert!(shown.copy.modes.selected);
     done(&mut ui, mouse(0.0, 0, MouseAct::Press { button: Button::Right, link: None }));
     let Control::Copied { text, .. } = ui.control(|control| matches!(control, Control::Copied { .. })) else { unreachable!() };
     assert_eq!(text, "sel");
@@ -2232,8 +2229,8 @@ impl Copied {
 
     /// What is seen of the copy once that is as `wanted`.
     fn seen(&mut self, what: &str, wanted: impl Fn(&Shown) -> bool) -> Shown {
-        self.shown.until(&mut self.ui, what, |shown| shown.copy.more.copy.as_ref().is_some_and(&wanted));
-        self.shown.copy.more.copy.clone().unwrap()
+        self.shown.until(&mut self.ui, what, |shown| shown.copy.copy.as_ref().is_some_and(&wanted));
+        self.shown.copy.copy.clone().unwrap()
     }
 
     fn said(&mut self) -> Said {
@@ -2244,7 +2241,7 @@ impl Copied {
     /// The row on the screen that reads `text`.
     fn row(&self, text: &str) -> u64 {
         let row = self.shown.text().lines().position(|line| line == text).unwrap_or_else(|| panic!("no {text}:\n{}", self.shown.text()));
-        self.shown.copy.more.copy.as_ref().unwrap().top + row as u64
+        self.shown.copy.copy.as_ref().unwrap().top + row as u64
     }
 
     fn copied(&mut self) -> String {
@@ -2277,7 +2274,7 @@ fn copy_mode_is_on_a_copy_that_only_the_window_with_it_sees() {
     one.ui.input(pane, "echo else^where\r");
     live.until(&mut other, "what was typed elsewhere", |live| live.text().contains("\nelsewhere\n"));
     small.until(&mut one.ui, "that in the miniature", |small| small.text().contains("\nelsewhere\n"));
-    assert!(live.copy.more.copy.is_none() && small.copy.more.copy.is_none());
+    assert!(live.copy.copy.is_none() && small.copy.copy.is_none());
     one.types("G");
     let last = one.seen("the last row", |shown| shown.top > 0);
     assert!(!one.shown.text().contains("elsewhere"), "{}", one.shown.text());
@@ -2304,13 +2301,13 @@ fn copy_mode_is_on_a_copy_that_only_the_window_with_it_sees() {
     // What is typed after the key that leaves is for the shell.
     one.types("\x1becho af^ter\r");
     assert!(matches!(one.said(), Said::Ended { .. }));
-    one.shown.until(&mut one.ui, "the shell again", |shown| shown.copy.more.copy.is_none() && shown.text().contains("\nafter\n"));
+    one.shown.until(&mut one.ui, "the shell again", |shown| shown.copy.copy.is_none() && shown.text().contains("\nafter\n"));
     // Another copy has what there is by then, and goes when the window says.
     one.open(2);
     one.seen("another copy", |shown| shown.number == 2 && shown.top > last.top);
     assert!(one.shown.text().contains("\nafter\n"));
     one.does(Copying::Close);
-    one.shown.until(&mut one.ui, "the shell", |shown| shown.copy.more.copy.is_none());
+    one.shown.until(&mut one.ui, "the shell", |shown| shown.copy.copy.is_none());
     one.ui.shutdown();
 }
 
@@ -2413,7 +2410,7 @@ fn what_a_window_does_before_it_hears_of_a_key_is_done_as_if_it_had() {
     let left = one.number;
     one.types("echo af^ter\r");
     assert_eq!(one.said(), Said::Ended { after: left });
-    one.shown.until(&mut one.ui, "the shell", |shown| shown.copy.more.copy.is_none() && shown.text().contains("\nafter\n"));
+    one.shown.until(&mut one.ui, "the shell", |shown| shown.copy.copy.is_none() && shown.text().contains("\nafter\n"));
 
     // Copy mode that is started again is on the rows as they are by then.
     one.start(false);
