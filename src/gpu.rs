@@ -52,6 +52,9 @@ impl SharedGpu {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = Self::backends();
         descriptor.flags = wgpu::InstanceFlags::from_build_config().with_env();
+        // Windows has this one. By default wgpu looks for the other, `dxcompiler.dll`, in
+        // every folder of PATH, and would run in nterm whatever has that name there.
+        descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
         let instance = wgpu::Instance::new(descriptor);
         let adapter = adapter(&instance)?;
         let info = adapter.get_info();
