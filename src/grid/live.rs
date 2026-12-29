@@ -510,10 +510,8 @@ impl Drawing {
             Fit::Cells(cells) => cells.size(page.columns, page.rows),
         };
         let renderer = self.renderer.as_mut().ok_or("nothing to draw with")?;
-        // The renderer has a cursor at its place only where each line is a cell high.
-        let hollow = !drawn_as.focused && page.is_even();
         // Of rows with marks on them others are given, now and as they go.
-        let marks = self.screen.copy.as_ref().map(|copy| (copy.top, marks_of(copy, drawn_as.labels.as_deref(), hollow)));
+        let marks = self.screen.copy.as_ref().map(|copy| (copy.top, marks_of(copy, drawn_as.labels.as_deref())));
         self.changed.append(&mut self.marked);
         self.marked.extend(marks.iter().flat_map(|(top, marks)| marks.rows(*top, page.rows)));
         self.changed.extend(&self.marked);
@@ -545,11 +543,10 @@ fn made_at(size: [u32; 2]) -> [u32; 2] {
 }
 
 /// What is marked on a copy's rows: what a quick select does if it is over that.
-/// Copy mode's cursor is `hollow` or not.
-fn marks_of(copy: &Shown, labels: Option<&Labels>, hollow: bool) -> Marks {
+fn marks_of(copy: &Shown, labels: Option<&Labels>) -> Marks {
     match copy.hints {
         Some(hints) => labels.filter(|labels| (labels.copy, labels.hints) == (copy.number, hints)).map_or_else(Marks::default, |labels| labels.marks.clone()),
-        None => Marks::of(copy, hollow),
+        None => Marks::of(copy),
     }
 }
 

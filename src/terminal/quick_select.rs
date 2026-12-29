@@ -200,7 +200,7 @@ impl Hinted {
                 inverts: false,
             },
         };
-        let marks = Marks { layers: vec![hints, origin], labels, hollow: None };
+        let marks = Marks { layers: vec![hints, origin], labels, cursor: None };
         terminal.label(self.hints.number, marks);
     }
 }

@@ -325,7 +325,7 @@ fn a_cell_is_marked_by_the_first_layer_that_covers_it() {
         };
         let look = |layers, labels| {
             let mut page = rows.page(0, 3);
-            Marks { layers, labels, hollow: None }.put_on(&mut page, 0);
+            Marks { layers, labels, cursor: None }.put_on(&mut page, 0);
             let (cells, _) = drawn(&page, 0);
             assert!(drawn(&page, 1).0.iter().all(|cell| *cell == (String::new(), lines::Style::default())));
             let texts: Vec<_> = cells.iter().map(|(text, _)| text.clone()).collect();

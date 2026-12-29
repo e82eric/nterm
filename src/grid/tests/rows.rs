@@ -281,11 +281,10 @@ fn a_link_is_found_and_underlined_under_the_mouse_and_composed_text_is_at_the_cu
     });
 }
 
-/// Copy mode's cursor is as the terminal's own without focus, and with it a cell in other
-/// colors, whatever else its cell is marked with.
+/// Copy mode's cursor is as the terminal's own, whatever else its cell is marked with.
 #[test]
 fn copy_modes_cursor_is_hollow_without_focus() {
-    use crate::grid::lines::Form;
+    use crate::grid::lines::{Figure, Form, Line};
     use crate::grid::live::{Fit, Live};
     use nfm_egui::copy_mode::{CellPosition, CellRange};
     use nterm_session::{copying::{Mark, Shown}, screen::Screen};
@@ -317,8 +316,10 @@ fn copy_modes_cursor_is_hollow_without_focus() {
         let cursor = palette.copy_cursor_background.unwrap_or(palette.accent);
         let code = |of: u8, color: egui::Color32| format!("\x1b[{of};2;{};{};{}m", color.r(), color.g(), color.b());
         let text = "a => word\r\n\u{4e2d}\u{6587} end";
+        // Whose own cursor has copy mode's color on the text that it is on.
+        let theme = App::new(&format!("cursor-text = {}", &palette.background.to_hex()[..7]));
         let terminal = |over: &str| {
-            let terminal = Terminal::new(&app, &fixture.context, 1.0, size);
+            let terminal = Terminal::new(&theme, &fixture.context, 1.0, size);
             terminal.write(format!("{text}\x1b[?25l{over}\x1b[0m").as_bytes());
             terminal
         };
@@ -326,22 +327,22 @@ fn copy_modes_cursor_is_hollow_without_focus() {
         page.cursor = Default::default();
         let selected = code(48, palette.selection_background);
         let found = code(38, palette.search_match_text) + &code(48, palette.search_match_background);
-        // Where it is, the text there, what else is marked, and the terminal's text with that.
-        for (name, at, under, others, over) in [
-            ("on a letter", [6, 0], "o", vec![], String::new()),
-            ("on a ligature", [2, 0], "=", vec![], String::new()),
-            ("on a wide character", [0, 1], "\u{4e2d}", vec![], String::new()),
-            ("past the end of a line", [15, 1], " ", vec![], String::new()),
-            ("on a blank row", [0, 3], " ", vec![], String::new()),
-            ("on a selection", [6, 0], "o", vec![(Mark::Selected, marked([5, 0], 8))], format!("\x1b[1;6H{selected}word")),
-            ("on a match", [5, 0], "w", vec![(Mark::Found, marked([5, 0], 8))], format!("\x1b[1;6H{found}word")),
+        // Where it is, what else is marked, and the terminal's text with that.
+        for (name, at, others, over) in [
+            ("on a letter", [6, 0], vec![], String::new()),
+            ("on a ligature", [2, 0], vec![], String::new()),
+            ("on a wide character", [0, 1], vec![], String::new()),
+            ("past the end of a line", [15, 1], vec![], String::new()),
+            ("on a blank row", [0, 3], vec![], String::new()),
+            ("on a selection", [6, 0], vec![(Mark::Selected, marked([5, 0], 8))], format!("\x1b[1;6H{selected}word")),
+            ("on a match", [5, 0], vec![(Mark::Found, marked([5, 0], 8))], format!("\x1b[1;6H{found}word")),
         ] {
             let marks: Vec<_> = [(Mark::Cursor, marked(at, at[0]))].into_iter().chain(others).collect();
             feed(&page, marks);
             let place = format!("\x1b[{};{}H", at[1] + 1, at[0] + 1);
             let own = format!("\x1b]12;#{:02x}{:02x}{:02x}\x1b\\\x1b[2 q\x1b[?25h", cursor.r(), cursor.g(), cursor.b());
-            let hollow = terminal(&format!("{over}\x1b[0m{place}{own}")).draw(false, true);
-            let filled = terminal(&format!("{over}{place}{}{}{under}", code(38, palette.background), code(48, cursor))).draw(true, true);
+            let own = terminal(&format!("{over}\x1b[0m{place}{own}"));
+            let (hollow, filled) = (own.draw(false, true), own.draw(true, true));
             assert!(hollow.differing(&filled).0 > 0);
             assert_eq!(next().differing(&hollow), (0, None), "{name}, without focus");
             live.focus(true);
@@ -349,13 +350,35 @@ fn copy_modes_cursor_is_hollow_without_focus() {
             live.focus(false);
             assert_eq!(next().differing(&hollow), (0, None), "{name}, without focus again");
         }
-        // On a page with a line of another height it is the same with focus and without.
+        // With focus and without, and how many pixels of each have its color.
+        let mut both = |page: &Page, marks| {
+            feed(page, marks);
+            let without = next();
+            live.focus(true);
+            let with = next();
+            live.focus(false);
+            let _ = next();
+            let colored = |image: &Image| image.pixels().filter(|pixel| pixel[..3] == [cursor.r(), cursor.g(), cursor.b()]).count();
+            let colored = [&with, &without].map(colored);
+            (with, without, colored)
+        };
+        // What was just yanked is seen, and not the cursor on it.
+        let yanked = || (Mark::Yanked(1.0), marked([5, 0], 8));
+        let (with, without, _) = both(&page, vec![yanked(), (Mark::Cursor, marked([6, 0], 6))]);
+        assert_eq!(with.differing(&without), (0, None));
+        assert_eq!(both(&page, vec![yanked()]).0.differing(&with), (0, None));
+        // On a line of another height, and on one under it.
         page.lines[0].form = Some(Form { height: 200, size: 150, ..Form::default() });
-        feed(&page, vec![(Mark::Cursor, marked([2, 1], 2))]);
-        let without = next();
-        assert!(without.pixels().any(|pixel| pixel[..3] == [cursor.r(), cursor.g(), cursor.b()]));
-        live.focus(true);
-        assert_eq!(next().differing(&without), (0, None));
+        for at in [[2, 0], [2, 1]] {
+            let (.., [with, without]) = both(&page, vec![(Mark::Cursor, marked(at, 2))]);
+            assert!(with > without && without > 0, "{with} and {without} at {at:?}");
+        }
+        // A figure has a frame, which is no other without focus.
+        let figure = Figure { number: 1, column: 0, size: [500, 200], frame: None };
+        page.lines[0] = Line { form: Some(Form { height: 200, figure: Some(figure), ..Form::default() }), ..Line::default() };
+        let (with, without, [colored, _]) = both(&page, vec![(Mark::Cursor, marked([0, 0], 0))]);
+        assert!(colored > 0);
+        assert_eq!(with.differing(&without), (0, None));
         drop(live);
         app.threads.finish();
     });

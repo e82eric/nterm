@@ -51,6 +51,7 @@ pub fn page(rows: &Rows) -> lines::Page {
             blinking: cursor.blinking,
             password_input: cursor.password_input,
             color: cursor.has_color.then_some(cursor.color),
+            text: None,
         },
     }
 }
