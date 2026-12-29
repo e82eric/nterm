@@ -107,6 +107,8 @@ struct Slot {
     turn: u64,
     /// Whether the picture drawn last is of a screen that was sent since.
     current: bool,
+    /// Nobody looks at it: see `Live::rest`.
+    rests: bool,
     /// What was sent and not yet taken, of that turn.
     change: Option<(Vec<u8>, Took)>,
     /// The pictures that have come.
@@ -143,6 +145,7 @@ impl Shared {
         let slot = Slot {
             turn: 0,
             current: false,
+            rests: false,
             change: None,
             album: Arc::default(),
             drawings: Arc::default(),
@@ -215,11 +218,20 @@ impl Live {
         let mut slot = self.shared.slot();
         slot.turn += 1;
         slot.current = false;
+        slot.rests = false;
         let unused = (slot.change.take(), slot.drawn.take());
         let turn = slot.turn;
         drop(slot);
         drop(unused);
         Feeder(self.shared.clone(), turn)
+    }
+
+    /// Nobody looks at it until the next `feeder` is asked for: no texture is kept
+    /// but those of the pictures that were drawn. To be said again once one of these
+    /// is let go.
+    pub(crate) fn rest(&self) {
+        self.shared.slot().rests = true;
+        self.shared.asked.notify_one();
     }
 
     /// Whether a picture was drawn since the last `feeder` was asked for.
@@ -673,6 +685,9 @@ fn next(shared: &Shared, drawing: &mut Drawing) -> Option<Next> {
         }
         if let Some((number, size)) = drawing.unmade() {
             return Some(Next::Make(number, size));
+        }
+        if slot.rests && let Some(renderer) = &mut drawing.renderer {
+            renderer.rest();
         }
         slot = match until.filter(|_| can) {
             Some(until) => {

@@ -175,8 +175,8 @@ impl Terminal {
     /// Before the window draws a frame: stop watching the shell if the frame
     /// before did not show it.
     pub(super) fn before_frame(&mut self) {
-        if !self.watched.seen.take() {
-            self.watched.watch.take();
+        if !self.watched.seen.take() && self.watched.watch.take().is_some() {
+            self.watched.live.rest();
         }
         self.watched.configure(&self.style, &self.session);
     }
@@ -263,6 +263,10 @@ impl Terminal {
             .store(false, Ordering::Release);
         let Some(frame) = self.watched.live.take() else { return false };
         self.painter.lock().show(frame);
+        // One that was still drawn when it was no longer seen: that before it goes.
+        if self.watched.watch.borrow().is_none() {
+            self.watched.live.rest();
+        }
         true
     }
 

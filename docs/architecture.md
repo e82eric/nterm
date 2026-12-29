@@ -59,7 +59,7 @@ moved to, the cursor, the colors, the modes the window goes by, and where pictur
 change once the watcher has said that it took the last one, and makes it from the
 screen as it is then: screens in between are skipped, and nothing queues up
 behind a slow window (`crates/nterm-daemon/src/watch.rs`). A pane that is not
-seen is not watched. A program that holds its screen back (synchronized output)
+seen is not watched, and keeps the one picture that it was last seen by. A program that holds its screen back (synchronized output)
 is waited for, and for no longer than a second.
 
 In the window, `src/grid/live.rs` keeps the screen it was sent and draws it on

@@ -90,6 +90,56 @@ fn a_watched_pane_is_drawn_as_its_terminal_is() {
     });
 }
 
+/// What nobody looks at keeps the picture it was seen by and no other, and is drawn
+/// again once it is seen.
+#[test]
+fn a_pane_that_rests_keeps_one_picture() {
+    use crate::grid::live::{Fit, Live};
+    use nterm_session::screen::Screen;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    on_app_thread(|fixture| {
+        let app = Rc::new(App::new(""));
+        let (ready, pictures) = mpsc::channel();
+        let live = Live::new(app.clone(), &fixture.context, move || ready.send(()).unwrap()).unwrap();
+        let mut picture = crate::grid::Picture::new(&fixture.context);
+        let mut next = || {
+            pictures.recv_timeout(Duration::from_secs(20)).expect("a picture");
+            picture.show(live.take().expect("the picture"));
+            picture.read().unwrap()
+        };
+        let size = app.size(1.0, 80, 24);
+        let texture = u64::from(size[0] * size[1] * 4);
+        let used = || fixture.context.usage().1;
+        let rests = |less: u64| {
+            live.rest();
+            let end = Instant::now() + Duration::from_secs(20);
+            while used() >= less {
+                assert!(Instant::now() < end, "{} bytes, and not less than {less}", used());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        live.fit(Fit::Size(size), 1.0);
+        let _ = next();
+        let one = used();
+        for _ in 0..2 {
+            // One is shown, and another is drawn that takes its place.
+            let terminal = Terminal::new(&app, &fixture.context, 1.0, size);
+            terminal.write(b"\x1b[?25lone");
+            live.feeder().feed(Screen { page: terminal.page(), ..Screen::blank() }.since(None).unwrap().encode(), Box::new(|| ()));
+            let (_, shown) = next();
+            assert_eq!(Image { size, rgba: shown }.differing(&terminal.draw(false, true)), (0, None));
+            // It has a texture too.
+            drop(terminal);
+            assert!(used() >= one + texture);
+            rests(one + texture);
+            assert!(used() >= one);
+        }
+        drop(live);
+        app.threads.finish();
+    });
+}
+
 /// As the terminal itself draws them, but for its cursor.
 #[test]
 fn a_held_copy_is_drawn_as_its_terminal_is() {
