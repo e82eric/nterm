@@ -1394,9 +1394,9 @@ impl TerminalView {
         painting.tiled(ui.painter(), |painter, pane, inner, radius| {
             let at = PaneAt { workspace: shown_id, pane };
             if let Some(p) = self.workspaces.terminal(at) {
-                let radius = radius * scale;
-                p.terminal().set_corner_radius(radius);
-                painter.add(egui::PaintCallback { rect: inner, callback: p.terminal().paint_callback() });
+                let look = p.terminal().seen();
+                look.set_corner_radius(radius * scale);
+                painter.add(egui::PaintCallback { rect: inner, callback: look.paint_callback() });
             }
             // One with no shell yet, or that will have none, says so.
             if let Some(says) = self.workspaces.waiting(at).and_then(|waiting| waiting.says()) {

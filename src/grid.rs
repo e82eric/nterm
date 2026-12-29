@@ -12,7 +12,9 @@ mod pictures;
 mod style;
 pub(crate) use nfm_line_renderer::{Album, Image, Theme};
 use nfm_line_renderer::{Drawer, LinkCells, Look, Scene, Sheet};
-pub(crate) use nfm_page_renderer::{Painter, Picture};
+pub(crate) use nfm_page_renderer::Painter;
+#[cfg(test)]
+pub(crate) use nfm_page_renderer::Picture;
 pub(crate) use nterm_session::lines;
 pub(crate) use pictures::unpack;
 pub(crate) use style::TerminalStyle;
@@ -21,6 +23,7 @@ pub(crate) mod tests;
 
 use crate::graphics::Context;
 use live::Live;
+use nfm_page_renderer::FramePainter;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -47,14 +50,9 @@ impl PainterFactory {
         Live::new(self.style.clone(), &self.context, wake)
     }
 
-    /// Nothing yet, for such a picture.
-    pub(crate) fn picture(&self) -> Picture {
-        Picture::new(&self.context)
-    }
-
-    /// How a terminal fits cells, at `scale` pixels to a point.
-    pub(crate) fn cells(&self, scale: f32) -> Option<nterm_session::arrange::Cells> {
-        self.style.cells(scale, 0.0)
+    /// What paints such a picture, with none yet.
+    pub(crate) fn frame_painter(&self) -> FramePainter {
+        FramePainter::new(&self.context)
     }
 
     /// One for a page that has none yet.

@@ -108,10 +108,6 @@ impl PaneController {
         &self.terminal
     }
 
-    pub(super) fn acquire_frame(&mut self) -> bool {
-        self.terminal.acquire_frame()
-    }
-
     pub(super) fn dismiss_toasts(&mut self) {
         self.terminal.dismiss_toasts();
     }
@@ -159,11 +155,6 @@ impl PaneController {
         if self.terminal.resize(rect, scale) {
             self.fit_copy();
         }
-    }
-
-    /// As `Terminal::before_frame`.
-    pub(super) fn before_frame(&mut self) {
-        self.terminal.before_frame();
     }
 
     pub(super) fn update_modes(&mut self, ctx: &egui::Context) {

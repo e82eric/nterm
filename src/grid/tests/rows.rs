@@ -135,6 +135,19 @@ fn a_pane_that_rests_keeps_one_picture() {
             rests(one + texture);
             assert!(used() >= one);
         }
+        // At a pace: each is drawn, and no sooner than that after the one before.
+        let pace = Duration::from_millis(100);
+        live.pace(pace);
+        let (feeder, start) = (live.feeder(), Instant::now());
+        for text in ["one", "two", "three"] {
+            let terminal = Terminal::new(&app, &fixture.context, 1.0, size);
+            terminal.write(b"\x1b[?25l");
+            terminal.write(text.as_bytes());
+            feeder.feed(Screen { page: terminal.page(), ..Screen::blank() }.since(None).unwrap().encode(), Box::new(|| ()));
+            let (_, shown) = next();
+            assert_eq!(Image { size, rgba: shown }.differing(&terminal.draw(false, true)), (0, None));
+        }
+        assert!(start.elapsed() >= pace * 2);
         drop(live);
         app.threads.finish();
     });

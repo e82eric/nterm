@@ -1,7 +1,7 @@
 //! What is done at a live pane, sent to its shell's daemon in the order it was
 //! done in. What of it is the window's, its links and what an input method
 //! composes, is done here.
-use super::{Terminal, Watched};
+use super::{Look, Terminal};
 use crate::grid::lines::CELL;
 use crate::grid::live::{Pointed, Shows, To};
 use crate::input::{At, Event};
@@ -37,14 +37,14 @@ impl Terminal {
         match event {
             Event::Input(input) => {
                 if let Input::Key(key) = &input {
-                    self.watched.live.typed();
+                    self.look.live.typed();
                     self.doing.may_be_selected |= key.bound.is_some();
                 }
                 self.session.done(&input);
             }
             Event::Typed { keys, or, from } => self.typed(keys, or, from),
             Event::Composed(text) => {
-                self.watched.live.compose(&text);
+                self.look.live.compose(&text);
                 self.doing.composed = text;
             }
             Event::Mouse { act: MouseAct::Wheel { turned, pixels }, .. } if self.kept.is_some() => {
@@ -55,7 +55,7 @@ impl Terminal {
     }
 
     fn mouse(&mut self, act: MouseAct, mods: Mods, at: [f32; 2]) {
-        let shows = self.watched.live.shows();
+        let shows = self.look.live.shows();
         let cell = self.cell_at(at);
         let doing = &mut self.doing;
         doing.clicks.take_if(|clicked| *clicked != cell);
@@ -72,7 +72,7 @@ impl Terminal {
                 let mut link = None;
                 if button == Button::Left {
                     (doing.clicks, doing.may_be_selected) = (Some(cell), true);
-                    link = self.watched.link_at(cell, false).and_then(|to| match to {
+                    link = self.look.link_at(cell, false).and_then(|to| match to {
                         To::Read { cells, .. } => Some(cells),
                         To::Said(_) => None,
                     });
@@ -82,7 +82,7 @@ impl Terminal {
             MouseAct::Release { button, .. } => {
                 doing.down[button as usize] = false;
                 let clicked = button == Button::Left && doing.clicks.take().is_some();
-                let to = self.watched.link_at(cell, true).filter(|_| clicked && opens_links(mods, shows.modes.mouse));
+                let to = self.look.link_at(cell, true).filter(|_| clicked && opens_links(mods, shows.modes.mouse));
                 let followed = to.is_some();
                 if let Some(to) = to {
                     self.open(to);
@@ -100,7 +100,7 @@ impl Terminal {
     }
 
     fn cell_at(&self, at: [f32; 2]) -> [u16; 2] {
-        let Shows { edges, lines, .. } = self.watched.live.shows();
+        let Shows { edges, lines, .. } = self.look.live.shows();
         let (width, height) = self.cells();
         let (columns, rows) = self.grid_size();
         if let Some(lines) = lines {
@@ -143,10 +143,10 @@ impl Terminal {
     fn point(&self, ui: &egui::Ui, rect: egui::Rect, blocked: bool) {
         let (mods, at) = ui.input(|input| (input.modifiers, input.pointer.hover_pos()));
         let at = at.filter(|at| rect.contains(*at) && !blocked && !ui.ctx().egui_wants_pointer_input());
-        self.watched.live.point(at.map(|at| {
+        self.look.live.point(at.map(|at| {
             let at = (at - rect.min) * self.scale;
             let mods = Mods { shift: mods.shift, ctrl: mods.ctrl, alt: mods.alt };
-            Pointed { cell: self.cell_at([at.x, at.y]), opens: opens_links(mods, self.watched.live.shows().modes.mouse) }
+            Pointed { cell: self.cell_at([at.x, at.y]), opens: opens_links(mods, self.look.live.shows().modes.mouse) }
         }));
     }
 
@@ -157,7 +157,7 @@ impl Terminal {
             self.end_composing();
             return;
         }
-        let shows = self.watched.live.shows();
+        let shows = self.look.live.shows();
         let (width, height) = self.cells();
         let cell = |[x, y]: [u16; 2]| {
             let [left, top] = shows.edges;
@@ -183,7 +183,7 @@ impl Terminal {
     pub(in crate::terminal) fn end_composing(&mut self) {
         self.doing.composed_at = None;
         if !std::mem::take(&mut self.doing.composed).is_empty() {
-            self.watched.live.compose("");
+            self.look.live.compose("");
         }
     }
 
@@ -237,7 +237,7 @@ impl Terminal {
             self.wake.context.request_repaint_after(left);
             return None;
         }
-        if self.kept.is_none() && !doing.may_be_selected && !self.watched.live.shows().modes.selected {
+        if self.kept.is_none() && !doing.may_be_selected && !self.look.live.shows().modes.selected {
             return Some(String::new());
         }
         doing.asks += 1;
@@ -256,7 +256,7 @@ impl Terminal {
     }
 }
 
-impl Watched {
+impl Look {
     /// The link at `cell`, as it was found for a click there that `opens` it or
     /// not.
     fn link_at(&self, cell: [u16; 2], opens: bool) -> Option<To> {

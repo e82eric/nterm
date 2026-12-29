@@ -10,26 +10,22 @@ pub(super) use kept::WAIT_SHOWN;
 mod done;
 use done::Doing;
 
+use super::look::Look;
 use crate::app::UserEvent;
 use crate::graphics as glow;
-use crate::grid::live::{Fit, Live};
+use crate::grid::live::Fit;
 use crate::grid::{PainterFactory, TerminalStyle};
 use crate::input::Event;
-use nfm_page_renderer::{FramePainter, PaintCallback, Shrunk};
 use nterm_session::input::Input;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 /// The pane's window, and what is told it of the pane from other threads.
 pub(crate) struct Wake {
     context: egui::Context,
     /// The window the pane is in, which native threads wake.
     window_id: egui_winit::winit::window::WindowId,
-    frame_ready_pending: AtomicBool,
     title: std::sync::Mutex<String>,
     /// The shell's working directory from OSC 7, if it reported one.
     pwd: std::sync::Mutex<Option<String>>,
@@ -43,7 +39,6 @@ impl Wake {
         Arc::new(Self {
             context: context.clone(),
             window_id,
-            frame_ready_pending: AtomicBool::new(false),
             title: std::sync::Mutex::new(String::new()),
             // Not known until the shell reports it.
             pwd: std::sync::Mutex::new(None),
@@ -61,13 +56,6 @@ impl Wake {
     /// egui context would not be heard.
     pub(crate) fn draw(&self) {
         crate::app::tell(UserEvent::PickerWake { window_id: self.window_id });
-    }
-
-    /// There is a picture of the pane to take.
-    fn frame_ready(&self) {
-        if !self.frame_ready_pending.swap(true, Ordering::AcqRel) && !crate::app::tell(UserEvent::FrameReady(self.window_id)) {
-            self.frame_ready_pending.store(false, Ordering::Release);
-        }
     }
 
     /// The shell calls itself `title` and says that it is at the URL `pwd`, or
@@ -94,27 +82,16 @@ fn folder_here(url: &str) -> Option<String> {
     (matches!(scheme, "file" | "kitty-shell-cwd") && ours).then(|| nterm_session::reported_folder(url)).filter(|path| !path.is_empty())
 }
 
-/// The pane as its daemon sends it.
-struct Watched {
-    live: Live,
-    /// While the pane is seen.
-    watch: RefCell<Option<crate::session::Watch>>,
-    /// It has been painted since the last frame began.
-    seen: Cell<bool>,
-    /// The settings its daemon was told.
-    told: Cell<Option<u64>>,
-}
-
 /// A terminal: the shell in the session daemon, what it shows, and what is
 /// drawn and said over it. A terminal is let go only by `destroy`, after the
 /// frame whose paint may still draw it.
 pub(super) struct Terminal {
-    watched: Watched,
+    look: Look,
     wake: Arc<Wake>,
     /// The shell in the session daemon.
     session: Arc<crate::session::Link>,
-    painter: Arc<egui::mutex::Mutex<FramePainter>>,
-    paint_callback: PaintCallback,
+    /// The settings its daemon was told.
+    told: Cell<Option<u64>>,
     size: [u32; 2],
     scale: f32,
     focused: bool,
@@ -145,21 +122,12 @@ impl Terminal {
         let wake = Wake::new(ctx, window);
         let session = crate::session::Link::prepare(wake.clone(), shell, place)
             .map_err(|e| FatalError::new("show a running shell", e))?;
-        let ready = wake.clone();
-        let live = PainterFactory::new(style.clone(), gl)
-            .live(move || ready.frame_ready())
-            .map_err(|e| FatalError::new("draw a pane", e))?;
-        let watched = Watched { live, watch: RefCell::new(None), seen: Cell::new(false), told: Cell::new(None) };
-        watched.configure(style, &session);
-        session.attach();
-        let painter = Arc::new(egui::mutex::Mutex::new(FramePainter::new(gl)));
-        let paint_callback = nfm_page_renderer::callback(Arc::clone(&painter));
-        Ok(Self {
-            watched,
+        let look = Look::new(&PainterFactory::new(style.clone(), gl), window).map_err(|e| FatalError::new("draw a pane", e))?;
+        let terminal = Self {
+            look,
             wake,
             session,
-            painter,
-            paint_callback,
+            told: Cell::new(None),
             size: [0, 0],
             scale: 0.0,
             focused: false,
@@ -169,28 +137,36 @@ impl Terminal {
             style: style.clone(),
             toasts: crate::toast::Toasts::default(),
             page: shell.info.page,
-        })
+        };
+        terminal.configure();
+        terminal.session.attach();
+        Ok(terminal)
     }
 
-    /// Before the window draws a frame: stop watching the shell if the frame
-    /// before did not show it.
-    pub(super) fn before_frame(&mut self) {
-        if !self.watched.seen.take() && self.watched.watch.take().is_some() {
-            self.watched.live.rest();
+    /// Before the window draws a frame: see `Look::before_frame`.
+    pub(super) fn before_frame(&self) {
+        self.look.before_frame();
+        self.configure();
+    }
+
+    /// Tell the shell's daemon how terminals are configured, if that
+    /// is otherwise than when it was last told.
+    fn configure(&self) {
+        let settings = Some(self.style.settings());
+        if self.told.replace(settings) != settings {
+            self.session.configure(self.style.terminal_settings());
         }
-        self.watched.configure(&self.style, &self.session);
     }
 
-    /// The pane is painted, by its own picture: what its shell shows is sent
-    /// from now on, if it is not.
-    fn see(&self) {
-        let Watched { live, watch, seen, .. } = &self.watched;
-        seen.set(true);
-        watch.borrow_mut().get_or_insert_with(|| {
+    /// It is painted, by this: what it shows, its shell's screen or its copy's, is
+    /// sent from now on, if it is not.
+    pub(super) fn seen(&self) -> &Look {
+        self.look.see(|feeder| {
             // It may have been given the focus before the daemon could be told.
             self.session.done(&Input::Focus(self.focused));
-            self.session.watch(live.feeder())
+            Some(self.session.watch(feeder))
         });
+        &self.look
     }
 
     /// The window's context, which a frame is asked of.
@@ -208,10 +184,8 @@ impl Terminal {
         &self.session
     }
 
-    /// Let go of its pictures, and have what its daemon tells of it go nowhere.
-    pub(super) fn destroy(&mut self) {
-        self.painter.lock().destroy();
-        self.watched.watch.take();
+    /// Let go of it, and have what its daemon tells of it go nowhere.
+    pub(super) fn destroy(self) {
         self.session.detach();
     }
 
@@ -254,41 +228,9 @@ impl Terminal {
         );
     }
 
-    /// Take the terminal's newest frame. Whether there was one to show.
-    pub(super) fn acquire_frame(&mut self) -> bool {
-        // Clear before taking the mailbox so a concurrent publication cannot
-        // lose its notification. The callback always draws the current frame.
-        self.wake
-            .frame_ready_pending
-            .store(false, Ordering::Release);
-        let Some(frame) = self.watched.live.take() else { return false };
-        self.painter.lock().show(frame);
-        // One that was still drawn when it was no longer seen: that before it goes.
-        if self.watched.watch.borrow().is_none() {
-            self.watched.live.rest();
-        }
-        true
-    }
-
-    /// Whether the picture of it that the window has is of before it was
-    /// watched again, and another is on its way.
-    pub(super) fn awaits_picture(&self) -> bool {
-        self.watched.watch.borrow().is_some() && !self.watched.live.is_current()
-    }
-
-    /// A callback that draws `pane`, with what the terminal shows in it,
-    /// fitted to a smaller rectangle. `laid_out` if it is on the screen too.
-    pub(super) fn miniature(&self, pane: Shrunk, laid_out: bool) -> PaintCallback {
-        self.see();
-        // One that is not on the screen is as large as its shell is.
-        if !laid_out {
-            let scale = self.context().pixels_per_point();
-            if let Some(cells) = self.style.cells(scale, 0.0) {
-                self.watched.live.fit(Fit::Cells(cells), scale);
-            }
-        }
-        self.fill();
-        nfm_page_renderer::miniature(Arc::clone(&self.painter), pane)
+    /// What was last seen of it.
+    pub(super) fn look(&self) -> &Look {
+        &self.look
     }
 
     /// Where this terminal's shell runs.
@@ -310,28 +252,12 @@ impl Terminal {
         self.session.lost()
     }
 
-    pub(super) fn set_corner_radius(&self, radius: f32) {
-        self.painter.lock().set_corner_radius(radius);
-    }
-
     pub(super) fn title(&self) -> String {
         self.wake.title.lock().unwrap().clone()
     }
 
     pub(super) fn pwd(&self) -> Option<String> {
         self.wake.pwd.lock().unwrap().clone()
-    }
-
-    /// What draws what is shown of it: its shell's screen, or its copy's.
-    pub(super) fn paint_callback(&self) -> PaintCallback {
-        self.see();
-        self.fill();
-        self.paint_callback.clone()
-    }
-
-    /// Have the terminals' background where its frame is smaller than its place.
-    fn fill(&self) {
-        self.painter.lock().set_fill(crate::colors::palette().background);
     }
 
     /// The terminal's font, or its bold one, for text drawn to match it.
@@ -367,16 +293,16 @@ impl Terminal {
         self.size = size;
         self.scale = scale;
         // Also with another font, or another theme.
-        self.watched.live.fit(Fit::Size(size), scale);
+        self.look.live.fit(Fit::Size(size), scale);
         changed
     }
 
     pub(super) fn set_focus(&mut self, focused: bool) {
         if self.focused != focused {
             self.focused = focused;
-            self.watched.live.focus(focused);
+            self.look.live.focus(focused);
             if !focused {
-                self.watched.live.point(None);
+                self.look.live.point(None);
                 self.end_composing();
             }
             self.done(vec![Event::Input(Input::Focus(focused))]);
@@ -386,7 +312,7 @@ impl Terminal {
     /// Whether a turn of the wheel up is for the history, and not for the
     /// program.
     pub(super) fn wheel_wants_history(&self) -> bool {
-        let modes = self.watched.live.shows().modes;
+        let modes = self.look.live.shows().modes;
         !modes.alternate && !modes.mouse
     }
 
@@ -409,22 +335,12 @@ impl Terminal {
 
     /// The live cursor's row in the view, if it is in it.
     pub(super) fn cursor_row(&self) -> Option<u32> {
-        self.watched.live.shows().cursor.map(|[_, y]| y.into())
+        self.look.live.shows().cursor.map(|[_, y]| y.into())
     }
 
     /// Where its lines are, if they are not all a cell high: see `Shows`.
     pub(super) fn lines(&self) -> Option<std::sync::Arc<[(i64, u16)]>> {
-        self.watched.live.shows().lines
-    }
-}
-
-impl Watched {
-    /// Tell the shell's daemon how terminals are configured, if that
-    /// is otherwise than when it was last told.
-    fn configure(&self, style: &TerminalStyle, session: &crate::session::Link) {
-        if self.told.replace(Some(style.settings())) != Some(style.settings()) {
-            session.configure(style.terminal_settings());
-        }
+        self.look.live.shows().lines
     }
 }
 

@@ -118,11 +118,11 @@ impl ShownWorkspaces {
     /// the held copies that are gone goes too, of panes that are hidden as
     /// well. True when a workspace lost its panes so.
     pub(super) fn before_frame(&mut self) -> bool {
-        for mut terminal in self.closed.drain(..) {
+        for terminal in self.closed.drain(..) {
             terminal.destroy();
         }
         for pane in self.workspaces.terminals_mut() {
-            pane.before_frame();
+            pane.terminal().before_frame();
         }
         self.close_lost()
     }
@@ -135,12 +135,12 @@ impl ShownWorkspaces {
         // the window has closed: other windows of this program keep the
         // connection up. One it asked for and has not heard of waits too.
         crate::session::window_closed(self.asks_as);
-        for mut terminal in self.closed.drain(..) {
+        for terminal in self.closed.drain(..) {
             terminal.destroy();
         }
         for workspace in self.workspaces.iter_mut() {
             for (_, pane) in std::mem::take(&mut workspace.terminals) {
-                if let Some(mut terminal) = pane.close() {
+                if let Some(terminal) = pane.close() {
                     terminal.destroy();
                 }
             }

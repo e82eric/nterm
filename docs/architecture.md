@@ -52,15 +52,17 @@ fences and returns old textures without running egui or swapping buffers.
 ## A live pane
 
 The session daemon has the only terminal of a pane. A window that shows the pane
-watches it, and so does one that shows a miniature of it. The daemon sends each
-watcher the whole screen once (a `Change` that has all of it), then only
+watches it, and so does one that shows a miniature of it: both have a `Look` at it
+(`src/terminal/look.rs`), which watches it, has it drawn and keeps the last picture.
+The daemon sends each watcher the whole screen once (a `Change` that has all of it), then only
 what is another (`crates/nterm-session/src/screen.rs`): rows of `nfm-lines`, where rows
 moved to, the cursor, the colors, the modes the window goes by, and where pictures are. It sends the next
 change once the watcher has said that it took the last one, and makes it from the
 screen as it is then: screens in between are skipped, and nothing queues up
 behind a slow window (`crates/nterm-daemon/src/watch.rs`). A pane that is not
-seen is not watched, and keeps the one picture that it was last seen by. A program that holds its screen back (synchronized output)
-is waited for, and for no longer than a second.
+seen is not watched, and keeps the one picture that it was last seen by. A program
+that holds its screen back (synchronized output) is waited for, and for no longer than
+a second.
 
 In the window, `src/grid/live.rs` keeps the screen it was sent and draws it on
 a thread of the pane's own. The thread that runs the window waits for none

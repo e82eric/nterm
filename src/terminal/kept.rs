@@ -93,13 +93,13 @@ impl Terminal {
     /// What is seen of the copy, once it is.
     pub(in crate::terminal) fn shown(&self) -> Option<Arc<Shown>> {
         let kept = self.kept.as_ref()?;
-        self.watched.live.shows().copy.filter(|copy| copy.number == kept.number)
+        self.look.live.shows().copy.filter(|copy| copy.number == kept.number)
     }
 
     /// Have these drawn on the copy's screen that has these hints.
     pub(in crate::terminal) fn label(&self, hints: u32, marks: Marks) {
         if let Some(copy) = self.kept() {
-            self.watched.live.label(Labels { copy: copy.number, hints, marks });
+            self.look.live.label(Labels { copy: copy.number, hints, marks });
         }
     }
 

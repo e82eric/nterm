@@ -1,26 +1,23 @@
 //! A small drawing of a workspace or of a waiting session, in the preview
 //! of the picker of workspaces.
 //!
-//! Every pane keeps the last frame its terminal drew, also while its
-//! workspace is hidden, and a hidden terminal goes on drawing as its shell
-//! writes. The miniature of a workspace is what the window would paint with
-//! those frames, made smaller as a whole: see `workspace_paint`. No terminal
-//! draws again for it.
+//! It is what the window would paint, made smaller as a whole: see
+//! `workspace_paint`. What each pane shows is painted by a `Look` at it. A
+//! workspace of the window has one for each of its panes, whose shells are watched
+//! for the miniature too.
 //!
 //! A waiting session has no panes here. Once the selection has rested on
-//! its row, its daemon is asked for the rows that each of its shells shows,
-//! and again every so often. A grid draws them as a pane of this window would
-//! be drawn, on a thread of its own; the preview of the session whose row the
-//! selection left is drawn until each has a frame. The daemon does not count
-//! any of it as showing the session.
+//! its row, each of its shells that would be seen is looked at for the
+//! miniature alone; the preview of the session whose row the selection left is
+//! drawn until each has a picture.
 
-use super::{TerminalView, shown::ShownWorkspaces, workspace::PaneAt, workspace_paint::Painting};
+use super::{TerminalView, look::Look, shown::ShownWorkspaces, workspace::{PaneAt, Workspace}, workspace_paint::Painting};
 use crate::actions::AppAction;
-use crate::grid::live::{Fit, Live};
-use crate::grid::{PainterFactory, Picture};
+use crate::grid::PainterFactory;
+use egui_winit::winit::window::WindowId;
 use nfm_page_renderer::{PaintCallback, Shrunk};
 use nterm_session::{layout::Workspace as Saved, protocol::PaneId};
-use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// Session `id` of `listing`, waiting in its daemon: how its daemon last
@@ -39,56 +36,50 @@ const MARGIN: f32 = 6.0;
 /// The shortest time between two pictures of a waiting session's shell. A
 /// shell that writes much is not worth more of them.
 const PICTURES: Duration = Duration::from_millis(50);
-/// How long the selection rests on a row before its session is looked at. A
-/// grid is made for each shell where the window draws, and takes that much of
+/// How long the selection rests on a row before its session is looked at. What
+/// draws each shell is made where the window draws, and takes that much of
 /// a frame: a selection that is moving makes none.
 const REST: Duration = Duration::from_millis(100);
 /// How long the preview of the row the selection left is still drawn while
 /// the next is not ready. One that never is must not leave it there.
 const STALE: Duration = Duration::from_secs(1);
 
-/// The waiting session whose row is selected, and what its shells show.
+/// A waiting session, looked at.
 struct Peek {
     /// How its daemon said the session is laid out when it was first looked
-    /// at. None for one that waited no more by then, which has no panes
-    /// either.
-    layout: Option<Saved>,
+    /// at. One that waited no more by then has no panes.
+    layout: Saved,
     /// Each shell of its tiled panes and of the float that shows.
-    panes: Vec<Looking>,
+    panes: BTreeMap<PaneId, Look>,
 }
 
 impl Peek {
-    /// Whether every pane has a frame, so that drawing this shows the
+    /// Whether every pane has a picture, so that drawing this shows the
     /// session. One with no panes waits for nothing.
     fn ready(&self) -> bool {
-        self.panes.iter().all(|looking| looking.drawn.is_some())
+        !self.panes.values().any(Look::awaits_picture)
     }
 
-    /// Look at each shell a waiting session shows. One that cannot be looked
-    /// at comes back with no panes, so that it is not asked about again every
-    /// frame.
-    fn open(ctx: &egui::Context, held: &crate::session::Held, painters: &PainterFactory) -> Self {
-        // One that waits no more has nothing to look at.
-        let listing = crate::session::sessions(&held.place);
-        let looked_at = listing.and_then(|listing| {
+    /// Take the newest pictures. Whether there were any.
+    fn acquire(&self) -> bool {
+        self.panes.values().fold(false, |any, look| look.acquire() | any)
+    }
+
+    /// Look at each shell a waiting session shows, for `window`. One that
+    /// cannot be looked at comes back with no panes, so that it is not asked
+    /// about again every frame.
+    fn open(held: &crate::session::Held, painters: &PainterFactory, window: WindowId) -> Self {
+        let looked_at = crate::session::sessions(&held.place).and_then(|listing| {
             let (layout, shells) = to_look_at(&listing, &held.id)?;
-            let look = |pane| Looking::at(ctx, &listing, pane, painters);
-            Some((layout, shells.into_iter().filter_map(look).collect()))
+            let look = |pane| {
+                let look = Look::new(painters, window);
+                let look = look.map_err(|error| crate::error_log::error("pane", "A waiting shell is not drawn", &error)).ok()?;
+                look.live.pace(PICTURES);
+                look.see(|feeder| listing.watch(pane, feeder)).then_some((pane, look))
+            };
+            Some(Self { layout, panes: shells.into_iter().filter_map(look).collect() })
         });
-        let (layout, panes) = looked_at.unzip();
-        Self { layout, panes: panes.unwrap_or_default() }
-    }
-}
-
-/// Which of two previews of waiting sessions is drawn: `new`, of the row
-/// selected, once it is `ready`, and until then `old`, of the row the
-/// selection left, so that nothing empty is drawn between the two. With no
-/// old one the new one is drawn as far as it has come.
-fn shown<'a, T>(new: Option<&'a T>, ready: bool, old: Option<&'a T>) -> Option<&'a T> {
-    match (new, old) {
-        (Some(new), _) if ready => Some(new),
-        (_, Some(old)) => Some(old),
-        (new, None) => new,
+        looked_at.unwrap_or_else(|| Self { layout: Workspace::no_layout(), panes: BTreeMap::new() })
     }
 }
 
@@ -123,42 +114,6 @@ impl Rest {
     }
 }
 
-/// One of a waiting session's shells, looked at.
-struct Looking {
-    pane: PaneId,
-    live: Live,
-    picture: RefCell<Picture>,
-    /// When `picture` was last given one.
-    drawn: Option<Instant>,
-    _watch: crate::session::Watch,
-}
-
-impl Looking {
-    fn at(ctx: &egui::Context, listing: &crate::session::Listing, pane: PaneId, painters: &PainterFactory) -> Option<Self> {
-        let woken = ctx.clone();
-        let live = painters.live(move || crate::app::wake(&woken));
-        let live = live.map_err(|error| crate::error_log::error("pane", "A waiting shell is not drawn", &error)).ok()?;
-        let watch = listing.watch(pane, live.feeder())?;
-        Some(Self { pane, live, picture: RefCell::new(painters.picture()), drawn: None, _watch: watch })
-    }
-
-    /// Show what was drawn since, if the last has been seen for long enough.
-    fn refresh(&mut self, ctx: &egui::Context, painters: &PainterFactory) {
-        let scale = ctx.pixels_per_point();
-        if let Some(cells) = painters.cells(scale) {
-            self.live.fit(Fit::Cells(cells), scale);
-        }
-        let left = self.drawn.map_or(Duration::ZERO, |at| PICTURES.saturating_sub(at.elapsed()));
-        if !left.is_zero() {
-            ctx.request_repaint_after(left);
-        } else if let Some(frame) = self.live.take() {
-            self.picture.get_mut().show(frame);
-            self.drawn = Some(Instant::now());
-        }
-        self.picture.get_mut().set_fill(crate::colors::palette().background);
-    }
-}
-
 /// The largest rectangle shaped like `content` that fits the middle of
 /// `preview`, with the margin around it. `None` when nothing useful fits.
 fn fit(preview: egui::Rect, content: egui::Vec2) -> Option<egui::Rect> {
@@ -184,8 +139,7 @@ pub(super) struct Style<'a> {
 
 /// The preview of the picker of workspaces: what the waiting session shows
 /// whose row is selected, and what is kept of the row the selection has left.
-/// A workspace of the window needs nothing kept: it is drawn by the frames its
-/// own terminals have.
+/// A workspace of the window needs nothing kept: its own panes are looked at.
 #[derive(Default)]
 pub(super) struct Miniature {
     peek: Option<Peek>,
@@ -193,13 +147,29 @@ pub(super) struct Miniature {
 }
 
 impl Miniature {
+    /// The waiting session that is drawn: that of the row the selection left, while
+    /// the next is not ready, so that nothing empty is drawn between the two. With
+    /// none left the next is drawn as far as it has come.
+    fn drawn(&self) -> Option<&Peek> {
+        self.rest.left.as_ref().or(self.peek.as_ref())
+    }
+
+    /// Take the newest pictures of waiting sessions' shells. Whether one that is
+    /// drawn has another: those of one that is not yet are nothing to present.
+    pub(super) fn acquire_frames(&self) -> bool {
+        if self.rest.left.is_some() {
+            self.peek.as_ref().map(Peek::acquire);
+        }
+        self.drawn().is_some_and(Peek::acquire)
+    }
+
     /// With the window's picker showing a preview for `selected`, the
     /// action of its row and where its preview is, draw it small in the
     /// middle of the preview: one of the window's `workspaces`, or a
     /// waiting session. `content` is where the window lays out its panes.
     /// Called every frame: it also looks at a waiting session, and no more, as
-    /// the selection changes. `painters` make what draws one, and `on_screen`
-    /// are the panes that the window shows.
+    /// the selection changes. `painters` make what draws one, for `window`, and
+    /// `on_screen` are the panes that the window shows.
     pub(super) fn show(
         &mut self,
         ctx: &egui::Context,
@@ -208,6 +178,7 @@ impl Miniature {
         workspaces: &ShownWorkspaces,
         style: &Style,
         painters: &PainterFactory,
+        window: WindowId,
         on_screen: &[PaneAt],
     ) {
         let session = match &selected {
@@ -232,10 +203,12 @@ impl Miniature {
         if !wait.is_zero() {
             ctx.request_repaint_after(wait);
         } else if self.peek.is_none() {
-            self.peek = session.map(|held| Peek::open(ctx, held, painters));
+            self.peek = session.map(|held| Peek::open(held, painters, window));
         }
-        for looking in self.peek.iter_mut().flat_map(|peek| &mut peek.panes) {
-            looking.refresh(ctx, painters);
+        // Also before it is painted: that waits for its pictures.
+        let scale = ctx.pixels_per_point();
+        for look in self.peek.iter().flat_map(|peek| peek.panes.values()) {
+            look.live.fit_shell(scale);
         }
         // The one left goes when the next can be drawn in its place, or has
         // had long enough to.
@@ -250,28 +223,21 @@ impl Miniature {
         let Some((action, preview)) = selected else { return };
         let Some(frame) = fit(preview, content.size()) else { return };
         match action {
-            // A workspace of this window, by the frames its own terminals
-            // keep.
             AppAction::SelectWorkspaceId(id) => {
                 let Some(workspace) = workspaces.by_id(id) else { return };
                 let picture = |pane, shrunk| {
-                    let laid_out = on_screen.contains(&PaneAt { workspace: id, pane });
-                    Some(workspace.terminal(pane)?.terminal().miniature(shrunk, laid_out))
+                    let look = workspace.terminal(pane)?.terminal().seen();
+                    // One that is not on the screen is as large as its shell is.
+                    if !on_screen.contains(&PaneAt { workspace: id, pane }) {
+                        look.live.fit_shell(scale);
+                    }
+                    Some(look.small(shrunk))
                 };
                 draw(ctx, content, frame, &workspace.layout, style, picture);
             }
-            // A waiting session, by those of the grids that draw it.
             AppAction::AttachSession(_) => {
-                let new = self.peek.as_ref();
-                let ready = new.is_some_and(Peek::ready);
-                let peek = shown(new, ready, self.rest.left.as_ref());
-                let Some(peek) = peek.filter(|peek| !peek.panes.is_empty()) else { return };
-                let Some(layout) = &peek.layout else { return };
-                let picture = |pane, shrunk| {
-                    let looking = peek.panes.iter().find(|looking| looking.pane == pane)?;
-                    Some(looking.picture.borrow_mut().small(shrunk))
-                };
-                draw(ctx, content, frame, layout, style, picture);
+                let Some(peek) = self.drawn().filter(|peek| !peek.panes.is_empty()) else { return };
+                draw(ctx, content, frame, &peek.layout, style, |pane, shrunk| Some(peek.panes.get(&pane)?.small(shrunk)));
             }
             _ => {}
         }
@@ -394,21 +360,6 @@ mod tests {
         assert_eq!(rest.on(Some(&two), at(5010)), (true, REST));
         assert_eq!(rest.on(Some(&one), at(5050)), (true, REST));
         assert_eq!(rest.on(Some(&one), at(5149)), (false, Duration::from_millis(1)));
-    }
-
-    #[test]
-    fn the_preview_of_the_row_left_is_drawn_until_the_next_is_ready() {
-        let (new, old) = ("new", "old");
-        // Nothing made yet for the row selected: the one left is drawn.
-        assert_eq!(shown(None, false, Some(&old)), Some(&old));
-        // Made, with no frame yet: still the one left.
-        assert_eq!(shown(Some(&new), false, Some(&old)), Some(&old));
-        // Ready: the new one, whether or not the one left is still held.
-        assert_eq!(shown(Some(&new), true, Some(&old)), Some(&new));
-        assert_eq!(shown(Some(&new), true, None), Some(&new));
-        // None left, as for the first row: the new one as far as it has come.
-        assert_eq!(shown(Some(&new), false, None), Some(&new));
-        assert_eq!(shown::<&str>(None, false, None), None);
     }
 
     /// What `draw` paints of a window 1000 by 800 points at half the size, at

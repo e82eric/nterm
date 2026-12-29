@@ -105,6 +105,8 @@ struct Shared {
 struct Slot {
     /// How often the pane has begun to be watched.
     turn: u64,
+    /// The least time from one picture to the next.
+    pace: Duration,
     /// Whether the picture drawn last is of a screen that was sent since.
     current: bool,
     /// Nobody looks at it: see `Live::rest`.
@@ -144,6 +146,7 @@ impl Shared {
     fn new() -> Arc<Self> {
         let slot = Slot {
             turn: 0,
+            pace: Duration::ZERO,
             current: false,
             rests: false,
             change: None,
@@ -263,6 +266,18 @@ impl Live {
         drop(unused);
     }
 
+    /// The same, as large as the shell is.
+    pub(crate) fn fit_shell(&self, scale: f32) {
+        if let Some(cells) = self.style.cells(scale, 0.0) {
+            self.fit(Fit::Cells(cells), scale);
+        }
+    }
+
+    /// Have no picture drawn sooner than this after the one before.
+    pub(crate) fn pace(&self, pace: Duration) {
+        self.shared.slot().pace = pace;
+    }
+
     pub(crate) fn focus(&self, focused: bool) {
         let mut slot = self.shared.slot();
         slot.drawn_as.focused = focused;
@@ -368,6 +383,8 @@ struct Drawing {
     /// The rows that were not drawn as they are now.
     changed: Vec<u16>,
     renderer: Option<Drawer>,
+    /// When it was last drawn.
+    drawn: Option<Instant>,
     /// How it was last drawn, with a blinking cursor seen or not, and these
     /// links underlined.
     last: Option<(DrawnAs, bool, Vec<LinkCells>)>,
@@ -392,6 +409,7 @@ impl Drawing {
             made: HashMap::new(),
             changed: Vec::new(),
             renderer: None,
+            drawn: None,
             last: None,
             turn: 0,
             pointed: None,
@@ -612,6 +630,7 @@ fn run(shared: &Shared, wake: &impl Fn()) {
         drawing.last = Some((drawn_as, seen, drawing.underlined.clone()));
         match drawn {
             Ok(frame) => {
+                drawing.drawn = Some(Instant::now());
                 let mut slot = shared.slot();
                 slot.current = drawing.turn == slot.turn;
                 slot.link = drawing.link.clone();
@@ -671,7 +690,10 @@ fn next(shared: &Shared, drawing: &mut Drawing) -> Option<Next> {
             return Some(Next::Point(slot.pointed));
         }
         let (seen, until) = slot.blink(slot.drawn_as.focused && drawing.blinks());
-        let can = slot.drawn.is_none() && drawing.renderer.is_some() && slot.drawn_as.fit.is_some();
+        let taken = slot.drawn.is_none() && drawing.renderer.is_some() && slot.drawn_as.fit.is_some();
+        // Too soon after the last until then.
+        let soon = drawing.drawn.map(|drawn| drawn + slot.pace).filter(|due| *due > Instant::now());
+        let can = taken && soon.is_none();
         if can && let Some((bytes, took)) = slot.change.take() {
             slot.see();
             // Whether it blinks is for what has come to say.
@@ -689,7 +711,7 @@ fn next(shared: &Shared, drawing: &mut Drawing) -> Option<Next> {
         if slot.rests && let Some(renderer) = &mut drawing.renderer {
             renderer.rest();
         }
-        slot = match until.filter(|_| can) {
+        slot = match soon.or(until).filter(|_| taken) {
             Some(until) => {
                 let left = until.saturating_duration_since(Instant::now());
                 shared.asked.wait_timeout(slot, left).unwrap_or_else(|error| error.into_inner()).0

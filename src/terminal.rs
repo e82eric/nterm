@@ -6,6 +6,7 @@ use crate::grid::TerminalStyle;
 mod empty;
 pub(crate) mod floating;
 mod layout;
+mod look;
 pub(crate) mod marks;
 mod miniature;
 mod later;
@@ -258,9 +259,9 @@ impl TerminalView {
     pub(crate) fn acquire_frames(&mut self) -> bool {
         let mut acquired = false;
         for pane in self.workspaces.terminals_mut() {
-            acquired |= pane.acquire_frame();
+            acquired |= pane.terminal().look().acquire();
         }
-        acquired
+        acquired | self.miniature.acquire_frames()
     }
 
     /// Whether a picture is being drawn that a pane on the screen is to show: of
@@ -268,7 +269,7 @@ impl TerminalView {
     /// once it is there.
     pub(crate) fn awaits_picture(&self) -> bool {
         self.on_screen.iter().any(|pane| {
-            self.workspaces.terminal(*pane).map(pane::PaneController::terminal).is_some_and(|pane| pane.awaits_picture())
+            self.workspaces.terminal(*pane).map(pane::PaneController::terminal).is_some_and(|pane| pane.look().awaits_picture())
         })
     }
 
@@ -651,8 +652,9 @@ impl TerminalView {
                 let painting = workspace_paint::Painting { layout: &shown.layout, style, content, float: rect, marked };
                 painting.float(painter, |painter, pane, inner, radius| {
                     if let Some(terminal) = shown.terminal(pane) {
-                        terminal.terminal().set_corner_radius(radius * painter.pixels_per_point());
-                        painter.add(egui::PaintCallback { rect: inner, callback: terminal.terminal().paint_callback() });
+                        let look = terminal.terminal().seen();
+                        look.set_corner_radius(radius * painter.pixels_per_point());
+                        painter.add(egui::PaintCallback { rect: inner, callback: look.paint_callback() });
                     }
                     let waiting = self.workspaces.waiting(workspace::PaneAt { workspace: shown.id, pane });
                     if let Some(says) = waiting.and_then(|waiting| waiting.says()) {
@@ -684,7 +686,7 @@ impl TerminalView {
         let selected = self.workspaces_picker().and_then(|picker| picker.previewed().cloned());
         let painter_factory = crate::grid::PainterFactory::new(self.style.clone(), gl);
         let style = miniature::Style { configured: &self.picker_bindings.workspace_appearance, floating_padding: self.floating_padding };
-        self.miniature.show(ctx, content, selected, &self.workspaces, &style, &painter_factory, &self.on_screen);
+        self.miniature.show(ctx, content, selected, &self.workspaces, &style, &painter_factory, self.window, &self.on_screen);
     }
     pub(crate) fn update(&mut self, ui: &mut egui::Ui, gl: &glow::Context) {
         self.update_workspaces(ui, gl);
