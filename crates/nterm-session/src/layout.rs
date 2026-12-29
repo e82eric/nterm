@@ -167,8 +167,9 @@ pub enum Change {
     /// A new pane in group `group`: the tiled panes, or a float. What it
     /// runs and where are as `AddFloat` says. It goes after `after`, or
     /// last when `after` is not in the group, and has focus in its group
-    /// if `focus` or nothing there has. Refused when the workspace has no
-    /// such group any more.
+    /// if `focus` or nothing there has. One that has focus in a deck is
+    /// the first there instead. Refused when the workspace has no such
+    /// group any more.
     AddPane {
         command: String,
         #[serde(default)]
@@ -223,7 +224,8 @@ pub enum Change {
     /// only tiled pane: a workspace needs one.
     Float { pane: PaneId },
     /// `pane` goes from its float to the tiled panes, after the one with
-    /// focus, and has focus. No float shows.
+    /// focus, or in a deck to the first place, and has focus. No float
+    /// shows.
     Tile { pane: PaneId },
     /// Focus in its group goes to `pane`, which is in the workspace. The
     /// float of one in a float shows.
@@ -351,12 +353,7 @@ impl Workspace {
 
     /// Put new pane `pane` in group `group`: see `Change::AddPane`.
     pub fn add_pane(&mut self, pane: PaneId, group: GroupId, after: Option<PaneId>, focus: bool) -> Result<(), String> {
-        let arranged = &mut self.group_mut(group)?.arranged;
-        let at = after.and_then(|after| arranged.panes.iter().position(|pane| *pane == after));
-        arranged.panes.insert(at.map_or(arranged.panes.len(), |at| at + 1), pane);
-        if focus || arranged.focused.is_none() {
-            arranged.focused = Some(pane);
-        }
+        self.group_mut(group)?.arranged.add(pane, after, focus);
         Ok(())
     }
 
@@ -451,23 +448,21 @@ impl Workspace {
         self.take(pane);
         self.visible = None;
         let tiled = &mut self.tiled.arranged;
-        let focused = tiled.focused.and_then(|focused| tiled.panes.iter().position(|tiled| *tiled == focused));
-        tiled.panes.insert(focused.map_or(tiled.panes.len(), |at| at + 1), pane);
-        tiled.focused = Some(pane);
+        tiled.add(pane, tiled.focused, true);
         Ok(())
     }
 
-    /// Give `pane` focus in its group, and show its group if that is a
-    /// float. False when the workspace has no such pane.
+    /// Give `pane` focus in its group, which shows it, and show its group
+    /// if that is a float. False when the workspace has no such pane.
     pub fn focus(&mut self, pane: PaneId) -> bool {
         if self.tiled.arranged.panes.contains(&pane) {
-            self.tiled.arranged.focused = Some(pane);
+            self.tiled.arranged.focus(pane);
             return true;
         }
         let Some(float) = self.floats.iter_mut().find(|float| float.arranged.panes.contains(&pane)) else {
             return false;
         };
-        float.arranged.focused = Some(pane);
+        float.arranged.focus(pane);
         let id = float.id;
         self.show(id)
     }
@@ -743,6 +738,36 @@ mod tests {
         let text = serde_json::to_string(&change).unwrap();
         assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
         assert!(text.contains(r#""group":1,"#), "{text}");
+    }
+
+    #[test]
+    fn a_pane_that_is_given_focus_in_a_deck_is_one_of_the_two_that_show() {
+        let deck = |focused| workspace(group(1, &[1, 2, 3], focused, Mode::Deck), vec![group(2, &[4, 5, 6], 4, Mode::Deck)], None);
+        for focused in [1, 2] {
+            // A new one is the first, and the one that was is beside it.
+            let mut new = deck(focused);
+            assert_eq!(new.add_pane(7, GroupId(1), Some(focused), true), Ok(()));
+            assert_eq!(of(&new.tiled), (vec![7, 1, 2, 3], Some(7)));
+            // So is one that is tiled again.
+            let mut tiled = deck(focused);
+            assert_eq!(apply(&mut tiled, &Change::Tile { pane: 5 }), Ok(()));
+            assert_eq!((of(&tiled.tiled), of(&tiled.floats[0])), ((vec![5, 1, 2, 3], Some(5)), (vec![4, 6], Some(4))));
+            // One without focus is where it was asked to be.
+            let mut behind = deck(focused);
+            assert_eq!(behind.add_pane(7, GroupId(1), Some(2), false), Ok(()));
+            assert_eq!(of(&behind.tiled), (vec![1, 2, 7, 3], Some(focused)));
+            // One that is behind comes beside the first.
+            let mut hidden = deck(focused);
+            assert_eq!(apply(&mut hidden, &Change::Focus { pane: 3 }), Ok(()));
+            assert_eq!(of(&hidden.tiled), (vec![1, 3, 2], Some(3)));
+        }
+        // And in a float.
+        let mut float = deck(1);
+        assert!(float.focus(6));
+        assert_eq!(of(&float.floats[0]), (vec![4, 6, 5], Some(6)));
+        assert_eq!(float.add_pane(7, GroupId(2), Some(6), true), Ok(()));
+        assert_eq!(of(&float.floats[0]), (vec![7, 4, 6, 5], Some(7)));
+        assert_eq!(float.check(), Ok(()));
     }
 
     #[test]

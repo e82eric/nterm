@@ -303,8 +303,9 @@ impl ShownWorkspaces {
     }
 
     /// Have a pane made with `spawn` in a group of workspace `workspace`:
-    /// its float `float`, or its tiled panes, after the others,
-    /// with focus if `focus` or nothing in the group has it. The daemon
+    /// its float `float`, or its tiled panes, after the others, or before
+    /// them in a deck where it has focus. It has that if `focus` or
+    /// nothing in the group has it. The daemon
     /// that keeps the workspace is asked for it, and starts its shell.
     /// Nothing is kept of what was asked: the pane is here, in its group,
     /// when the daemon says so, and what it refuses it says. See

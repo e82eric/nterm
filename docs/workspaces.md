@@ -290,7 +290,10 @@ within the stack rather than jumping to the main pane. Cycling from the main pan
 main-content rotation. Moving a pane left or right swaps the two visible panes;
 moving up or down cycles like J/K. As in SWM, pane order is the deck's state:
 focusing a hidden pane (from Lua, or by switching to deck) rotates the stack to show it, and it
-stays shown while focus is on the main pane. Click a visible pane to focus it. Hidden terminals continue
+stays shown while focus is on the main pane. A new pane, or a float that is tiled again, is the main
+pane of a deck, with the one that was beside it; in the other layouts a new pane is the last, and the
+float goes after the focused pane.
+Click a visible pane to focus it. Hidden terminals continue
 running at their last terminal size. The old `horizontal_deck` layout name and
 `SetHorizontalDeck` action remain aliases for horizontal grid.
 
@@ -374,7 +377,7 @@ the same names as `app:set_workspace_layout`.
 | `app:move_pane_direction(dir)` | Same as `MoveLeft`/`Right`/`Up`/`Down` |
 | `app:close_pane(id)` | Ask the pane's session daemon to close it and end its shell; a workspace left with no pane goes with it. The window stays open after its final pane. An error when the workspace's session daemon cannot be asked: the connection to it is lost, and the workspace goes from the window with it |
 | `app:float_pane(id)` | Turn a tiled pane into a floating pane in its workspace. Nothing; the float appears when its daemon answers |
-| `app:tile_floating_pane(id?)` | Turn a float (default: the current workspace's that shows or showed last) into a tiled pane of its workspace after the focused pane; returns the pane's `{id,workspace}` |
+| `app:tile_floating_pane(id?)` | Turn a float (default: the current workspace's that shows or showed last) into a tiled pane of its workspace after the focused pane, or in a deck the main pane; returns the pane's `{id,workspace}` |
 
 `app:create_workspace` makes a workspace with the panes it is to have:
 
