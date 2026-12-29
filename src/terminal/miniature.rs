@@ -154,13 +154,9 @@ impl Miniature {
         self.rest.left.as_ref().or(self.peek.as_ref())
     }
 
-    /// Take the newest pictures of waiting sessions' shells. Whether one that is
-    /// drawn has another: those of one that is not yet are nothing to present.
+    /// Take the newest pictures of waiting sessions' shells. Whether there were any.
     pub(super) fn acquire_frames(&self) -> bool {
-        if self.rest.left.is_some() {
-            self.peek.as_ref().map(Peek::acquire);
-        }
-        self.drawn().is_some_and(Peek::acquire)
+        [&self.rest.left, &self.peek].into_iter().flatten().fold(false, |any, peek| peek.acquire() | any)
     }
 
     /// With the window's picker showing a preview for `selected`, the
