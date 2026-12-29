@@ -1263,7 +1263,7 @@ pub(crate) fn builtin_defaults(name: &str) -> serde_json::Value {
             serde_json::json!({"type":"Themes", "position":"Cursor", "sort":"Score", "preview_visible":false})
         }
         "command_palette" => {
-            serde_json::json!({"type":"CommandPalette", "scope":"Workspace", "position":"Center", "preview_visible":false})
+            serde_json::json!({"type":"CommandPalette", "scope":"Workspace", "position":"Bottom", "preview_visible":false})
         }
         "lines" => {
             serde_json::json!({"type":"Scrollback", "enter_action":"Navigate", "preview":{"type":"Scrollback", "rows":12}})
@@ -1751,6 +1751,14 @@ impl Bindings {
                     ),
                 });
             }
+            for (key, picker) in [(egui::Key::Period, "builtin.words"), (egui::Key::Z, "builtin.prompts")] {
+                keys.push(KeyBinding {
+                    trigger: BindingTrigger::Key(key),
+                    description: String::new(),
+                    mods: egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                    action: BindingTarget::Picker(picker.into()),
+                });
+            }
             keys
         };
         let same_chord =
@@ -2007,7 +2015,7 @@ mod tests {
     #[test]
     fn held_workspace_navigation_repeats_but_creation_does_not() {
         let bindings = super::Bindings::default();
-        let mods = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+        let mods = egui::Modifiers { ctrl: cfg!(target_os = "macos"), ..egui::Modifiers::ALT };
         for (key, repeat, expected) in [
             (
                 egui::Key::J,
@@ -2082,7 +2090,7 @@ mod tests {
             .resolve(&Default::default())
             .unwrap();
         assert_eq!(defaults.scope, super::Scope::Workspace);
-        assert_eq!(defaults.position, super::Position::Center);
+        assert_eq!(defaults.position, super::Position::Bottom);
     }
 
     fn key_event(

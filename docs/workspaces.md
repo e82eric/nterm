@@ -151,21 +151,33 @@ not open floating pane`.
 
 ## Default bindings
 
-The workspace modifier is **Ctrl+Alt** by default. Existing shortcuts for windows,
-floating panes, copy mode, and pickers remain available.
+The workspace modifier is **Alt**. On macOS, where Option with a letter types a
+character, it is **Ctrl+Alt**: read that for Alt in this table.
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+Alt+1…9,0 | Go to workspace 1…9, 0 |
-| Ctrl+Alt+W | Workspace picker; type an index, arrows and Enter to select |
-| Ctrl+Alt+C | Create terminal pane (in the visible float while one is visible) |
+| Alt+1…9,0 | Go to workspace 1…9, 0 |
+| Alt+W | Workspace picker; type an index, arrows and Enter to select |
+| Alt+C | Create terminal pane (in the visible float while one is visible) |
 | Ctrl+Shift+W | Close the focused pane: of the visible float, which goes with its last pane, or else of the tiled panes (`ClosePane`) |
-| Ctrl+Alt+H/J/K/L | Focus left/down/up/right |
-| Ctrl+Alt+Shift+H/J/K/L | Move pane left/down/up/right |
-| Ctrl+Alt+Enter | Swap the focused pane with the main one, or the main one, when it is focused, with the next; in a grid, swap it with the pane beside it, left or right. Focus stays where it is on the screen, so the same again puts them back. In Monocle the pane goes to the start of the stack |
-| Ctrl+Alt+F | Float the focused pane, or tile the visible floating pane |
-| Ctrl+Alt+T/M/Y/U | Tile / monocle / deck / grid |
-| Ctrl+Alt+Shift+Y | Horizontal grid (two rows, all panes visible) |
+| Alt+H/J/K/L | Focus left/down/up/right |
+| Alt+Shift+H/J/K/L | Move pane left/down/up/right |
+| Alt+Enter | Swap the focused pane with the main one, or the main one, when it is focused, with the next; in a grid, swap it with the pane beside it, left or right. Focus stays where it is on the screen, so the same again puts them back. In Monocle the pane goes to the start of the stack |
+
+The layouts, and floating or tiling a pane, have no default key. They are in the
+command palette, and `keys` can give them one:
+
+```lua
+keys = {
+  { key = "f", mods = "ALT", action = "FloatOrTilePane" },
+  { key = "t", mods = "ALT", action = "SetTile" },
+  { key = "m", mods = "ALT", action = "SetMonocle" },
+  { key = "d", mods = "ALT", action = "SetDeck" },
+  { key = "g", mods = "ALT", action = "SetGrid" },
+  -- Two rows, all panes visible.
+  { key = "d", mods = "ALT|SHIFT", action = "SetHorizontalGrid" },
+},
+```
 
 Moving a pane swaps it with the neighbour the layout puts that way, so it
 changes the pane's place in the layout. `MoveFarLeft`, `MoveFarDown`,
@@ -174,12 +186,12 @@ nothing lies further; in Monocle they move the pane to the start or end of the
 stack, and in Deck they are the same as one move. With a float of several panes
 shown, the panes inside it are moved.
 
-`nterm.workspace_keys("ALT")` generates the SWM-style bindings with a
-different modifier. They are added to the default Ctrl+Alt bindings, which stay
+`nterm.workspace_keys("CTRL|ALT")` generates the workspace keys of the table with
+a modifier of your own. They are added to the default bindings, which stay
 active; set `disable_default_keys = true` to use only your `keys`. See
 [workspaces.example.lua](../workspaces.example.lua).
 
-`FloatOrTilePane` (Ctrl+Alt+F) moves a terminal between the tiled layout and the
+`FloatOrTilePane` moves a terminal between the tiled layout and the
 workspace's floating panes without restarting it. A tiled pane becomes the
 visible float; the visible float becomes a tiled pane after the focused pane and
 takes focus. A workspace keeps at least one tiled pane.
@@ -190,7 +202,7 @@ in it, as in a float of one pane, H/K show the previous float and J/L the
 next, in creation order and wrapping around. Hide the float to return to tiled focus.
 
 A workspace's floats act as a layer over its tiled panes. While a float is
-visible, the layer has focus: `CreatePane` (Ctrl+Alt+C) adds a pane to the
+visible, the layer has focus: `CreatePane` (Alt+C) adds a pane to the
 visible float instead of a tiled pane, and `CreateFloatingPane` makes a new
 float. When the visible float goes, the float that was shown last before it is
 shown (see [Floating panes](#floating-panes) below), and the layer hides only
@@ -215,14 +227,13 @@ is started from a folder row of the workspace picker, or from Lua with
 `app:create_workspace`.
 
 The command palette also exposes previous/next/
-last workspace, tile-reversed, and horizontal-grid. Bind their
+last workspace, and tile-reversed. Bind their
 action names in Lua: `NextWorkspace`,
-`PreviousWorkspace`, `LastWorkspace`,
-`SetTileReversed`, and `SetHorizontalGrid`.
+`PreviousWorkspace`, `LastWorkspace`, and `SetTileReversed`.
 
 ### A number no workspace has
 
-`SelectWorkspace:N` (Ctrl+Alt+N) on a number that is free does nothing but
+`SelectWorkspace:N` (Alt+N) on a number that is free does nothing but
 say that no workspace has it, and so does an N above 9. To have a workspace
 on a free number, open it from the workspace picker with `Open on a number`
 in the row's actions (see below).

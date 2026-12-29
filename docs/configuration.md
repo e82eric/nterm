@@ -290,8 +290,8 @@ and duplicate bindings report configuration errors. Picker bindings trigger from
 terminal or copy mode, leaving modal query input unaffected.
 Without `pickers`, all four named built-ins remain available.
 The default bindings include the built-in actions, Ctrl+Shift+F for built-in
-`lines`, and Ctrl+Shift+P for the built-in command palette. The built-in
-`words` picker has no default key. There are no default custom pickers;
+`lines`, Ctrl+Shift+. for `words`, Ctrl+Shift+Z for `prompts`, and Ctrl+Shift+P
+for the built-in command palette. There are no default custom pickers;
 `picker = "lines"` requires a `lines` entry in `pickers`.
 
 `keys` is merged over the defaults by chord. An entry on a chord that has a
@@ -317,7 +317,7 @@ keys = {
   { key = "e", mods = "CTRL|SHIFT", action = "ToggleFloatingPane" },
   { key = "w", mods = "CTRL|SHIFT", action = "ClosePane" },
   { key = "f", mods = "CTRL|SHIFT", action = "OpenSearch" },
-  { key = "Space", mods = "CTRL|SHIFT", builtin_picker = "command_palette" },
+  { key = "p", mods = "CTRL|SHIFT", builtin_picker = "command_palette" },
 },
 ```
 

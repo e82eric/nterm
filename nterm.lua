@@ -29,7 +29,7 @@ return {
   -- },
   builtin_pickers = {
     themes = { position = "Cursor", sort = "Score" },
-    command_palette = { scope = "Workspace", position = "Center", preview_visible = false },
+    command_palette = { scope = "Workspace", preview_visible = false },
     lines = {
       keys = {
         { key = "Enter", mods = "CTRL", description = "Paste selected line", action = function(app, item)
@@ -164,9 +164,9 @@ return {
     { key = "ArrowUp", mods = "CTRL", action = "ScrollLineUp" },
     { key = "ArrowDown", mods = "CTRL", action = "ScrollLineDown" },
     -- On macOS you can also bind { key = "f", mods = "CMD", action = "OpenSearch" }.
-    { key = "Space", mods = "CTRL|SHIFT", builtin_picker = "command_palette" },
+    { key = "p", mods = "CTRL|SHIFT", builtin_picker = "command_palette" },
     { key = "f", mods = "CTRL|SHIFT", builtin_picker = "lines" },
-    { key = "p", mods = "CTRL|SHIFT", builtin_picker = "words" },
+    { key = ".", mods = "CTRL|SHIFT", builtin_picker = "words" },
     { key = "o", mods = "CTRL|SHIFT", picker = "files" },
     { key = "k", mods = "CTRL|SHIFT", picker = "CodexSuggestions" },
     { key = "j", mods = "CTRL|SHIFT", picker = "Grep" },

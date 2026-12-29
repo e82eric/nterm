@@ -202,7 +202,8 @@ local config = {
   },
 }
 
--- Workspace keys on Alt, beside the default ones on Ctrl+Alt.
+-- Workspace keys on Alt: the default ones, and more for the layouts, floating
+-- and closing.
 local workspace_keys = {
   {key="h",mods="ALT",action="FocusLeft"},
   {key="j",mods="ALT",action="FocusDown"},

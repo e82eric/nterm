@@ -1166,7 +1166,70 @@ mod tests {
         .unwrap();
         let bindings = try_compile(config).unwrap();
         let step = crate::actions::AppAction::from_name("MoveLeft").unwrap();
-        assert_eq!(bindings.shortcut_for(&step).as_deref(), Some("Shift+Alt+H, Ctrl+Shift+Alt+H"));
+        // It has the default's own chord, but where that is with Ctrl.
+        let shown = if cfg!(target_os = "macos") { "Shift+Alt+H, Ctrl+Shift+Alt+H" } else { "Shift+Alt+H" };
+        assert_eq!(bindings.shortcut_for(&step).as_deref(), Some(shown));
+    }
+
+    /// The keys of workspaces and of the pickers with none configured; one that is
+    /// configured on the chord of a default takes its place.
+    #[test]
+    fn default_keys_are_these_and_a_key_configured_on_one_takes_its_place() {
+        let shortcut = |config: &str, action: &str| {
+            let bindings = try_compile(parse(config).unwrap()).unwrap();
+            let action = crate::actions::AppAction::from_name(action).unwrap();
+            bindings.shortcut_for(&action)
+        };
+        let alt = if cfg!(target_os = "macos") { ("Ctrl+Alt", "Ctrl+Shift+Alt") } else { ("Alt", "Shift+Alt") };
+        for (action, mods, key) in [
+            ("FocusLeft", alt.0, "H"), ("FocusDown", alt.0, "J"), ("FocusUp", alt.0, "K"), ("FocusRight", alt.0, "L"),
+            ("MoveLeft", alt.1, "H"), ("MoveDown", alt.1, "J"), ("MoveUp", alt.1, "K"), ("MoveRight", alt.1, "L"),
+            ("SelectWorkspace:1", alt.0, "1"), ("SelectWorkspace:9", alt.0, "9"), ("SelectWorkspace:0", alt.0, "0"),
+            ("WorkspacePicker", alt.0, "W"), ("CreatePane", alt.0, "C"), ("MoveToMain", alt.0, "Enter"),
+            ("ClosePane", "Ctrl+Shift", "W"),
+        ] {
+            assert_eq!(shortcut("return {}", action), Some(format!("{mods}+{key}")), "{action}");
+        }
+        for action in ["FloatOrTilePane", "SetTile", "SetMonocle", "SetDeck", "SetGrid", "SetHorizontalGrid"] {
+            assert_eq!(shortcut("return {}", action), None, "{action}");
+        }
+        let pickers = |config: &str| {
+            let bindings = try_compile(parse(config).unwrap()).unwrap();
+            bindings.palette_entries().filter_map(|(name, _, shortcut)| Some((name.to_owned(), shortcut?))).collect::<Vec<_>>()
+        };
+        let has = |shown: &[(String, String)], name: &str, keys: &str| shown.contains(&(name.into(), keys.into()));
+        let shown = pickers("return {}");
+        assert!(has(&shown, "builtin.words", "Ctrl+Shift+Period") && has(&shown, "builtin.prompts", "Ctrl+Shift+Z"), "{shown:?}");
+        // Also where a picker of the user's has the name of one that is built in.
+        assert_eq!(pickers("return { pickers = { words = { type = 'Items', items = { { text = 'a', value = 'a' } } } } }"), shown);
+        let mine = "return { pickers = { mine = { type = 'Items', items = { { text = 'a', value = 'a' } } } }, keys = {
+            { key = 'z', mods = 'CTRL|SHIFT', picker = 'mine' },
+            { key = '.', mods = 'CTRL|SHIFT', action = 'None' },
+            { key = 'h', mods = 'ALT', action = 'SetDeck' },
+            { key = 'c', mods = 'ALT', action = 'None' },
+        } }";
+        let shown = pickers(mine);
+        assert!(has(&shown, "mine", "Ctrl+Shift+Z") && !shown.iter().any(|(name, _)| name == "builtin.words" || name == "builtin.prompts"), "{shown:?}");
+        if !cfg!(target_os = "macos") {
+            assert_eq!((shortcut(mine, "FocusLeft"), shortcut(mine, "CreatePane")), (None, None));
+        }
+        assert_eq!(shortcut(mine, "SetDeck").as_deref(), Some("Alt+H"));
+    }
+
+    /// The same keys with any modifier, whatever the defaults are on.
+    #[test]
+    fn workspace_keys_are_all_on_the_modifier_asked_for() {
+        let config = parse("return { keys = nterm.workspace_keys('CTRL|ALT'), disable_default_keys = true }").unwrap();
+        let bindings = try_compile(config).unwrap();
+        for (action, keys) in [
+            ("FocusLeft", "Ctrl+Alt+H"), ("FocusDown", "Ctrl+Alt+J"), ("FocusUp", "Ctrl+Alt+K"), ("FocusRight", "Ctrl+Alt+L"),
+            ("MoveToMain", "Ctrl+Alt+Enter"), ("WorkspacePicker", "Ctrl+Alt+W"), ("CreatePane", "Ctrl+Alt+C"),
+            ("MoveLeft", "Ctrl+Shift+Alt+H"), ("MoveDown", "Ctrl+Shift+Alt+J"), ("MoveUp", "Ctrl+Shift+Alt+K"), ("MoveRight", "Ctrl+Shift+Alt+L"),
+            ("SelectWorkspace:0", "Ctrl+Alt+0"), ("SelectWorkspace:9", "Ctrl+Alt+9"),
+        ] {
+            let action = crate::actions::AppAction::from_name(action).unwrap();
+            assert_eq!(bindings.shortcut_for(&action).as_deref(), Some(keys));
+        }
     }
 
     #[test]
@@ -1183,9 +1246,9 @@ mod tests {
         assert!(
             bindings
                 .shortcut_for(&crate::actions::AppAction::Workspace(
-                    crate::terminal::workspace_ui::WorkspaceAction::SetTile
+                    crate::terminal::workspace_ui::WorkspaceAction::FocusLeft
                 ))
-                .is_some()
+                .is_some_and(|keys| keys.contains("Ctrl+Alt+H"))
         );
         assert!(parse("return {workspaces={inner_gap=-1}}").is_err());
         assert!(parse("return {workspaces={inner_gapp=1}}").is_err());
@@ -2444,7 +2507,7 @@ mod tests {
     fn alt_workspace_bindings_reach_application_dispatch() {
         let source=std::env::var_os("GHOSTTY_TEST_LUA_CONFIG")
             .map(|path|std::fs::read_to_string(path).unwrap())
-            .unwrap_or_else(||r#"local keys=nterm.workspace_keys('ALT'); for _,b in ipairs(keys) do if b.action=='SetDeck' then b.key='d' elseif b.action=='SetGrid' then b.key='g' end end; return {keys=keys}"#.into());
+            .unwrap_or_else(||r#"local keys=nterm.workspace_keys('ALT'); for key,action in pairs{d='SetDeck',g='SetGrid',t='SetTile',m='SetMonocle'} do keys[#keys+1]={key=key,mods='ALT',action=action} end; return {keys=keys}"#.into());
         let config = parse(&source).unwrap();
         let mut bindings = crate::picker::config::Bindings::compile_with_actions(
             config.pickers,

@@ -14,10 +14,10 @@ use the shortcuts below; theme selection is also available in the command palett
 | Built-in name | Purpose and acceptance behavior | Default presentation / shortcut |
 | --- | --- | --- |
 | `lines` | Nonblank logical scrollback lines; Enter enters copy mode at the selected line. | Bottom, scrollback preview visible; Ctrl+Shift+F. |
-| `words` | Unique whitespace-delimited scrollback words (`\S+`); Enter pastes the word without submitting it. | Bottom, preview hidden; no default shortcut ([nterm.lua](../nterm.lua) binds Ctrl+Shift+P, [nterm.example.lua](../nterm.example.lua) Ctrl+Shift+.). |
+| `words` | Unique whitespace-delimited scrollback words (`\S+`); Enter pastes the word without submitting it. | Bottom, preview hidden; `Ctrl+Shift+.` |
 | `themes` | Installed user and bundled Ghostty themes; Enter applies the selected theme for the session. | Cursor, score sorting, preview hidden; choose **Choose theme** in the palette. |
-| `command_palette` | Application actions and configured pickers; Enter dispatches the selected action. | Center, workspace scope, preview hidden; Ctrl+Shift+P. |
-| `prompts` | Commands entered at prompts, found by OSC 133 marks and [prompt patterns](configuration.md#prompt-patterns); Enter enters copy mode at the selected command. | Bottom, scrollback preview visible; no default shortcut ([nterm.example.lua](../nterm.example.lua) binds a picker of its own like it, `command_history`, to Ctrl+Shift+Z). |
+| `command_palette` | Application actions and configured pickers; Enter dispatches the selected action. | Bottom, workspace scope, preview hidden; Ctrl+Shift+P. |
+| `prompts` | Commands entered at prompts, found by OSC 133 marks and [prompt patterns](configuration.md#prompt-patterns); Enter enters copy mode at the selected command. | Bottom, scrollback preview visible; Ctrl+Shift+Z ([nterm.example.lua](../nterm.example.lua) has a picker of its own like it there, `command_history`). |
 
 The line-split picker is a contextual built-in: Ctrl+B opens it for the selected
 scrollback result or copy mode cursor row. Its `line_break` settings control
@@ -31,7 +31,7 @@ Built-in picker presentation can be overridden separately from custom `pickers`:
 ```lua
 builtin_pickers = {
     themes = { position = "Cursor", sort = "Score" },
-    command_palette = { scope = "Workspace", position = "Center", preview_visible = false },
+    command_palette = { scope = "Workspace", position = "Bottom", preview_visible = false },
     lines = { preview_visible = true },
     words = { preview_visible = false },
     line_break = {
@@ -118,9 +118,7 @@ prompt is a candidate. Soft-wrapped rows are split individually.
 ## Command palette
 
 The command palette is a named picker with `type = "CommandPalette"`. The default
-bindings bind it to **Ctrl+Shift+P**, which
-[nterm.example.lua](../nterm.example.lua) leaves as it is;
-[nterm.lua](../nterm.lua) uses **Ctrl+Shift+Space**. Type to filter actions,
+bindings bind it to **Ctrl+Shift+P**. Type to filter actions,
 use the arrow keys to select one, and press Enter to run it. Escape closes the
 palette and preserves the terminal's current copy mode and cursor.
 

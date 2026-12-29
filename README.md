@@ -504,15 +504,21 @@ the command palette to apply changes without restarting. See
 | Ctrl+Shift+Up / Down | Copy mode at the previous / next command prompt |
 | Ctrl+Shift+/ | Search scrollback |
 | Ctrl+Shift+F | Fuzzy find a scrollback line |
+| Ctrl+Shift+. | Fuzzy find a word of the scrollback |
+| Ctrl+Shift+Z | Fuzzy find a command entered at a prompt |
+| Alt+H / J / K / L | Focus the pane to the left / below / above / to the right |
+| Alt+1 … 9, 0 | Go to a workspace |
+| Alt+W | Workspace picker |
+| Alt+C | New pane |
 | Alt+Space | Quick select |
 | Ctrl+Shift+E | Show or hide the floating pane |
 | Ctrl+Shift+W | Close the visible floating pane, or else the focused pane |
 
-Workspace and layout keys are listed in [Workspaces](docs/workspaces.md#default-bindings).
+The other workspace and layout keys, and those of macOS, are listed in
+[Workspaces](docs/workspaces.md#default-bindings).
 A `keys` table in your Lua configuration is merged over these defaults by chord,
-and the samples add keys of their own: `nterm.example.lua` opens the words
-picker with Ctrl+Shift+. and has the workspace keys on Alt as well. Every action is
-also in the command palette, whether or not it has a key.
+and the samples add keys of their own: `nterm.example.lua` has keys for the layouts,
+which have none by default. Every action is also in the command palette, whether or not it has a key.
 
 ## Rendering
 

@@ -255,7 +255,8 @@ pub(crate) fn default_bindings() -> Vec<crate::picker::config::KeyBinding> {
         keys.push(KeyBinding {
             trigger: BindingTrigger::Key(parse_key(key).unwrap()),
             mods: egui::Modifiers {
-                ctrl: true,
+                // On macOS Option with a letter types a character.
+                ctrl: cfg!(target_os = "macos"),
                 alt: true,
                 shift,
                 ..Default::default()
@@ -270,11 +271,6 @@ pub(crate) fn default_bindings() -> Vec<crate::picker::config::KeyBinding> {
         ("k", FocusUp),
         ("l", FocusRight),
         ("Enter", MoveToMain),
-        ("f", FloatOrTilePane),
-        ("m", SetMonocle),
-        ("y", SetDeck),
-        ("u", SetGrid),
-        ("t", SetTile),
         ("w", WorkspacePicker),
         ("c", CreatePane),
     ] {
@@ -285,7 +281,6 @@ pub(crate) fn default_bindings() -> Vec<crate::picker::config::KeyBinding> {
         ("j", MoveDown),
         ("k", MoveUp),
         ("l", MoveRight),
-        ("y", SetHorizontalGrid),
     ] {
         add(key, true, action);
     }
