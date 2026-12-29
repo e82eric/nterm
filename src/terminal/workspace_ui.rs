@@ -180,6 +180,10 @@ impl WorkspaceAction {
     /// The name in sentence case, matching the other palette entries, e.g.
     /// "Focus left" or "Select workspace 3".
     pub(crate) fn label(self) -> String {
+        if self == Self::EndWorkspace {
+            // As the workspaces picker calls it.
+            return "Close workspace".into();
+        }
         let mut label = String::new();
         for (i, c) in self.name().chars().enumerate() {
             if c == ':' {
@@ -1551,6 +1555,7 @@ mod tests {
             WorkspaceAction::SelectWorkspace(3).label(),
             "Select workspace 3"
         );
+        assert_eq!(WorkspaceAction::EndWorkspace.label(), "Close workspace");
         assert_eq!(WorkspaceAction::SwapWorkspace.label(), "Swap workspace");
         assert_eq!(WorkspaceAction::SwapWorkspaceTo(2).label(), "Swap workspace 2");
     }
