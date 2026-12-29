@@ -93,7 +93,7 @@ pub(crate) fn show(message: &str) {
         }
 
         let text = wide(message);
-        let caption = wide("Ghostty — Application error");
+        let caption = wide("nterm — Application error");
         // MB_OK | MB_ICONERROR | MB_TASKMODAL: works before a window exists
         // and after the event loop has returned, without creating another loop.
         unsafe {
