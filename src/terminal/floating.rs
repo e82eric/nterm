@@ -38,7 +38,8 @@ pub(crate) enum Request {
     Close(Option<u64>),
     /// Turns a tiled pane into a float in its workspace.
     Float(u64),
-    /// Turns a float into a tiled pane after the focused pane.
+    /// Turns a float into a tiled pane after the focused pane, or the first of
+    /// a deck.
     Tile(Option<u64>),
 }
 /// What a script is told of a float. `id` is the number its daemon knows

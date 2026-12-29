@@ -586,7 +586,8 @@ impl ShownWorkspaces {
     }
 
     /// Moves the pane a float has focus on into its workspace's tiled panes,
-    /// after the focused pane, and focuses it. Returns the pane's ID.
+    /// after the focused pane or first in a deck, and focuses it. Returns the
+    /// pane's ID.
     pub(super) fn tile_float(&mut self, at: FloatAt) -> Result<PaneId, String> {
         let focused = self.workspaces.float(at).and_then(|float| float.arranged.focused);
         let pane = focused.ok_or("floating pane does not exist")?;

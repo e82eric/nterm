@@ -756,6 +756,11 @@ mod tests {
             let mut behind = deck(focused);
             assert_eq!(behind.add_pane(7, GroupId(1), Some(2), false), Ok(()));
             assert_eq!(of(&behind.tiled), (vec![1, 2, 7, 3], Some(focused)));
+            // But not in place of the one with focus.
+            let mut between = deck(focused);
+            assert_eq!(between.add_pane(7, GroupId(1), Some(1), false), Ok(()));
+            let order = if focused == 1 { vec![1, 7, 2, 3] } else { vec![1, 2, 3, 7] };
+            assert_eq!(of(&between.tiled), (order, Some(focused)));
             // One that is behind comes beside the first.
             let mut hidden = deck(focused);
             assert_eq!(apply(&mut hidden, &Change::Focus { pane: 3 }), Ok(()));

@@ -514,7 +514,8 @@ impl Group {
     }
     /// Put `pane` in, after pane `after`, or last when that is not there. It
     /// has focus if `focus` or nothing has. One that does is the first of a
-    /// deck, as in SWM, with the one that was first beside it.
+    /// deck, as in SWM, with the one that was first beside it; one that does
+    /// not leaves the pane with focus on screen.
     pub fn add(&mut self, pane: PaneId, after: Option<PaneId>, focus: bool) {
         let focus = focus || self.focused.is_none();
         let after = self.panes.iter().position(|id| Some(*id) == after);
@@ -525,8 +526,9 @@ impl Group {
         };
         self.panes.insert(at, pane);
         if focus {
-            self.focus(pane);
+            self.focused = Some(pane);
         }
+        self.reveal();
     }
     pub fn set_layout(&mut self, layout: Mode) {
         self.layout = layout;

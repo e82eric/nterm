@@ -193,8 +193,8 @@ active; set `disable_default_keys = true` to use only your `keys`. See
 
 `FloatOrTilePane` moves a terminal between the tiled layout and the
 workspace's floating panes without restarting it. A tiled pane becomes the
-visible float; the visible float becomes a tiled pane after the focused pane and
-takes focus. A workspace keeps at least one tiled pane.
+visible float; the visible float becomes a tiled pane after the focused pane, or
+the main pane of a deck, and takes focus. A workspace keeps at least one tiled pane.
 
 While a float is visible, the focus keys act in it instead of the tiled
 panes: they pick another of its panes. When focus has nowhere to go that way
@@ -301,9 +301,11 @@ within the stack rather than jumping to the main pane. Cycling from the main pan
 main-content rotation. Moving a pane left or right swaps the two visible panes;
 moving up or down cycles like J/K. As in SWM, pane order is the deck's state:
 focusing a hidden pane (from Lua, or by switching to deck) rotates the stack to show it, and it
-stays shown while focus is on the main pane. A new pane, or a float that is tiled again, is the main
-pane of a deck, with the one that was beside it; in the other layouts a new pane is the last, and the
-float goes after the focused pane.
+stays shown while focus is on the main pane. A pane that is added with focus, or a float that is tiled
+again, is the main pane of a deck, with the one that was beside it. In the other layouts the one that
+`CreatePane` makes is the last, and the float goes after the focused pane. One that is opened from
+another pane, by a picker or by `nterm-daemon show` or `split`, goes after that pane, in a deck too
+when it is added without focus.
 Click a visible pane to focus it. Hidden terminals continue
 running at their last terminal size. The old `horizontal_deck` layout name and
 `SetHorizontalDeck` action remain aliases for horizontal grid.

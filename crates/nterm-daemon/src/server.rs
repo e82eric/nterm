@@ -1101,7 +1101,7 @@ impl Session {
     /// that pane which client `client` shows, or, with none, for a
     /// program in the pane's shell: among the panes `beside` is among,
     /// the tiled panes or those of a float, after it, and with focus
-    /// there when `focus`. The client is told as of a float: see
+    /// there when `focus`, then first in a deck. The client is told as of a float: see
     /// `add_float_beside`, which says too why it may not be added.
     fn add_pane_beside(
         self: &Arc<Self>,

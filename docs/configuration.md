@@ -572,7 +572,8 @@ nterm-daemon split [--float] [--focus] [--cwd DIR] [-- COMMAND ARG...]
 It prints the number of the pane. The shell is told the daemon's program as
 `NTERM_DAEMON_PROGRAM`, for when `nterm-daemon` is not on its `PATH`. The
 pane is after the asking one among the panes that one is among, and does not
-take the focus unless `--focus` says so; with `--float` it is a float of its
+take the focus unless `--focus` says so, which in a deck makes it the main pane;
+with `--float` it is a float of its
 own, which shows. It runs the command with its arguments as they are given, as
 a program and not through a shell, or the usual shell without one, and starts
 in `DIR`, a whole path, or where the asking pane's shell last said it is, as a
