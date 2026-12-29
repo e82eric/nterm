@@ -325,7 +325,7 @@ fn a_cell_is_marked_by_the_first_layer_that_covers_it() {
         };
         let look = |layers, labels| {
             let mut page = rows.page(0, 3);
-            Marks { layers, labels }.put_on(&mut page, 0);
+            Marks { layers, labels, hollow: None }.put_on(&mut page, 0);
             let (cells, _) = drawn(&page, 0);
             assert!(drawn(&page, 1).0.iter().all(|cell| *cell == (String::new(), lines::Style::default())));
             let texts: Vec<_> = cells.iter().map(|(text, _)| text.clone()).collect();
@@ -355,8 +355,8 @@ fn a_cell_is_marked_by_the_first_layer_that_covers_it() {
         assert_eq!(texts, ["a", "y", "z", "b", "c", "d", "", ""]);
         // One is wider than the page here, and marked all the same.
         let mut narrow = rows_of(2, "界").rewrapped(1).page(0, 2);
-        Marks { layers: vec![layer(None, 3, false, &[(0, 0)])], labels: vec![] }.put_on(&mut narrow, 0);
-        Marks { layers: vec![], labels: vec![label(0, 'x')] }.put_on(&mut narrow, 0);
+        Marks { layers: vec![layer(None, 3, false, &[(0, 0)])], ..Marks::default() }.put_on(&mut narrow, 0);
+        Marks { labels: vec![label(0, 'x')], ..Marks::default() }.put_on(&mut narrow, 0);
     });
 }
 

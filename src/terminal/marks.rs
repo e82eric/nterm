@@ -4,7 +4,7 @@ use egui::Color32;
 use nfm_egui::copy_mode::{CellPosition, CellRange};
 use nfm_page_renderer::cells::rgb;
 use nterm_session::copying::{Mark, Shown};
-use nterm_session::lines::{CELL, Color, Colors, Line, Page, Span, Style, Styles, Text, Underline, push};
+use nterm_session::lines::{CELL, Color, Colors, Cursor, CursorShape, Line, Page, Span, Style, Styles, Text, Underline, push};
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Marks {
@@ -12,6 +12,8 @@ pub(crate) struct Marks {
     /// has those of its first half.
     pub(crate) layers: Vec<Layer>,
     pub(crate) labels: Vec<Label>,
+    /// A hollow cursor in this color, around what else is on its cell.
+    pub(crate) hollow: Option<(CellPosition, Color32)>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -57,21 +59,28 @@ pub(crate) struct Labels {
 }
 
 impl Marks {
-    /// What `shown` says is marked, in the theme's colors.
-    pub(crate) fn of(shown: &Shown) -> Self {
+    /// What `shown` says is marked, in the theme's colors. The cursor is `hollow`,
+    /// or its cell is in other colors.
+    pub(crate) fn of(shown: &Shown, hollow: bool) -> Self {
         let palette = crate::colors::palette();
+        let cursor = palette.copy_cursor_background.unwrap_or(palette.accent);
         let paint = |foreground, background| Paint { foreground: Some(foreground), background, inverts: false };
-        let layers = shown.marks.iter().map(|(mark, ranges)| Layer {
-            ranges: ranges.clone(),
-            paint: match mark {
+        let mut marks = Self::default();
+        for (mark, ranges) in &shown.marks {
+            let paint = match mark {
                 Mark::Yanked(strength) => yank_paint(*strength),
-                Mark::Cursor => paint(palette.background, palette.copy_cursor_background.unwrap_or(palette.accent)),
+                Mark::Cursor if hollow => {
+                    marks.hollow = ranges.first().map(|range| (range.start, cursor));
+                    continue;
+                }
+                Mark::Cursor => paint(palette.background, cursor),
                 Mark::Selected => selection_paint(),
                 Mark::Picked => paint(palette.background, palette.match_highlight),
                 Mark::Found => paint(palette.search_match_text, palette.search_match_background),
-            },
-        });
-        Self { layers: layers.collect(), labels: Vec::new() }
+            };
+            marks.layers.push(Layer { ranges: ranges.clone(), paint });
+        }
+        marks
     }
 
     /// Which rows of a page of `height` rows from `top` on have something on
@@ -79,7 +88,8 @@ impl Marks {
     pub(crate) fn rows(&self, top: u64, height: u16) -> impl Iterator<Item = u16> {
         let labels = self.labels.iter().map(|label| label.cell.y..=label.cell.y);
         let ranges = self.layers.iter().flat_map(|layer| &layer.ranges).map(|range| range.start.y..=range.end.y);
-        ranges.chain(labels).flat_map(move |rows| {
+        let hollow = self.hollow.iter().map(|(cell, _)| cell.y..=cell.y);
+        ranges.chain(labels).chain(hollow).flat_map(move |rows| {
             let last = (*rows.end()).min(top + u64::from(height) - 1);
             ((*rows.start()).max(top)..=last).map(move |y| (y - top) as u16)
         })
@@ -109,6 +119,15 @@ impl Marks {
             }
         }
         page.styles = styles.list;
+        if let Some((cell, color)) = self.hollow.filter(|(cell, _)| (top..top + u64::from(page.rows)).contains(&cell.y)) {
+            page.cursor = Cursor {
+                at: Some([cell.x as u16, (cell.y - top) as u16]),
+                shape: CursorShape::HollowBlock,
+                visible: true,
+                color: Some(rgb(color)),
+                ..Cursor::default()
+            };
+        }
     }
 
     /// What is on each cell of `height` rows from `top` on.
@@ -260,7 +279,7 @@ mod tests {
         let paint = Paint { foreground: None, background: Color32::from_rgb(9, 0, 0), inverts: false };
         let ranges = vec![CellRange { start: at(1, 11), end: at(6, 11) }, CellRange { start: at(5, 12), end: at(5, 12) }];
         let labels = vec![Label { cell: at(4, 11), letter: 'x', paint }];
-        Marks { layers: vec![Layer { ranges, paint }], labels }.put_on(&mut page, 10);
+        Marks { layers: vec![Layer { ranges, paint }], labels, hollow: None }.put_on(&mut page, 10);
         let red = Color::Rgb([9, 0, 0]);
         let marked = |style| Style { background: red, ..style };
         let label = Style { underline: Underline::Single, ..marked(bold) };
@@ -296,7 +315,7 @@ mod tests {
         };
         let paint = Paint { foreground: None, background: Color32::from_rgb(9, 0, 0), inverts: false };
         let range = CellRange { start: CellPosition { x: 0, y: 4 }, end: CellPosition { x: 6, y: 5 } };
-        Marks { layers: vec![Layer { ranges: vec![range], paint }], labels: Vec::new() }.put_on(&mut page, 4);
+        Marks { layers: vec![Layer { ranges: vec![range], paint }], ..Marks::default() }.put_on(&mut page, 4);
         assert_eq!(page.lines[0].spans.iter().map(|span| span.text.cells()).sum::<usize>(), 3);
         assert!(page.lines[1].spans.is_empty());
         assert_eq!(page.lines[1].form.unwrap().figure, Some(Figure { frame: Some([9, 0, 0]), ..figure }));
