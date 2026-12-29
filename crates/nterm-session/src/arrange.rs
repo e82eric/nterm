@@ -280,11 +280,13 @@ trait Arrange {
         w.panes.swap(index, target);
         true
     }
-    /// What `Act::MoveToMain` does. The default makes the focused pane the
-    /// first, the others keeping their order after it.
+    /// What `Act::MoveToMain` does. The default is SWM's: the focused pane
+    /// and the first swap, or if that is the focused one, the first and the
+    /// second. Focus stays where it was on the screen, so doing it again
+    /// undoes it.
     fn promote(&self, w: &mut Group, index: usize) {
-        let id = w.panes.remove(index);
-        w.panes.insert(0, id);
+        w.panes.swap(0, index.max(1));
+        w.focus(w.panes[index]);
     }
     /// The focused pane's 1-based number in the status bar.
     fn pane_number(&self, w: &Group, index: usize) -> usize {
@@ -349,7 +351,7 @@ impl Arrange for Grid {
             index + half
         };
         w.panes.swap(index, across);
-        w.focused = Some(w.panes[index]);
+        w.focus(w.panes[index]);
     }
 }
 
@@ -362,6 +364,12 @@ impl Arrange for Monocle {
     }
     fn target(&self, w: &Group, index: usize, motion: Motion, _: &[(PaneId, Rect)]) -> Option<usize> {
         Some(order_target(w.panes.len(), index, motion))
+    }
+    /// The focused pane is the first, the others keeping their order after
+    /// it: a swap would show another.
+    fn promote(&self, w: &mut Group, index: usize) {
+        let id = w.panes.remove(index);
+        w.panes.insert(0, id);
     }
 }
 
@@ -637,8 +645,10 @@ pub enum Act {
     Navigate { motion: Motion, moving: bool },
     /// The pane with focus goes as far in a direction as the layout allows.
     MoveFar { motion: Motion },
-    /// The pane with focus is the first; in a grid, which has no main
-    /// pane, it swaps with one beside it, left or right.
+    /// The pane with focus and the first swap, or if the first has it, that
+    /// and the second. In a grid, which has no main pane, it swaps with one
+    /// beside it, left or right. Focus stays where it was on the screen. In
+    /// monocle the pane with focus is the first, and has it still.
     MoveToMain,
 }
 #[cfg(test)]
@@ -687,10 +697,9 @@ mod tests {
         assert!(tiled.act(&go(Motion::Left, true), &SCREEN));
         assert_eq!((tiled.panes.clone(), tiled.focused), (vec![3, 2, 1], Some(3)));
         assert!(tiled.act(&Act::MoveFar { motion: Motion::Right }, &SCREEN));
-        assert_eq!(tiled.panes[0], 2);
+        assert_eq!((tiled.panes.clone(), tiled.focused), (vec![2, 3, 1], Some(3)));
         assert!(tiled.act(&Act::MoveToMain, &SCREEN));
-        assert_eq!(tiled.panes, vec![3, 2, 1]);
-        assert!(!tiled.act(&Act::MoveToMain, &SCREEN));
+        assert_eq!((tiled.panes.clone(), tiled.focused), (vec![3, 2, 1], Some(2)));
         // A layout gives its panes fixed shares: the main pane has half,
         // and the others share the rest equally.
         let rects = tiled.rects(&SCREEN);
@@ -705,6 +714,30 @@ mod tests {
         assert!(deck.act(&Act::Focus { pane: 3 }, &SCREEN));
         assert_eq!(deck.panes[1], 3);
         assert!(!deck.act(&Act::Focus { pane: 9 }, &SCREEN));
+    }
+
+    #[test]
+    fn move_to_main_swaps_with_the_first_and_focus_keeps_its_place() {
+        // The position with focus, and the order after.
+        let tile = [(0, [2, 1, 3, 4]), (1, [2, 1, 3, 4]), (2, [3, 2, 1, 4]), (3, [4, 2, 3, 1])];
+        // A deck shows no more than two.
+        for (mode, cases) in [(Mode::Tile, &tile[..]), (Mode::TileReversed, &tile[..]), (Mode::Deck, &tile[..2])] {
+            for &(position, swapped) in cases {
+                let before = group(mode, &[1, 2, 3, 4], position as u32 + 1);
+                let mut panes = before.clone();
+                assert!(panes.act(&Act::MoveToMain, &SCREEN));
+                assert_eq!((&panes.panes[..], panes.focused), (&swapped[..], Some(swapped[position])), "{mode:?}, at {position}");
+                // Again puts them back.
+                assert!(panes.act(&Act::MoveToMain, &SCREEN));
+                assert_eq!(panes, before);
+            }
+            assert!(!group(mode, &[1], 1).act(&Act::MoveToMain, &SCREEN));
+        }
+        // In monocle the pane that shows is the one that did.
+        let mut monocle = group(Mode::Monocle, &[1, 2, 3, 4], 3);
+        assert!(monocle.act(&Act::MoveToMain, &SCREEN));
+        assert_eq!(monocle, group(Mode::Monocle, &[3, 1, 2, 4], 3));
+        assert!(!monocle.act(&Act::MoveToMain, &SCREEN));
     }
 
     #[test]

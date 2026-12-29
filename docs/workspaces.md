@@ -162,7 +162,7 @@ floating panes, copy mode, and pickers remain available.
 | Ctrl+Shift+W | Close the focused pane: of the visible float, which goes with its last pane, or else of the tiled panes (`ClosePane`) |
 | Ctrl+Alt+H/J/K/L | Focus left/down/up/right |
 | Ctrl+Alt+Shift+H/J/K/L | Move pane left/down/up/right |
-| Ctrl+Alt+Enter | Promote focused pane to main; in a grid, swap it with the pane beside it, left or right |
+| Ctrl+Alt+Enter | Swap the focused pane with the main one, or the main one, when it is focused, with the next; in a grid, swap it with the pane beside it, left or right. Focus stays where it is on the screen, so the same again puts them back. In Monocle the pane goes to the start of the stack |
 | Ctrl+Alt+F | Float the focused pane, or tile the visible floating pane |
 | Ctrl+Alt+T/M/Y/U | Tile / monocle / deck / grid |
 | Ctrl+Alt+Shift+Y | Horizontal grid (two rows, all panes visible) |
