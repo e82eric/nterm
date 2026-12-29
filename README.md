@@ -81,9 +81,9 @@ keys.
   everything in the scrollback, not only what is on screen.
   - **Lines** (Ctrl+Shift+F): each result previews the line in context, and
     Enter opens copy mode at that line, scrolled back to it.
-  - **Words:** completes the word before the cursor from words anywhere in the
-    scrollback, like Ctrl+N in Vim, and replaces it with the selection.
-    `nterm.example.lua` binds it to Ctrl+Shift+.
+  - **Words** (`Ctrl+Shift+.`): pastes a word from anywhere in the scrollback.
+    With `nterm.example.lua` it completes the word before the cursor, like Ctrl+N
+    in Vim, and replaces it with the selection.
   - **Line split** (Ctrl+B in a lines result or in copy mode): breaks a line
     into pieces, such as table fields, quoted or bracketed values, and paths,
     and inserts the chosen piece at the prompt.
@@ -99,10 +99,10 @@ keys.
     mode.
   - The `ic` and `ac` text objects: `yic` / `vic` copy or select a command's
     output, and `yac` / `vac` include its prompt.
-  - The built-in `prompts` picker. It lists the commands entered at every
-    prompt with a scrollback preview, and Enter opens copy mode at the chosen
-    one. [nterm.example.lua](nterm.example.lua) binds a picker of its own
-    like it, `command_history`, to Ctrl+Shift+Z.
+  - The built-in `prompts` picker (Ctrl+Shift+Z). It lists the commands entered
+    at every prompt with a scrollback preview, and Enter opens copy mode at the
+    chosen one. [nterm.example.lua](nterm.example.lua) has a picker of its own
+    like it on that key, `command_history`.
 
   Marks are exact, but only shells configured to print them send them. Patterns
   cover programs that don't, and there are none until you list them: a machine's

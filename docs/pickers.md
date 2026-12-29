@@ -59,7 +59,7 @@ omitted from the config. Their overrides accept the corresponding picker options
 except `type`, `regex`, and `prompts`, which are built in. The source defaults are Themes,
 CommandPalette, nonblank logical lines/Navigate, and unique `\S+` words/SendInput.
 Lines preview starts visible; words preview starts hidden. The theme picker
-defaults to Cursor position and the command palette to Center, both with
+defaults to Cursor position and the command palette to Bottom, both with
 previews hidden. A built-in
 override may also be a function of the same cursor context as custom picker
 factories; its returned table is merged with defaults each time it opens.

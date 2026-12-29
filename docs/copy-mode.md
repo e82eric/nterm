@@ -305,7 +305,7 @@ quick_selects = {
 },
 keys = {
   { key = "x", mods = "ALT|SHIFT", quick_select = "addresses" },
-  { key = "h", mods = "ALT|SHIFT", quick_select = "commits" },
+  { key = "g", mods = "ALT|SHIFT", quick_select = "commits" },
 },
 ```
 

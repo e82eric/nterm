@@ -304,8 +304,8 @@ focusing a hidden pane (from Lua, or by switching to deck) rotates the stack to 
 stays shown while focus is on the main pane. A pane that is added with focus, or a float that is tiled
 again, is the main pane of a deck, with the one that was beside it. In the other layouts the one that
 `CreatePane` makes is the last, and the float goes after the focused pane. One that is opened from
-another pane, by a picker or by `nterm-daemon show` or `split`, goes after that pane, in a deck too
-when it is added without focus.
+another pane, by a picker or by `nterm-daemon show` or `split`, goes after that pane; without focus in
+a deck too, but where that would hide the focused pane it goes behind the two that show.
 Click a visible pane to focus it. Hidden terminals continue
 running at their last terminal size. The old `horizontal_deck` layout name and
 `SetHorizontalDeck` action remain aliases for horizontal grid.
@@ -320,7 +320,7 @@ inside a workspace picker does not focus a terminal underneath it. Switching
 workspaces, moving focus away from the originating pane, or closing that pane
 cancels the picker. Other terminal processes keep running.
 
-The command palette defaults to workspace scope and centered placement. Override
+The command palette defaults to workspace scope and the bottom. Override
 it explicitly through Lua:
 
 ```lua
